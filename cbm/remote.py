@@ -107,8 +107,31 @@ def settings(cfg):
             "web_url": str(r.get("web_url") or "").rstrip("/")}
 
 
+ROUTES = ("local", "tailscale", "lan", "web")
+# The routes a job that acts on the real PC ("machine" scope) may be sent and approved over: the PC's own page
+# and the tailnet. Not the website address and not the home network.
+MACHINE_ROUTES = ("local", "tailscale")
+
+
+def port_routes(cfg):
+    """Which listener answers on which port: {port: "local" | "tailscale" | "lan" | "web"}. The server tells the
+    route of a request from the port its connection was accepted on, so this is the whole of that decision. Were
+    two listeners ever given the same port, the less trusted route keeps it."""
+    s = settings(cfg)
+    out = {int(cfg.get("port") or 8765): "local"}
+    if os.environ.get("PORT", "").isdigit():
+        out[int(os.environ["PORT"])] = "local"
+    if s["enabled"]:
+        out[s["port"]] = "tailscale"
+    if s["lan"]:
+        out[s["lan_port"]] = "lan"
+    if s["web"]:
+        out[s["web_port"]] = "web"
+    return out
+
+
 # ---------------------------------------------------------------- the home network
-TAILNET = ipaddress.ip_network("100.64.0.0/10")
+TAILNET =ipaddress.ip_network("100.64.0.0/10")
 HOME_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
 NEAR_NETS = HOME_NETS + [TAILNET] + [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "169.254.0.0/16", "::1/128",
                                                                        "fe80::/10")]

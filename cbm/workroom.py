@@ -793,7 +793,8 @@ def routes(app):
                           + (": the changed files are held back because their originals changed too"
                              if ch["conflicts"] else ""), 409)
         task = dispatch.get(app.cfg).submit(f"Overwrite the original of {target['name']} with the workroom copy",
-                                            actor=ctx["actor"], scope="overwrite", room=target["id"])
+                                            actor=ctx["actor"], scope="overwrite", room=target["id"],
+                                            route=dispatch.Dispatcher._via(ctx))
         return dispatch.get(app.cfg)._view(task)
 
     def seal(r, p, ctx):

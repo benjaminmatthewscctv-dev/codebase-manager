@@ -516,16 +516,7 @@ def start(app):
                     pass
         _flusher = threading.Thread(target=loop, daemon=True, name="security-log")
         _flusher.start()
-    rs = remote.settings(app.cfg)
-    expect = {int(app.cfg.get("port") or 8765): "local"}
-    if os.environ.get("PORT", "").isdigit():
-        expect[int(os.environ["PORT"])] = "local"
-    if rs["enabled"]:
-        expect[rs["port"]] = "tailscale"
-    if rs["lan"]:
-        expect[rs["lan_port"]] = "lan"
-    if rs["web"]:
-        expect[rs["web_port"]] = "web"
+    expect = remote.port_routes(app.cfg)
     try:
         from . import conns
         if (app.cfg.get("security") or {}).get("watch_connections", True):

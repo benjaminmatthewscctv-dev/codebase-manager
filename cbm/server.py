@@ -14,7 +14,9 @@ Feature modules plug in without editing this file. A module named in EXTENSIONS 
                                    gets ctx["body"] (a file to read ctx["length"] bytes from) and the query string
                                    as params, so an upload of any size passes through without being held here.
       params: the query string (GET) or the JSON body (POST) as a dict
-      ctx: {"actor": "local" | "device:<name>", "remote": bool, "raw": POST body bytes, "type": content type}
+      ctx: {"actor": "local" | "device:<name>", "remote": bool, "route": "local" | "tailscale" | "lan" | "web"
+            (the listener, told from the port the connection came in on), "raw": POST body bytes,
+            "type": content type}
   state(app) -> object merged into GET /api/state under the module's name (polled every 3 s by the page)
   start(app) -> called once when the server starts
 """
@@ -257,8 +259,20 @@ class Handler(BaseHTTPRequestHandler):
     near_only = False   # True on the home-network listener
     forwarded = False   # True on the listener Tailscale Funnel publishes: the caller's address is in a header
     deny = 401          # what a refused caller is answered with; _actor sets it
-    route = "local"     # which listener this is, for the security log: local, tailscale, lan or web
+    ports = {}          # {port: route} for every listener (remote.port_routes), set once when the server starts
     protocol_version = "HTTP/1.1"
+
+    @property
+    def route(self):
+        """Which listener this request came in on: local, tailscale, lan or web. It is read from the port the
+        connection was accepted on, this PC's own end of the socket, so nothing a caller sends (a header, a host
+        name, an address) has a say in it. A port no listener was set up for counts as the website, the least
+        trusted route."""
+        try:
+            port = self.connection.getsockname()[1]
+        except (OSError, AttributeError, IndexError):
+            return "web"
+        return self.ports.get(port, "web")
 
     def _caller(self):
         """The address a request came from. Behind Funnel every connection is from Tailscale's proxy on this PC,
@@ -486,8 +500,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(self.deny, "Not paired. Open the Dispatcher on the PC and pair this device."
                                   if self.deny == 401 else "Not available from here right now.", "text/plain")
             return self._send(403, {"error": "local access only"})
-        ctx = {"actor": actor, "remote": self.remote, "raw": b"", "type": "", "query": url.query,
-               "range": self.headers.get("Range"), "if_range": self.headers.get("If-Range")}
+        ctx = {"actor": actor, "remote": self.remote, "route": self.route, "raw": b"", "type": "",
+               "query": url.query, "range": self.headers.get("Range"), "if_range": self.headers.get("If-Range")}
         try:
             handler = self.app.routes.get(("GET", url.path))
             if handler:
@@ -556,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
                                         if who == "sealed" else
                                         "could not tell which program on this PC sent this request, so it was refused"})
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
-        ctx = {"actor": actor, "remote": self.remote, "raw": raw, "type": ctype}
+        ctx = {"actor": actor, "remote": self.remote, "route": self.route, "raw": raw, "type": ctype}
         try:
             if stream:
                 self.connection.settimeout(120)                 # an upload that stalls gives up its thread
@@ -617,7 +631,7 @@ def _serve_lan(rs):
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(cert, key)
             httpd = _TlsServer(("0.0.0.0", rs["lan_port"]), type("LanHandler", (Handler,), {
-                "remote": True, "near_only": True, "route": "lan", "timeout": IDLE_S}))
+                "remote": True, "near_only": True, "timeout": IDLE_S}))
             httpd.ctx = ctx
             state.update(listening=True, error=None)
             print(f"Home-network access for paired devices: https://<this PC>:{rs['lan_port']} "
@@ -638,7 +652,7 @@ def _serve_web(rs):
     while True:
         try:
             httpd = ThreadingHTTPServer(("127.0.0.1", rs["web_port"]), type("WebHandler", (Handler,), {
-                "remote": True, "forwarded": True, "route": "web", "timeout": IDLE_S}))
+                "remote": True, "forwarded": True, "timeout": IDLE_S}))
             httpd.daemon_threads = True
             state.update(listening=True, error=None)
             print(f"Web access for paired devices: listening on 127.0.0.1:{rs['web_port']} for Tailscale Funnel "
@@ -665,7 +679,7 @@ def _serve_remote(rs):
         else:
             try:
                 rhttpd = ThreadingHTTPServer((host, rs["port"]), type("RemoteHandler", (Handler,), {
-                    "remote": True, "route": "tailscale", "timeout": IDLE_S}))
+                    "remote": True, "timeout": IDLE_S}))
                 rhttpd.daemon_threads = True
                 told = None
                 print(f"Remote access for paired devices: http://{host}:{rs['port']}", flush=True)
@@ -684,6 +698,7 @@ def serve(cfg, port=8765):
     index.build_all(cfg)
     app = App(cfg)
     Handler.app = app
+    Handler.ports = remote.port_routes(cfg)
     httpd = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT") or port)), Handler)
     httpd.daemon_threads = True
     threading.Thread(target=app.watch, daemon=True).start()

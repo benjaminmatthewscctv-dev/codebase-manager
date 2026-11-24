@@ -230,6 +230,17 @@ when the network changes (`GET /api/remote/routes` tells it what there is):
 | Home network | `https://<LAN address>:8768` | TLS with this PC's own certificate (`data/remote/lan-cert.pem`, made once with Git's openssl); the app accepts only that certificate, whose SHA-256 it learns over a route it already trusts. The firewall rule from `D:\_migration\RUN-10-DISPATCH-LAN-FIREWALL.cmd` opens the port only on networks marked Private, from their own subnet; the listener also turns away addresses that are not local. |
 | Internet | `https://<this PC>.<tailnet>.ts.net:10000` | Tailscale Funnel ends the public https connection on this PC and forwards to a listener on 127.0.0.1:8769. Switched on with `D:\_migration\RUN-11-DISPATCH-WEB-FUNNEL.cmd`, off with `tailscale funnel --https=10000 off`. Link to that address from your website. |
 
+**Control of the PC is for Tailscale and the PC only.** A job at `machine` scope is taken only when it is
+sent, and approved, at the PC's own page or over the Tailscale route. Sent over the internet address or
+the home network it fails at planning with a message saying so, and an approval that arrives over those
+two routes is refused (403), whatever the control level and the phone's approval scope are; the check is
+made a third time where the job starts. Which route a request used is told from the port its connection
+came in on (`remote.port_routes`, `Handler.route`), never from a header, a host name or an address the
+caller sends; a port no listener was set up for counts as the internet route. Each task records its
+route, and so do `command.received` and `approval.granted` in the audit log. Administrator commands are
+not part of this rule: they need the fingerprint signature on every route. Tests:
+`python -m unittest discover -s tests`.
+
 On every route a request without a paired device's token gets 401 and nothing else, a POST without
 one is refused before its body is read, and an address that sends twelve refused requests in a
 minute is turned away until the minute has passed. Admin commands need the fingerprint signature on

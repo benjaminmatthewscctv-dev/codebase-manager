@@ -41,7 +41,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import agents, audit, config, elevate, index, localagent, workroom
+from . import agents, audit, config, elevate, index, localagent, remote, workroom
 
 # read: look and answer. workroom: change a copy in the Dispatcher's own room and run commands sealed there.
 # overwrite: copy a room's changes over the original. machine: act on the real PC.
@@ -69,7 +69,8 @@ LEVELS = (
              "without asking."},
 )
 PC_CONTROL = ("off", "ask", "auto")
-LIVE = ("planning", "queued", "running")
+ROUTE_NAMES = {"local": "this PC", "tailscale": "Tailscale", "lan": "the home network", "web": "the website address"}
+LIVE =("planning", "queued", "running")
 DEFAULTS = {"concurrency": 2, "timeout_s": 2700, "budget_usd": 2.0, "router": ["claude:haiku", "ollama:resident"],
             "claude_model": "sonnet", "gemini_model": "auto",
             "local_model": "orcarouter/Qwen3.8-27B-Uncensored:latest",
@@ -661,8 +662,36 @@ class Dispatcher:
         return elevate.get(self.cfg)
 
     # ---- commands
+    @staticmethod
+    def _via(ctx):
+        """The listener a request came in on, as the server told it from the port (ctx["route"]). A request with no
+        route on it is taken as the website's when it came over a phone listener."""
+        route = ctx.get("route")
+        return route if route in remote.ROUTES else ("web" if ctx.get("remote") else "local")
+
+    @staticmethod
+    def _origin(task):
+        """The listener a task was sent over. A task saved before routes were written down is taken as sent at the
+        PC when the PC sent it, and over the website otherwise."""
+        route = task.get("route")
+        return route if route in remote.ROUTES else ("local" if task.get("actor") == "local" else "web")
+
+    def _machine_refusal(self, task, via=None):
+        """Why a job that acts on the real PC may not go ahead, or None. Such a job is taken only at the PC or over
+        Tailscale: never over the website address, never over the home network. `via` is the listener an approval
+        came in on."""
+        origin = self._origin(task)
+        if origin not in remote.MACHINE_ROUTES:
+            return (f"a job that controls this PC must be sent at the PC or over Tailscale, not over "
+                    f"{ROUTE_NAMES[origin]}. Turn Tailscale on and send it again")
+        if via is not None and via not in remote.MACHINE_ROUTES:
+            return (f"a job that controls this PC must be approved at the PC or over Tailscale, not over "
+                    f"{ROUTE_NAMES.get(via, 'that route')}. Turn Tailscale on and approve it again")
+        return None
+
     def submit(self, text, source="text", actor="local", executor=None, model=None, project=None, scope=None,
-               rerun_of=None, clip=None, heard=None, room=None):
+               rerun_of=None, clip=None, heard=None, room=None, route="local"):
+        route = route if route in remote.ROUTES else "web"
         text = str(text or "").strip()
         if not text:
             raise Refused("say or type what you want done")
@@ -677,7 +706,8 @@ class Dispatcher:
             raise Refused("that model name is not valid")
         now = time.time()
         task = {"id": "t-" + uuid.uuid4().hex[:6], "text": text, "source": "voice" if source == "voice" else "text",
-                "actor": actor, "created": now, "updated": now, "started": None, "ended": None, "state": "planning",
+                "actor": actor, "route": route, "created": now, "updated": now, "started": None, "ended": None,
+                "state": "planning",
                 "status": "Planning: working out which project and agent fit", "plan": None, "grant": None,
                 "result": None, "error": None, "cost_usd": None, "turns": None, "events": [],
                 "say": None, "spoken": None, "mood": None, "chat": None, "room": None,
@@ -686,7 +716,7 @@ class Dispatcher:
             while task["id"] in self.tasks:
                 task["id"] = "t-" + uuid.uuid4().hex[:6]
         audit.log("command.received", task["id"], actor, text=text, source=task["source"], rerun_of=rerun_of,
-                  **{k: v for k, v in req.items() if v})
+                  route=route, **{k: v for k, v in req.items() if v})
         with self.lock:
             self.tasks[task["id"]] = task
             self.order.append(task["id"])
@@ -707,7 +737,7 @@ class Dispatcher:
         req = dict(old.get("_req") or {})
         return self.submit(old["text"], old["source"], ctx.get("actor", "local"), req.get("executor"),
                            req.get("model"), req.get("project"), scope or req.get("scope"), rerun_of=old["id"],
-                           room=req.get("room"))
+                           room=req.get("room"), route=self._via(ctx))
 
     def approve(self, task_id, scope, target, ctx):
         with self.approving:  # one approval at a time: a task can be granted once
@@ -733,6 +763,14 @@ class Dispatcher:
                           + ("" if asked == "overwrite" else ", or as something narrower,") + " or denied")
         if scope == "machine" and self._pc() == "off":
             raise Refused("control of this PC is switched off (Settings, Control level)", 403)
+        via = self._via(ctx)
+        if scope == "machine":
+            why = self._machine_refusal(task, via)
+            if why:
+                audit.log("approval.refused", task["id"], actor, scope=scope, target=target, route=via,
+                          sent_over=self._origin(task), reason=why)
+                self._event(task, "approval", f"Approval of {scope} scope by {actor} refused: {why}", save=True)
+                raise Refused(why, 403)
         limit = self.settings["remote_max_scope"]
         if ctx.get("remote") and RANK[scope] > RANK[limit]:
             why = f"a paired device may approve up to '{limit}' scope; '{scope}' must be approved on the PC"
@@ -744,8 +782,8 @@ class Dispatcher:
         except Refused as e:
             audit.log("approval.refused", task["id"], actor, scope=scope, target=target, reason=str(e))
             raise
-        grant = {"scope": scope, "target": target, "by": actor, "at": time.time()}
-        audit.log("approval.granted", task["id"], actor, scope=scope, target=target, cwd=cwd,
+        grant = {"scope": scope, "target": target, "by": actor, "at": time.time(), "route": via}
+        audit.log("approval.granted", task["id"], actor, scope=scope, target=target, cwd=cwd, route=via,
                   requested_scope=plan.get("scope"), requested_target=plan.get("target"),
                   **({"room": plan.get("room"), "digest": plan.get("digest")} if scope == "overwrite" else {}))
         with self.lock:
@@ -955,6 +993,9 @@ class Dispatcher:
                 "auto": "on and automatic: such jobs run without asking"}[pc]
             + ". It is changed at the PC in Settings under Control level ('Ask me each time' at any level, or "
             "'Automatic' at level 3).",
+            "- A job that acts on the real PC is taken only when it is sent, and approved, at the PC or from a phone "
+            "connected over Tailscale. Sent over the website address or the home network it is refused, whatever "
+            "is switched on; the phone then has to turn Tailscale on and send it again.",
             "- A command that needs administrator rights runs only after the owner approves it with their "
             "fingerprint on their phone"
             + ("." if self._elevate().ready()[0] else "; that is not set up on this PC yet."),
@@ -1466,6 +1507,8 @@ class Dispatcher:
         if scope == "machine" and self._pc() == "off":
             raise RuntimeError("this needs control of the real PC, which is switched off. It can be switched on in "
                                "Settings under Control level")
+        if scope == "machine" and self._machine_refusal(task):
+            raise RuntimeError(self._machine_refusal(task))
         reason = _one_line(raw.get("reason") or "", 300) or "No reason given."
         forced = req["executor"]
         prefer = self.settings.get("executor") if self.settings.get("executor") in EXECUTORS else None
@@ -1577,6 +1620,8 @@ class Dispatcher:
         executor, model, cwd = plan["executor"], plan["model"], plan["cwd"]
         if not refused and scope == "machine" and self._pc() == "off":
             refused = "control of this PC was switched off before this task could start"
+        if not refused and scope == "machine":      # checked again where the job starts, whatever approved it
+            refused = self._machine_refusal(task, (grant or {}).get("route"))
         if not refused and executor == "local" and scope not in LOCAL_SCOPES:
             refused = f"a local model cannot run at {scope} scope"
         if not refused and scope != "workroom" and not os.path.isdir(cwd):
@@ -2519,7 +2564,7 @@ def routes(app):
         return d._view(d.submit(p.get("text"), p.get("source") or "text", ctx.get("actor", "local"),
                                 p.get("executor"), p.get("model"), p.get("project"), clip=p.get("clip"),
                                 heard=p.get("heard"), scope=p.get("scope") if p.get("scope") in SCOPES else None,
-                                room=p.get("room")))
+                                room=p.get("room"), route=d._via(ctx)))
 
     return {
         ("POST", "/api/dispatch"): _wrap(submit),
