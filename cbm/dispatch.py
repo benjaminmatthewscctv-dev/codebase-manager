@@ -372,6 +372,23 @@ def _probe_local(cfg):
                 "tools": []}
 
 
+def _too_slow(cfg, model, minutes=10):
+    """What a task is told when a local model sent nothing for ten minutes. Ollama accepted the request, so it is
+    running; a model that is silent that long is nearly always one too big for the graphics card's free memory,
+    running on the processor instead. Says so, with the model's size, and what to do."""
+    gb = None
+    try:
+        for m in _http(_opt(cfg, "ollama_url") + "/api/tags", timeout=3).get("models") or []:
+            if m.get("name") == model or m.get("model") == model:
+                gb = float(m.get("size") or 0) / 1e9
+    except Exception:
+        pass
+    size = f" It is a {gb:.0f} GB model:" if gb else " A model"
+    return (f"{model or 'The local model'} sent nothing for {minutes} minutes, so it was stopped. Ollama itself is "
+            f"running.{size} too big for the graphics card's free memory runs on the processor and is this slow. "
+            f"Choose a smaller model beside 'Run by' and send the message again ('Run again' repeats the same model).")
+
+
 # ---------------------------------------------------------------- the dispatcher
 class Dispatcher:
     def __init__(self, cfg):
@@ -2175,6 +2192,9 @@ class Dispatcher:
                 if delay and "timed out" not in str(e).lower():
                     time.sleep(delay)
                     continue
+                if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+                    # Ollama took the request and then sent nothing: the model is the hold-up, not Ollama.
+                    raise _Stop(_too_slow(self.cfg, body.get("model")))
                 raise _Stop(f"Ollama is not answering at {_opt(self.cfg, 'ollama_url')} ({e.__class__.__name__})")
         hold["resp"] = resp
         said, calls, last = [], [], 0.0
