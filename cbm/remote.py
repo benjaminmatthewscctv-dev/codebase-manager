@@ -219,6 +219,13 @@ def lan_addresses():
     return out[:4]
 
 
+def lan_bind():
+    """The one address the home-network listener binds to: the local address the internet is reached through.
+    None while this PC has no such address."""
+    found = lan_addresses()
+    return found[0] if found else None
+
+
 _lan_state = {"listening": False, "error": None}
 _web_state = {"listening": False, "error": None}
 _funnel = (0.0, None)
@@ -272,7 +279,7 @@ def routes(cfg):
     if s["lan"]:
         try:
             sha = lan_cert()[2]
-            urls = [f"https://{a}:{s['lan_port']}" for a in lan_addresses()]
+            urls = [f"https://{a}:{s['lan_port']}" for a in [lan_bind()] if a]     # the address it is bound to
             urls.append(f"https://{socket.gethostname()}.local:{s['lan_port']}")
             out["routes"].append({"kind": "lan", "urls": urls, "cert_sha256": sha})
         except (RuntimeError, OSError, ValueError, IndexError):
@@ -286,7 +293,8 @@ def routes(cfg):
 def lan_info(cfg):
     s = settings(cfg)
     info = {"enabled": s["lan"], "port": s["lan_port"], "listening": _lan_state["listening"],
-            "error": _lan_state["error"], "addresses": lan_addresses() if s["lan"] else [], "cert_sha256": None,
+            "error": _lan_state["error"], "addresses": [a for a in [lan_bind()] if a] if s["lan"] else [],
+            "cert_sha256": None,
             "firewall": r"D:\_migration\RUN-10-DISPATCH-LAN-FIREWALL.cmd"}
     if s["lan"]:
         try:

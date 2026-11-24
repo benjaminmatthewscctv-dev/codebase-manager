@@ -241,6 +241,15 @@ route, and so do `command.received` and `approval.granted` in the audit log. Adm
 not part of this rule: they need the fingerprint signature on every route. Tests:
 `python -m unittest discover -s tests`.
 
+**For the proxy in front of the internet route** (the Web Guardian's Caddy, `D:\salavage\web-guardian`):
+`GET /healthz` is answered "ok" to this PC itself, without a token and without a log line, on the internet
+listener and the PC's own; a request that carries `X-Forwarded-For` (one passed on for a visitor) is not
+answered. A request that fails inside the manager is answered on the phone listeners with "something went
+wrong on the PC" and a request ID only; what broke is printed to the manager's log under that ID. On the
+internet route the ID is the proxy's `X-Request-Id` when it is one. The `Server` header names no software.
+The home-network listener binds to this PC's one home-network address (`remote.lan_bind`), not to every
+interface, and binds again when that address changes.
+
 On every route a request without a paired device's token gets 401 and nothing else, a POST without
 one is refused before its body is read, and an address that sends twelve refused requests in a
 minute is turned away until the minute has passed. Admin commands need the fingerprint signature on

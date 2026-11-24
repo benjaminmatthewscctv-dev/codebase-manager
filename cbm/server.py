@@ -25,9 +25,11 @@ import importlib
 import json
 import mimetypes
 import os
+import re
 import ssl
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -41,6 +43,7 @@ STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 MAX_BODY = 30_000_000  # room for a short voice recording
 MAX_URL = 8192         # on the phone listeners; nothing the pages ask for comes near it
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
 
 class Raw:
@@ -261,6 +264,7 @@ class Handler(BaseHTTPRequestHandler):
     deny = 401          # what a refused caller is answered with; _actor sets it
     ports = {}          # {port: route} for every listener (remote.port_routes), set once when the server starts
     protocol_version = "HTTP/1.1"
+    server_version, sys_version = "Dispatcher", ""      # the Server header names no software or version
 
     @property
     def route(self):
@@ -292,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             super().handle_one_request()
         finally:
-            if self.remote:
+            if self.remote and not self._sec.get("quiet"):
                 try:
                     self._record()
                 except Exception:   # the log must never be why a request fails
@@ -306,6 +310,40 @@ class Handler(BaseHTTPRequestHandler):
     def send_response(self, code, message=None):
         self._sec["status"] = code
         super().send_response(code, message)
+
+    def _request_id(self):
+        """The ID this request is logged under. On the website route the proxy in front gives every request one
+        (X-Request-Id) and it is kept, so the proxy's log and the manager's name the request alike; on every other
+        route, or when what arrived is not an ID, one is made here."""
+        rid = getattr(self, "_rid", None)
+        if not rid:
+            sent = (self.headers.get("X-Request-Id", "") if self.headers is not None else "").strip()
+            rid = sent if self.route == "web" and REQUEST_ID_RE.match(sent) else uuid.uuid4().hex
+            self._rid = rid
+        return rid
+
+    def _health(self, path):
+        """The proxy's health check: GET /healthz from this PC itself is answered "ok" and nothing else, without a
+        token and without a line in the security log. A request that was passed on for someone else carries
+        X-Forwarded-For (Tailscale's proxy and the front door both write it), and is not answered here."""
+        if path != "/healthz" or self.route not in ("web", "local"):
+            return False
+        if self.client_address[0] not in ("127.0.0.1", "::1") or self.headers.get("X-Forwarded-For"):
+            return False
+        self._sec["quiet"] = True
+        self._send(200, "ok", "text/plain")
+        return True
+
+    def _broke(self, e):
+        """A request that failed inside the manager. The PC's own page is told what broke. A phone listener is told
+        only that something did, with the request's ID; what broke is printed to the manager's log under that ID."""
+        if not self.remote:
+            return self._send(500, {"error": f"{e.__class__.__name__}: {e}"})
+        rid = self._request_id()
+        url = self._url()
+        print(f"request {rid} failed ({self.route}, {self.command} {url.path if url else '?'}): "
+              f"{e.__class__.__name__}: {e}", flush=True)
+        self._send(500, {"error": "something went wrong on the PC", "request": rid})
 
     def _url(self):
         """The request's address taken apart, or None when it cannot be (it is then answered 400)."""
@@ -473,6 +511,8 @@ class Handler(BaseHTTPRequestHandler):
         if self._bad_url():
             return
         url = urlparse(self.path)
+        if self._health(url.path):
+            return
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         if self.remote and url.path == "/pair":
             # First visit from a new phone: swap the one-time link for a cookie, then load the page.
@@ -528,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionError):
             pass
         except Exception as e:
-            self._send(500, {"error": f"{e.__class__.__name__}: {e}"})
+            self._broke(e)
 
     def do_POST(self):
         if self._bad_url():
@@ -591,7 +631,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionError):
             pass
         except Exception as e:
-            self._send(500, {"error": f"{e.__class__.__name__}: {e}"})
+            self._broke(e)
 
 
 IDLE_S = 120    # a phone listener gives up on a caller that sends nothing for this long (a page asks every few seconds)
@@ -619,6 +659,15 @@ class _TlsServer(ThreadingHTTPServer):
         super().process_request_thread(request, client_address)
 
 
+def _stop_when_moved(httpd, host, every=60):
+    """Stop a listener once this PC no longer has the address it was bound to (a new lease, another network)."""
+    while True:
+        time.sleep(every)
+        if remote.lan_bind() != host:
+            httpd.shutdown()
+            return
+
+
 def _serve_lan(rs):
     """The listener for phones on the home network. Windows Firewall decides which networks reach it (the rule made
     by RUN-10 allows only private networks, and only their own subnet); the handler also turns away any address
@@ -630,13 +679,23 @@ def _serve_lan(rs):
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(cert, key)
-            httpd = _TlsServer(("0.0.0.0", rs["lan_port"]), type("LanHandler", (Handler,), {
+            # Bound to this PC's own home-network address and no other, so the listener does not answer on the
+            # tailnet, a tunnel or a virtual switch. When that address goes away the listener stops and the loop
+            # binds the new one.
+            host = remote.lan_bind()
+            if not host:
+                raise OSError("this PC has no home-network address yet")
+            httpd = _TlsServer((host, rs["lan_port"]), type("LanHandler", (Handler,), {
                 "remote": True, "near_only": True, "timeout": IDLE_S}))
             httpd.ctx = ctx
             state.update(listening=True, error=None)
-            print(f"Home-network access for paired devices: https://<this PC>:{rs['lan_port']} "
-                  f"({', '.join(remote.lan_addresses()) or 'no local address yet'})", flush=True)
-            httpd.serve_forever()
+            print(f"Home-network access for paired devices: https://{host}:{rs['lan_port']}", flush=True)
+            threading.Thread(target=_stop_when_moved, args=(httpd, host), daemon=True, name="lan-address").start()
+            try:
+                httpd.serve_forever()
+            finally:
+                httpd.server_close()
+            state.update(listening=False, error=None)
         except (OSError, RuntimeError, ssl.SSLError) as e:
             if state["error"] != str(e):
                 print(f"Home-network listener could not start on port {rs['lan_port']}: {e}; trying again every "
