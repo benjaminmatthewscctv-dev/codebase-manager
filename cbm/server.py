@@ -715,7 +715,8 @@ def _serve_web(rs):
             httpd.daemon_threads = True
             state.update(listening=True, error=None)
             print(f"Web access for paired devices: listening on 127.0.0.1:{rs['web_port']} for Tailscale Funnel "
-                  f"({remote.funnel_url(rs['web_port'], fresh=True) or 'Funnel is not publishing it yet'})", flush=True)
+                  f"({remote.funnel_url(rs['web_port'], fresh=True) or (rs['web_front_port'] and remote.funnel_url(rs['web_front_port'], fresh=True)) or 'Funnel is not publishing it yet'})",
+                  flush=True)
             httpd.serve_forever()
         except OSError as e:
             if state["error"] != str(e):

@@ -104,6 +104,9 @@ def settings(cfg):
             # And once more for the internet: a listener on this PC only, which Tailscale Funnel publishes at a
             # public https address (encrypted up to this PC). web_url overrides the address found from Tailscale.
             "web": bool(r.get("enabled") and r.get("web")), "web_port": int(r.get("web_port") or 8769),
+            # The port of a proxy on this PC that stands between Funnel and the web listener (the Web Guardian's
+            # front door), or 0 when Funnel forwards to the listener itself. Funnel then publishes the proxy's port.
+            "web_front_port": int(r.get("web_front_port") or 0),
             "web_url": str(r.get("web_url") or "").rstrip("/")}
 
 
@@ -228,7 +231,7 @@ def lan_bind():
 
 _lan_state = {"listening": False, "error": None}
 _web_state = {"listening": False, "error": None}
-_funnel = (0.0, None)
+_funnel = {}                # port -> (when asked, the public address Funnel gives it)
 FUNNEL_PORT = 10000         # Funnel offers 443, 8443 and 10000; the first two are in use on this PC
 WEB_SCRIPT = r"D:\_migration\RUN-11-DISPATCH-WEB-FUNNEL.cmd"
 
@@ -242,8 +245,7 @@ def _tailscale(*args, timeout=8):
 def funnel_url(port, fresh=False):
     """The public https address Tailscale Funnel gives the listener on `port`, or None when Funnel is not publishing
     it. Read from Tailscale itself (at most once a minute), so it is right whatever was typed to switch it on."""
-    global _funnel
-    at, val = _funnel
+    at, val = _funnel.get(port, (0.0, None))
     if not fresh and time.time() - at < 60:
         return val
     val = None
@@ -257,13 +259,23 @@ def funnel_url(port, fresh=False):
                 break
     except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
         val = None
-    _funnel = (time.time(), val)
+    _funnel[port] = (time.time(), val)
     return val
+
+
+def web_url(cfg, fresh=False):
+    """The public address of the web listener, or None when nothing publishes it. Funnel forwards either to the
+    listener itself or, when a proxy stands in front of it (web_front_port), to that proxy: both count."""
+    s = settings(cfg)
+    if not s["web"]:
+        return None
+    return (s["web_url"] or funnel_url(s["web_port"], fresh)
+            or (funnel_url(s["web_front_port"], fresh) if s["web_front_port"] else None))
 
 
 def web_info(cfg, fresh=False):
     s = settings(cfg)
-    url = (s["web_url"] or funnel_url(s["web_port"], fresh)) if s["web"] else None
+    url = web_url(cfg, fresh)
     return {"enabled": s["web"], "port": s["web_port"], "listening": _web_state["listening"],
             "error": _web_state["error"], "url": url, "script": WEB_SCRIPT, "funnel_port": FUNNEL_PORT}
 

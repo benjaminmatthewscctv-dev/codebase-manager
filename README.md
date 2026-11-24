@@ -249,6 +249,10 @@ wrong on the PC" and a request ID only; what broke is printed to the manager's l
 internet route the ID is the proxy's `X-Request-Id` when it is one. The `Server` header names no software.
 The home-network listener binds to this PC's one home-network address (`remote.lan_bind`), not to every
 interface, and binds again when that address changes.
+With the proxy in front, Funnel forwards to the proxy's port and not to 8769, so `config.json` names that
+port: `"remote": {"web_front_port": 8770}`. The manager tells the app its internet address only while it
+sees Funnel publishing one of the two ports (`remote.web_url`); without the setting the app is told there
+is no internet route and drops it.
 
 On every route a request without a paired device's token gets 401 and nothing else, a POST without
 one is refused before its body is read, and an address that sends twelve refused requests in a

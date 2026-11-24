@@ -145,6 +145,60 @@ class Listeners(unittest.TestCase):
             self.assertNotRegex(head, r"\d")
 
 
+class PublicAddress(unittest.TestCase):
+    """The app is told the internet route only when the manager can see Funnel publishing it. With the proxy in
+    front, Funnel points at the proxy's port, not the listener's: that must still count."""
+    NAME = "pc.example.ts.net:10000"
+
+    def funnel(self, target):
+        status = {"Web": {self.NAME: {"Handlers": {"/": {"Proxy": target}}}}, "AllowFunnel": {self.NAME: True}}
+        return lambda *a, **k: json.dumps(status)
+
+    def setUp(self):
+        self.real = remote._tailscale
+        remote._funnel.clear()
+        remote._web_state.update(listening=True, error=None)
+        self.addCleanup(lambda: (setattr(remote, "_tailscale", self.real), remote._funnel.clear(),
+                                 remote._web_state.update(listening=False, error=None)))
+
+    def kinds(self, cfg):
+        real_ip, real_cert = remote.tailscale_ip, remote.lan_cert
+        remote.tailscale_ip = lambda: "100.64.0.1"
+        try:
+            return {r["kind"]: r["urls"] for r in remote.routes(cfg)["routes"]}
+        finally:
+            remote.tailscale_ip, remote.lan_cert = real_ip, real_cert
+
+    def test_funnel_straight_to_the_listener(self):
+        remote._tailscale = self.funnel("http://127.0.0.1:8769")
+        cfg = {"remote": {"enabled": True, "web": True}}
+        self.assertEqual(remote.web_url(cfg, fresh=True), "https://pc.example.ts.net:10000")
+        self.assertEqual(self.kinds(cfg)["web"], ["https://pc.example.ts.net:10000"])
+
+    def test_funnel_to_the_proxy_in_front_still_counts(self):
+        remote._tailscale = self.funnel("http://127.0.0.1:8770")
+        cfg = {"remote": {"enabled": True, "web": True, "web_front_port": 8770}}
+        self.assertEqual(remote.web_url(cfg, fresh=True), "https://pc.example.ts.net:10000")
+        self.assertEqual(self.kinds(cfg)["web"], ["https://pc.example.ts.net:10000"])
+
+    def test_without_the_setting_a_funnel_to_another_port_does_not_count(self):
+        remote._tailscale = self.funnel("http://127.0.0.1:8770")
+        cfg = {"remote": {"enabled": True, "web": True}}
+        self.assertIsNone(remote.web_url(cfg, fresh=True))
+        self.assertNotIn("web", self.kinds(cfg))
+
+    def test_funnel_off_means_no_internet_route(self):
+        remote._tailscale = lambda *a, **k: json.dumps({"Web": {}, "AllowFunnel": {}})
+        cfg = {"remote": {"enabled": True, "web": True, "web_front_port": 8770}}
+        self.assertIsNone(remote.web_url(cfg, fresh=True))
+        self.assertNotIn("web", self.kinds(cfg))
+
+    def test_the_two_ports_do_not_share_one_remembered_answer(self):
+        remote._tailscale = self.funnel("http://127.0.0.1:8770")
+        self.assertIsNone(remote.funnel_url(8769, fresh=True))
+        self.assertEqual(remote.funnel_url(8770), "https://pc.example.ts.net:10000")
+
+
 class HomeNetworkAddress(unittest.TestCase):
     def test_the_listener_binds_to_the_first_home_address_only(self):
         real = remote.lan_addresses
