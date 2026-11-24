@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The microphone button's face: a small amber glob. A bright core, a body that softens towards the rim, no outline. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="44dp" android:height="44dp" android:viewportWidth="44" android:viewportHeight="44">
+    <path android:fillColor="@color/accent" android:pathData="M0,22a22,22 0,1 0,44 0a22,22 0,1 0,-44 0z" />
+    <path android:pathData="M0,22a22,22 0,1 0,44 0a22,22 0,1 0,-44 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="22" android:centerY="22" android:gradientRadius="22">
+                <item android:offset="0" android:color="#8CFFFFFF" />
+                <item android:offset="0.55" android:color="#14FFFFFF" />
+                <item android:offset="0.7" android:color="#00FFFFFF" />
+                <item android:offset="1" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M-0.5,22a22.5,22.5 0,1 0,45 0a22.5,22.5 0,1 0,-45 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="22" android:centerY="22" android:gradientRadius="22.5">
+                <item android:offset="0" android:color="#00000000" />
+                <item android:offset="0.68" android:color="#00000000" />
+                <item android:offset="0.88" android:color="#73000000" />
+                <item android:offset="1" android:color="#FF000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

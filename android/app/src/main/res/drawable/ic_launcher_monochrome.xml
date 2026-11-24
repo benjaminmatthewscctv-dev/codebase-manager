@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The glob in one colour, for themed icons: a faint body, the small globs and their threads, a solid core. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.2" android:pathData="M24,54a30,30 0,1 0,60 0a30,30 0,1 0,-60 0z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeAlpha="0.8" android:strokeLineCap="round"
+        android:pathData="M42,49L36,41M42,49L31,60M66,60L74,47M66,60L70,70M51,66L47,75M36,41L61,30M54,54L66,60M54,54L42,49M54,54L51,66" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M31.9,41a4.1,4.1 0,1 0,8.2 0a4.1,4.1 0,1 0,-8.2 0zM57.7,30a3.3,3.3 0,1 0,6.6 0a3.3,3.3 0,1 0,-6.6 0zM70.1,47a3.9,3.9 0,1 0,7.8 0a3.9,3.9 0,1 0,-7.8 0zM66.5,70a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0zM42.9,75a4.1,4.1 0,1 0,8.2 0a4.1,4.1 0,1 0,-8.2 0zM27.9,60a3.1,3.1 0,1 0,6.2 0a3.1,3.1 0,1 0,-6.2 0zM63.3,60a2.7,2.7 0,1 0,5.4 0a2.7,2.7 0,1 0,-5.4 0zM39.5,49a2.5,2.5 0,1 0,5 0a2.5,2.5 0,1 0,-5 0zM48.6,66a2.4,2.4 0,1 0,4.8 0a2.4,2.4 0,1 0,-4.8 0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M46,54a8,8 0,1 0,16 0a8,8 0,1 0,-16 0z" />
+</vector>

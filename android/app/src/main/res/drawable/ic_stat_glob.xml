@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Status bar icon for the approval alerts: a glob that needs you. A soft body, a solid core and the crown of
+  spikes: 12 of them, evenly spaced, all the same length. White only; Android tints it.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.5" android:pathData="M6.2,12a5.8,5.8 0,1 0,11.6 0a5.8,5.8 0,1 0,-11.6 0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M9.3,12a2.7,2.7 0,1 0,5.4 0a2.7,2.7 0,1 0,-5.4 0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M10.87,4.89L12,1L13.13,4.89zM14.58,5.28L17.5,2.47L16.53,6.4zM17.6,7.47L21.53,6.5L18.72,9.42zM19.11,10.87L23,12L19.11,13.13zM18.72,14.58L21.53,17.5L17.6,16.53zM16.53,17.6L17.5,21.53L14.58,18.72zM13.13,19.11L12,23L10.87,19.11zM9.42,18.72L6.5,21.53L7.47,17.6zM6.4,16.53L2.47,17.5L5.28,14.58zM4.89,13.13L1,12L4.89,10.87zM5.28,9.42L2.47,6.5L6.4,7.47zM7.47,6.4L6.5,2.47L9.42,5.28z" />
+</vector>

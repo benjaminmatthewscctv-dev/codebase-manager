@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext HTTP is allowed because the PC is reached at http://100.x.y.z:8766 over Tailscale: the tailnet is a
+  WireGuard tunnel, so the link is already encrypted end to end, and the PC's listener only binds its tailnet address.
+  This file cannot express "tailnet addresses only" (it matches host names, not address ranges), so the limit is
+  enforced in code: PairLink and Routes accept plain http only for tailnet addresses, Api refuses to send the token
+  over plain http to anything else, and MainActivity blocks cleartext requests to any other host. The permission is
+  not tied to a port, so the page may also reach the PC's other servers (Studio's media on :8200).
+
+  The PC on the home network is https with a certificate the PC made itself. That is not arranged here either (a
+  pin in this file would have to be known when the app is built): the app's own calls check that certificate against
+  the pin the PC gave (PinnedTls, one connection at a time), and the WebView asks MainActivity, which says yes for
+  that certificate at that address only. The trust anchors below stay the system's, for every other https address.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

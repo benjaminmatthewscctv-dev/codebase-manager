@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Prompter</title>
+<style>
+html, body { height: 100%; }
+body { margin: 0; background: #000; color: #fff; font-family: Inter, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  display: flex; flex-direction: column; overflow: hidden; -webkit-user-select: none; user-select: none; }
+.top { display: flex; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 18px;
+  font-family: 'JetBrains Mono', Consolas, monospace; font-size: 14px; color: #94a3b8; }
+.top .keys { text-align: right; }
+#ep, #rec { white-space: nowrap; }
+.tools { display: flex; gap: 8px; }
+.tools button { background: #0f172a; color: #cbd5e1; border: 1px solid #334155; border-radius: 8px; padding: 8px 12px;
+  font: inherit; cursor: pointer; white-space: nowrap; }
+.tools button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.rec { color: #ef4444; font-weight: 700; }
+.rec .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #ef4444; margin-right: 6px;
+  animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .2; } }
+@media (prefers-reduced-motion: reduce) { .rec .dot { animation: none; } }
+.title { color: #38bdf8; text-align: center; font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: clamp(12px, 1.4vw, 18px); padding: 0 16px; }
+.cur { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0 7vw; text-align: center;
+  font-size: clamp(28px, 4.6vw, 64px); line-height: 1.3; overflow: hidden; }
+.next { padding: 14px 7vw 28px; color: #64748b; font-size: clamp(16px, 2vw, 26px); text-align: center; }
+.mirror .cur, .mirror .next, .mirror .title { transform: scaleX(-1); }
+.tx { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(15, 23, 42, .85); color: #cbd5e1;
+  font-size: clamp(13px, 1.4vw, 20px); padding: 8px 18px; max-height: 18vh; overflow: hidden; display: none; }
+.show-tx .tx { display: block; }
+.warn { color: #fbbf24; }
+@media (max-width: 1100px) { .top .keys { display: none; } }
+@media (max-width: 700px) { .top { padding: 8px 16px; flex-wrap: wrap; } .tools button { padding: 10px 12px; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="tools">
+    <button id="back" hidden>‹ Back</button>
+    <button id="mark" title="Mark this moment (m)">★ Mark</button>
+    <button id="flip" title="Mirror the text for a prompter glass (f)">Mirror</button>
+    <button id="txb" title="Show the last line heard (t)">Transcript</button>
+  </div>
+  <span id="ep"></span><span id="rec"></span>
+  <span class="keys">space/→ next · ← prev · m mark · r rec · f mirror · t transcript</span>
+</div>
+<div class="title" id="title"></div>
+<div class="cur" id="cur">connecting…</div>
+<div class="next" id="next"></div>
+<div class="tx" id="tx"></div>
+<script src="/prompter.js"></script>
+</body>
+</html>

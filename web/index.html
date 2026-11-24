@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Codebase Manager</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="top">
+  <a class="brand" href="#">Codebase Manager</a>
+  <nav id="tabs" aria-label="Views"></nav>
+  <nav id="crumbs" aria-label="Location"></nav>
+  <div class="spacer"></div>
+  <div id="searchbox">
+    <input id="search" type="search" placeholder="Find a function or class…" autocomplete="off" aria-label="Find a function or class">
+    <div id="results" hidden></div>
+  </div>
+  <button id="reindex" title="Rescan the workspace for changed files (no model tokens)">Re-index</button>
+  <button id="agentsBtn" title="Agent runs and recent changes">Agents</button>
+</header>
+<div id="layout">
+  <aside id="projects" aria-label="Projects"></aside>
+  <main id="main"></main>
+  <aside id="detail" aria-label="Details"></aside>
+</div>
+<div id="foot">
+  <section id="drawer" hidden></section>
+  <footer id="dock" aria-label="Dispatcher tasks"></footer>
+</div>
+<div id="toast" hidden></div>
+<script src="/glob.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Whether the system is in its light mode: the page in the WebView follows it (the app's own chrome does not). -->
+    <bool name="page_light">true</bool>
+</resources>

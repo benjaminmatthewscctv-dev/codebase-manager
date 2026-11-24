@@ -1,0 +1,47 @@
+/* Search tab. Colours come from the shared theme variables. */
+.sr-main { padding: 10px 12px 24px; max-width: 900px; }
+.sr-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+.sr-q { flex: 1 1 220px; min-width: 0; min-height: 40px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); }
+.sr-q:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+.sr-project, .sr-budget { min-height: 40px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); }
+.sr-project { flex: 0 1 200px; min-width: 0; }
+.sr-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.sr-chip { min-height: 36px; padding: 4px 12px; border-radius: 18px; background: var(--panel2); color: var(--muted); }
+.sr-chip.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.sr-group h4 { margin: 14px 0 4px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.sr-list { display: block; }
+.sr-row { display: flex; align-items: stretch; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--border); }
+.sr-row.on { background: var(--accent-soft); }
+.sr-hit { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left;
+  background: transparent; border: 0; padding: 6px 4px; min-height: 40px; }
+.sr-name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; }
+.sr-loc { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.sr-why { color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
+.sr-note { color: var(--text); font-size: 12.5px; overflow-wrap: anywhere; }
+.sr-open { flex: none; align-self: center; min-height: 32px; }
+.sr-detail { padding: 10px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
+.sr-box { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 10px 12px; min-width: 0; }
+.sr-box h3 { margin: 0 0 8px; font-size: 14px; }
+.sr-selhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.sr-refs h5 { margin: 10px 0 2px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.sr-ref { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); }
+.sr-link { flex: 1 1 auto; min-width: 0; text-align: left; background: transparent; border: 0; padding: 5px 2px; min-height: 36px;
+  overflow-wrap: anywhere; }
+.sr-link:hover { color: var(--accent); }
+.sr-sig, .sr-plain { display: block; font-family: var(--mono); font-size: 12px; background: var(--code-bg); padding: 4px 6px;
+  border-radius: 4px; overflow-wrap: anywhere; margin: 4px 0; }
+.sr-plain { font-family: inherit; background: transparent; padding: 0; }
+.sr-ctxbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.sr-ctxbar .primary { min-height: 40px; min-width: 72px; }
+.sr-pulled { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.sr-ctxtext { margin: 0; max-height: 360px; overflow: auto; background: var(--code-bg); padding: 8px; border-radius: 6px;
+  font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .sr-main { padding: 8px; }
+  .sr-project { flex: 1 1 100%; }
+  .sr-open, .sr-ref .small { min-height: 40px; min-width: 48px; }
+  .sr-link { min-height: 40px; }
+  .sr-ctxtext { max-height: 300px; }
+}

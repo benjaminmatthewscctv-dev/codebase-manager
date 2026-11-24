@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The root is padded by the system bars and the keyboard (see Ui.kt); its colour shows behind those bars. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bar"
+    android:orientation="vertical"
+    tools:ignore="Overdraw">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/bg">
+
+        <!-- The WebView's own theme tells the page whether the system is in light or dark mode (see themes.xml). -->
+        <WebView
+            android:id="@+id/web"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:theme="@style/ThemeOverlay.Dispatch.Page"
+            android:visibility="invisible" />
+
+        <!-- Connecting, offline and not-paired states cover the page. -->
+        <ScrollView
+            android:id="@+id/state"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg"
+            android:fillViewport="true">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="32dp">
+
+                <!-- Threads busy while connecting; the crown of spikes when the user is needed (offline, unpaired). -->
+                <com.cyberdeck.dispatch.GlobView
+                    android:id="@+id/state_glob"
+                    android:layout_width="156dp"
+                    android:layout_height="156dp"
+                    android:layout_marginBottom="12dp"
+                    android:importantForAccessibility="no" />
+
+                <ProgressBar
+                    android:id="@+id/state_progress"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginBottom="16dp"
+                    android:indeterminateTint="@color/accent" />
+
+                <TextView
+                    android:id="@+id/state_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/text"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/state_message"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="@color/muted"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/state_primary"
+                    style="@style/PrimaryButton"
+                    android:layout_marginTop="28dp" />
+
+                <Button
+                    android:id="@+id/state_secondary"
+                    style="@style/TextButton"
+                    android:layout_marginTop="8dp" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/border" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tab_dispatch"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_dispatch"
+                android:text="@string/tab_dispatch" />
+
+            <TextView
+                android:id="@+id/tab_map"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_map"
+                android:text="@string/tab_map" />
+
+            <TextView
+                android:id="@+id/tab_studio"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_studio"
+                android:text="@string/tab_studio" />
+
+            <ImageButton
+                android:id="@+id/mic"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/mic_bg"
+                android:contentDescription="@string/voice_button"
+                android:src="@drawable/ic_mic"
+                android:tint="@color/on_accent" />
+
+            <ImageButton
+                android:id="@+id/more"
+                android:layout_width="44dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="4dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/more_button"
+                android:src="@drawable/ic_more"
+                android:tint="@color/muted" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

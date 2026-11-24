@@ -1,0 +1,8 @@
+# machine state, logs, device fingerprints and certificates: never in git
+data/
+__pycache__/
+*.pyc
+# built apps and source bundles
+android/*.apk
+android/*-src.zip
+

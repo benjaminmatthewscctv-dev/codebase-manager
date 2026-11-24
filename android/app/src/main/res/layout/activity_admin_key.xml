@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Fingerprint key": this phone's key for approving administrator commands, and where it stands with the PC. -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/adminkey_title"
+            android:textColor="@color/text"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:lineSpacingExtra="3dp"
+            android:text="@string/adminkey_intro"
+            android:textColor="@color/muted"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/status_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:textColor="@color/accent"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/status"
+            style="@style/Value"
+            android:layout_marginTop="8dp"
+            android:textIsSelectable="true" />
+
+        <!-- The instruction sits right above the number it is about. -->
+        <TextView
+            android:id="@+id/steps"
+            style="@style/Value"
+            android:layout_marginTop="16dp"
+            android:text="@string/adminkey_steps"
+            android:textIsSelectable="true"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/code_label"
+            style="@style/Label"
+            android:gravity="center"
+            android:text="@string/adminkey_code_label"
+            android:visibility="gone" />
+
+        <!-- Large enough to read from the phone while typing at the PC. Sixteen digits in four groups, set as two
+             lines of two groups (nine characters each): at 34sp a line is about 185dp wide, which fits a 360dp
+             phone (312dp between the paddings) even with the system's text size turned well up. -->
+        <TextView
+            android:id="@+id/code"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:maxLines="2"
+            android:textColor="@color/text"
+            android:textSize="34sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/after"
+            style="@style/Value"
+            android:layout_marginTop="12dp"
+            android:textColor="@color/muted"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/notice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/danger"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/busy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:indeterminateTint="@color/accent" />
+
+            <TextView
+                android:id="@+id/busy_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/primary"
+            style="@style/PrimaryButton"
+            android:layout_marginTop="20dp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/remove"
+            style="@style/TextButton"
+            android:layout_marginTop="8dp"
+            android:text="@string/adminkey_remove"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/close"
+            style="@style/TextButton"
+            android:text="@string/admin_close" />
+    </LinearLayout>
+</ScrollView>

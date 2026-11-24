@@ -1,0 +1,305 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dispatch</string>
+
+    <!-- Bottom bar -->
+    <string name="tab_dispatch">Dispatcher</string>
+    <string name="tab_map">Map</string>
+    <string name="tab_studio">Studio</string>
+    <string name="voice_button">Talk to the Dispatcher</string>
+    <string name="voice_button_named">Talk to %1$s</string>
+    <!-- The persona, before the PC has said what it is called: as a notification title, and inside a sentence -->
+    <string name="persona_default">Dispatcher</string>
+    <string name="persona_default_object">the Dispatcher</string>
+    <string name="more_button">More</string>
+
+    <!-- Menu -->
+    <string name="menu_host">PC: %1$s</string>
+    <!-- The route in use: its name (one of the three below) and the address -->
+    <string name="menu_route">Route: %1$s (%2$s)</string>
+    <string name="menu_route_none">No route to the PC works right now</string>
+    <string name="menu_watch">Watch for approvals and answers</string>
+    <string name="menu_admin_key">Fingerprint key</string>
+    <string name="menu_local_ai">Offline model</string>
+    <string name="menu_reload">Reload</string>
+    <string name="menu_forget">Forget this PC</string>
+
+    <!-- The ways to reach the PC, as they are named everywhere -->
+    <string name="route_lan">Home Wi-Fi</string>
+    <string name="route_tailscale">Tailscale</string>
+    <string name="route_web">Your website</string>
+    <string name="route_list_join">", "</string>
+    <string name="route_switched">Now reaching your PC over %1$s</string>
+
+    <!-- Connection states -->
+    <string name="state_connecting">Connecting…</string>
+    <string name="state_connecting_message">Looking for your PC at %1$s</string>
+    <string name="state_connecting_routes">Looking for your PC over: %1$s</string>
+    <string name="state_offline">Can\'t reach your PC</string>
+    <string name="state_offline_message">Check that Tailscale is connected on this phone, and that the PC is on with Codebase Manager running and remote access enabled.\n\n%1$s</string>
+    <!-- The offline screen when the PC has more than one route: what was tried, one line each -->
+    <string name="state_offline_routes">None of the ways to your PC worked. Check that this phone is on your home Wi-Fi or has Tailscale connected, and that the PC is on with Codebase Manager running and remote access enabled.\n\nTried:\n%1$s</string>
+    <string name="tried_line">%1$s (%2$s): %3$s</string>
+    <string name="tried_no_answer">no answer</string>
+    <string name="tried_not_trusted">something answered, but it could not show that it is your PC, so nothing was sent to it</string>
+    <string name="tried_refused">it did not accept this phone</string>
+    <string name="tried_wrong_reply">an answer that is not your PC\'s (reply %1$d)</string>
+    <string name="tried_works">it answered a moment ago, but then the page or the PC did not</string>
+    <string name="tried_skipped_lan">Home Wi-Fi: not tried, because this phone is not on Wi-Fi</string>
+    <string name="state_unpaired">This phone is no longer paired</string>
+    <string name="state_unpaired_message">The PC did not accept this phone\'s pairing. Create a new pairing link in the Dispatcher on the PC, then pair again.</string>
+    <string name="retry">Retry</string>
+    <string name="pair_again">Pair again</string>
+    <string name="state_use_local">Use the offline model</string>
+
+    <!-- Pairing screen -->
+    <string name="pair_title">Pair with your PC</string>
+    <string name="pair_intro">On the PC, open Codebase Manager, go to the Dispatcher and create a pairing link for this phone. Then paste it here, or share the link to this app.</string>
+    <string name="pair_hint">http://100.x.y.z:8766/pair?t=…</string>
+    <string name="pair_paste">Paste</string>
+    <string name="pair_button">Pair</string>
+    <string name="pair_cancel">Cancel</string>
+    <string name="pair_checking">Checking with the PC…</string>
+    <string name="pair_local">Use the offline model</string>
+
+    <!-- The Offline screen: a language model that runs on this phone -->
+    <string name="local_title">Offline</string>
+    <string name="local_intro">A language model that runs on this phone, with no PC and no network. Choose a model file (GGUF) from this phone\'s storage. Nothing you type here leaves the phone.</string>
+    <string name="local_choose">Choose a model file</string>
+    <string name="local_recent">Used before</string>
+    <string name="local_recent_hint">Press and hold one to take it off this list. The file itself is not touched.</string>
+    <string name="local_folder">In the app\'s own folder</string>
+    <!-- A model in a list: its file name and its size -->
+    <string name="local_model_line">%1$s (%2$s)</string>
+    <!-- The line under the title: the phone, the threads used, the engine chosen for its processor -->
+    <string name="local_device">%1$s, %2$s, %3$s</string>
+    <plurals name="local_threads">
+        <item quantity="one">%d thread</item>
+        <item quantity="other">%d threads</item>
+    </plurals>
+    <string name="local_starting">Starting the engine…</string>
+    <string name="local_ready">Choose a model.</string>
+    <string name="local_unsupported">The offline model is not available on this phone: the app has no engine for its processor.</string>
+    <string name="local_loading">Loading %1$s…</string>
+    <!-- The model's own description, then how long loading took in seconds -->
+    <string name="local_loaded">%1$s. Loaded in %2$s s.</string>
+    <!-- The size of the model, then the memory the phone has -->
+    <string name="local_overflow">This model is %1$s, too large for this phone\'s %2$s of memory. It is run from storage instead, which is very slow: a large one can take several seconds for each word.</string>
+    <string name="local_load_failed">The model did not load. %1$s</string>
+    <string name="local_open_failed">The file could not be opened. If it is in a cloud folder, save it to this phone first.</string>
+    <string name="local_forgot">%1$s was taken off the list.</string>
+    <string name="local_hint">Message</string>
+    <string name="local_send">Send</string>
+    <string name="local_stop">Stop</string>
+    <string name="local_new_chat">New chat</string>
+    <string name="local_change">Change model</string>
+    <string name="local_thinking">Thinking…</string>
+    <!-- How fast the last reply went: what was read (the prompt) and what was written, each "12 tokens" and a rate -->
+    <string name="local_stats">Read %1$s at %2$s a second, wrote %3$s at %4$s a second.</string>
+    <plurals name="local_tokens">
+        <item quantity="one">%d token</item>
+        <item quantity="other">%d tokens</item>
+    </plurals>
+    <string name="local_failed">That did not work. %1$s</string>
+    <string name="pair_replace">Already paired with %1$s. Pairing again replaces it.</string>
+    <string name="pair_clipboard_empty">The clipboard has no text</string>
+    <string name="pair_error_link">That is not a pairing link. It should look like http://100.x.y.z:8766/pair?t=…</string>
+    <string name="pair_error_tailnet">This app only connects over Tailscale (an address starting with 100., or a .ts.net name) or over HTTPS, so the pairing token is never sent over an open network.</string>
+    <string name="pair_error_invalid">The PC did not accept this link. It may have been revoked. Create a new one on the PC.</string>
+    <string name="pair_error_unreachable">Can\'t reach the PC. Check that Tailscale is connected on this phone and that remote access is enabled on the PC.</string>
+    <string name="pair_error_store">This phone could not store the pairing securely. Nothing was saved.</string>
+    <string name="pair_error_unexpected">The PC answered with an unexpected reply (%1$d). Is this the Codebase Manager address?</string>
+
+    <!-- Forget -->
+    <string name="forget_title">Forget this PC?</string>
+    <string name="forget_message">This removes the pairing from this phone. To stop this phone\'s token working at all, also revoke the device in the Dispatcher on the PC.</string>
+    <string name="forget_confirm">Forget</string>
+    <string name="forget_key_note">This phone\'s fingerprint key is kept. To remove it as well, open Fingerprint key first.</string>
+
+    <!-- Voice shortcut -->
+    <string name="voice_prompt_named">Tell %1$s what you need</string>
+    <string name="voice_unavailable">No speech recogniser is available on this phone</string>
+    <string name="voice_sending">Sending: %1$s</string>
+    <string name="voice_failed_title">Could not send the command</string>
+    <string name="voice_failed_unreachable">The PC could not be reached.</string>
+    <string name="voice_failed_reply">The PC answered: %1$s</string>
+    <string name="voice_failed_message">%1$s\n\n“%2$s”</string>
+    <string name="voice_retry_note">Retry sends it again. If the first attempt did reach the PC, the command will appear twice.</string>
+
+    <!-- Microphone for the page -->
+    <string name="mic_denied">Microphone permission was not granted, so the page cannot record</string>
+
+    <!-- Choosing a file for the page -->
+    <string name="file_picker_unavailable">No app on this phone can choose a file</string>
+
+    <!-- Talking with the Dispatcher: messages the page shows when listening or speaking goes wrong -->
+    <string name="talk_permission">Dispatch is not allowed to use the microphone. To allow it, open your phone\'s Settings, then Apps, Dispatch, Permissions, Microphone.</string>
+    <string name="talk_no_speech">I didn\'t hear anything.</string>
+    <string name="talk_mic_unavailable">The microphone could not be started. Another app may be using it.</string>
+    <string name="talk_no_microphone">This phone has no microphone.</string>
+    <string name="talk_busy">Still working out what you just said.</string>
+    <string name="talk_hidden">Dispatch has to be open on your screen to listen or speak.</string>
+    <string name="talk_network">Can\'t reach your PC, so what you said was not sent. Check that Tailscale is connected on this phone, or that it is on your home Wi-Fi if your PC is reached that way.</string>
+    <string name="talk_unpaired">Your PC no longer accepts this phone. Pair again.</string>
+    <string name="talk_bad_reply">Your PC sent an answer this app could not read.</string>
+    <string name="talk_server_said">Your PC could not work out what you said: %1$s</string>
+    <string name="talk_server_code">Your PC could not work out what you said (reply %1$d).</string>
+    <string name="speak_unavailable">This phone has no voice for reading aloud. Install or turn on a text-to-speech voice in your phone\'s Settings.</string>
+    <string name="speak_failed">Your phone could not read that aloud.</string>
+    <string name="speak_while_listening">Can\'t read aloud while listening.</string>
+
+    <!-- Approval watcher -->
+    <string name="watch_on">Watching for approvals and answers</string>
+    <string name="watch_off">Stopped watching</string>
+    <string name="watch_needs_notifications">Notifications are turned off for Dispatch, so approvals and answers cannot be shown</string>
+    <string name="watch_start_failed">Android did not allow the watcher to start</string>
+    <string name="channel_watch">Approval watcher</string>
+    <string name="channel_watch_description">Shown while Dispatch is checking the PC for tasks that need approval and for answers</string>
+    <string name="channel_answers">Answers</string>
+    <string name="channel_answers_description">What the Dispatcher said about a task you sent from this phone, when it ends while the app is closed</string>
+    <string name="answer_done_plain">Done. Tap to read the report.</string>
+    <string name="answer_failed">That didn\'t work: %1$s</string>
+    <string name="answer_failed_plain">the task failed</string>
+    <string name="channel_approvals">Approvals needed</string>
+    <string name="channel_approvals_description">A dispatcher task is waiting for your approval</string>
+    <string name="watch_title">Watching for approvals and answers</string>
+    <string name="watch_starting">Connecting to the PC…</string>
+    <string name="watch_none">Connected. Nothing is waiting.</string>
+    <plurals name="watch_waiting">
+        <item quantity="one">%1$d task is waiting for approval</item>
+        <item quantity="other">%1$d tasks are waiting for approval</item>
+    </plurals>
+    <string name="watch_unreachable">PC not reachable. Still trying.</string>
+    <string name="watch_revoked_title">Approval watcher stopped</string>
+    <string name="watch_revoked_text">The PC no longer accepts this phone\'s pairing. Pair again to keep watching.</string>
+    <string name="approval_untitled">Dispatcher task</string>
+    <string name="approval_text">Needs approval: %1$s access to %2$s</string>
+    <string name="approval_text_plain">Needs your approval. Tap to review.</string>
+
+    <!-- Admin approvals in the watcher -->
+    <string name="channel_admin">Admin approvals</string>
+    <string name="channel_admin_description">An administrator command on your PC is waiting for your fingerprint</string>
+    <string name="admin_alert_title">An admin command is waiting for your fingerprint</string>
+    <string name="admin_alert_text">Tap to read the command and decide. Nothing runs unless you allow it.</string>
+    <plurals name="watch_admin_waiting">
+        <item quantity="one">%1$d admin command is waiting for your fingerprint</item>
+        <item quantity="other">%1$d admin commands are waiting for your fingerprint</item>
+    </plurals>
+    <string name="watch_both">%1$s; %2$s</string>
+
+    <!-- The consent screen for an administrator command (AdminActivity) -->
+    <string name="admin_title_ask">Run this as administrator on %1$s?</string>
+    <string name="admin_title_running">Running as administrator on %1$s</string>
+    <string name="admin_title_other">Administrator command for %1$s</string>
+    <string name="admin_title_plain">Administrator command</string>
+    <string name="admin_loading">Asking your PC for the request…</string>
+    <string name="admin_expires_in">Expires in %1$s</string>
+    <string name="admin_label_command">Command</string>
+    <string name="admin_label_folder">Folder</string>
+    <string name="admin_label_reason">Reason</string>
+    <string name="admin_label_asked">Asked by</string>
+    <string name="admin_label_output">Output</string>
+    <string name="admin_no_folder">No folder was given.</string>
+    <string name="admin_no_reason">No reason was given.</string>
+    <string name="admin_no_asker">The request does not say.</string>
+    <string name="admin_asked_task">%1$s, for dispatcher task %2$s</string>
+    <string name="admin_asked_task_only">Dispatcher task %1$s</string>
+    <string name="admin_request_id">Request %1$s</string>
+    <plurals name="admin_command_size">
+        <item quantity="one">The whole command is shown: %2$d characters on %1$d line. Scroll to read all of it.</item>
+        <item quantity="other">The whole command is shown: %2$d characters on %1$d lines. Scroll to read all of it.</item>
+    </plurals>
+    <plurals name="admin_command_concealed">
+        <item quantity="one">Careful: this command has %1$d character that would not show by itself. It is written out here as &lt;U+…&gt;. Such characters can make a command look like a different one.</item>
+        <item quantity="other">Careful: this command has %1$d characters that would not show by themselves. They are written out here as &lt;U+…&gt;. Such characters can make a command look like a different one.</item>
+    </plurals>
+    <string name="admin_allow">Allow with fingerprint</string>
+    <string name="admin_deny">Don\'t allow</string>
+    <string name="admin_close">Close</string>
+    <string name="admin_open_key">Open Fingerprint key</string>
+    <string name="admin_prompt_title">Allow this admin command</string>
+    <string name="admin_prompt_subtitle">On %1$s</string>
+    <string name="admin_prompt_description">Your fingerprint signs the command shown on the screen behind this, and nothing else.</string>
+    <string name="admin_prompt_cancel">Cancel</string>
+    <string name="admin_prompt_failed">Your fingerprint could not be checked.</string>
+    <string name="admin_preparing">Getting this phone\'s key ready…</string>
+    <string name="admin_sending">Sending your approval to the PC…</string>
+    <string name="admin_denying">Telling the PC not to run it…</string>
+    <string name="admin_running">The command is running on %1$s. You can close this screen; it carries on.</string>
+    <string name="admin_done_title">Done</string>
+    <string name="admin_failed_title">It did not work</string>
+    <string name="admin_denied_title">Not allowed</string>
+    <string name="admin_denied_detail">Nothing was run.</string>
+    <string name="admin_expired_title">This request has expired</string>
+    <string name="admin_expired_detail">Nothing was run. If it is still needed, ask for it again at the PC.</string>
+    <string name="admin_exit">Exit code %1$d</string>
+    <string name="admin_exit_seconds">Exit code %1$d, after %2$s s</string>
+    <string name="admin_output_none">The command printed nothing.</string>
+    <plurals name="admin_output_cut">
+        <item quantity="one">Only the end is shown: the last %1$d of %2$d character.</item>
+        <item quantity="other">Only the end is shown: the last %1$d of %2$d characters.</item>
+    </plurals>
+    <string name="admin_pc_said">The PC said: %1$s</string>
+    <string name="admin_pc_error_title">Your PC gave an unexpected answer</string>
+    <string name="admin_pc_error">Reply %1$d.</string>
+    <string name="admin_unreachable_title">Can\'t reach your PC</string>
+    <string name="admin_unreachable">Check that Tailscale is connected on this phone (or that it is on your home Wi-Fi, if your PC is reached that way) and that the PC is on, then retry. Nothing is approved from this screen until you allow it with your fingerprint.</string>
+    <string name="admin_unknown_title">Your PC does not know this request</string>
+    <string name="admin_unknown">It may be an old one, the manager may have been restarted, or the PC\'s Codebase Manager may not have fingerprint approval yet. There is nothing to approve here.</string>
+    <string name="admin_unreadable_title">This request cannot be shown</string>
+    <string name="admin_unreadable">Your PC sent a request this app cannot read exactly. Because you could not be shown for certain what would run, nothing is offered for approval and nothing was signed.</string>
+    <string name="admin_changed_title">This request changed while it was open</string>
+    <string name="admin_changed">Your PC now sends different text for this request than the text you were shown. Nothing was signed. Ask for the command again at the PC.</string>
+    <string name="admin_state_unknown">Your PC says this request is “%1$s”, which this app does not know.</string>
+    <string name="admin_not_paired_title">Not paired</string>
+    <string name="admin_not_paired">This phone is not paired with a PC, so there is nothing to approve.</string>
+    <string name="admin_link_lost">Can\'t reach your PC right now. Still trying.</string>
+    <string name="admin_approve_unsent">Your PC could not be reached, so it is not known whether your approval arrived. If the request is still waiting you can allow it again.</string>
+    <string name="admin_deny_unsent">Your PC could not be reached, so it was not told. A request nobody allows expires by itself.</string>
+    <string name="admin_already">This request was already decided somewhere else.</string>
+    <string name="admin_not_enrolled">This phone\'s key is not enrolled at the PC, so the PC refused your approval and nothing was run. Open Fingerprint key to see this key\'s number and how to enrol it.</string>
+    <string name="admin_no_key">This phone has no fingerprint key yet. Open Fingerprint key, set one up and enrol it at the PC.</string>
+    <string name="admin_key_invalidated">The fingerprints on this phone have changed, so its key can never be used again and was removed. Set up a new key and enrol it at the PC. Revoke the old one there too.</string>
+    <string name="admin_sign_failed">This phone could not sign the request. Nothing was sent.</string>
+
+    <!-- The Fingerprint key screen (AdminKeyActivity) -->
+    <string name="adminkey_title">Fingerprint key</string>
+    <string name="adminkey_intro">With a key on this phone you can approve an administrator command on your PC with your fingerprint instead of at the PC. The key is kept in this phone\'s secure hardware and never leaves it. It works only after your fingerprint, once for each command.</string>
+    <string name="adminkey_unsupported_title">Not available on this phone</string>
+    <string name="adminkey_why_old">Fingerprint approval needs Android 9 or newer.</string>
+    <string name="adminkey_why_no_sensor">This phone has no fingerprint sensor (or other strong biometric) that apps can use.</string>
+    <string name="adminkey_why_none_enrolled">No fingerprint is set up on this phone. Add one in your phone\'s Settings under Security, then come back.</string>
+    <string name="adminkey_why_unavailable">The fingerprint sensor is not available right now. Try again in a moment.</string>
+    <string name="adminkey_why_update">This phone\'s fingerprint sensor needs a security update before apps may rely on it.</string>
+    <string name="adminkey_none_title">No key on this phone</string>
+    <string name="adminkey_none">Set up makes the key and offers it to your PC. Making it needs nothing but this screen; using it always needs your fingerprint. After that you enrol it at the PC, once.</string>
+    <string name="adminkey_not_paired">Pair this phone with your PC first.</string>
+    <string name="adminkey_setup">Set up</string>
+    <string name="adminkey_check">Check</string>
+    <string name="adminkey_reading">Looking at this phone\'s key…</string>
+    <string name="adminkey_making">Making the key…</string>
+    <string name="adminkey_offering">Offering the key to your PC…</string>
+    <string name="adminkey_checking">Asking your PC…</string>
+    <string name="adminkey_code_label">This key\'s number (16 digits)</string>
+    <string name="adminkey_have_title">This phone has a key</string>
+    <string name="adminkey_waiting_title">Waiting to be enrolled at the PC</string>
+    <string name="adminkey_steps">At the PC, run D:\\_migration\\RUN-9-ENROL-FINGERPRINT-KEY.cmd and type this number</string>
+    <string name="adminkey_waiting">Type all sixteen digits; you can leave out the dashes. The PC does not trust this key until you have done that. Then press Check.</string>
+    <string name="adminkey_not_yet">Not enrolled yet.</string>
+    <string name="adminkey_enrolled_title">Enrolled</string>
+    <string name="adminkey_enrolled">This phone can approve admin commands on %1$s</string>
+    <string name="adminkey_unreachable">Can\'t reach your PC, so it is not known whether this key is enrolled there. Check that Tailscale is connected on this phone, or that it is on your home Wi-Fi if your PC is reached that way, then press Check.</string>
+    <string name="adminkey_old_pc">Your PC\'s Codebase Manager does not have fingerprint approval yet. Update it, then press Check.</string>
+    <string name="adminkey_unpaired">Your PC no longer accepts this phone. Pair again, then come back.</string>
+    <string name="adminkey_pc_error">Your PC gave an unexpected answer (reply %1$d). Press Check to try again.</string>
+    <string name="adminkey_offer_failed">The key is on this phone, but your PC could not be told about it. Press Check to offer it again.</string>
+    <string name="adminkey_create_failed">This phone could not make the key.</string>
+    <string name="adminkey_mismatch">Your PC worked out a different number for this key (%1$s). Do not enrol it. Remove this key and set up a new one.</string>
+    <string name="adminkey_unusable_now">The key cannot be used at the moment. %1$s</string>
+    <string name="adminkey_remove">Remove this key</string>
+    <string name="adminkey_remove_title">Remove this key?</string>
+    <string name="adminkey_remove_message">This phone will no longer be able to approve admin commands. Your PC goes on trusting key %1$s until you also revoke it there.</string>
+    <string name="adminkey_remove_confirm">Remove</string>
+    <string name="adminkey_removed">The key was removed from this phone. Your PC still trusts key %1$s until you revoke it there: at the PC, in an administrator window, run\n\nhelper.py revoke %1$s\n\n(the helper is in C:\\ProgramData\\CbmElevate).</string>
+    <string name="adminkey_remove_failed">This phone could not remove the key.</string>
+</resources>

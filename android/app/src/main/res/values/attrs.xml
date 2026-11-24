@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="GlobView">
+        <!-- Show the crown of spikes: the glob needs the user. -->
+        <attr name="spikes" format="boolean" />
+        <!-- 0..1: how hard the glob pulses and how much moves along its threads. -->
+        <attr name="energy" format="float" />
+    </declare-styleable>
+</resources>

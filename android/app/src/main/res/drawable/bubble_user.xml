@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the user wrote on the Offline screen: the surface colour with an amber hairline. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="14dp" />
+    <solid android:color="@color/surface" />
+    <stroke android:width="1dp" android:color="@color/accent" />
+</shape>

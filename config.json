@@ -1,0 +1,11 @@
+{
+  "roots": ["D:/"],
+  "containers": ["D:/salavage"],
+  "ignore_projects": ["7.1", "tools"],
+  "agent_concurrency": 4,
+  "remote": {"enabled": true, "host": "tailscale", "port": 8766, "lan": true, "lan_port": 8768, "web": true, "web_port": 8769},
+  "dispatch": {
+    "local_model": "orcarouter/Qwen3.8-27B-Uncensored:latest",
+    "router": ["claude:haiku", "ollama:resident"]
+  }
+}

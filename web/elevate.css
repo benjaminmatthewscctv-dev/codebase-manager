@@ -1,0 +1,91 @@
+/* Administrator commands approved by fingerprint: the tone of their prompt, the command block, the countdown and the
+   section in Settings. Loaded with web/elevate.js. The prompt itself, and the shared pieces (.dp-uac, .dp-approve,
+   .dp-pill, .dp-btnrow, .dp-set), come from dispatch.css; the other colours from the variables in style.css. */
+:root { --el-admin: #6a2fc0; --el-ink: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --el-admin: #b99af8; --el-ink: #160a2c; } }
+
+/* ---- the consent prompt. The most serious one: a solid band of its own colour, a frame that is drawn twice, and a
+   fingerprint where the others carry a shield. */
+.dp-uac-back[data-tone="admin"] { background: rgba(9, 5, 18, .8); }
+.dp-uac[data-tone="admin"] { --dp-u: var(--el-admin); border: 2px solid var(--el-admin);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--el-admin) 30%, transparent), 0 20px 60px rgba(0, 0, 0, .55), 0 0 60px color-mix(in srgb, var(--el-admin) 36%, transparent); }
+.dp-uac[data-tone="admin"] .dp-uac-band { background: var(--el-admin); color: var(--el-ink); border-bottom-color: color-mix(in srgb, var(--el-admin) 60%, var(--text)); }
+.dp-uac[data-tone="admin"] .dp-uac-shield { display: none; }
+.dp-uac[data-tone="admin"] .dp-uac-print { display: block; }
+.dp-uac-print { flex: none; width: 26px; height: 26px; fill: none; stroke: var(--el-ink); stroke-width: 1.7; stroke-linecap: round; }
+.dp-uac[data-tone="admin"] .dp-uac-allow { color: var(--el-ink); }
+.dp-uac[data-tone="admin"] .dp-uac-said { border-left-color: var(--el-admin); }
+
+/* ---- the command: all of it, as it will be run. It wraps; a very long one scrolls inside its box. */
+.el-cmd { margin: 0; padding: 9px 11px; max-height: 38vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.5; color: var(--text); background: var(--code-bg);
+  border: 1px solid color-mix(in srgb, var(--el-admin) 45%, var(--border)); border-left: 4px solid var(--el-admin); border-radius: 7px; -webkit-user-select: text; user-select: text; }
+.el-cmd:focus-visible { outline: 2px solid var(--el-admin); outline-offset: 1px; }
+/* in the prompt nothing of it is tucked away: the whole command is laid out, and the prompt's own body scrolls */
+.dp-uac .el-cmd { max-height: none; overflow: visible; }
+.el-cmdbox { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dp-uac .el-time { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
+.el-left { font-weight: 650; font-variant-numeric: tabular-nums; }
+.el-left.el-soon { color: var(--danger); }
+.el-left.el-gone { color: var(--danger); }
+
+/* where it is approved, or why it cannot be */
+.el-where { margin: 0; padding: 9px 11px; border-radius: 8px; font-weight: 600; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, var(--el-admin) 50%, transparent); background: color-mix(in srgb, var(--el-admin) 10%, transparent); }
+.el-where-notready, .el-where-unsupported, .el-where-unreadable { border-color: var(--stale); background: color-mix(in srgb, var(--stale) 16%, transparent); }
+.el-where-expired, .el-where-over { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+/* ---- the same question where a waiting task keeps it: in the task's panel and in the chat */
+.dp-approve.dp-tone-admin { border-color: var(--el-admin); background: color-mix(in srgb, var(--el-admin) 8%, transparent); }
+.dp-approve.dp-tone-admin p { margin: 8px 0 0; }
+.dp-approve.dp-tone-admin .el-cmd { margin-top: 8px; }
+.dp-approve.dp-tone-admin .warn { margin: 8px 0 0; }
+.dp-gel-ask:has(.dp-tone-admin) { --dp-g: var(--el-admin); --dp-fill: color-mix(in srgb, var(--el-admin) 10%, transparent);
+  --dp-rim: color-mix(in srgb, var(--el-admin) 55%, transparent); }
+.dp-gel-ask:has(.dp-tone-admin)::after { border-color: color-mix(in srgb, var(--el-admin) 75%, transparent); }
+button.el-approve { background: var(--el-admin); border-color: var(--el-admin); color: var(--el-ink); font-weight: 650; }
+
+/* ---- what came of it */
+.el-approved { font-weight: 600; overflow-wrap: anywhere; margin-bottom: 6px; }
+.el-outcome { overflow-wrap: anywhere; margin-bottom: 6px; }
+.el-out { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.el-out { max-height: 46vh; }
+pre.el-out:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dp-side .el-cmd { max-height: 30vh; }
+
+/* ---- Settings: "Administrator commands" */
+.el-set .sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.el-set h4 { margin-top: 6px; }
+.el-ready { overflow-wrap: anywhere; }
+.el-path { overflow-wrap: anywhere; word-break: break-all; -webkit-user-select: all; user-select: all; }
+.el-key { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 7px 0; border-top: 1px solid var(--border); min-width: 0; }
+.el-keyname { min-width: 0; overflow-wrap: anywhere; }
+/* a key's number: up to 19 characters ("1234-5678-9012-3456"). It stays on one line where there is room, and breaks
+   between its groups where there is not. */
+.el-code { font-family: var(--mono); font-size: 13.5px; font-weight: 650; letter-spacing: .04em; padding: 1px 7px; border-radius: 5px; max-width: 100%;
+  overflow-wrap: break-word; -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  background: var(--code-bg); border: 1px solid color-mix(in srgb, var(--el-admin) 45%, var(--border)); -webkit-user-select: all; user-select: all; }
+.el-pending { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; min-width: 0;
+  border: 1px solid var(--stale); background: color-mix(in srgb, var(--stale) 10%, transparent); }
+.el-pending h4 { margin-top: 0; color: var(--text); }
+.el-pending .el-key { border-top: 0; padding: 0; }
+.el-run { overflow-wrap: anywhere; line-height: 1.9; }
+.el-run .el-path { display: inline-block; max-width: 100%; vertical-align: middle; line-height: 1.45; }
+.el-run button { margin: 0 4px; }
+.el-phone { padding-left: 10px; border-left: 3px solid var(--unmapped); overflow-wrap: anywhere; }
+.el-phone-ok { border-left-color: var(--fresh); }
+.el-phone-wait, .el-phone-none { border-left-color: var(--stale); }
+.el-phone-bad { border-left-color: var(--danger); }
+.el-set .dp-btnrow { margin-top: 0; }
+.el-req { display: flex; flex-direction: column; gap: 5px; padding: 9px 0 3px; border-top: 1px solid var(--border); min-width: 0; }
+.el-reqtop { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.el-req .el-cmd { max-height: 7.6em; font-size: 12px; padding: 6px 9px; }
+.el-reqline { overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .el-cmd { font-size: 13px; }
+  .el-set button.small { min-height: 40px; }
+  .dp-uac .el-time { gap: 8px; }
+}
+/* a narrow phone: "Approve with fingerprint" keeps one line, with "Don't allow" under it */
+@media (max-width: 440px) { .dp-uac[data-tone="admin"] .dp-uac-main button { flex-basis: 100%; } }

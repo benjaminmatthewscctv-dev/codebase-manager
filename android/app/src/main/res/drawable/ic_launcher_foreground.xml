@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app icon: a glob, as on the PC's pages. A soft glowing body, small globs linked by thin threads, and a
+  white-hot core. Nothing is drawn round it: no ring, no outline.
+  The only colour is @color/accent. The glow is the amber disc under a black veil that thickens towards the rim,
+  and the bright parts are white laid over amber, so changing the one colour resource recolours the whole icon.
+  The 108dp canvas keeps the drawing inside the 66dp safe zone.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- body: amber, veiled so it glows from the middle and fades to nothing at the rim -->
+    <path android:fillColor="@color/accent" android:pathData="M21,54a33,33 0,1 0,66 0a33,33 0,1 0,-66 0z" />
+    <path android:pathData="M20.5,54a33.5,33.5 0,1 0,67 0a33.5,33.5 0,1 0,-67 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="33">
+                <item android:offset="0" android:color="#66000000" />
+                <item android:offset="0.42" android:color="#A6000000" />
+                <item android:offset="0.78" android:color="#C7000000" />
+                <item android:offset="1" android:color="#FF000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- threads between the small globs, and from the core -->
+    <path android:strokeColor="@color/accent" android:strokeWidth="1.5" android:strokeAlpha="0.85" android:strokeLineCap="round"
+        android:pathData="M42,49L36,41M42,49L31,60M66,60L74,47M66,60L70,70M51,66L47,75M36,41L61,30M54,54L66,60M54,54L42,49M54,54L51,66" />
+    <!-- the small globs: a halo, an amber body, a bright centre -->
+    <path android:fillColor="@color/accent" android:fillAlpha="0.22" android:pathData="M28.8,41a7.2,7.2 0,1 0,14.4 0a7.2,7.2 0,1 0,-14.4 0zM55.4,30a5.6,5.6 0,1 0,11.2 0a5.6,5.6 0,1 0,-11.2 0zM67.2,47a6.8,6.8 0,1 0,13.6 0a6.8,6.8 0,1 0,-13.6 0zM64,70a6,6 0,1 0,12 0a6,6 0,1 0,-12 0zM39.8,75a7.2,7.2 0,1 0,14.4 0a7.2,7.2 0,1 0,-14.4 0zM25.8,60a5.2,5.2 0,1 0,10.4 0a5.2,5.2 0,1 0,-10.4 0zM61.6,60a4.4,4.4 0,1 0,8.8 0a4.4,4.4 0,1 0,-8.8 0zM38,49a4,4 0,1 0,8 0a4,4 0,1 0,-8 0zM47.2,66a3.8,3.8 0,1 0,7.6 0a3.8,3.8 0,1 0,-7.6 0z" />
+    <path android:fillColor="@color/accent" android:pathData="M32.4,41a3.6,3.6 0,1 0,7.2 0a3.6,3.6 0,1 0,-7.2 0zM58.2,30a2.8,2.8 0,1 0,5.6 0a2.8,2.8 0,1 0,-5.6 0zM70.6,47a3.4,3.4 0,1 0,6.8 0a3.4,3.4 0,1 0,-6.8 0zM67,70a3,3 0,1 0,6 0a3,3 0,1 0,-6 0zM43.4,75a3.6,3.6 0,1 0,7.2 0a3.6,3.6 0,1 0,-7.2 0zM28.4,60a2.6,2.6 0,1 0,5.2 0a2.6,2.6 0,1 0,-5.2 0zM63.8,60a2.2,2.2 0,1 0,4.4 0a2.2,2.2 0,1 0,-4.4 0zM40,49a2,2 0,1 0,4 0a2,2 0,1 0,-4 0zM49.1,66a1.9,1.9 0,1 0,3.8 0a1.9,1.9 0,1 0,-3.8 0z" />
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.6" android:pathData="M33.77,41a2.23,2.23 0,1 0,4.46 0a2.23,2.23 0,1 0,-4.46 0zM59.26,30a1.74,1.74 0,1 0,3.47 0a1.74,1.74 0,1 0,-3.47 0zM71.89,47a2.11,2.11 0,1 0,4.22 0a2.11,2.11 0,1 0,-4.22 0zM68.14,70a1.86,1.86 0,1 0,3.72 0a1.86,1.86 0,1 0,-3.72 0zM44.77,75a2.23,2.23 0,1 0,4.46 0a2.23,2.23 0,1 0,-4.46 0zM29.39,60a1.61,1.61 0,1 0,3.22 0a1.61,1.61 0,1 0,-3.22 0zM64.64,60a1.36,1.36 0,1 0,2.73 0a1.36,1.36 0,1 0,-2.73 0zM40.76,49a1.24,1.24 0,1 0,2.48 0a1.24,1.24 0,1 0,-2.48 0zM49.82,66a1.18,1.18 0,1 0,2.36 0a1.18,1.18 0,1 0,-2.36 0z" />
+    <!-- the core: white-hot in the middle, warming to amber -->
+    <path android:pathData="M37,54a17,17 0,1 0,34 0a17,17 0,1 0,-34 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="17">
+                <item android:offset="0" android:color="#59FFFFFF" />
+                <item android:offset="0.5" android:color="#1FFFFFFF" />
+                <item android:offset="1" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M44,54a10,10 0,1 0,20 0a10,10 0,1 0,-20 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="10">
+                <item android:offset="0" android:color="#FFFFFFFF" />
+                <item android:offset="0.45" android:color="#D9FFFFFF" />
+                <item android:offset="1" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

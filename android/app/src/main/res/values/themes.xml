@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- One dark glob theme, whatever the system setting: near-black surfaces, amber accent, warm off-white text. -->
+    <style name="Theme.Dispatch" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorPrimary">@color/bar</item>
+        <item name="android:colorPrimaryDark">@color/bar</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:colorBackgroundFloating">@color/surface</item>
+        <item name="android:colorControlHighlight">@color/highlight</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bar</item>
+        <item name="android:navigationBarColor">@color/bar</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:textColorHint">@color/muted</item>
+        <item name="android:alertDialogTheme">@style/Theme.Dispatch.Dialog</item>
+    </style>
+
+    <style name="Theme.Dispatch.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:colorBackgroundFloating">@color/surface</item>
+        <item name="android:colorControlHighlight">@color/highlight</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+    </style>
+
+    <!--
+      Worn by the WebView only. From Android 13 a WebView tells its page "prefers-color-scheme: dark" when its
+      theme is not a light one. The app's chrome is always dark, but the page should keep following the system
+      setting as it did before, so the WebView's own theme says which one the system is in.
+    -->
+    <style name="ThemeOverlay.Dispatch.Page" parent="">
+        <item name="android:isLightTheme" tools:targetApi="29">@bool/page_light</item>
+    </style>
+</resources>

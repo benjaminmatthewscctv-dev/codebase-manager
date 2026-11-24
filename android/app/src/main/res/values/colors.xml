@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The glob palette of the PC's pages (web/glob.js, the "Globs" block in web/style.css): luminous amber on a
+  near-black field. The app's own surfaces are dark in both the light and the dark system mode, because the
+  glob areas of the pages are always dark.
+-->
+<resources>
+    <!-- The one theme colour. Change it here and the icon, the glob, the bar, the buttons and the alerts follow. -->
+    <color name="accent">#FF9A1F</color>
+
+    <color name="bg">#040403</color>          <!-- the field the globs sit on -->
+    <color name="bar">#000000</color>         <!-- bottom bar, status bar, navigation bar -->
+    <color name="surface">#14100B</color>     <!-- menus and dialogs -->
+    <color name="field">#0D0A07</color>       <!-- the link field -->
+    <color name="border">#2B2218</color>
+    <color name="text">#F3ECE1</color>
+    <color name="muted">#A39887</color>
+    <color name="on_accent">#1A0F00</color>   <!-- text and icons on amber -->
+    <color name="danger">#FF7A66</color>      <!-- errors: a warm red that reads on black -->
+</resources>

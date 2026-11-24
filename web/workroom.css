@@ -1,0 +1,108 @@
+/* Workroom: the rooms, a room's changed files and their diffs. Shown inside the Dispatcher tab and inside its consent
+   prompt, so a few shared pieces (.dp-kv, .dp-btnrow, .dp-pill, .dp-approve) come from dispatch.css. Colours come from
+   the variables in style.css. */
+.wr-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.wr-panel .sub, .wr-files .sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.wr-panel h3 { margin: 0; }
+.wr-head, .wr-open { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column;
+  gap: 8px; min-width: 0; }
+.wr-head:empty, .wr-list:empty, .wr-closed:empty, .wr-actions:empty, .wr-extra:empty { display: none; }
+.wr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.wr-title { min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+.wr-code { font-family: var(--mono); font-size: 12px; background: var(--code-bg); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px;
+  overflow-wrap: anywhere; word-break: break-all; }
+.wr-root { overflow-wrap: anywhere; }
+
+/* the seal, in one line */
+.wr-seal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; --wr-c: var(--unmapped); }
+.wr-seal-ok { --wr-c: var(--fresh); }
+.wr-seal-bad { --wr-c: var(--danger); }
+.wr-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--wr-c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--wr-c) 24%, transparent); }
+.wr-sealtext { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+
+/* the list of rooms */
+.wr-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wr-list h4 { margin: 4px 0 0; }
+.wr-room { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--border); border-radius: 9px; padding: 9px 12px; cursor: pointer;
+  box-shadow: var(--shadow); min-width: 0; }
+.wr-room:hover, .wr-room:focus-visible { border-color: var(--accent); outline: none; }
+.wr-room.wr-working { border-left-color: var(--accent); }
+.wr-roomtop { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.wr-name { min-width: 0; overflow-wrap: anywhere; }
+.wr-id { color: var(--muted); font-size: 11.5px; white-space: nowrap; } /* rooms of one project share its name: the id tells them apart */
+.wr-age { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.wr-src { margin-top: 4px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.wr-src .mono, .wr-kv .mono { word-break: break-all; }
+.wr-marks { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.wr-mk { display: inline-block; padding: 0 7px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel2); color: var(--muted);
+  font-size: 11.5px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wr-mk-added { color: var(--text); border-color: color-mix(in srgb, var(--fresh) 60%, transparent); background: color-mix(in srgb, var(--fresh) 16%, transparent); }
+.wr-mk-modified { color: var(--text); border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.wr-mk-deleted { color: var(--text); border-color: color-mix(in srgb, var(--danger) 60%, transparent); background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.wr-mk-conflict { color: var(--text); border-color: var(--stale); background: color-mix(in srgb, var(--stale) 20%, transparent); }
+.wr-busy { animation: wr-breathe 1.6s ease-in-out infinite; }
+.wr-empty { margin: 6px auto; max-width: 520px; padding: 16px 14px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 10px; }
+.wr-empty p { margin: 0 0 8px; }
+.wr-empty p:last-child { margin-bottom: 0; }
+.wr-fold { background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 4px 12px 8px; }
+.wr-fold summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+.wr-past { padding: 4px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.wr-skipped { margin-top: 6px; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+/* one room */
+.wr-kv { margin: 0; }
+.wr-outcome { overflow-wrap: anywhere; }
+.wr-actions { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wr-actions .dp-btnrow, .wr-actions .dp-approve, .wr-actions .warn, .wr-actions .err { margin: 0; }
+.wr-fileshead { margin-top: 6px !important; font-size: 14px; }
+.wr-extra { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wr-extra .wr-fold { background: transparent; }
+.wr-hist { padding: 7px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.wr-hist .small { margin-top: 6px; }
+
+/* changed files; a file opens its diff under its own row */
+.wr-files { display: flex; flex-direction: column; min-width: 0; }
+.wr-files h4.wr-kind { margin: 10px 0 2px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.wr-files h4.wr-kind:first-child { margin-top: 0; }
+.wr-file { display: flex; flex-direction: column; gap: 5px; padding: 3px 0 3px 8px; border-top: 1px solid var(--border); border-left: 3px solid var(--wr-k, var(--border));
+  min-width: 0; }
+.wr-file.wr-added { --wr-k: var(--fresh); }
+.wr-file.wr-modified { --wr-k: var(--accent); }
+.wr-file.wr-deleted { --wr-k: var(--danger); }
+.wr-file.wr-conflict { --wr-k: var(--stale); }
+.wr-file.on { background: color-mix(in srgb, var(--accent-soft) 55%, transparent); padding-bottom: 8px; }
+.wr-filebtn { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; text-align: left; border: 0; border-radius: 6px; background: transparent;
+  padding: 5px 6px 5px 2px; }
+.wr-filebtn:hover { background: var(--panel2); }
+.wr-filebtn:focus-visible, .wr-diff:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.wr-mark { flex: none; width: 12px; text-align: center; font-family: var(--mono); font-weight: 700; color: var(--wr-k, var(--muted)); }
+.wr-path { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-all; }
+.wr-size { flex: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.wr-tags, .wr-acts { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 22px; padding-right: 6px; }
+.wr-tag { display: inline-block; padding: 0 7px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); font-size: 11.5px;
+  overflow-wrap: anywhere; }
+.wr-tag-conflict { color: var(--text); border-color: var(--stale); background: color-mix(in srgb, var(--stale) 16%, transparent); }
+.wr-file > .err { margin: 0 6px 0 22px; }
+.wr-diffbox { display: flex; flex-direction: column; gap: 4px; margin-right: 6px; min-width: 0; }
+.wr-diffnote { padding: 2px 6px 2px 22px; }
+.wr-diff { margin: 0; padding: 6px 0; max-height: 46vh; overflow: auto; overscroll-behavior: contain; background: var(--code-bg); border: 1px solid var(--border);
+  border-radius: 7px; font-family: var(--mono); font-size: 12px; line-height: 1.5; -webkit-overflow-scrolling: touch; }
+.wr-l { display: block; min-width: max-content; padding: 0 10px; white-space: pre; }
+.wr-l-add { background: color-mix(in srgb, var(--fresh) 20%, transparent); }
+.wr-l-del { background: color-mix(in srgb, var(--danger) 18%, transparent); }
+.wr-l-hunk { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.wr-l-head { color: var(--muted); font-weight: 600; }
+
+@keyframes wr-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .wr-busy { animation: none; } }
+
+/* phones (the Android app shows this page in a WebView about 360 px wide) */
+@media (max-width: 760px) {
+  .wr-head, .wr-open { padding: 10px; }
+  .wr-age { margin-left: 0; flex-basis: 100%; }
+  .wr-filebtn { min-height: 40px; align-items: center; }
+  .wr-acts button { flex: 1 1 140px; min-height: 40px; }
+  .wr-tags, .wr-acts, .wr-diffnote { padding-left: 8px; }
+  .wr-file > .err { margin-left: 8px; }
+  .wr-diff { font-size: 11.5px; max-height: 52vh; }
+}
