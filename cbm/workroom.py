@@ -716,12 +716,12 @@ class Rooms:
         self._save(room)
 
     # ---- the agent's guard
-    def guard_file(self, room, can_run):
+    def guard_file(self, room, can_run, web=False):
         """Write what the guard hook (guard.py) needs to confine an agent to this room. -> path of the file"""
         path = self._meta(room["id"]) / "guard.json"
         _write_json(path, {
             "room": room["dir"], "work": room["work"], "python": sys.executable, "cbm": CBM,
-            "sealed": bool(can_run), "memory_mb": int(opt(self.cfg, "workroom_memory_mb")),
+            "sealed": bool(can_run), "web": bool(web), "memory_mb": int(opt(self.cfg, "workroom_memory_mb")),
             "processes": int(opt(self.cfg, "workroom_processes")), "timeout_s": int(opt(self.cfg, "workroom_command_s")),
             "secret": SECRET_NAMES})
         return str(path)

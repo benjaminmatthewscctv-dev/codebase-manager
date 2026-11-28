@@ -64,6 +64,11 @@ class ApprovalWatchService : Service() {
             }
         )
         nm.createNotificationChannel(
+            NotificationChannel(CH_UPDATE, getString(R.string.channel_update), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = getString(R.string.channel_update_description)
+            }
+        )
+        nm.createNotificationChannel(
             NotificationChannel(CH_ADMIN, getString(R.string.channel_admin), NotificationManager.IMPORTANCE_HIGH).apply {
                 description = getString(R.string.channel_admin_description)
             }
@@ -132,6 +137,7 @@ class ApprovalWatchService : Service() {
                 val state = reply.json() ?: return status(getString(R.string.watch_unreachable))
                 review(state)
                 answers(pairing, state)
+                updateReview(state)
             }
             401 -> {
                 // The device was revoked on the PC. Say so once and stop asking.
@@ -208,6 +214,40 @@ class ApprovalWatchService : Service() {
         }
         if (alerted != waiting) PairStore.setAdminAlerted(this, waiting)
         return waiting.size
+    }
+
+    /**
+     * One alert for each newer build the PC offers (its version is part of the state just read). The alert only opens
+     * the update screen; a build that is withdrawn, or installed, takes its alert away.
+     */
+    private fun updateReview(state: JSONObject) {
+        val offered = Update.offeredCode(state)
+        val nm = getSystemService(NotificationManager::class.java)
+        if (offered <= Update.installedCode(this)) {
+            nm.cancel(ID_UPDATE)
+            return
+        }
+        if (offered <= PairStore.updateAlerted(this)) return
+        PairStore.setUpdateAlerted(this, offered)
+        val name = Update.offeredName(state)
+        val open = PendingIntent.getActivity(
+            this, 0, UpdateActivity.intent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        nm.notify(
+            ID_UPDATE,
+            Notification.Builder(this, CH_UPDATE)
+                .setSmallIcon(R.drawable.ic_stat_glob)
+                .setColor(getColor(R.color.accent))
+                .setContentTitle(
+                    if (name.isEmpty()) getString(R.string.update_alert_title_plain) else getString(R.string.update_alert_title, name)
+                )
+                .setContentText(getString(R.string.update_alert_text))
+                .setStyle(Notification.BigTextStyle().bigText(getString(R.string.update_alert_text)))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     /**
@@ -352,6 +392,8 @@ class ApprovalWatchService : Service() {
         private const val ID_ANSWER = 4
         private const val ID_ADMIN = 5
         private const val CH_ADMIN = "admin"
+        private const val ID_UPDATE = 6
+        private const val CH_UPDATE = "update"
         private const val ADMIN_ALERT_MS = 6 * 60_000L
         private const val MAX_ANSWERS = 3      // per poll; anything more is in the app
         private const val ACTION_STOP = "com.cyberdeck.dispatch.STOP_WATCH"

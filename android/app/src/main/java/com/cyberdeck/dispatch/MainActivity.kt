@@ -718,6 +718,7 @@ class MainActivity : Activity() {
                 R.id.menu_watch -> if (PairStore.watch(this)) stopWatching() else askToWatch()
                 R.id.menu_admin_key -> startActivity(Intent(this, AdminKeyActivity::class.java))
                 R.id.menu_local_ai -> openLocalAi()
+                R.id.menu_update -> startActivity(UpdateActivity.intent(this))
                 R.id.menu_reload -> connect()
                 R.id.menu_forget -> confirmForget()
             }

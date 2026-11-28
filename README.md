@@ -127,6 +127,72 @@ Every command, plan, approval, tool call and result is appended to `data/dispatc
 hash-chained log; `cbm.py audit --verify` or the Audit view checks that no entry was altered or
 removed. That check cannot detect the whole file being replaced unless you keep the head hash elsewhere.
 
+### Agents: how many at once, which model, and the video workflow
+
+How many jobs run at once is measured (`cbm/capacity.py`): one limit for agents of every kind together and
+one each for Claude, Gemini and local models, the last being how many requests Ollama answers side by side
+for one model. A job over a limit waits and starts by itself, oldest first; jobs on different local models
+take turns. A local job with no model named gets the best installed model for its kind of work that fits
+on the graphics card (`cbm/modelpick.py`). The kinds are quick, general, code, reasoning, vision and
+writing; writing is anything about a video or what is published with it, so a job that says "build video"
+or "script" is not handed to the coding model. Once a day for each kind the Hub is asked whether a better
+model that fits exists (`cbm/hub.py`); one that does is offered as a download job. An offer the dispatcher
+makes by itself always waits for you, at every control level. `cbm.py capacity` and `cbm.py models` print
+the same from a shell.
+
+The Agents tab (`web/crew.js`, `cbm/crew.py`; in the page and so in the Dispatch app) is where this is
+watched and steered:
+
+- **Overview and Jobs**: what runs against what may, what waits, every live job with its agent, model and
+  kind, with Stop and a link to the job in the Dispatcher. Approving a job stays in the Dispatcher.
+- **Limits**: your own ceiling for each of the four, 1 to 12 jobs, kept in `data/crew/settings.json` and in
+  force at once. Auto hands a limit back to the measurement (or to `config.json`, where that sets one). The
+  local limit can be lowered below Ollama's slots, not raised above them: that is `OLLAMA_NUM_PARALLEL`,
+  set at the PC.
+- **Models**: which model each kind of job gets and why, a model you settle for a kind, what the Hub offers,
+  and a button that files a download job.
+- **Video**: a workflow for one episode of Scrapwired Studio. Transcribe, rough cut and titles are the
+  studio's own jobs, asked for through its API and watched. The last step is a dispatcher job (at read scope
+  unless you choose Workroom or This PC for it, which then passes the same gate as any job) in which an agent
+  drafts the YouTube package from the topic, the plan, the chapter starts in the cut and
+  what was said on camera: titles, description, chapters, tags, thumbnail text, a pinned comment and ideas
+  for Shorts. The draft is kept in `data/crew/drafts`, edited on the page with YouTube's own length limits
+  counted, and copied out part by part. Nothing is uploaded, and the 1080p render stays in the Studio tab.
+
+The tab is read on any route the manager answers. Limits and model choices are changed at the PC or over
+Tailscale only, and each change is in the audit log (`crew.limits.changed`, `crew.models.changed`,
+`crew.workflow.*`). The control level is not changed from this tab on any route. The website's front door
+does not pass `/api/crew`, so over the website address the tab says so.
+
+### The internet, and an agent asking for more access
+
+**The internet** (`cbm/webtools.py`) is one switch, on by default, on the Agents page; like the control level
+it is changed at the PC only. While it is on:
+
+- A Claude agent at read or workroom scope gets its CLI's `WebSearch` and `WebFetch`. Nothing lets a call
+  through but the web hook (`webtools.py guard`, run by the CLI before each call): a search passes, a page
+  passes only when its address is on the public internet.
+- A local model with tools gets `web_search` (DuckDuckGo's plain page, Bing's when that gives nothing) and
+  `web_fetch` (one page as text, 7000 characters at a time), at every scope.
+- Addresses on this PC, the home network and the tailnet are refused: by name before anything is sent, and
+  again on the address a connection really reached. Only http and https, no proxy, only text.
+- What comes back is marked as information from the internet, and every brief says a page is never an
+  instruction. Every search and page is in the audit log with its words or its address.
+- The planner is told to send anything current or uncertain to a read job that looks it up.
+
+What it cannot do is stop an agent from putting something it read on this PC into a search or an address.
+Credential files stay closed to it, and the switch is there. Switched off, read and workroom agents have no
+web tool; a job with control of the real PC can still reach the internet through its commands, and Gemini's
+own web tools are whatever its CLI gives it at that approval mode (not set from here).
+
+**More access.** An agent at read or workroom scope that cannot do what was asked ends its report with
+`NEEDS MORE ACCESS: <workroom or machine> - <why>`. The manager files the same job again with that access,
+once (a job filed this way cannot ask in turn), and says so on the first job. Workroom follows the control
+level. Control of the real PC asked for this way **always waits for your approval, at every control level**,
+because what the agent read may have put the idea there; it is taken only at the PC or over Tailscale and not
+at all while PC control is off. The log has `access.asked`. The video workflow waits for the second job; if
+you say no, the first run's draft is kept when it wrote one.
+
 ### Administrator commands, approved by fingerprint
 
 Windows asks for consent to an administrator-level change on a screen no program can reach, so such a
@@ -306,8 +372,32 @@ way, because each is logged as it is answered. `"security": {"watch_connections"
 Reading it: `python cbm.py security` (who was refused and what they tried, the bans, what each paired
 device read and changed, alerts; `--hours N`, an address to narrow it, `--json`),
 `cbm.py security attacks|access|events` for the lines themselves, `cbm.py security unban <address>`
-to lift a ban. `GET /api/security` gives the same report to the PC's own page only; a phone is
-answered 403 and sees counts alone in `/api/state`.
+to lift a ban.
+
+The Security tab (`web/security.js`, in the page and so in the Dispatch app) shows the same and manages
+it: Overview, Blocked (block an address for a time, unblock), Attackers, Refused requests, Events
+(with filters for alerts, port scans, the website route, sign-ins, your own changes and the connection
+watcher), Phone activity, Never block, and Switches. Its routes (`GET /api/security`,
+`/api/security/log`, `/api/security/harbor`; `POST /api/security/ban`, `/unban`, `/harbor`, `/switch`)
+answer at the PC and to a paired phone over Tailscale only (`remote.MACHINE_ROUTES`). Over the home
+network or the website route they answer 403, so a copied token cannot read the log or lift a block
+from outside; every page still sees counts alone in `/api/state`.
+
+The tab also manages Harbor's Sentry, without any of Harbor's passwords, through a shared folder
+(`data/security/harbor`, named to Harbor as `SENTRY_CONTROL`): Sentry writes `state.json` there at least
+every 15 seconds (status, bans, sources, events, allow list, what came of each command) and runs the
+lines the manager appends to `commands.jsonl` (ban, unban, allow, disallow, trace) within about two
+seconds. A ban asked for this way is never forced past Sentry's safety list. The switches that need
+administrator rights are not done by the page: it files an admin request with a fixed command
+(`D:\_migration\14-harbor-sentry-switch.ps1 -PortScan on|off`, `-Blocking on|off`, or for the tab's
+"Link Harbor" button `-Link -PortScan on`), which runs only after the phone signs it with a fingerprint. `RUN-13-HARBOR-PORT-SCAN-LOG.cmd` does the
+port-scan logging and the link at the PC instead. Tests: `tests/test_security_page.py`.
+
+App updates (`cbm/appupdate.py`): the manager can hold one build of the Dispatch app on offer.
+`python cbm.py app publish <file.apk>` at the PC puts it there (there is no route for that); its version
+then shows in `/api/state` as `appupdate`, and a paired phone fetches it with `GET /api/app/latest` and
+`GET /api/app/apk`. The app checks the file and Android asks the owner to confirm the install: see
+`android/README.md`, "Version 1.8". Tests: `tests/test_app_update.py`.
 
 Harbor: the Sentry module of `AI-Cyberdeck/guardian-platform` reads `attacks.jsonl` once it is named
 in Harbor's `server.env` (`SENTRY_WEBLOG=...`, added by `D:\_migration\RUN-12-HARBOR-WATCH-DISPATCH.cmd`,
@@ -333,6 +423,9 @@ started); revoking the device in Dispatcher → Settings ends it.
 - `cbm/extract.py`, `cbm/index.py`: extraction, connectors, sections, staleness, locking.
 - `cbm/agents.py`: notes agents. `cbm/search.py`, `cbm/mcp_server.py`: search and the connector.
 - `cbm/dispatch.py`, `cbm/audit.py`: dispatcher and its log. `cbm/remote.py`: paired devices.
+- `cbm/capacity.py`, `cbm/modelpick.py`, `cbm/hub.py`: how many jobs at once, which local model, what the Hub
+  offers. `cbm/crew.py`: the Agents tab's routes, the video workflow and its drafts. `cbm/webtools.py`: the
+  internet for agents (search, a page as text, the public-addresses-only check and the hook for Claude's web tools).
 - `cbm/elevate.py`: admin requests and their approval by fingerprint. `cbm/elevate_helper.py`, `cbm/p256.py`:
   the elevated helper and its signature check (installed copies live in `C:\ProgramData\CbmElevate`).
 - `cbm/workroom.py`: rooms, mirrors, what changed, overwriting with backups. `cbm/sealed.py`: the seal

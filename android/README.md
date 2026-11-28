@@ -7,7 +7,51 @@ network or a website when the PC offers those, choosing between them by itself.
 
 Package `com.cyberdeck.dispatch`. Kotlin, one module, no Java or Kotlin libraries (Android framework and Kotlin
 stdlib only; JUnit and org.json for the unit tests). Since 1.7 it carries one native library, the model engine
-behind the Offline screen (llama.cpp). Current version: **1.7** (versionCode 8).
+behind the Offline screen (llama.cpp). Current version: **1.8** (versionCode 9).
+
+## Version 1.8: updates from the PC
+
+Until now a new build reached the phone as a file you copied over, or over adb. From 1.8 on the PC offers it and
+the app fetches it. 1.8 itself still has to be installed the old way once, because 1.7 has no updater.
+
+- **Publishing a build (at the PC).** `python cbm.py app publish android\Dispatch-1.9.apk --notes "what is new"`.
+  The manager reads the version out of the APK itself, refuses a file that is not this app or not newer than the
+  build on offer, and keeps a copy in `data\app` with its size and SHA-256 (`cbm/appupdate.py`). `cbm.py app`
+  shows what is on offer, `cbm.py app withdraw` takes it back. There is no route for publishing: it can only be
+  done at the PC.
+- **How the phone hears of it.** The version on offer is part of `/api/state`, which the watcher asks for every
+  15 seconds and the page polls anyway, so nothing more is sent. With "Watch for approvals and answers" on, a
+  notification says "Dispatch 1.9 is ready" (once per build). With the app open, a line across the top of the page
+  says the same, with **Update** and **Later**. **More > Check for an update** opens the screen at any time.
+- **The update screen** (`UpdateActivity.kt`) asks the PC what it offers and shows the version, the size, the
+  route and the publisher's note. Nothing is downloaded until you press **Download and install**. The file comes
+  from the PC over the route in use (`GET /api/app/apk`), into the app's own cache.
+- **What is checked before Android is asked to install it** (`Update.judge`): the file's SHA-256 is the one the PC
+  named before the download; it is this app (`com.cyberdeck.dispatch`); it is newer than the build installed; and
+  it is signed with the same key as the build installed. A file that fails is deleted and the screen says which
+  check it failed. Where Android will not name a file's signers the app leaves that check to the installer.
+- **Android has the last word.** The app hands the file to Android's installer (a `PackageInstaller` session),
+  which checks the signature itself and asks you to confirm. The first time it also asks you to allow Dispatch to
+  install apps. The app does not ask for installs without confirmation, although Android would allow it for an app
+  updating itself: with the signing key on the same PC as the manager, your tap is the check that is left if the
+  PC is ever taken over. The app closes while it is replaced; the pairing, the fingerprint key and the settings
+  are kept.
+- **What a page can do.** Open the update screen (`CBMNative.update()`), nothing else. `CBMNative.info()` now also
+  says which build is installed (`code`, `version`, `update: true`), which is how the page knows whether to show
+  its line.
+- **New permission.** `REQUEST_INSTALL_PACKAGES`, which only lets the app hand a file to the installer.
+- **Routes.** Tailscale and home Wi-Fi (held to the PC's certificate). The manager also answers on the website
+  route, but the front door there (the Web Guardian's proxy) passes on only the addresses on its list
+  (`D:\salavage\web-guardian\config\routes.dispatcher.json`), and `/api/app/latest` and `/api/app/apk` are not on
+  it: over the website the phone still hears that a build is ready (that is in `/api/state`), and the update
+  screen then says to turn Tailscale on or use home Wi-Fi. Every download is in the PC's security log
+  (`access.jsonl`) with the phone, the route and the size.
+- **Tests.** `UpdateTest.kt` (what the PC's offer must look like, each refusal of `judge`) and three download
+  cases in `ApiTest.kt`; on the PC `tests/test_app_update.py`. The 1.7 and 1.8 builds are signed with the same
+  debug key (checked with `apksigner`), so 1.8 installs over 1.7.
+- **Not run on a phone.** Built, unit-tested and linted on the PC; the routes were run end to end against a
+  test copy of the manager with the real 1.8 file. Not seen on a device: the update screen itself, Android's
+  confirmation, the notification, and an install from 1.8 to a later build (there is no later build yet).
 
 ## Version 1.7: Offline, a language model on the phone itself
 

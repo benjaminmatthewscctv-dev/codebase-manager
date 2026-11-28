@@ -21,6 +21,7 @@
     <string name="menu_watch">Watch for approvals and answers</string>
     <string name="menu_admin_key">Fingerprint key</string>
     <string name="menu_local_ai">Offline model</string>
+    <string name="menu_update">Check for an update</string>
     <string name="menu_reload">Reload</string>
     <string name="menu_forget">Forget this PC</string>
 
@@ -302,4 +303,44 @@
     <string name="adminkey_remove_confirm">Remove</string>
     <string name="adminkey_removed">The key was removed from this phone. Your PC still trusts key %1$s until you revoke it there: at the PC, in an administrator window, run\n\nhelper.py revoke %1$s\n\n(the helper is in C:\\ProgramData\\CbmElevate).</string>
     <string name="adminkey_remove_failed">This phone could not remove the key.</string>
+
+    <!-- Updating the app from the PC (UpdateActivity, Update) -->
+    <string name="update_title">Update Dispatch</string>
+    <string name="update_intro">Your PC can offer a newer build of this app. Nothing is downloaded until you say so, and Android asks you to confirm before anything is installed.</string>
+    <string name="update_title_looking">Asking your PC</string>
+    <string name="update_title_ready">An update is ready</string>
+    <string name="update_title_none">Up to date</string>
+    <string name="update_title_failed">The update did not go through</string>
+    <string name="update_title_unknown">Could not find out</string>
+    <string name="update_have">This phone has version %1$s.</string>
+    <string name="update_none">This phone has version %1$s, and your PC offers nothing newer.</string>
+    <string name="update_offer">Version %1$s is on offer. This phone has %2$s.\nSize: %3$s, downloaded from your PC over %4$s.</string>
+    <string name="update_your_pc">its paired address</string>
+    <string name="update_unpaired">This phone is not paired with a PC, so there is nowhere to get an update from.</string>
+    <string name="update_unreachable">Your PC could not be reached. This phone has version %1$s.</string>
+    <string name="update_old_pc">Your PC\'s manager does not hand out app updates yet. This phone has version %1$s.</string>
+    <string name="update_not_here">Updates are not handed out over the website route. Turn Tailscale on, or use your home Wi-Fi, and look again. This phone has version %1$s.</string>
+    <string name="update_offer_hint">The file is checked before it is installed: it must be the file your PC named, be this app, be newer, and be signed with the same key as the app you have now.</string>
+    <string name="update_confirm_hint">Android now asks whether to update the app. The first time, it may first ask you to allow Dispatch to install apps. The app closes while it is replaced; open it again afterwards. Your pairing is kept.</string>
+    <string name="update_looking">Asking your PC what it offers…</string>
+    <string name="update_downloading">Downloading… %1$d%%</string>
+    <string name="update_checking">Checking the file…</string>
+    <string name="update_confirming">Waiting for Android\'s installer…</string>
+    <string name="update_install">Download and install</string>
+    <string name="update_again">Try again</string>
+    <string name="update_look_again">Look again</string>
+    <string name="update_failed_download">The download from your PC did not finish. Nothing was installed.</string>
+    <string name="update_failed_pc">Your PC would not send the file (it answered %1$d). Nothing was installed.</string>
+    <string name="update_failed_installer">Android\'s installer would not take the file. Nothing was installed.</string>
+    <string name="update_failed_android">Android did not install it: %1$s</string>
+    <string name="update_bad_file">The file that arrived is not the one your PC named. It was deleted and nothing was installed.</string>
+    <string name="update_bad_app">The file is not the Dispatch app. It was deleted and nothing was installed.</string>
+    <string name="update_bad_older">The file is not newer than the app on this phone. It was deleted and nothing was installed.</string>
+    <string name="update_bad_signer">The file is signed with a different key from the app on this phone. It was deleted and nothing was installed.</string>
+    <string name="update_bad_unreadable">The file could not be read as an app. It was deleted and nothing was installed.</string>
+    <string name="channel_update">App updates</string>
+    <string name="channel_update_description">Your PC offers a newer build of this app</string>
+    <string name="update_alert_title">Dispatch %1$s is ready</string>
+    <string name="update_alert_title_plain">A Dispatch update is ready</string>
+    <string name="update_alert_text">Your PC offers a newer build of this app. Tap to look at it; nothing is installed until you confirm.</string>
 </resources>

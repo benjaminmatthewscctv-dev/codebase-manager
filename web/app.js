@@ -38,8 +38,12 @@ async function api(path, body) {
   const r = await fetch(path, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CBM': '1' }, body: JSON.stringify(body),
   } : undefined);
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  // Not every refusal is the manager's own JSON: over the website the front door answers "Not found" as plain text
+  // for an address it does not pass on. That is said in words, not as a failure to read the reply.
+  let j = null;
+  try { j = await r.json(); } catch (e) { j = null; }
+  if (!r.ok) throw new Error((j && j.error) || (r.status === 404 ? 'That is not available over this route' : r.statusText || `The PC answered ${r.status}`));
+  if (j === null) throw new Error('The PC sent something this page cannot read');
   return j;
 }
 

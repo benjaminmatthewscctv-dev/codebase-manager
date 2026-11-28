@@ -43,6 +43,7 @@ object PairStore {
     private const val K_ROUTES = "routes"
     private const val K_LAST_ROUTE = "last_route"
     private const val K_COOKIED = "cookied"
+    private const val K_UPDATE_ALERTED = "update_alerted"
 
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -135,6 +136,13 @@ object PairStore {
 
     fun setCookied(ctx: Context, urls: Set<String>) {
         prefs(ctx).edit().putStringSet(K_COOKIED, HashSet(urls)).apply()
+    }
+
+    /** The version code of the newest update the watcher has raised an alert for; 0 before the first. */
+    fun updateAlerted(ctx: Context): Long = prefs(ctx).getLong(K_UPDATE_ALERTED, 0)
+
+    fun setUpdateAlerted(ctx: Context, code: Long) {
+        prefs(ctx).edit().putLong(K_UPDATE_ALERTED, code).apply()
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

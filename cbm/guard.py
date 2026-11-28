@@ -6,6 +6,8 @@
 - Edit, Write, NotebookEdit: allowed only inside the room. Anywhere else is refused.
 - PowerShell: never run as written. The command is rewritten to go through the launcher, which runs it sealed
   (sealed.py): it can read everything and write only inside the room.
+- WebSearch, WebFetch: while the internet is switched on this guard gives no answer, and the web hook
+  (webtools.py), which runs beside it, decides. Switched off, they are refused like anything else.
 - Anything else: refused.
 
 The agent's own permission settings refuse the same things, so the guard is the second of two locks: if it fails
@@ -21,6 +23,7 @@ import sys
 
 READ = ("Read", "Grep", "Glob")
 WRITE = ("Edit", "Write", "NotebookEdit")
+WEB = ("WebSearch", "WebFetch")     # with the internet switched on: this guard says nothing, the web hook decides
 
 
 def _real(path):
@@ -48,6 +51,8 @@ def decide(call, g):
             p += "\\"
         return p if os.path.isabs(p) else os.path.join(cwd, p)
 
+    if name in WEB and g.get("web"):
+        return None, "left to the web hook", None
     if name in READ:
         secret = re.compile(g["secret"], re.I)
         for key in ("file_path", "path"):
@@ -97,6 +102,8 @@ def main():
     except Exception as e:      # no decision: the CLI's own permissions then refuse what they would have refused
         print(f"workroom guard: {e.__class__.__name__}: {e}", file=sys.stderr)
         sys.exit(1)
+    if decision is None:        # not this guard's call: the web hook's yes or no stands, or the CLI refuses
+        return
     out = {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}
     if new is not None:
         out["updatedInput"] = new

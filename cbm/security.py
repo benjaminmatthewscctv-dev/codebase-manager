@@ -19,12 +19,23 @@ that asks for a trap page or sends an exploit string is banned for a day, and an
 for longer. A ban is checked before the token is looked at. Addresses on this PC, the home network and the
 tailnet are never banned (the minute's wait still applies to them).
 
-Nothing here is a secret, but it is the owner's: the log is served on the PC's own page only, never to a phone.
+Nothing here is a secret, but it is the owner's. The log and its controls (the Security tab, web/security.js) are
+served on the PC's own page and to a paired phone that comes in over Tailscale, and to nothing else: not over the
+home network and never over the website route, so a copied token cannot read the log or lift a ban from outside.
+
+The same tab manages Harbor's Sentry (the attack watch of the Harbor server on this PC) without holding any of
+Harbor's passwords: Sentry writes what it knows to data/security/harbor/state.json and runs the commands this
+module appends to commands.jsonl beside it (ban, unban, allow, disallow, trace). The two switches that need
+administrator rights, Windows' log of dropped packets (port scans) and blocking at the firewall, are asked for as an
+admin request (elevate.py): a fixed command, run only after the phone signs it with a fingerprint.
 """
 import ipaddress
 import json
 import os
 import re
+import secrets
+import subprocess
+import sys
 import threading
 import time
 from urllib.parse import parse_qsl, unquote
@@ -210,9 +221,9 @@ def banned(ip, now=None):
         return bool(b and b.get("until", 0) > now)
 
 
-def ban(ip, seconds, reason, now=None):
-    """Turn an address away for a while. One banned before is banned for longer: a day, then a week.
-    -> the ban, or None for an address that is never banned."""
+def ban(ip, seconds, reason, now=None, exact=False):
+    """Turn an address away for a while. One banned before is banned for longer: a day, then a week (exact: for
+    just as long as asked, the owner's own choice). -> the ban, or None for an address that is never banned."""
     key = ban_key(ip)
     if not key:
         return None
@@ -221,14 +232,18 @@ def ban(ip, seconds, reason, now=None):
         _bans_seen_reset()
         _load_bans(now)
         b = dict(_bans.get(key) or {"first": now, "count": 0})
-        if b["count"] >= 2:
+        if exact:
+            b["until"] = 0
+        elif b["count"] >= 2:
             seconds = max(seconds, 7 * DAY)
         elif b["count"] >= 1:
             seconds = max(seconds, DAY)
         b.update(until=max(b.get("until", 0), now + seconds), reason=_cut(reason, 200), last=now, count=b["count"] + 1)
         _bans[key] = b
         _save_bans(now)
-    event("ban", "alert", address=key, hours=round(seconds / HOUR, 2), reason=reason, times=b["count"])
+    # The owner's own block is a change they made, not something to be alerted about.
+    event("ban", "notice" if exact else "alert", address=key, hours=round(seconds / HOUR, 2), reason=reason,
+          times=b["count"])
     return b
 
 
@@ -470,6 +485,7 @@ def summary(hours=24.0, ip=None):
     for c in who:
         c["routes"], c["agents"] = sorted(r for r in c["routes"] if r), sorted(c["agents"])
         c["banned"] = ban_key(c["address"]) in active
+        c["own"] = ban_key(c["address"]) is None        # this PC, the home network, the tailnet: never blocked
     devices = {}
     for a in access:
         d = devices.setdefault((a.get("device"), a.get("route"), a.get("ip")),
@@ -528,7 +544,9 @@ def start(app):
 def state(app):
     """Counts only: /api/state is also what a phone's page asks for, and the log itself stays at the PC."""
     with _lock:
-        return {"refused": _count["refused"], "alerts": _count["alerts"], "since": _count["since"]}
+        out = {"refused": _count["refused"], "alerts": _count["alerts"], "since": _count["since"]}
+    out["blocked"] = len(bans())
+    return out
 
 
 def recent():
@@ -536,22 +554,188 @@ def recent():
         return list(_recent[-10:])
 
 
-def routes(app):
-    def local(fn):
-        return lambda app, p, ctx: (403, {"error": "the security log is shown at the PC only"}) if ctx["remote"] \
-            else fn(p)
+# ---------------------------------------------------------------- Harbor's Sentry, through a shared folder
+HARBOR_STALE_S = 60         # Sentry writes its state at least every 15 s; older than this and Harbor is not running
+HARBOR_DO = ("ban", "unban", "allow", "disallow", "trace", "refresh")
+SWITCH_SCRIPT = r"D:\_migration\14-harbor-sentry-switch.ps1"
+SWITCHES = {"portscan": ("-PortScan", "Windows' log of dropped packets, which Sentry's port-scan watch reads"),
+            "blocking": ("-Blocking", "Harbor's Sentry blocking banned addresses at Windows Firewall"),
+            # Not an on/off switch: it lets the Security page show and manage Sentry (two lines of Harbor's settings).
+            "link": ("-Link -PortScan on", "link Harbor's Sentry to the Security page and turn on Windows' log of "
+                                           "dropped packets for its port-scan watch")}
+RUN_LINK = r"D:\_migration\RUN-13-HARBOR-PORT-SCAN-LOG.cmd"
+_fwlog = {"at": 0.0, "on": None}
 
-    def lift(p):
-        return {"ok": unban(str(p.get("address") or ""))}
 
-    def hours(p):
+def harbor_dir():
+    return folder() / "harbor"
+
+
+def harbor_state():
+    """What Harbor's Sentry last wrote for the Security page: its status, bans, sources, events and allow list."""
+    path = harbor_dir() / "state.json"
+    data = None
+    for _ in range(4):          # Sentry replaces the file every few seconds; a read can land on the swap
         try:
-            return max(0.1, min(float(p.get("hours") or 24), 24 * 90))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except FileNotFoundError:
+            return {"linked": False, "why": "Harbor is not sharing its Sentry with this page yet.", "run": RUN_LINK}
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    if not isinstance(data, dict):
+        return {"linked": False, "why": "What Harbor wrote could not be read.", "run": RUN_LINK}
+    age = time.time() - float(data.get("t") or 0)
+    return {**data, "linked": True, "age": int(age), "alive": age < HARBOR_STALE_S}
+
+
+def harbor_do(do, ip="", hours=None, note="", by="local"):
+    """Ask Harbor's Sentry for one thing. -> the command as written; Sentry reports what came of it in its state."""
+    if do not in HARBOR_DO:
+        raise ValueError("not something Sentry can be asked for")
+    cmd = {"id": secrets.token_hex(6), "do": do, "ip": _cut(str(ip or "").strip(), 60), "t": time.time(), "by": by}
+    if hours:
+        cmd["hours"] = max(0.1, min(float(hours), 24 * 365))
+    if note:
+        cmd["note"] = _cut(str(note), 100)
+    path = harbor_dir() / "commands.jsonl"
+    with _write_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.stat().st_size > 1_000_000:      # Sentry starts a smaller file from its beginning
+                os.replace(path, path.with_name("commands.1.jsonl"))
+        except OSError:
+            pass
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(cmd) + "\n")
+    if do not in ("refresh", "trace"):
+        event("harbor_command", "notice", do=do, address=cmd["ip"], by=by, id=cmd["id"])
+    return cmd
+
+
+def firewall_log_on(now=None):
+    """Whether Windows Firewall logs the packets it drops (True, False, or None when it cannot be told)."""
+    now = time.time() if now is None else now
+    if now - _fwlog["at"] < 20:
+        return _fwlog["on"]
+    _fwlog["at"] = now
+    on = None
+    if sys.platform == "win32":
+        try:
+            out = subprocess.run(["netsh", "advfirewall", "show", "allprofiles", "logging"], capture_output=True,
+                                 text=True, timeout=6, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+            rows = [ln.split() for ln in out.splitlines() if ln.strip().startswith("LogDroppedConnections")]
+            if rows:
+                on = all(r[-1].lower() == "enable" for r in rows)
+        except (OSError, subprocess.SubprocessError):
+            on = None
+    _fwlog["on"] = on
+    return on
+
+
+def switches(cfg, harbor=None):
+    """The two switches that need administrator rights, as they stand, and whether they can be asked for now."""
+    from . import elevate
+    harbor = harbor if harbor is not None else harbor_state()
+    status = harbor.get("status") or {}
+    try:
+        can, why = elevate.get(cfg).ready()
+    except Exception as e:          # the helper is not installed, or cannot be asked
+        can, why = False, str(e)
+    if can and not os.path.exists(SWITCH_SCRIPT):
+        can, why = False, f"{SWITCH_SCRIPT} is missing"
+    return {"portscan": {"on": firewall_log_on(), "reading": bool((status.get("port_scan_watch") or {}).get("reading"))},
+            "blocking": {"on": bool(status.get("enforcing")) if harbor.get("linked") else None},
+            "can": bool(can), "why": "" if can else str(why)}
+
+
+def switch(cfg, name, on, actor):
+    """File the admin request that turns a switch on or off. Nothing changes until the phone signs it."""
+    from . import elevate
+    from .workroom import Refused
+    if name not in SWITCHES:
+        return 400, {"error": "there is no such switch"}
+    if not os.path.exists(SWITCH_SCRIPT):
+        return 409, {"error": f"{SWITCH_SCRIPT} is missing"}
+    flag, what = SWITCHES[name]
+    word = "on" if on else "off"
+    if name == "link":
+        command, reason = f"& '{SWITCH_SCRIPT}' {flag}", what
+    else:
+        command, reason = f"& '{SWITCH_SCRIPT}' {flag} {word}", f"turn {word} {what}"
+    try:
+        r = elevate.get(cfg).request(command, "", f"{reason} (asked from the Security page)", None, actor, 300)
+    except Refused as e:
+        return e.status, {"error": str(e)}
+    event("switch_asked", "notice", switch=name, on=bool(on), by=actor, request=r["id"])
+    _fwlog["at"] = 0.0
+    return {"ok": True, "request": r["id"], "expires": r["exp"]}
+
+
+def routes(app):
+    """Served at the PC and to a paired phone on Tailscale (remote.MACHINE_ROUTES), and to no other route."""
+    def guarded(fn):
+        def handler(app, p, ctx):
+            if ctx["remote"] and ctx.get("route") not in remote.MACHINE_ROUTES:
+                return 403, {"error": "Security is managed at the PC or over Tailscale, not over this route.",
+                             "route": ctx.get("route")}
+            return fn(p, ctx)
+        return handler
+
+    def hours(p, most=24 * 90):
+        try:
+            return max(0.1, min(float(p.get("hours") or 24), most))
         except (TypeError, ValueError):
             return 24.0
 
-    return {("GET", "/api/security"): local(lambda p: summary(hours(p), p.get("ip") or None)),
-            ("POST", "/api/security/unban"): local(lift)}
+    def log(p, ctx):
+        name = {"attacks": "attacks.jsonl", "access": "access.jsonl", "events": "events.jsonl"}.get(p.get("name"))
+        if not name:
+            return 400, {"error": "name is attacks, access or events"}
+        try:
+            limit = max(1, min(int(p.get("limit") or 200), 1000))
+        except (TypeError, ValueError):
+            limit = 200
+        flush()
+        ip, q = str(p.get("ip") or ""), str(p.get("q") or "").lower()
+        rows = read(name, time.time() - hours(p) * HOUR)
+        if ip:
+            rows = [r for r in rows if ip in (r.get("ip"), r.get("address"), r.get("peer"))]
+        if q:
+            rows = [r for r in rows if q in json.dumps(r).lower()]
+        return {"name": p.get("name"), "total": len(rows), "rows": rows[-limit:][::-1]}
+
+    def block(p, ctx):
+        address = str(p.get("address") or "").strip()
+        b = ban(address, hours(p, 24 * 365) * HOUR, f"blocked by {ctx['actor']}", exact=True)
+        if b is None:
+            return 400, {"error": "That is not an address that can be blocked here: this PC, the home network and "
+                                  "the tailnet are never blocked."}
+        return {"ok": True, "address": ban_key(address), "until": b["until"]}
+
+    def lift(p, ctx):
+        return {"ok": unban(str(p.get("address") or ""))}
+
+    def harbor(p, ctx):
+        h = harbor_state()
+        return {**h, "switches": switches(app.cfg, h)}
+
+    def harbor_ask(p, ctx):
+        try:
+            cmd = harbor_do(p.get("do"), p.get("ip"), p.get("hours"), p.get("note"), ctx["actor"])
+        except (TypeError, ValueError) as e:
+            return 400, {"error": str(e)}
+        return {"ok": True, "id": cmd["id"]}
+
+    return {("GET", "/api/security"): guarded(lambda p, ctx: {**summary(hours(p), p.get("ip") or None),
+                                                              "route": ctx.get("route") or "local"}),
+            ("GET", "/api/security/log"): guarded(log),
+            ("POST", "/api/security/ban"): guarded(block),
+            ("POST", "/api/security/unban"): guarded(lift),
+            ("GET", "/api/security/harbor"): guarded(harbor),
+            ("POST", "/api/security/harbor"): guarded(harbor_ask),
+            ("POST", "/api/security/switch"): guarded(lambda p, ctx: switch(app.cfg, str(p.get("switch") or ""),
+                                                                            bool(p.get("on")), ctx["actor"]))}
 
 
 # ---------------------------------------------------------------- command line

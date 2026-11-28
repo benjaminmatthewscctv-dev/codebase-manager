@@ -210,6 +210,16 @@ class TalkBridge(
         activity.startActivity(Intent(activity, LocalAiActivity::class.java))
     }
 
+    /**
+     * Open the app's "Update Dispatch" screen. The page only asks for the screen: what is on offer is asked of the PC
+     * by the screen itself, and nothing is downloaded or installed until you press the button there.
+     */
+    @JavascriptInterface
+    fun update() = ui {
+        if (!host.onPcPage() || !visible) return@ui
+        activity.startActivity(UpdateActivity.intent(activity))
+    }
+
     // ------------------------------------------------------------------ what the screen calls (main thread)
 
     fun onShown() {
@@ -454,6 +464,11 @@ class TalkBridge(
         .put("record", hasMicrophone())
         .put("speak", true)
         .put("offline", LocalAiActivity.supported())
+        // What is installed, and that this app has the update screen (CBMNative.update): the page compares the
+        // version with the one the PC offers and shows a line when the PC's is newer.
+        .put("code", Update.installedCode(activity))
+        .put("version", Update.installedName(activity))
+        .put("update", true)
         .toString()
 
     private fun hasMicrophone(): Boolean = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)

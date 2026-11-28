@@ -27,6 +27,11 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 
+    <!-- Updating the app from the paired PC (UpdateActivity, Update). This only lets the app hand a file to
+         Android's installer, which still asks you to confirm every install and refuses a file that is not signed
+         with this app's own key. The app does not ask to install without that confirmation. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Lets the app reach the phone's text-to-speech voice (CBMNative.speak); Android 11+ hides it from apps that do not
          say they use one. The speech recogniser behind the microphone button's fallback is opened by its action and
          needs no entry here. -->
@@ -106,6 +111,15 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- "Update Dispatch": a newer build offered by the paired PC. Not exported: opened by this app's menu, the
+             watcher's alert and the PC's page (CBMNative.update); the page cannot start a download. singleTop, so
+             Android's installer reports back to the screen that is already open. -->
+        <activity
+            android:name=".UpdateActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop" />
 
         <service
             android:name=".ApprovalWatchService"

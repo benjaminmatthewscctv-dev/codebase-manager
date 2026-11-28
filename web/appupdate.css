@@ -1,0 +1,5 @@
+/* The "an update of the app is ready" line (web/appupdate.js). Colours come from the shared theme variables. */
+#appupdate { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; padding: 8px 12px;
+  background: var(--accent-soft); border-bottom: 1px solid var(--accent); color: var(--text); }
+#appupdate .au-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+#appupdate button { min-height: 36px; }
