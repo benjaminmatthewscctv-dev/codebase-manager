@@ -51,7 +51,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import agents, audit, capacity, config, elevate, hub, index, localagent, modelpick, remote, webtools, workroom
+from . import agents, audit, capacity, config, deckroute, elevate, hub, index, localagent, modelpick, remote, webtools, workroom
 
 # read: look and answer. workroom: change a copy in the Dispatcher's own room and run commands sealed there.
 # overwrite: copy a room's changes over the original. machine: act on the real PC.
@@ -1115,6 +1115,9 @@ class Dispatcher:
             elif task["_req"].get("direct"):
                 raw, router = ({"scope": task["_req"].get("scope") or "read",
                                 "reason": "Sent as it is from the Agents page."}, "the Agents page")
+            elif (not task["_req"].get("executor") and not task["_req"].get("project")
+                  and deckroute.wants(task["text"], self.cfg)):
+                raw, router = {"deck": True}, "the request names the cyberdeck"     # its own dispatcher does it
             else:
                 raw, router = self._route(task)
             with self.lock:
@@ -1878,6 +1881,8 @@ class Dispatcher:
         req, av, projects = task["_req"], self.availability(), self.projects()
         if req.get("pull"):
             return self._pull_plan(task, router)
+        if raw.get("deck"):
+            return deckroute.plan(self, task, router)
         notes = []
         project = raw.get("project") if raw.get("project") in projects else None
         if req["project"]:
@@ -2042,6 +2047,8 @@ class Dispatcher:
                           error="a model download needs machine access")
                 return self._fail(task, "a model download needs machine access, and this one was not given it")
             return self._run_pull(task, plan, grant)
+        if plan.get("kind") == "deck":      # for the cyberdeck: its dispatcher does the work, this one follows along
+            return deckroute.run(self, task, plan)
         room = None
         if scope == "workroom":
             if not self._update(task, "running", "Running: getting the workroom ready", started=time.time()):
