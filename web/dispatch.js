@@ -810,7 +810,9 @@
     sending: false, sendErr: '', act: '', actId: '', actErr: '', confirmMachine: '', rerunScope: '', promptOpen: false,
     chat: { known: [], shown: [], full: new Map(), created: new Map(), busy: new Set(), queue: [], err: new Map(), rows: new Map(), open: new Set(),
       wide: new Set(), listed: false, listBusy: false, listAt: 0, stick: true, top: 0, timer: 0, stage: null, stageBad: false, jump: '',
-      mood: '', moodTimer: 0, moodTalking: false },
+      mood: '', moodTimer: 0, moodTalking: false,
+      sessionSince: (() => { try { return Number(W.localStorage && W.localStorage.getItem('dp_session_since') || 0); } catch (e) { return 0; } })(),
+      sessionMode: 'current', focusTask: '', sessOpen: false },
     feedKeys: [], feedTask: '', feedStick: true, prev: null, dockRow: null, dockNote: null, dockItems: new Map(), pop: null,
     focus: null, scroll: 0, wantDetail: false, scopeWant: null, scopeBusy: false, serverAt: 0,
     audit: { map: new Map(), head: null, task: null, type: '', busy: false, err: '', token: 0, loaded: false, exhausted: false, capped: false,
@@ -1313,6 +1315,7 @@
       if (!el.text.value.trim() || body.heard) dropVoice(el); // the recording went with this message, not with the next
       voice.interim = ''; voice.note = '';
       st.sending = false;
+      if (st.chat.sessionMode === 'task') { st.chat.sessionMode = 'current'; st.chat.focusTask = ''; }
       sent(task);
     } catch (e) {
       st.sending = false; st.sendErr = 'The dispatcher did not take the task: ' + e.message;
@@ -2585,14 +2588,65 @@
     r.note.textContent = bad ? 'Could not load the details of this task: ' + bad.text : '';
     show(r.note, !!bad);
   }
+  async function startNewSession() {
+    const ch = st.chat;
+    try { takePersona(await CBM.api('/api/persona/thread', {})); } catch (e) { /* persona may be off */ }
+    ch.sessionSince = Date.now() / 1000;
+    try { if (W.localStorage) W.localStorage.setItem('dp_session_since', String(ch.sessionSince)); } catch (e) { /* private mode */ }
+    ch.sessionMode = 'current';
+    ch.focusTask = '';
+    ch.stick = true;
+    renderChat();
+    if (st.cel && st.cel.text) st.cel.text.focus();
+    CBM.toast('New session started — prior requests stay in the sidebar.');
+  }
+  function renderChatSessions(allShown) {
+    const box = st.el && st.el.sessList, ch = st.chat;
+    if (!box) return;
+    if (st.el.sessCur) st.el.sessCur.classList.toggle('on', ch.sessionMode === 'current');
+    if (st.el.sessAll) st.el.sessAll.classList.toggle('on', ch.sessionMode === 'all');
+    if (st.el.sessToggle) st.el.sessToggle.textContent = `History (${allShown.length})`;
+    if (st.el.sess) st.el.sess.classList.toggle('open', !!ch.sessOpen);
+    const items = allShown.slice(0, 40);
+    if (!items.length) {
+      box.replaceChildren(h('div', { class: 'dp-sempty', text: 'No prior requests yet.' }));
+      return;
+    }
+    box.replaceChildren(...items.map((t) => {
+      const sel = ch.sessionMode === 'task' && ch.focusTask === t.id;
+      const dotCls = t.state === 'running' || t.state === 'planning' ? 'run'
+        : t.state === 'needs_approval' ? 'warn' : t.state === 'failed' || t.state === 'denied' ? 'bad' : 'done';
+      return h('button', { type: 'button', class: 'dp-sitem' + (sel ? ' on' : ''),
+        onclick: () => {
+          ch.sessionMode = 'task'; ch.focusTask = t.id; ch.sessOpen = false; ch.stick = true;
+          open(t.id); renderChat();
+        } },
+      h('span', { class: 'dp-sdot ' + dotCls, 'aria-hidden': 'true' }),
+      h('span', { class: 'dp-sbody' },
+        h('span', { class: 'dp-stitle', text: truncate(t.text || t.id, 54) }),
+        h('span', { class: 'dp-smeta', text: [t.executor || 'local', CBM.ago(t.created || t.updated)].filter(Boolean).join(' · ') })));
+    }));
+  }
   function renderChat() {
     if (!st.root || st.view !== 'chat') return;
-    const ch = st.chat, el = st.el, shown = chatTasks();
+    const ch = st.chat, el = st.el, allShown = chatTasks();
+    renderChatSessions(allShown);
+    let shown = allShown;
+    let lines = [...st.persona.lines.values()];
+    if (ch.sessionMode === 'task' && ch.focusTask) {
+      shown = allShown.filter((t) => t.id === ch.focusTask);
+      lines = lines.filter((l) => l.task === ch.focusTask);
+    } else if (ch.sessionMode === 'current' && ch.sessionSince > 0) {
+      shown = allShown.filter((t) => (t.created || t.updated || 0) >= ch.sessionSince - 1);
+      lines = lines.filter((l) => (l.at || 0) >= ch.sessionSince - 1);
+    }
     let { info, bad } = serviceNote();
-    const rows = chatRows(chatOrder(shown, (t) => t.created), [...st.persona.lines.values()], (t) => t.created);
+    const rows = chatRows(chatOrder(shown, (t) => t.created), lines, (t) => t.created);
     if (!info && !rows.length) {
-      info = 'Nothing here yet. Type a message below, or tap the microphone and say it. '
-        + (persona() ? `${pname()} answers, or picks who should do it and reports back here.` : 'The dispatcher picks who should do it and reports back here.');
+      info = ch.sessionMode === 'current' && ch.sessionSince > 0
+        ? 'New session ready. Type a message below, or pick any prior request from the sidebar.'
+        : 'Nothing here yet. Type a message below, or tap the microphone and say it. '
+          + (persona() ? `${pname()} answers, or picks who should do it and reports back here.` : 'The dispatcher picks who should do it and reports back here.');
     }
     el.talkNote.textContent = info;
     el.talkNote.className = (bad ? 'err' : 'dp-talknote') + (info ? '' : ' dp-hide');
@@ -4140,7 +4194,21 @@
       } }, el.talkNote, el.turns);
     // The composer growing, the keyboard opening or the window changing size all resize the conversation: keep its end in view.
     if (W.ResizeObserver) new W.ResizeObserver(() => chatStick()).observe(el.talk);
-    el.view_chat = h('div', { class: 'dp-view dp-chat dp-hide' }, el.stage, el.talk, c.bar);
+    el.sessCur = h('button', { type: 'button', class: 'dp-sfilt on', text: 'Current',
+      onclick: () => { ch.sessionMode = 'current'; ch.focusTask = ''; ch.stick = true; renderChat(); } });
+    el.sessAll = h('button', { type: 'button', class: 'dp-sfilt', text: 'All',
+      onclick: () => { ch.sessionMode = 'all'; ch.focusTask = ''; ch.stick = true; renderChat(); } });
+    el.sessToggle = h('button', { type: 'button', class: 'small dp-stoggle', text: 'History',
+      onclick: () => { ch.sessOpen = !ch.sessOpen; renderChatSessions(chatTasks()); } });
+    el.sessList = h('div', { class: 'dp-slist', role: 'list', 'aria-label': 'Prior requests' });
+    el.sess = h('aside', { class: 'dp-csess', 'aria-label': 'Sessions and prior requests' },
+      h('div', { class: 'dp-shead' },
+        h('button', { type: 'button', class: 'primary dp-newbtn', text: '+ New session', onclick: startNewSession }),
+        el.sessToggle),
+      h('div', { class: 'dp-sbar' }, el.sessCur, el.sessAll),
+      el.sessList);
+    el.cmain = h('div', { class: 'dp-cmain' }, el.stage, el.talk, c.bar);
+    el.view_chat = h('div', { class: 'dp-view dp-chat dp-hide' }, el.sess, el.cmain);
 
     // The header: the views, and the control level as a chip that opens its setting.
     el.chipBox = h('div', { class: 'dp-chipbox' });

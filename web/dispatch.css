@@ -258,7 +258,38 @@ button.dp-danger { background: var(--danger); border-color: var(--danger); color
    A gel bubble is a translucent fill, a brighter rim of the same colour (--dp-g) and a soft highlight inside. */
 .dp-root.dp-chatmode { display: flex; flex-direction: column; padding-bottom: 8px; }
 .dp-chatmode > .dp-head { flex: none; }
-.dp-chat { flex: 1 1 auto; min-height: 0; gap: 8px; --dp-shine: color-mix(in srgb, var(--panel) 78%, transparent); }
+.dp-chat { flex: 1 1 auto; flex-direction: row; min-height: 0; gap: 10px; --dp-shine: color-mix(in srgb, var(--panel) 78%, transparent); }
+.dp-cmain { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.dp-csess { flex: 0 0 232px; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px;
+  border-right: 1px solid var(--border); padding-right: 10px; }
+.dp-shead { display: flex; gap: 6px; align-items: center; }
+.dp-newbtn { flex: 1; font-family: var(--mono); font-size: 12px; padding: 6px 10px; border-radius: 7px; }
+.dp-stoggle { display: none; }
+.dp-sbar { display: flex; gap: 4px; }
+.dp-sfilt { flex: 1; padding: 3px 8px; font-family: var(--mono); font-size: 11.5px; border-radius: 6px;
+  background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
+.dp-sfilt.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.dp-slist { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; scrollbar-width: thin; }
+.dp-sitem { display: flex; align-items: flex-start; gap: 7px; text-align: left; padding: 7px 8px; border-radius: 7px;
+  background: transparent; border: 1px solid transparent; cursor: pointer; width: 100%; }
+.dp-sitem:hover { background: var(--panel2); border-color: var(--border); }
+.dp-sitem.on { background: var(--accent-soft); border-color: var(--accent); }
+.dp-sdot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin-top: 5px; background: var(--unmapped); }
+.dp-sdot.run { background: var(--fresh); }
+.dp-sdot.warn { background: var(--stale); }
+.dp-sdot.bad { background: var(--danger); }
+.dp-sbody { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.dp-stitle { font-size: 12.5px; font-weight: 550; line-height: 1.3; overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.dp-smeta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.dp-sempty { font-family: var(--mono); font-size: 11.5px; color: var(--muted); padding: 8px 4px; }
+@media (max-width: 760px) {
+  .dp-chat { flex-direction: column; gap: 6px; }
+  .dp-csess { flex: none; border-right: 0; border-bottom: 1px solid var(--border); padding-right: 0; padding-bottom: 6px; }
+  .dp-stoggle { display: inline-block; }
+  .dp-csess:not(.open) .dp-sbar, .dp-csess:not(.open) .dp-slist { display: none; }
+  .dp-csess.open .dp-slist { max-height: 210px; }
+}
 @media (prefers-color-scheme: dark) { .dp-chat { --dp-shine: color-mix(in srgb, var(--text) 15%, transparent); } }
 .dp-chat .sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 /* only the size is set here: glob.js draws into the host and styles it (.glob-stage) */
