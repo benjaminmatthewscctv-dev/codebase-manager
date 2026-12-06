@@ -3785,7 +3785,7 @@ class Dispatcher:
                         if c.get("id"):
                             reply["tool_call_id"] = c["id"]
                         messages.append(reply)
-                        sup_steps.append(f"step {steps}: {name}({self._tool_input(handover.hide_in(args, secrets))[:80]}) -> "
+                        sup_steps.append(f"step {steps}: {name}({json.dumps(self._tool_input(handover.hide_in(args, secrets)), default=str)[:80]}) -> "
                                          + ("DENIED: " if denied else "") + _one_line(handover.hide(result, secrets), 140))
                         failed_step = denied or result.startswith(("That did not work", "Refused", "Exit code 1", "Exit code 2"))
                         consec_err = consec_err + 1 if failed_step else 0
