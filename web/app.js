@@ -1355,7 +1355,7 @@ async function poll() {
 
 /* ---------------------------------------------------------------- module tabs (search, dispatcher, studio) */
 const Modes = {};
-const MODE_ORDER = ['search', 'dispatch', 'studio'];
+const MODE_ORDER = ['office', 'dispatch', 'crew', 'search', 'studio'];
 
 // Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen). The tab only
 // opens that screen: nothing of the page goes into it and nothing comes back. A browser, an older app, or a phone
@@ -1380,7 +1380,11 @@ function renderTabs() {
   if (!ids.length) { box.replaceChildren(); return; }
   const tab = (id, label, on, badge) => h('button', { class: 'tab' + (on ? ' on' : ''), onclick: () => (id ? CBM.setMode(id) : go({ w: S.ws ? '1' : '' })) },
     label, badge ? h('span', { class: 'badge', text: badge }) : null);
-  box.replaceChildren(tab('', 'Map', !S.route.m), ...ids.map((id) => {
+  box.replaceChildren(...ids.filter((id) => id === 'office').map((id) => {
+    let badge = 0;
+    try { badge = Modes[id].badge ? Modes[id].badge(S.ws) : 0; } catch (e) { badge = 0; }
+    return tab(id, Modes[id].label || id, S.route.m === id, badge);
+  }), tab('', 'Map', !S.route.m), ...ids.filter((id) => id !== 'office').map((id) => {
     let badge = 0;
     try { badge = Modes[id].badge ? Modes[id].badge(S.ws) : 0; } catch (e) { badge = 0; }
     return tab(id, Modes[id].label || id, S.route.m === id, badge);
@@ -1454,4 +1458,4 @@ window.addEventListener('resize', () => {
 });
 wireSearch();
 if (window.CBMGlob) window.CBMGlob.onColor(() => { if (!S.route.m) render(); });
-(async () => { await poll(); await loadModules(); await onRoute(); S.sig = projSig(); afterPoll(); setInterval(poll, 3000); })();
+(async () => { await poll(); await loadModules(); if (!location.hash && Modes.office) location.hash = '#m=office'; await onRoute(); S.sig = projSig(); afterPoll(); setInterval(poll, 3000); })();
