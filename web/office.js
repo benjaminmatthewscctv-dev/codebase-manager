@@ -100,6 +100,8 @@
     const text = st.cmdText.trim();
     if (!text) return;
     st.cmdText = '';
+    const inp = st.main && st.main.querySelector('.of-cmd input');
+    if (inp) inp.value = '';
     try {
       const r = await CBM.api('/api/dispatch/submit', { text, source: 'text' });
       CBM.toast('Dispatched: ' + (r.id || 'queued'));
@@ -114,6 +116,8 @@
     const text = st.noteText.trim();
     if (!text) return;
     st.noteText = '';
+    const inp = st.detail && st.detail.querySelector('.of-comms-in input');
+    if (inp) inp.value = '';
     try {
       await CBM.api('/api/office/note', { text });
       pushComms('Owner', 'Office', text, 'owner');
@@ -435,6 +439,13 @@
   }
 
   /* ---------------------------------------------------------------- UI Rendering */
+  function renderCommsRows(mergedComms) {
+    return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
+      h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
+      h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
+      h('span', { text: m.text }))) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
+  }
+
   function paintDetail() {
     if (!st.detail || !st.detail.isConnected) return;
     const slots = (st.data && st.data.slots) || [];
@@ -442,6 +453,15 @@
     const agent = st.agents[st.selected - 1] || st.agents[0];
     const mergedComms = [...st.localComms, ...((st.data && st.data.comms) || [])]
       .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
+
+    // If the user is actively typing in the Office Comms input, only update the message log in place
+    // so the input box never loses focus or drops characters on background polls.
+    const activeEl = document.activeElement;
+    if (activeEl && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
+      const log = st.detail.querySelector('.of-comms-log');
+      if (log) log.replaceChildren(...renderCommsRows(mergedComms));
+      return;
+    }
 
     st.detail.replaceChildren(h('div', { class: 'of-side' },
       h('div', {},
@@ -469,10 +489,7 @@
       h('div', { style: 'flex:1;display:flex;flex-direction:column;min-height:0' },
         h('h3', { text: '❯ Office Comms' }),
         h('div', { class: 'of-comms' },
-          h('div', { class: 'of-comms-log' }, mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
-            h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
-            h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
-            h('span', { text: m.text }))) : h('div', { class: 'of-empty', text: 'Waiting for office activity…' })),
+          h('div', { class: 'of-comms-log' }, ...renderCommsRows(mergedComms)),
           h('div', { class: 'of-comms-in' },
             h('input', { value: st.noteText, placeholder: 'Broadcast to office…',
               oninput: (e) => { st.noteText = e.target.value; },
@@ -484,9 +501,9 @@
     if (!st.main || !st.main.isConnected || CBM.S.route.m !== 'office') return;
     // Keep focus if user is actively typing in command or comms input
     const activeEl = document.activeElement;
-    const typingHere = activeEl && (st.main.contains(activeEl) || (st.detail && st.detail.contains(activeEl)))
-      && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-    if (typingHere) { paintDetail(); return; }
+    const typingMain = activeEl && st.main.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+    const typingDetail = activeEl && st.detail && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+    if (typingMain || typingDetail) { paintDetail(); return; }
 
     const d = st.data || { slots: [], queued: [], chats: [], summary: { running: 0, idle: MAX_AGENTS, queued: 0, approvals: 0, chats: 0 } };
     const sum = d.summary || {};
