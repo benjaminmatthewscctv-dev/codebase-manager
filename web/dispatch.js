@@ -2610,7 +2610,7 @@
         h('button', { type: 'button', class: 'dp-sitem',
           onclick: () => {
             ch.sessionMode = 'task'; ch.focusTask = t.id; ch.sessOpen = false; ch.stick = true;
-            open(t.id); renderChat();
+            go('chat', t.id); renderChat();
           } },
         h('span', { class: 'dp-sdot ' + dotCls, 'aria-hidden': 'true' }),
         h('span', { class: 'dp-sbody' },
