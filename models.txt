@@ -1,0 +1,3 @@
+# Installed Ollama models snapshot (used by scripts/bootstrap.ps1)
+gemma4:12b
+hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M

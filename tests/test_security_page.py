@@ -155,13 +155,13 @@ class Switches(unittest.TestCase):
     def test_a_switch_is_a_fixed_command_asked_for_not_run(self):
         code, body = call("POST", "/api/security/switch", {"switch": "portscan", "on": True})
         self.assertEqual((code, body["request"]), (200, "a-test1234"))
-        self.assertEqual(_Helper.asked[-1]["command"], r"& 'D:\_migration\14-harbor-sentry-switch.ps1' -PortScan on")
+        self.assertEqual(_Helper.asked[-1]["command"], f"& '{security.SWITCH_SCRIPT}' -PortScan on")
         self.assertEqual(_Helper.asked[-1]["actor"], "device:phone")
         call("POST", "/api/security/switch", {"switch": "blocking", "on": False})
-        self.assertEqual(_Helper.asked[-1]["command"], r"& 'D:\_migration\14-harbor-sentry-switch.ps1' -Blocking off")
+        self.assertEqual(_Helper.asked[-1]["command"], f"& '{security.SWITCH_SCRIPT}' -Blocking off")
         call("POST", "/api/security/switch", {"switch": "link", "on": False})                  # no on or off to it
         self.assertEqual(_Helper.asked[-1]["command"],
-                         r"& 'D:\_migration\14-harbor-sentry-switch.ps1' -Link -PortScan on")
+                         f"& '{security.SWITCH_SCRIPT}' -Link -PortScan on")
 
     def test_nothing_the_caller_sends_reaches_the_command(self):
         code, _ = call("POST", "/api/security/switch", {"switch": "portscan; Remove-Item C:\\ -Recurse", "on": True})

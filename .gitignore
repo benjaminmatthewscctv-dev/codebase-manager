@@ -1,5 +1,7 @@
-# machine state, logs, device fingerprints and certificates: never in git
+# machine state, logs, device fingerprints, workrooms, and WSL desk VM: never in git
 data/
+workroom/
+desk/
 __pycache__/
 *.pyc
 # built apps and source bundles

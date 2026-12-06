@@ -63,12 +63,13 @@ def opt(cfg, key):
 
 
 def root(cfg):
-    """The folder that holds every room: <drive of the first workspace root>/Dispatch-Workroom unless configured."""
+    """The folder that holds every room: configured workroom_root (relative paths resolve under TOOL_DIR),
+    else <drive of the first workspace root>/Dispatch-Workroom."""
     r = opt(cfg, "workroom_root")
-    if not r:
-        drive = os.path.splitdrive(os.path.abspath(cfg["roots"][0]))[0]
-        r = os.path.join(drive + os.sep, "Dispatch-Workroom")
-    return Path(os.path.abspath(r))
+    if r:
+        return config.resolve_path(r)
+    drive = os.path.splitdrive(os.path.abspath(cfg["roots"][0]))[0]
+    return Path(os.path.abspath(os.path.join(drive + os.sep, "Dispatch-Workroom")))
 
 
 def skip_dir(name, extra=()):

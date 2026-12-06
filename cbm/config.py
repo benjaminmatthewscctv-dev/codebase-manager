@@ -14,6 +14,19 @@ DATA = TOOL_DIR / "data"
 INDEX_DIR = DATA / "index"
 CARDS_DIR = DATA / "cards"
 WEB_DIR = TOOL_DIR / "web"
+SCRIPTS_DIR = TOOL_DIR / "scripts"
+
+
+def resolve_path(raw):
+    """Resolve a configured path: absolute paths stay as given; relative paths resolve under TOOL_DIR."""
+    p = Path(str(raw))
+    return p if p.is_absolute() else (TOOL_DIR / p).resolve()
+
+
+def script_path(name, fallback=r"D:\_migration"):
+    """Locate a Windows setup/helper script: prefer TOOL_DIR/scripts/<name>, else the legacy folder."""
+    p = SCRIPTS_DIR / name
+    return str(p) if p.exists() else os.path.join(fallback, name)
 
 # Directory names that hold vendored, generated or tool-owned files, never the user's own source.
 IGNORE_DIRS = {

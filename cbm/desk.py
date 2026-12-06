@@ -349,7 +349,11 @@ def machines():
 
 
 def desk_dir(cfg):
-    return Path(((cfg or {}).get("dispatch") or {}).get("desk_dir") or DEFAULT_DIR)
+    raw = ((cfg or {}).get("dispatch") or {}).get("desk_dir")
+    if raw:
+        return config.resolve_path(raw)
+    local_desk = config.TOOL_DIR / "desk"
+    return local_desk if local_desk.is_dir() else Path(DEFAULT_DIR)
 
 
 def _b64(text):

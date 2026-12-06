@@ -557,13 +557,13 @@ def recent():
 # ---------------------------------------------------------------- Harbor's Sentry, through a shared folder
 HARBOR_STALE_S = 60         # Sentry writes its state at least every 15 s; older than this and Harbor is not running
 HARBOR_DO = ("ban", "unban", "allow", "disallow", "trace", "refresh")
-SWITCH_SCRIPT = r"D:\_migration\14-harbor-sentry-switch.ps1"
+SWITCH_SCRIPT = config.script_path("14-harbor-sentry-switch.ps1")
 SWITCHES = {"portscan": ("-PortScan", "Windows' log of dropped packets, which Sentry's port-scan watch reads"),
             "blocking": ("-Blocking", "Harbor's Sentry blocking banned addresses at Windows Firewall"),
             # Not an on/off switch: it lets the Security page show and manage Sentry (two lines of Harbor's settings).
             "link": ("-Link -PortScan on", "link Harbor's Sentry to the Security page and turn on Windows' log of "
                                            "dropped packets for its port-scan watch")}
-RUN_LINK = r"D:\_migration\RUN-13-HARBOR-PORT-SCAN-LOG.cmd"
+RUN_LINK = config.script_path("RUN-13-HARBOR-PORT-SCAN-LOG.cmd")
 _fwlog = {"at": 0.0, "on": None}
 
 

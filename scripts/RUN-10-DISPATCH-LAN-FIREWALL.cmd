@@ -1,0 +1,3 @@
+@echo off
+echo Adding one firewall rule so a paired phone can reach the dispatcher on your home network (approve the UAC prompt)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoExit -NoProfile -ExecutionPolicy Bypass -File \"D:\_migration\10-dispatch-lan-firewall.ps1\"'"

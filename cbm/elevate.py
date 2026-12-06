@@ -35,8 +35,8 @@ LIVE = ("waiting", "running")
 MAX_WAITING = 6
 MAX_COMMAND = 8000
 MAX_KEPT = 200
-INSTALL = r"D:\_migration\RUN-8-INSTALL-DISPATCH-ELEVATION.cmd"
-ENROL = r"D:\_migration\RUN-9-ENROL-FINGERPRINT-KEY.cmd"
+INSTALL = config.script_path("RUN-8-INSTALL-DISPATCH-ELEVATION.cmd")
+ENROL = config.script_path("RUN-9-ENROL-FINGERPRINT-KEY.cmd")
 
 
 def opt(cfg, key):
