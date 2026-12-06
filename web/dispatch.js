@@ -2590,19 +2590,48 @@
   }
   async function startNewSession() {
     const ch = st.chat;
-    try { takePersona(await CBM.api('/api/persona/thread', {})); } catch (e) { /* persona may be off */ }
-    ch.sessionSince = Date.now() / 1000;
-    try { if (W.localStorage) W.localStorage.setItem('dp_session_since', String(ch.sessionSince)); } catch (e) { /* private mode */ }
+    let since = Date.now() / 1000;
+    try {
+      const r = await CBM.api('/api/dispatch/new_session', {});
+      if (r && r.since) since = r.since;
+    } catch (e) {
+      try { takePersona(await CBM.api('/api/persona/thread', {})); } catch (e2) { /* persona may be off */ }
+    }
+    ch.sessionSince = since;
+    try { if (W.localStorage) W.localStorage.setItem('dp_session_since', String(since)); } catch (e) { /* private mode */ }
     ch.sessionMode = 'current';
     ch.focusTask = '';
     ch.stick = true;
     renderChat();
     if (st.cel && st.cel.text) st.cel.text.focus();
-    CBM.toast('New session started — prior requests stay in the sidebar.');
+    CBM.toast('New session started — conversation context reset so projects do not mix.');
+  }
+  async function deleteChat(id, ev) {
+    if (ev) ev.stopPropagation();
+    try {
+      await CBM.api('/api/dispatch/delete', { id });
+      const ch = st.chat;
+      ch.known = ch.known.filter((t) => t.id !== id);
+      ch.shown = ch.shown.filter((t) => t.id !== id);
+      ch.full.delete(id); ch.created.delete(id); ch.err.delete(id);
+      st.extras = (st.extras || []).filter((t) => t.id !== id);
+      if (CBM.S.ws && CBM.S.ws.dispatch && Array.isArray(CBM.S.ws.dispatch.tasks)) {
+        CBM.S.ws.dispatch.tasks = CBM.S.ws.dispatch.tasks.filter((t) => t.id !== id);
+      }
+      if (ch.focusTask === id) { ch.focusTask = ''; ch.sessionMode = 'current'; }
+      if (st.selected === id) { st.selected = ''; st.detail = null; }
+      renderChat(); renderList(); renderDetail();
+      CBM.toast('Chat deleted');
+    } catch (e) { CBM.toast(e.message || 'Could not delete chat'); }
   }
   function renderChatSessions(allShown) {
     const box = st.el && st.el.sessList, ch = st.chat;
     if (!box) return;
+    const srvSince = Number((CBM.S.ws && CBM.S.ws.dispatch && CBM.S.ws.dispatch.session_since) || 0);
+    if (srvSince > ch.sessionSince) {
+      ch.sessionSince = srvSince;
+      try { if (W.localStorage) W.localStorage.setItem('dp_session_since', String(srvSince)); } catch (e) { /* ignore */ }
+    }
     if (st.el.sessCur) st.el.sessCur.classList.toggle('on', ch.sessionMode === 'current');
     if (st.el.sessAll) st.el.sessAll.classList.toggle('on', ch.sessionMode === 'all');
     if (st.el.sessToggle) st.el.sessToggle.textContent = `History (${allShown.length})`;
@@ -2614,17 +2643,21 @@
     }
     box.replaceChildren(...items.map((t) => {
       const sel = ch.sessionMode === 'task' && ch.focusTask === t.id;
+      const live = t.state === 'running' || t.state === 'planning' || t.state === 'queued';
       const dotCls = t.state === 'running' || t.state === 'planning' ? 'run'
         : t.state === 'needs_approval' ? 'warn' : t.state === 'failed' || t.state === 'denied' ? 'bad' : 'done';
-      return h('button', { type: 'button', class: 'dp-sitem' + (sel ? ' on' : ''),
-        onclick: () => {
-          ch.sessionMode = 'task'; ch.focusTask = t.id; ch.sessOpen = false; ch.stick = true;
-          open(t.id); renderChat();
-        } },
-      h('span', { class: 'dp-sdot ' + dotCls, 'aria-hidden': 'true' }),
-      h('span', { class: 'dp-sbody' },
-        h('span', { class: 'dp-stitle', text: truncate(t.text || t.id, 54) }),
-        h('span', { class: 'dp-smeta', text: [t.executor || 'local', CBM.ago(t.created || t.updated)].filter(Boolean).join(' · ') })));
+      return h('div', { class: 'dp-srow' + (sel ? ' on' : '') },
+        h('button', { type: 'button', class: 'dp-sitem',
+          onclick: () => {
+            ch.sessionMode = 'task'; ch.focusTask = t.id; ch.sessOpen = false; ch.stick = true;
+            open(t.id); renderChat();
+          } },
+        h('span', { class: 'dp-sdot ' + dotCls, 'aria-hidden': 'true' }),
+        h('span', { class: 'dp-sbody' },
+          h('span', { class: 'dp-stitle', text: truncate(t.text || t.id, 54) }),
+          h('span', { class: 'dp-smeta', text: [t.executor || 'local', CBM.ago(t.created || t.updated)].filter(Boolean).join(' · ') }))),
+        !live ? h('button', { type: 'button', class: 'dp-sdel', title: 'Delete this chat', 'aria-label': 'Delete this chat',
+          onclick: (ev) => deleteChat(t.id, ev) }, '×') : null);
     }));
   }
   function renderChat() {

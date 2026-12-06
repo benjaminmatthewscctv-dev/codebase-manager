@@ -141,6 +141,29 @@ class GpuPrimaryCpuConcurrentTests(unittest.TestCase):
         self.assertFalse(dispatch.Dispatcher._is_small_task({"plan": {"kind": "code"}}, "edit file", "workroom"))
         self.assertFalse(dispatch.Dispatcher._is_small_task({"plan": {"kind": "vision"}}, "check pic", "read"))
 
+    def test_new_session_resets_conversation_context_and_delete_removes_chat(self):
+        from cbm import dispatch
+        d = dispatch.Dispatcher({"roots": [str(_tmp)], "containers": []})
+        now = time.time()
+        old = {"id": "t-old111", "text": "Work on Project A", "state": "done", "result": "Done A",
+               "created": now - 30, "updated": now - 25}
+        cur = {"id": "t-cur222", "text": "Work on Project B", "state": "planning", "status": "Planning",
+               "created": now, "updated": now}
+        d.tasks["t-old111"] = old
+        d.tasks["t-cur222"] = cur
+        d.order = ["t-old111", "t-cur222"]
+        said_before, _ = d._conversation(cur)
+        self.assertEqual(len(said_before), 1)
+        # Starting a new session resets conversation context so Project A never leaks into Project B
+        d.new_session(PC)
+        said_after, _ = d._conversation(cur)
+        self.assertEqual(said_after, [])
+        # Deleting a finished chat removes it; deleting a live chat is refused
+        self.assertTrue(d.delete("t-old111", PC)["ok"])
+        self.assertNotIn("t-old111", d.tasks)
+        with self.assertRaises(Refused):
+            d.delete("t-cur222", PC)
+
 
 if __name__ == "__main__":
     unittest.main()

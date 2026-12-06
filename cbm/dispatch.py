@@ -100,7 +100,7 @@ LOCAL_SCOPES = ("read", "workroom", "machine")      # what a local model that ca
 # "rules": standing approvals (standing.py): "auto" makes a rule once the owner has approved one function
 # "rule_after" times in a row, "offer" only offers it, "off" lets no rule approve anything.
 SETTINGS = {"remote_max_scope": "machine", "speak": False, "executor": "auto", "level": 1, "pc_control": "ask",
-            "web": True, "rules": standing.MODE, "rule_after": standing.AFTER}
+            "web": True, "rules": standing.MODE, "rule_after": standing.AFTER, "session_since": 0.0}
 CLAUDE_MODELS = ["haiku", "sonnet", "opus"]
 GEMINI_MODELS = ["auto", "gemini-3-pro-preview", "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash",
                  "gemini-2.5-flash-lite"]
@@ -746,6 +746,7 @@ class Dispatcher:
         with self.lock:
             tasks = list(self.tasks.values())
             return {"tasks": [self._summary(self.tasks[i]) for i in self.order[-20:][::-1]],
+                "session_since": float(self.settings.get("session_since") or 0),
                     "pending": sum(1 for t in tasks if t["state"] == "needs_approval"),
                     "running": sum(1 for t in tasks if t["state"] == "running"),
                     "active": [{"project": (t.get("plan") or {}).get("project"), "task": t["id"]}
@@ -1248,6 +1249,46 @@ class Dispatcher:
                 pass
         return task
 
+    def delete(self, task_id, ctx):
+        """Delete a finished/cancelled/failed/denied chat task from memory and disk."""
+        task = self._need(task_id)
+        actor = ctx.get("actor", "local")
+        with self.lock:
+            if task["state"] in LIVE:
+                raise Refused("stop this task before deleting it", 409)
+            tid = task["id"]
+            self.tasks.pop(tid, None)
+            if tid in self.order:
+                self.order.remove(tid)
+            self.handles.pop(tid, None)
+        for suffix in (".json", ".stream.jsonl"):
+            p = _tasks_dir() / f"{tid}{suffix}"
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+        audit.log("task.deleted", tid, actor)
+        return {"ok": True, "id": tid}
+
+    def new_session(self, ctx):
+        """Reset conversation context so prior projects do not mix into new chats."""
+        actor = ctx.get("actor", "local")
+        now = time.time()
+        with self.lock:
+            self.settings["session_since"] = now
+            snap = dict(self.settings)
+        try:
+            index._write_json(_dir() / "settings.json", snap)
+        except OSError:
+            pass
+        try:
+            self._persona().new_thread(actor)
+        except Exception:
+            pass
+        audit.log("dispatch.new_session", actor=actor, since=now)
+        return {"ok": True, "since": now}
+
     def _stop_all(self):
         for stop in list(self.handles.values()):
             try:
@@ -1534,6 +1575,7 @@ class Dispatcher:
     def _conversation(self, task):
         """The last few finished exchanges, oldest first, and what is going on now: what lets a reply follow on."""
         now, said, busy = time.time(), [], []
+        since = float(self.settings.get("session_since") or 0)
         with self.lock:
             for tid in self.order[::-1]:
                 t = self.tasks[tid]
@@ -1541,7 +1583,7 @@ class Dispatcher:
                     continue
                 if t["state"] in LIVE or t["state"] == "needs_approval":
                     busy.append(f"- {t['state'].replace('_', ' ')}: {_one_line(t['text'], 120)} ({_one_line(t['status'], 120)})")
-                elif len(said) < TALK_TURNS and now - t.get("updated", 0) < TALK_WINDOW_S:
+                elif len(said) < TALK_TURNS and now - t.get("updated", 0) < TALK_WINDOW_S and (t.get("created") or t.get("updated") or 0) >= since:
                     answer = t.get("result") or t.get("error") or t.get("status") or ""
                     said.append(f"Owner: {_one_line(t['text'], 300)}\nDispatcher: {_one_line(answer, 400)}")
         return said[::-1], busy[:8]
@@ -3908,6 +3950,8 @@ def routes(app):
             d.approve(p.get("id"), p.get("scope"), p.get("target"), ctx))),
         ("POST", "/api/dispatch/deny"): _wrap(lambda d, p, ctx: d._view(d.deny(p.get("id"), ctx))),
         ("POST", "/api/dispatch/cancel"): _wrap(lambda d, p, ctx: d._view(d.cancel(p.get("id"), ctx))),
+        ("POST", "/api/dispatch/delete"): _wrap(lambda d, p, ctx: d.delete(p.get("id"), ctx)),
+        ("POST", "/api/dispatch/new_session"): _wrap(lambda d, p, ctx: d.new_session(ctx)),
         ("POST", "/api/dispatch/rerun"): _wrap(lambda d, p, ctx: d._view(d.rerun(p.get("id"), p.get("scope"), ctx))),
         ("POST", "/api/dispatch/stt"): _wrap(lambda d, p, ctx: d.stt(ctx.get("raw") or b"", ctx.get("type") or "",
                                                                      ctx.get("actor", "local"))),
