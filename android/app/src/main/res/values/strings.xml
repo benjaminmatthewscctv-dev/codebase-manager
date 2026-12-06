@@ -162,7 +162,7 @@
     <string name="answer_failed">That didn\'t work: %1$s</string>
     <string name="answer_failed_plain">the task failed</string>
     <string name="channel_approvals">Approvals needed</string>
-    <string name="channel_approvals_description">A dispatcher task is waiting for your approval</string>
+    <string name="channel_approvals_description">A dispatcher task is waiting for your approval, or an agent asks to use a program on your PC</string>
     <string name="watch_title">Watching for approvals and answers</string>
     <string name="watch_starting">Connecting to the PC…</string>
     <string name="watch_none">Connected. Nothing is waiting.</string>
@@ -179,14 +179,20 @@
 
     <!-- Admin approvals in the watcher -->
     <string name="channel_admin">Admin approvals</string>
-    <string name="channel_admin_description">An administrator command on your PC is waiting for your fingerprint</string>
-    <string name="admin_alert_title">An admin command is waiting for your fingerprint</string>
-    <string name="admin_alert_text">Tap to read the command and decide. Nothing runs unless you allow it.</string>
+    <string name="channel_admin_description">An administrator command, or an agent asking for your PC\'s desktop, is waiting for your fingerprint</string>
+    <string name="admin_alert_title">A request is waiting for your fingerprint</string>
+    <string name="admin_alert_text">An admin command, or an agent asking for the PC\'s desktop. Tap to read it and decide. Nothing happens unless you allow it.</string>
     <plurals name="watch_admin_waiting">
-        <item quantity="one">%1$d admin command is waiting for your fingerprint</item>
-        <item quantity="other">%1$d admin commands are waiting for your fingerprint</item>
+        <item quantity="one">%1$d request is waiting for your fingerprint</item>
+        <item quantity="other">%1$d requests are waiting for your fingerprint</item>
     </plurals>
     <string name="watch_both">%1$s; %2$s</string>
+    <plurals name="watch_ask_waiting">
+        <item quantity="one">%1$d program request is waiting for your answer</item>
+        <item quantity="other">%1$d program requests are waiting for your answer</item>
+    </plurals>
+    <string name="ask_alert_title">An agent asks to use a program on your PC</string>
+    <string name="ask_alert_text">Tap to read which and answer under Agents, Desk. With no answer in five minutes it is refused.</string>
 
     <!-- The consent screen for an administrator command (AdminActivity) -->
     <string name="admin_title_ask">Run this as administrator on %1$s?</string>
@@ -196,6 +202,17 @@
     <string name="admin_loading">Asking your PC for the request…</string>
     <string name="admin_expires_in">Expires in %1$s</string>
     <string name="admin_label_command">Command</string>
+    <string name="admin_label_grant">What you would allow</string>
+    <string name="grant_title_ask">Let an agent use the desktop of %1$s?</string>
+    <string name="grant_title_other">Desktop control for %1$s</string>
+    <string name="grant_allow">Allow with fingerprint</string>
+    <string name="grant_prompt_title">Allow desktop control</string>
+    <string name="grant_prompt_description">Your fingerprint signs the request shown on the screen behind this, and nothing else. No command is run.</string>
+    <string name="grant_denying">Telling the PC not to allow it…</string>
+    <string name="grant_done_title">Allowed</string>
+    <string name="grant_done_detail">The agent can now see the PC\'s screen and use its mouse and keyboard, for the time the request names. It ends sooner when the job ends, when you press Stop under Agents, Desk, or when you move the mouse at the PC. Nothing was run as administrator.</string>
+    <string name="grant_denied_detail">Nothing was allowed. The agent does not get the desktop.</string>
+    <string name="grant_expired_detail">Nothing was allowed. If it is still needed, the agent has to ask again.</string>
     <string name="admin_label_folder">Folder</string>
     <string name="admin_label_reason">Reason</string>
     <string name="admin_label_asked">Asked by</string>

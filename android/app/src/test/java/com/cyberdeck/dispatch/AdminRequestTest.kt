@@ -55,6 +55,40 @@ class AdminRequestTest {
         assertEquals(1795013900L, r.exp)
     }
 
+    // ------------------------------------------------------------------ a request for the desktop is not a command
+
+    /** As cbm/desktop.py writes it, inside the same signed form as a command. */
+    private val desktopLine = "# DESKTOP CONTROL, NOT A COMMAND: approving lets an agent (qwen2.5-coder:14b, job t-abc123) " +
+        "see this PC's screen and use its mouse and keyboard as you for 10 minute(s). Nothing is run as administrator."
+
+    @Test
+    fun aDesktopRequestIsReadAsAGrantFromTheSignedText() {
+        val r = AdminRequest.parse(with("Restart-Service Spooler", desktopLine))!!
+        assertEquals("desktop", r.grant)
+        assertEquals(desktopLine, r.command)
+        assertEquals("desktop", AdminRequest.grantOf(desktopLine))
+    }
+
+    @Test
+    fun aCommandIsNeverReadAsAGrant() {
+        assertNull(AdminRequest.parse(plain)!!.grant)
+        assertNull(AdminRequest.parse(awkward)!!.grant)
+        assertNull(AdminRequest.grantOf("Restart-Service Spooler # DESKTOP CONTROL, NOT A COMMAND: x"))
+        assertNull(AdminRequest.grantOf("# desktop control, not a command: x"))
+        assertNull(AdminRequest.grantOf("#DESKTOP CONTROL, NOT A COMMAND: x"))
+    }
+
+    @Test
+    fun aCommandCannotBorrowTheDesktopWordingByCarryingMoreLines() {
+        // The PC writes a line end inside text as \n; in the request it is a second line, which would run.
+        val two = AdminRequest.parse(with("Restart-Service Spooler", desktopLine + "\\nRemove-Item D:\\\\x -Recurse"))!!
+        assertTrue(two.command.contains('\n'))
+        assertNull(two.grant)
+        for (hidden in listOf("\r", "\n", "\t", "\u2028", "\u2029", "\u0085", "\u000B", "\u000C", "\u202E", "\u0000", "\u200B")) {
+            assertNull("with U+" + hidden[0].code.toString(16), AdminRequest.grantOf(desktopLine + hidden + "Remove-Item x"))
+        }
+    }
+
     @Test
     fun thePcsOwnWritingOfAnAwkwardCommandIsReadBackExactly() {
         val r = AdminRequest.parse(awkward)!!

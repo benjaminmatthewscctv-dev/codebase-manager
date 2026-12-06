@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -175,7 +176,16 @@ class Limits(unittest.TestCase):
         call(self.app, "POST", "/api/crew/internet", {"on": True}, route="local")
 
     def test_the_state_every_page_polls_carries_counts_only(self):
-        self.assertEqual(crew.state(self.app), {"running": 0, "waiting": 0, "workflows": 0})
+        self.assertEqual(crew.state(self.app), {"running": 0, "waiting": 0, "workflows": 0, "assignments": 0,
+                                                "practice": False, "harness": False, "notes_offered": 0,
+                                                "schedules": 0, "services_down": 0, "asks": [],
+                                                "desktop_held": False})
+
+    def test_a_waiting_program_request_shows_as_its_id_and_nothing_else(self):
+        from cbm import programs
+        waiting = [{"id": "p-1a2b3c4d", "task": "t-1", "program": "git", "severity": "high", "line": "git push"}]
+        with mock.patch.object(programs, "waiting", lambda: waiting):
+            self.assertEqual(crew.state(self.app)["asks"], ["p-1a2b3c4d"])
 
 
 class Models(unittest.TestCase):
@@ -348,6 +358,7 @@ class Video(unittest.TestCase):
         crew._Video._run = lambda v, app, flow, wait=0.01: self._run(v, app, flow, wait)
 
     def tearDown(self):
+        wait_for(lambda: not crew._video.live(), 4)     # a workflow still running would send to the next test's agent
         crew._Video._run = self._run
         studio._cache.update(online=False, error="not checked yet")
 

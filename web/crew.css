@@ -88,3 +88,11 @@
   .cr-meters { grid-template-columns: 1fr 1fr; }
   .cr-time { margin-left: 0; }
 }
+.cr-scroll { overflow-x: auto; }
+.cr-table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.cr-table th, .cr-table td { text-align: left; padding: 6px 10px 6px 0; border-top: 1px solid var(--border); white-space: nowrap; vertical-align: baseline; }
+.cr-table thead th { border-top: 0; color: var(--muted); font-weight: 600; font-size: 12.5px; }
+.cr-table tbody th { font-weight: 600; }
+.cr-desk { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; cursor: crosshair; background: #000; }
+.cr-form .cr-grow { flex: 1 1 220px; width: auto; }
+.cr-form > button { min-height: 38px; }

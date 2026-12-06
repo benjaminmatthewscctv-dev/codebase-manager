@@ -306,7 +306,7 @@ class AdminActivity : Activity() {
             "waiting" -> resume()
             "running" -> showRunning(parsed)
             "done", "failed" -> showFinished(state, json)
-            "denied" -> showEnd(R.string.admin_denied_title, getString(R.string.admin_denied_detail), null)
+            "denied" -> showDenied()
             "expired" -> showExpired()
             else -> problem(
                 R.string.admin_pc_error_title, getString(R.string.admin_state_unknown, AdminRequest.reveal(state.take(40))),
@@ -319,6 +319,12 @@ class AdminActivity : Activity() {
 
     /** Fill in the request. Every word of it comes from the text that would be signed. */
     private fun describe(s: AdminRequest.Shown) {
+        findViewById<TextView>(R.id.command_label).setText(
+            if (s.grant != null) R.string.admin_label_grant else R.string.admin_label_command
+        )
+        // A desktop request runs nothing, so it has no folder to run in.
+        val folderRow = if (s.grant != null) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.folder_label).visibility = folderRow
         findViewById<TextView>(R.id.command).text = AdminRequest.reveal(s.command)
         val concealed = AdminRequest.concealedCount(s.command)
         findViewById<TextView>(R.id.command_warning).apply {
@@ -331,8 +337,10 @@ class AdminActivity : Activity() {
             text = resources.getQuantityString(R.plurals.admin_command_size, lines, lines, s.command.length)
             visibility = if (lines > LONG_LINES || s.command.length > LONG_CHARS) View.VISIBLE else View.GONE
         }
-        findViewById<TextView>(R.id.folder).text =
-            if (s.cwd.isBlank()) getString(R.string.admin_no_folder) else AdminRequest.reveal(s.cwd)
+        findViewById<TextView>(R.id.folder).apply {
+            visibility = folderRow
+            text = if (s.cwd.isBlank()) getString(R.string.admin_no_folder) else AdminRequest.reveal(s.cwd)
+        }
         findViewById<TextView>(R.id.reason).text =
             if (s.reason.isBlank()) getString(R.string.admin_no_reason) else AdminRequest.reveal(s.reason)
         val by = AdminRequest.reveal(s.askedBy)
@@ -349,6 +357,12 @@ class AdminActivity : Activity() {
     /** A title that names the PC, once the request has said which PC it is for. */
     private fun heading(withHost: Int): String =
         shown?.let { getString(withHost, AdminRequest.reveal(it.host)) } ?: getString(R.string.admin_title_plain)
+
+    /** True when what is on screen asks for the PC's desktop and not for a command (read from the signed text). */
+    private fun grant(): Boolean = shown?.grant != null
+
+    /** One of two wordings: for a command to run, or for control of the desktop. */
+    private fun words(command: Int, desktop: Int): Int = if (grant()) desktop else command
 
     private fun clear() {
         sub.visibility = View.GONE
@@ -374,7 +388,7 @@ class AdminActivity : Activity() {
     private fun showLoading() {
         mode = Mode.LOADING
         clear()
-        title.text = heading(R.string.admin_title_other)
+        title.text = heading(words(R.string.admin_title_other, R.string.grant_title_other))
         busy(getString(R.string.admin_loading))
         close.visibility = View.VISIBLE
     }
@@ -382,7 +396,8 @@ class AdminActivity : Activity() {
     /** The question itself (ASK), and the same screen with its buttons at rest while an answer is sent (SENDING). */
     private fun drawAsk() {
         clear()
-        title.text = heading(R.string.admin_title_ask)
+        title.text = heading(words(R.string.admin_title_ask, R.string.grant_title_ask))
+        allow.setText(words(R.string.admin_allow, R.string.grant_allow))
         if (shown != null) {
             sub.visibility = View.VISIBLE
             allow.visibility = View.VISIBLE
@@ -445,6 +460,10 @@ class AdminActivity : Activity() {
 
     /** The command ran, or could not be run: the exit code and the end of what it printed. */
     private fun showFinished(state: String, json: JSONObject) {
+        if (grant() && state == "done") {
+            // Nothing ran, so there is no exit code and no output: say what was allowed and how it ends.
+            return showEnd(R.string.grant_done_title, getString(R.string.grant_done_detail), null)
+        }
         val res = json.optJSONObject("result")
         val lines = ArrayList<String>()
         if (res != null && !res.isNull("exit")) {
@@ -465,7 +484,13 @@ class AdminActivity : Activity() {
         )
     }
 
-    private fun showExpired() = showEnd(R.string.admin_expired_title, getString(R.string.admin_expired_detail), null)
+    private fun showExpired() = showEnd(
+        R.string.admin_expired_title, getString(words(R.string.admin_expired_detail, R.string.grant_expired_detail)), null,
+    )
+
+    private fun showDenied() = showEnd(
+        R.string.admin_denied_title, getString(words(R.string.admin_denied_detail, R.string.grant_denied_detail)), null,
+    )
 
     /** The request is over, one way or another. Nothing more is asked of the PC. */
     private fun showEnd(headline: Int, detail: String, printed: AdminRequest.Tail?) {
@@ -476,7 +501,7 @@ class AdminActivity : Activity() {
         main.removeCallbacks(ticker)
         notice = null
         clear()
-        title.text = heading(R.string.admin_title_other)
+        title.text = heading(words(R.string.admin_title_other, R.string.grant_title_other))
         result.visibility = View.VISIBLE
         resultTitle.setText(headline)
         resultDetail.text = detail
@@ -564,9 +589,9 @@ class AdminActivity : Activity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return     // no such dialog, and no key, before Android 9
         val cancel = CancellationSignal()
         val builder = BiometricPrompt.Builder(this)
-            .setTitle(getString(R.string.admin_prompt_title))
+            .setTitle(getString(words(R.string.admin_prompt_title, R.string.grant_prompt_title)))
             .setSubtitle(getString(R.string.admin_prompt_subtitle, AdminRequest.reveal(s.host).take(60)))
-            .setDescription(getString(R.string.admin_prompt_description))
+            .setDescription(getString(words(R.string.admin_prompt_description, R.string.grant_prompt_description)))
             .setNegativeButton(getString(R.string.admin_prompt_cancel), mainExecutor) { _, _ ->
                 if (prompt === cancel) {
                     prompt = null
@@ -668,7 +693,7 @@ class AdminActivity : Activity() {
         val mine = ++round
         dropHeld()
         mode = Mode.SENDING
-        sending = getString(R.string.admin_denying)
+        sending = getString(words(R.string.admin_denying, R.string.grant_denying))
         notice = null
         drawAsk()
         val app = applicationContext
@@ -680,7 +705,7 @@ class AdminActivity : Activity() {
 
     private fun denied(reply: Api.Reply) {
         when (reply.code) {
-            200 -> showEnd(R.string.admin_denied_title, getString(R.string.admin_denied_detail), null)
+            200 -> showDenied()
             401 -> problem(R.string.state_unpaired, getString(R.string.state_unpaired_message))
             409 -> if (spoiled) problem(R.string.admin_unreadable_title, getString(R.string.admin_already)) else load()
             else -> {

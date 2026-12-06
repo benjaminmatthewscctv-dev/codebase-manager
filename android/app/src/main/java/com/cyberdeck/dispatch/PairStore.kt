@@ -40,6 +40,7 @@ object PairStore {
     private const val K_PERSONA = "persona"
     private const val K_ENDED = "ended"
     private const val K_ADMIN_ALERTED = "admin_alerted"
+    private const val K_ASK_ALERTED = "ask_alerted"
     private const val K_ROUTES = "routes"
     private const val K_LAST_ROUTE = "last_route"
     private const val K_COOKIED = "cookied"
@@ -61,7 +62,7 @@ object PairStore {
         val sealed = seal(pairing.token) ?: return false
         // Everything learnt from the PC before belongs to that pairing, the routes and their pin included.
         return prefs(ctx).edit().putString(K_BASE, pairing.baseUrl).putString(K_TOKEN, sealed).remove(K_ALERTED)
-            .remove(K_PERSONA).remove(K_ENDED).remove(K_ADMIN_ALERTED)
+            .remove(K_PERSONA).remove(K_ENDED).remove(K_ADMIN_ALERTED).remove(K_ASK_ALERTED)
             .remove(K_ROUTES).remove(K_LAST_ROUTE).remove(K_COOKIED).commit()
     }
 
@@ -108,6 +109,13 @@ object PairStore {
 
     fun setAdminAlerted(ctx: Context, ids: Set<String>) {
         prefs(ctx).edit().putStringSet(K_ADMIN_ALERTED, HashSet(ids)).apply()
+    }
+
+    /** Ids of the program requests (an agent asking to use a Windows program) already alerted and still waiting. */
+    fun askAlerted(ctx: Context): Set<String> = prefs(ctx).getStringSet(K_ASK_ALERTED, null)?.toSet() ?: emptySet()
+
+    fun setAskAlerted(ctx: Context, ids: Set<String>) {
+        prefs(ctx).edit().putStringSet(K_ASK_ALERTED, HashSet(ids)).apply()
     }
 
     /**

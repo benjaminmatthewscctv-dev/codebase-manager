@@ -13,6 +13,13 @@ What the Agents page (web/crew.js) shows and changes, in a browser at the PC and
             comment, ideas for Shorts). The first three are the studio's own jobs, asked for through its API; the
             last is a dispatcher job at read scope, counted in the slots and written to the audit log like any
             other. Drafts are kept in data/crew/drafts and are the owner's to edit. Nothing is ever uploaded.
+  assign    assignments: one large job done in parts by several agents until a check finds it complete. All of
+            that is assign.py; this module only hands its routes on and counts what runs.
+  practice  practice sessions: small jobs with a check a program runs, and the pass rates by model. All of that
+            is practice.py; this module only hands its routes on.
+  schedule  jobs the manager files by itself at set times or every so often (schedule.py), handed on likewise.
+  social    the social sites local agents may read in a Chrome of their own (social.py), handed on likewise.
+  services  what the features stand on, checked, and restarted with the owner's button (services.py), likewise.
 
 Reading is answered wherever the manager answers. Limits and model choices are changed at the PC or over Tailscale
 only, like every other change to how this PC is used. The control level is not touched from here at all.
@@ -25,7 +32,8 @@ import time
 import uuid
 from urllib.parse import quote
 
-from . import audit, capacity, config, dispatch, hub, index, modelpick, remote, studio
+from . import (assign, audit, capacity, config, desk, desktop, dispatch, elevate, harness, hub, index, modelpick,
+               practice, programs, remote, schedule, services, social, studio)
 from .workroom import Refused
 
 LIMIT_KEYS = ("total",) + capacity.KINDS
@@ -77,7 +85,10 @@ WEB_LINE = (" You may search the internet to see how videos on this subject are 
 # What the drafting agent may be given. Above read the job passes the dispatcher's gate like any other.
 ACCESS = (("read", "Look and search", "Reads the material and searches the internet. Changes nothing."),
           ("workroom", "Workroom", "Also writes files and runs commands in a room of its own, sealed from the PC."),
-          ("machine", "This PC", "Full control of this PC, shell commands included. You approve it first."))
+          ("machine", "This PC", "Full control of this PC, shell commands included. You approve it first, until a "
+                                 "rule of yours does."))
+# What the standing approvals know the drafting job by: its brief differs with every episode, its function does not.
+DRAFT_FUNC = {"key": "video.draft", "label": "Video workflow: the drafting agent"}
 
 _lock = threading.RLock()
 _bases = {}                   # id(cfg) -> what config.json itself says, so "auto" can hand a choice back to it
@@ -238,6 +249,27 @@ def set_internet(app, body, ctx):
     return overview(app, ctx)
 
 
+def _rules(d, ctx):
+    """The standing approvals, with what this route may do to them."""
+    route = _route(ctx)
+    return {**d.rules_view(), "can_change": route == "local" and not ctx.get("remote")}
+
+
+def set_rules(app, body, ctx):
+    """{"mode": "off" | "offer" | "auto"} and/or {"after": n}: how rules are made, changed at the PC only like the
+    control level. {"key": ..., "action": "on" | "pause" | "remove" | "forget"}: one rule or one line of the record;
+    switching a rule on is for the PC, the rest only ever asks the owner more."""
+    d = dispatch.get(app.cfg)
+    if "mode" in body or "after" in body:
+        if _route(ctx) != "local" or ctx.get("remote"):
+            raise Refused("how rules are made is set at the PC", 403)
+        d.set_settings({**({"rules": body["mode"]} if "mode" in body else {}),
+                        **({"rule_after": body["after"]} if "after" in body else {})}, ctx)
+    if "key" in body:
+        d.rule_change(body, {**ctx, "route": _route(ctx)})
+    return _rules(d, ctx)
+
+
 def _job(d, task, waiting):
     plan, grant = task.get("plan") or {}, task.get("grant") or {}
     return {"id": task["id"], "text": dispatch._one_line(task["text"], 200), "state": task["state"],
@@ -271,7 +303,10 @@ def overview(app, ctx):
             "jobs": live[::-1], "recent": recent, "picks": _pick_view(d),
             "control": {"level": d.settings["level"], "pc_control": d._pc(), "web": d._web(),
                         "web_can_change": route == "local"},
-            "video": {"studio": bool(studio.state(app).get("online")), "flows": _video.live()}}
+            "rules": _rules(d, ctx),
+            "video": {"studio": bool(studio.state(app).get("online")), "flows": _video.live()},
+            "assign": assign.live(), "schedules": schedule.live(), "services_down": services.down(),
+            "asks": len(programs.waiting()), "desktop_held": desktop.held()}
 
 
 def models(app, ctx):
@@ -526,7 +561,7 @@ class _Video:
                 raise Refused("a job that controls this PC is sent at the PC or over Tailscale", 403)
         if not studio.state(app).get("online"):
             raise Refused("Scrapwired Studio is not running, and the takes and what was said in them are there. "
-                          "Start it from the Studio tab.", 409)
+                          "Start it under Agents, Services, or from the Studio tab.", 409)
         eps = _studio(app, "GET", "/api/episodes").get("episodes") or []
         if not any(isinstance(e, dict) and e.get("name") == episode for e in eps):
             raise Refused("the studio has no episode by that name", 404)
@@ -651,7 +686,7 @@ class _Video:
         brief = BRIEF.format(episode=flow["episode"], notes=notes, title_max=TITLE_MAX, material=text,
                              web=WEB_LINE if d._web() else "")
         task = d.submit(brief[:dispatch.MAX_TEXT], actor=flow["by"], executor=flow.get("executor"),
-                        scope=flow.get("access") or "read", route=flow["route"], direct=True)
+                        scope=flow.get("access") or "read", route=flow["route"], direct=True, func=DRAFT_FUNC)
         self._set(flow, step, task=task["id"], detail="waiting for an agent")
         end = time.time() + STEP_TIMEOUT["draft"]
         first = None            # the job whose agent asked for more access, kept in case the second run is not allowed
@@ -754,23 +789,48 @@ def routes(app):
         ("POST", "/api/crew/limits"): _wrap(set_limits),
         ("POST", "/api/crew/models"): _wrap(set_models),
         ("POST", "/api/crew/internet"): _wrap(set_internet),
+        ("POST", "/api/crew/rules"): _wrap(set_rules),
         ("GET", "/api/crew/video"): _wrap(video),
         ("POST", "/api/crew/video/run"): _wrap(lambda app, p, ctx: _video.start(app, p, ctx)),
         ("POST", "/api/crew/video/stop"): _wrap(lambda app, p, ctx: _video.stop(app, p.get("id"), ctx)),
         ("POST", "/api/crew/video/draft"): _wrap(lambda app, p, ctx: save_draft(p, ctx)),
+        **assign.routes(_wrap),
+        **practice.routes(_wrap),
+        **harness.routes(_wrap),
+        **desk.routes(_wrap),
+        **programs.routes(_wrap),
+        **desktop.routes(_wrap),
+        **schedule.routes(_wrap),
+        **social.routes(_wrap),
+        **services.routes(_wrap),
     }
 
 
 def state(app):
-    """Counts only: what the tab's badge shows."""
+    """Counts only: what the tab's badge shows. (And the bare ids of the program requests that wait, so that the
+    phone can alert once for each; which program and why is read under Agents, Desk, not here.)"""
     d = dispatch.get(app.cfg)
     with d.lock:
         running = sum(int(n) for k, n in d.active.items() if k in capacity.KINDS)
         waiting = len(d.pending)
-    return {"running": running, "waiting": waiting, "workflows": len(_video.live())}
+    return {"running": running, "waiting": waiting, "workflows": len(_video.live()),
+            "assignments": len(assign.live()), "practice": practice.live(), "harness": harness.live(),
+            "notes_offered": harness.waiting(),
+            "schedules": schedule.live(), "services_down": len(services.down()),
+            "asks": [a["id"] for a in programs.waiting()], "desktop_held": desktop.held()}
 
 
 def start(app):
     apply(app.cfg)
     _video.load()
     _video._save()
+    assign.start(app)
+    practice.start(app)
+    harness.start(app)
+    desk.start(app)
+    programs.start_up(app)
+    desktop.start_up(app)
+    elevate.get(app.cfg).kinds[desktop.KIND] = desktop.grant_kind()     # a fingerprint can grant the desktop
+    schedule.start(app)
+    social.start(app)
+    services.start(app)

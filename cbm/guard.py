@@ -24,6 +24,7 @@ import sys
 READ = ("Read", "Grep", "Glob")
 WRITE = ("Edit", "Write", "NotebookEdit")
 WEB = ("WebSearch", "WebFetch")     # with the internet switched on: this guard says nothing, the web hook decides
+PRACTICE_CLOSED = re.compile(r"^(practice_bank\.py|test_practice\.py|test_harness\.py)$", re.I)
 
 
 def _real(path):
@@ -55,15 +56,24 @@ def decide(call, g):
         return None, "left to the web hook", None
     if name in READ:
         secret = re.compile(g["secret"], re.I)
+        practising = bool(g.get("practice"))
         for key in ("file_path", "path"):
             v = inp.get(key)
             if isinstance(v, str) and v:
-                parts = [p for p in re.split(r"[\\/]+", full(v)) if p and not p.endswith(":")]
+                resolved = full(v)
+                parts = [p for p in re.split(r"[\\/]+", resolved) if p and not p.endswith(":")]
                 if any(secret.search(p) for p in parts):
                     return "deny", "Credential files stay closed: their contents are never read into a conversation.", None
+                if practising and (any(PRACTICE_CLOSED.search(p) for p in parts)
+                                   or re.search(r"[\\/]data[\\/]practice([\\/]|$)", resolved, re.I)):
+                    return "deny", "Practice bank and answer files stay closed during practice.", None
         v = inp.get("glob")
-        if isinstance(v, str) and v and any(secret.search(p) for p in re.split(r"[\\/]+", v) if p):
-            return "deny", "Credential files stay closed: their contents are never read into a conversation.", None
+        if isinstance(v, str) and v:
+            gparts = [p for p in re.split(r"[\\/]+", v) if p]
+            if any(secret.search(p) for p in gparts):
+                return "deny", "Credential files stay closed: their contents are never read into a conversation.", None
+            if practising and any(PRACTICE_CLOSED.search(p) for p in gparts):
+                return "deny", "Practice bank and answer files stay closed during practice.", None
         return "allow", "reading is allowed anywhere on this PC", None
     if name in WRITE:
         path = inp.get("file_path") or inp.get("notebook_path") or ""

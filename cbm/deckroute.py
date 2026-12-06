@@ -36,6 +36,7 @@ WANTS_RE = re.compile(
 _HERE_RE = re.compile(r"\b(?:on|at)\s+(?:this|the|my)\s+(?:home\s+)?(?:pc|computer|workstation)\b|\bworkroom\b|\bAI-Cyberdeck\b", re.I)
 POLL_S = 1.5
 LOST_AFTER = 40             # polls that may fail in a row (about a minute) before the deck counts as lost
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # tailnet/local: never via a web proxy
 
 
 def settings(cfg):
@@ -65,7 +66,7 @@ def wants(text, cfg):
 def _call(s, path, body=None, timeout=20):
     req = urllib.request.Request(s["url"] + path, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json", "X-Deck-Token": s["token"]})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _OPENER.open(req, timeout=timeout) as r:
         return json.loads(r.read() or b"{}")
 
 

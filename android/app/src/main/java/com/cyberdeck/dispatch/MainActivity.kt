@@ -132,7 +132,7 @@ class MainActivity : Activity() {
         setUpWebView()
         setUpBack()
 
-        wanted = savedInstanceState?.getString(STATE_HASH) ?: taskHash(intent) ?: HASH_DISPATCH
+        wanted = savedInstanceState?.getString(STATE_HASH) ?: placeHash(intent) ?: HASH_DISPATCH
         selectTab(wanted)
         connect()
 
@@ -143,7 +143,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        taskHash(intent)?.let { navigate(it) }
+        placeHash(intent)?.let { navigate(it) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -964,6 +964,9 @@ class MainActivity : Activity() {
         const val ACTION_OPEN_TASK = "com.cyberdeck.dispatch.OPEN_TASK"
         const val EXTRA_TASK = "task"
 
+        /** Open the page on Agents, Desk: where a program an agent asks for is answered. */
+        const val ACTION_OPEN_DESK = "com.cyberdeck.dispatch.OPEN_DESK"
+
         /** True while this screen is showing: the watcher then leaves the persona's answers to the page. */
         @Volatile
         var visible = false
@@ -972,6 +975,7 @@ class MainActivity : Activity() {
         private const val HASH_DISPATCH = "#m=dispatch"
         private const val HASH_MAP = "#w=1"
         private const val HASH_STUDIO = "#m=studio"
+        private const val HASH_DESK = "#m=crew&x.view=desk"
         private const val STATE_HASH = "hash"
         private const val BLANK = "about:blank"
         private const val REQ_MIC = 1
@@ -988,5 +992,9 @@ class MainActivity : Activity() {
 
         private fun taskHash(intent: Intent?): String? =
             intent?.getStringExtra(EXTRA_TASK)?.takeIf { TASK_ID.matches(it) }?.let { taskHash(it) }
+
+        /** The place in the page an intent asks for: a fixed one of this app's own, never a hash from outside. */
+        private fun placeHash(intent: Intent?): String? =
+            if (intent?.action == ACTION_OPEN_DESK) HASH_DESK else taskHash(intent)
     }
 }

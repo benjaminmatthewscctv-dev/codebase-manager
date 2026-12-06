@@ -7,7 +7,39 @@ network or a website when the PC offers those, choosing between them by itself.
 
 Package `com.cyberdeck.dispatch`. Kotlin, one module, no Java or Kotlin libraries (Android framework and Kotlin
 stdlib only; JUnit and org.json for the unit tests). Since 1.7 it carries one native library, the model engine
-behind the Offline screen (llama.cpp). Current version: **1.8** (versionCode 9).
+behind the Offline screen (llama.cpp). Current version: **1.9** (versionCode 10).
+
+## Version 1.9: the desktop by fingerprint, and programs an agent asks for
+
+The PC's dispatcher learnt two things on 4 December 2026 (`cbm/programs.py`, `cbm/desktop.py`; the PC's README,
+"Windows programs by the dispatcher's judgement, the real desktop by fingerprint"). The pages for both are the PC's
+own and needed no app update. What 1.9 adds is the native part.
+
+- **A desktop request is not shown as a command.** An agent that asks for the PC's screen, mouse and keyboard is
+  allowed the same way as an admin command: with this phone's fingerprint key. Until 1.8 the consent screen titled
+  it "Run this as administrator on <PC>?", which is not what it is. Now the screen reads "Let an agent use the
+  desktop of <PC>?", the text is labelled "What you would allow", there is no Folder row, the fingerprint dialog is
+  titled "Allow desktop control", and the end reads "Allowed", with how it ends (the time runs out, the job ends,
+  Stop under Agents, Desk, or you move the mouse at the PC) in place of an exit code.
+- **How the app tells the two apart** (`AdminRequest.grantOf`): from the text that is signed, never from another
+  field of the PC's reply. The command has to be the one line the PC writes for it, beginning
+  `# DESKTOP CONTROL, NOT A COMMAND: `, with no line end, tab or hidden character anywhere in it. A command that
+  begins with that line and carries more on a second line is shown as a command, with the usual wording.
+- **A program an agent asks for.** When the dispatcher leaves a program to you (severity high, or your word on its
+  set is "ask"), the request waits five minutes under Agents, Desk. With "Watch for approvals and answers" on, the
+  phone now says "An agent asks to use a program on your PC". Tapping it opens the page on Agents, Desk
+  (`MainActivity.ACTION_OPEN_DESK`, the fixed place `#m=crew&x.view=desk`), where the program, its arguments and
+  the dispatcher's reasons are, and where you answer. The alert has no answer button. `/api/state` carries only
+  the ids of the waiting requests (`crew.asks`), so the alert does not name the program; the PC answers a reply
+  only at the PC or over Tailscale, as before.
+- **The watcher's line** counts them too ("1 program request is waiting for your answer"), and the fingerprint
+  alert now says "A request is waiting for your fingerprint", since it may be either kind.
+- **Tests.** `AdminRequestTest.kt` (three new cases: a desktop request is read as one, a command never is, more
+  lines or hidden characters take the wording away) and `ProgramAskTest.kt`; 175 unit tests pass and lint finds
+  nothing. Signed with the same debug key as 1.8 (checked with `apksigner`), so it installs over 1.8.
+- **Not run on a phone.** Built, unit-tested and linted on the PC. Not seen on a device: the new wording on the
+  consent screen, the program alert and where its tap lands, and the first update from the PC itself (1.8 to 1.9
+  is the first build offered that way).
 
 ## Version 1.8: updates from the PC
 

@@ -80,6 +80,9 @@ def _port(url):
         return 80
 
 
+_OPENER = request.build_opener(request.ProxyHandler({}))  # local studio service: never via a web proxy
+
+
 def _fetch(base, path, method="GET", body=None, timeout=5, ctype=None):
     """-> (status, content-type, bytes). body: bytes are sent as they are (with ctype), anything else as JSON.
     Raises OSError when the studio cannot be reached."""
@@ -94,7 +97,7 @@ def _fetch(base, path, method="GET", body=None, timeout=5, ctype=None):
         headers["Content-Type"] = "application/json"
     try:
         req = request.Request(base + path, data=data, method=method, headers=headers)
-        with request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             return r.status, r.headers.get("Content-Type", ""), r.read(MAX_BODY + 1)
     except error.HTTPError as e:
         return e.code, e.headers.get("Content-Type", ""), e.read(MAX_BODY + 1)

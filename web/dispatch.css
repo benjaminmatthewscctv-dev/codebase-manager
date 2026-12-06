@@ -191,6 +191,7 @@ button.dp-danger { background: var(--danger); border-color: var(--danger); color
 /* ---- dock: one row of task bubbles under every mode */
 .dp-dock { display: flex; align-items: center; min-width: 0; }
 .dp-docknote { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; white-space: nowrap; }
+.dp-docksvc { color: var(--danger); font-weight: 600; cursor: pointer; }
 .dp-dockrow { display: flex; align-items: center; gap: 6px; padding: 4px 10px; overflow-x: auto; overflow-y: hidden; flex: 1 1 auto; min-width: 0;
   scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
 .dp-dockrow:empty { display: none; }

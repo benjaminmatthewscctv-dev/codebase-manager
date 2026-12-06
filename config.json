@@ -5,7 +5,7 @@
   "agent_concurrency": 4,
   "remote": {"enabled": true, "host": "tailscale", "port": 8766, "lan": true, "lan_port": 8768, "web": true, "web_port": 8769, "web_front_port": 8770},
   "dispatch": {
-    "local_model": "orcarouter/Qwen3.8-27B-Uncensored:latest",
+    "local_model": "qwen3:14b",
     "router": ["claude:haiku", "ollama:resident"]
   }
 }

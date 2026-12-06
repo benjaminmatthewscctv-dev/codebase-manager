@@ -315,11 +315,13 @@ class Rooms:
                 pass
         return sorted(out, key=lambda r: (r["state"] != "open", -r.get("updated", 0)))
 
-    def find(self, source):
-        """The open room that mirrors this folder (source None: the scratch room), or None."""
+    def find(self, source, assignment=None):
+        """The open room that mirrors this folder (source None: the scratch room), or None. A room made for an
+        assignment (assign.py) is that assignment's alone: it is found only when the assignment is named."""
         want = _real(source) if source else None
         for room in self.list():
-            if room["state"] == "open" and (_real(room["source"]) if room.get("source") else None) == want:
+            mirrors = (_real(room["source"]) if room.get("source") else None) == want
+            if room["state"] == "open" and mirrors and (room.get("assignment") or None) == (assignment or None):
                 return room
         return None
 
@@ -367,12 +369,13 @@ class Rooms:
         return res
 
     # ---- opening a room
-    def open(self, name, source=None, actor="local", project=None, fresh=False, progress=None):
-        """The room for a folder: the one already open for it, or a new mirror. -> (room, created)"""
+    def open(self, name, source=None, actor="local", project=None, fresh=False, progress=None, assignment=None):
+        """The room for a folder: the one already open for it, or a new mirror. -> (room, created)
+        `assignment`: the id of the assignment this room belongs to; no other job is ever given it."""
         with self.opening:
-            return self._open(name, source, actor, project, fresh, progress)
+            return self._open(name, source, actor, project, fresh, progress, assignment)
 
-    def _open(self, name, source, actor, project, fresh, progress):
+    def _open(self, name, source, actor, project, fresh, progress, assignment=None):
         if source:
             source = os.path.abspath(str(source))
             if not os.path.isdir(source):
@@ -381,7 +384,7 @@ class Rooms:
                 raise Refused("the workroom cannot mirror itself or a folder that contains it")
         with self.lock:
             if not fresh:
-                room = self.find(source)
+                room = self.find(source, assignment)
                 if room:
                     return room, False
             base = root(self.cfg)
@@ -395,7 +398,7 @@ class Rooms:
             room = {"id": rid, "name": str(name or "scratch")[:60], "project": project, "source": source,
                     "dir": str(folder), "work": str(work), "created": time.time(), "updated": time.time(),
                     "by": actor, "state": "open", "files": 0, "bytes": 0, "skipped": [], "applied": [],
-                    "tasks": [], "sealed": False}
+                    "tasks": [], "sealed": False, **({"assignment": str(assignment)} if assignment else {})}
         try:
             folder.mkdir()
             try:
@@ -525,7 +528,7 @@ class Rooms:
 
     def summary(self, room, counts=True):
         s = {k: room.get(k) for k in ("id", "name", "project", "source", "dir", "work", "created", "updated", "by",
-                                      "state", "files", "bytes", "sealed")}
+                                      "state", "files", "bytes", "sealed", "assignment")}
         s["skipped"] = room.get("skipped_count", len(room.get("skipped") or []))
         s["busy"] = self.in_use(room["id"])
         s["applied"] = len(room.get("applied") or [])

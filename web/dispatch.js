@@ -113,7 +113,16 @@
     return rows;
   }
   // Does a change of the control level, or of PC control, need a second look before it is saved?
-  const levelNeedsConfirm = (from, to) => to === 3 && from !== 3;
+  // At the PC only level 3 is asked about once more; from a phone every step up is (remote: true).
+  const levelNeedsConfirm = (from, to, remote) => (to === 3 && from !== 3) || (!!remote && Number.isInteger(from) && to > from);
+  // What stepping up to a level means, for the question asked before it is saved.
+  const LEVEL_ASK = {
+    1: 'Work in the workroom then runs without asking you first: agents change copies and test them sealed. Overwriting an original still waits for you.',
+    2: 'Overwriting an original with its workroom copy then runs without asking you first. Every replaced file is backed up.',
+    3: 'Everything is then approved automatically: work in the workroom and overwriting your originals both run without asking you first.',
+  };
+  // Whether this page may change the level: at the PC always; on a phone when the PC says the route allows it.
+  const levelEditable = (isRemote, settings) => !isRemote || !!(settings && settings.level_can_change === true);
   const pcNeedsConfirm = (from, to) => to === 'auto' && from !== 'auto';
 
   /* ---- the consent prompt: one waiting task at a time, the one that has waited longest first */
@@ -181,9 +190,20 @@
 
   const DOCK_KEEP = 600; // seconds a finished task stays in the dock
   function dockTasks(tasks, now) {
-    const keep = (tasks || []).filter((t) => t && t.id && (stateInfo(t.state).active || now - (t.updated || 0) <= DOCK_KEEP));
+    // a practice job (practice.py) is the manager's own exercise: it is in the job list, never in the dock
+    // a schedule's run (schedule.py) is in the dock while it runs or waits for approval; once over it is on the Schedules page
+    const keep = (tasks || []).filter((t) => t && t.id && !t.practice
+      && (stateInfo(t.state).active || (!t.schedule && now - (t.updated || 0) <= DOCK_KEEP)));
     const first = (t) => (t.state === 'needs_approval' ? 0 : 1);
     return keep.map((t, i) => [t, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map((x) => x[0]);
+  }
+
+  // What the dock says when something the features stand on is down (cbm/services.py); '' when all is well.
+  function downNote(services) {
+    const down = (services || []).filter((s) => s && s.name);
+    if (!down.length) return '';
+    const busy = down.every((s) => s.state === 'restarting');
+    return (busy ? 'Restarting: ' : 'Not running: ') + down.map((s) => s.name).join(', ') + (busy ? '' : ' · Restart');
   }
 
   const pad = (n) => String(n).padStart(2, '0');
@@ -549,13 +569,14 @@
     const direct = isDirect(plan), result = t.result ? String(t.result) : '';
     const facts = direct ? '' : taskFacts(t).join(' · ');
     x.direct = direct;
+    x.service = t.service && t.service.key ? t.service : null; // the service this job waits for, or failed for want of
     x.admin = isAdmin(plan); // its result is a command's output, shown as it was printed
     // The room an agent worked in, once the task has ended: its changes can be reviewed and copied to the original from there.
     x.room = t.room && t.room.id && !stateInfo(state).active ? t.room : null;
     // The persona's own lines: what it said when it put an agent on the job, and the face that goes with what it says now.
     x.say = t.say ? String(t.say) : '';
     x.mood = lineMood(t);
-    if (state === 'planning') x.live = PLANNING_LINE;
+    if (state === 'planning') x.live = x.service && status ? status : PLANNING_LINE; // held for a service: it says which
     else if (state === 'needs_approval') { if (t.plan) x.ask = true; else x.live = 'Your approval is needed. Loading the details…'; }
     else if (state === 'queued' || state === 'running') { x.live = status || (state === 'queued' ? 'Waiting to start…' : 'Working…'); x.activity = true; }
     else if (state === 'done') {
@@ -748,8 +769,8 @@
   }
 
   const pure = { STATES, stateInfo, stateClass, SCOPE_ORDER, SCOPE_NAME, scopeRank, scopeName, oldScope, scopePhrase, folderName, narrowerScopes, approvalChoices,
-    LEVEL_NAMES, PC_LABEL, levelInfo, levelChip, autoLines, levelNeedsConfirm, pcNeedsConfirm, consentQueue, consentPick, consentTone, consentTitle, askedBy,
-    consentView, byManager, rerunScopes, grantText, fingerprintBy, isAdmin, dockTasks, clock, stamp, duration,
+    LEVEL_NAMES, PC_LABEL, levelInfo, levelChip, autoLines, levelNeedsConfirm, pcNeedsConfirm, LEVEL_ASK, levelEditable, consentQueue, consentPick, consentTone, consentTitle, askedBy,
+    consentView, byManager, rerunScopes, grantText, fingerprintBy, isAdmin, dockTasks, downNote, clock, stamp, duration,
     money, truncate, actorText, summariseEvents, eventKey, summaryOf, mergeTasks, speechFor, transitions, pickMime, baseMime, srAction, micError,
     rms, silenceTracker, modelOptions, auditEntry, valueText, dataLines, auditText, needsRefresh, chatStale, taskFacts, when, clip, atBottom,
     avatarState, planSentence, chatTask, exchangeOf, chatOrder, PLANNING_LINE, stickAfter,
@@ -1433,6 +1454,21 @@
     return act('deny', '/api/elevate/deny', { id }, (r) => { st.consent.decided.set(id, Date.now()); lib.keep(r); });
   };
   const cancel = (t) => act('cancel', '/api/dispatch/cancel', { id: t.id }, keepTask);
+  // A service a job waits for is started again from the job itself: one fixed recipe on the PC (cbm/services.py),
+  // taken at the PC or over Tailscale. The job starts by itself when the service answers.
+  async function restartService(svc) {
+    if (st.svcBusy) return;
+    st.svcBusy = svc.key;
+    if (st.root) paintTask();
+    try {
+      await CBM.api('/api/crew/services/restart', { key: svc.key });
+      CBM.toast('Restarting ' + svc.name + '. A job that waits for it starts when it is back.');
+    } catch (e) { CBM.toast(/\b404\b|not found/i.test(e.message) ? 'A service is restarted at the PC or with Tailscale on.' : e.message); }
+    st.svcBusy = '';
+    if (st.root) { paintTask(); scheduleFast(); }
+  }
+  const serviceButton = (svc) => h('button', { type: 'button', class: 'primary', 'data-k': 'service', disabled: !!st.svcBusy,
+    text: st.svcBusy === svc.key ? 'Restarting…' : 'Restart ' + svc.name, onclick: (e) => { e.stopPropagation(); restartService(svc); } });
   const rerun = (t, scope = st.rerunScope) => act('rerun', '/api/dispatch/rerun', scope ? { id: t.id, scope } : { id: t.id }, sent);
   const errBox = (t) => (st.actErr && st.actId === t.id ? h('div', { class: 'err', role: 'alert', text: 'That did not work: ' + st.actErr }) : null);
 
@@ -1935,7 +1971,7 @@
         h('p', { class: 'sub', text: 'Control of this PC is separate: it lets an agent act on the real PC instead of a copy. "Ask me each time" is available at every level; "Automatic" is available at level 3.' }),
         h('h2', { text: 'About remote use' }),
         h('p', { text: 'A paired phone sees this same dashboard over Tailscale. It can send tasks, watch them and approve them, up to the scope you allow here.' }),
-        h('p', { class: 'sub', text: 'Pairing and revoking are done only at the PC, and so is changing the control level. "Voice on this device" is kept on each device.' }),
+        h('p', { class: 'sub', text: 'Pairing and revoking are done only at the PC. The control level is changed at the PC, or in the phone app while it is connected over Tailscale. "Voice on this device" is kept on each device.' }),
         h('h2', { text: 'About administrator commands' }),
         h('p', { text: 'Some things need administrator rights on this PC. Such a command is never run on trust: it is shown to you, and the PC runs it once, exactly as shown, only after your phone has signed it with a key that your fingerprint unlocks.' }),
         h('p', { class: 'sub', text: 'The key stays inside your phone and is enrolled at the PC by hand. This page holds no key: it can show a command and refuse it, never approve it.' }),
@@ -2076,8 +2112,9 @@
     if (st.rerunScope && !scopes.includes(st.rerunScope)) st.rerunScope = '';
     // Whether the level lets the chosen scope start by itself: said under the picker, so "Run again" holds no surprise.
     const lv = levelNow(), runsAlone = st.rerunScope === 'read' || (st.rerunScope === 'workroom' && lv != null && lv >= 1) || (st.rerunScope === 'machine' && pcNow() === 'auto');
-    fill(el.dActions, JSON.stringify([t.id, t.state, st.act, need || st.actId !== t.id ? '' : st.actErr, st.rerunScope, direct, copies, scopes, runsAlone, adm]), () => {
+    fill(el.dActions, JSON.stringify([t.id, t.state, st.act, need || st.actId !== t.id ? '' : st.actErr, st.rerunScope, direct, copies, scopes, runsAlone, adm, t.service ? t.service.key : '', st.svcBusy || '']), () => {
       const out = [];
+      if (t.service && t.service.can_restart) out.push(serviceButton(t.service));
       if (['planning', 'queued', 'running'].includes(t.state)) {
         out.push(h('button', { type: 'button', disabled: busy, text: st.act === 'cancel' ? 'Cancelling…' : 'Cancel task', onclick: () => cancel(t) }));
       }
@@ -2468,6 +2505,8 @@
       h('div', { class: 'dp-gel dp-gel-ai dp-gel-live' },
         h('div', { class: 'dp-liverow' }, h('span', { class: 'dp-dots', 'aria-hidden': 'true' }, h('i', {}), h('i', {}), h('i', {})), r.liveText),
         r.toggle, r.feed));
+    r.svc = h('div', { class: 'dp-slot' });
+    r.live.lastChild.appendChild(r.svc);
     r.end = h('div', { class: 'dp-slot' });
     r.rate = h('div', { class: 'dp-rate dp-hide' });
     r.note = h('div', { class: 'dp-turnnote dp-hide' });
@@ -2499,11 +2538,13 @@
       r.toggle.textContent = open ? 'Hide activity' : 'Show activity';
       r.toggle.setAttribute('aria-expanded', String(open));
       if (open) feedInto(r.feed, r, t);
+      const sv = x.service && x.service.can_restart ? x.service : null;
+      fill(r.svc, JSON.stringify([sv ? sv.key : '', st.svcBusy || '']), () => (sv ? [h('div', { class: 'dp-btnrow' }, serviceButton(sv))] : []));
     }
 
     const e = x.end;
     const okBy = e && x.admin && t.grant ? 'Approved ' + grantText(t.grant) + '.' : '';
-    fill(r.end, JSON.stringify(e ? [e, x.avatar, ch.wide.has(id), st.actId === id ? [st.act, st.actErr] : !!st.act, x.room ? roomSig(t) : 0, okBy] : 0), () => {
+    fill(r.end, JSON.stringify(e ? [e, x.avatar, ch.wide.has(id), st.actId === id ? [st.act, st.actErr] : !!st.act, x.room ? roomSig(t) : 0, okBy, x.service ? x.service.key : '', st.svcBusy || ''] : 0), () => {
       if (!e) return [];
       const wide = ch.wide.has(id), folded = clip(e.text, RESULT_CHARS, RESULT_LINES), kids = [];
       if (e.note) kids.push(h('div', { class: 'dp-endnote', text: e.note }));
@@ -2525,7 +2566,7 @@
       if (e.facts) kids.push(h('div', { class: 'dp-turnmeta', text: e.facts }));
       if (x.room) { const room = roomNodes(t); if (room.length) kids.push(h('div', { class: 'dp-turnroom' }, ...room)); }
       if (e.rerun) {
-        kids.push(h('div', { class: 'dp-btnrow' }, h('button', { type: 'button', disabled: !!st.act,
+        kids.push(h('div', { class: 'dp-btnrow' }, x.service && x.service.can_restart ? serviceButton(x.service) : null, h('button', { type: 'button', disabled: !!st.act,
           // the scope picker belongs to the selected task's panel, so it applies only to that task
           text: st.act === 'rerun' && st.actId === id ? (x.admin ? 'Asking…' : 'Starting…') : x.admin ? 'Ask again' : 'Run again', onclick: () => rerun(t, x.admin ? '' : st.sel === id ? st.rerunScope : '') })));
         const err = errBox(t);
@@ -3646,7 +3687,9 @@
     st.scopeBusy = false; renderSettings();
   }
 
-  /* ---- control level: one slider for the level and one for control of this PC. Changed at the PC only. */
+  /* ---- control level: one slider for the level and one for control of this PC. The level is changed at the PC,
+     and in the phone app while it is connected over Tailscale (the PC says so: level_can_change). Control of
+     this PC is changed at the PC only. */
   async function saveLevel(patch) {
     const L = st.level;
     if (L.busy) return;
@@ -3661,15 +3704,15 @@
   // Level 3, and automatic control of the PC, are asked about once more before they are saved.
   function pickLevel(v) {
     const L = st.level, now = levelNow();
-    if (L.busy || validLevel(v) == null) return;
+    if (L.busy || validLevel(v) == null || !levelEditable(isRemote, st.server)) return;
     if (v === now) L.confirm = null;
-    else if (levelNeedsConfirm(now, v)) L.confirm = { kind: 'level', v };
+    else if (levelNeedsConfirm(now, v, isRemote)) L.confirm = { kind: 'level', v };
     else return saveLevel({ level: v });
     renderSettings();
   }
   function pickPc(v) {
     const L = st.level, now = pcNow();
-    if (L.busy || !PC_LABEL[v]) return;
+    if (L.busy || !PC_LABEL[v] || isRemote) return;
     if (v === now) L.confirm = null;
     else if (pcNeedsConfirm(now, v)) L.confirm = { kind: 'pc', v };
     else return saveLevel({ pc_control: v });
@@ -3689,7 +3732,8 @@
     const lv = L.want != null ? L.want : levelNow(), pc = L.pcWant || pcNow();
     const asked = L.confirm, shown = asked && asked.kind === 'level' ? asked.v : lv, pcShown = asked && asked.kind === 'pc' ? asked.v : pc;
     const choices = s && Array.isArray(s.pc_control_choices) ? s.pc_control_choices.filter((c) => PC_LABEL[c]) : [];
-    fillKeep(el.setLevel, JSON.stringify([isRemote, lv, pc, asked, L.busy, s ? [s.levels, s.auto, choices, s.scopes] : 0]), () => {
+    const canLevel = levelEditable(isRemote, s), via = (s && s.route) || '';
+    fillKeep(el.setLevel, JSON.stringify([isRemote, canLevel, via, lv, pc, asked, L.busy, s ? [s.levels, s.auto, choices, s.scopes] : 0]), () => {
       const out = [h('h3', { text: 'Control level' })];
       if (lv == null) { out.push(h('div', { class: 'sub', text: 'Checking…' })); return out; }
       const info = levelInfo(shown, levels), levelLine = (i) => `Level ${i.level} · ${i.name}`;
@@ -3698,13 +3742,16 @@
         h('ul', { class: 'dp-autolist' }, rows.map((r) => h('li', { class: r.off ? 'dp-auto-off' : r.auto ? 'dp-auto-on' : 'dp-auto-wait' },
           h('span', { class: 'dp-autodot', 'aria-hidden': 'true' }), h('b', { text: r.name }), h('span', { class: 'dp-autotext', text: r.text })))),
         h('div', { class: 'sub', text: 'A job sent from a paired phone never runs on its own above the highest scope a phone may approve.' })];
-      if (isRemote) { // read-only on a phone
-        out.push(h('div', {}, h('b', { text: levelLine(info) }), h('span', { class: 'sub', text: ' · this is changed at the PC' })),
+      if (!canLevel) { // a phone that is not on Tailscale: read-only
+        const over = { lan: 'the home network', web: 'the website address' }[via];
+        out.push(h('div', {}, h('b', { text: levelLine(info) })),
           info.text ? h('div', { text: info.text }) : null,
+          h('div', { class: 'sub', 'data-k': 'lvl-why', text: `The level is changed at the PC, or in this app over Tailscale.${over ? ` This phone is connected over ${over}: turn Tailscale on and it can be changed here.` : ''}` }),
           h('div', {}, h('b', { text: 'Control of this PC: ' }), `${PC_LABEL[pc]}. ${PC_TEXT[pc]}`),
           ...autoBox);
         return out;
       }
+      if (isRemote) out.push(h('div', { class: 'sub', 'data-k': 'lvl-why', text: 'This phone is connected over Tailscale, so the level can be changed here. Stepping up is asked about once more.' }));
       const name = h('b', { class: 'dp-lvlname', text: levelLine(info) }), text = h('div', { class: 'dp-lvltext', text: info.text });
       out.push(h('div', { class: 'dp-lvl' },
         h('input', { type: 'range', class: 'dp-range dp-lvlrange', min: '0', max: '3', step: '1', value: String(shown), 'data-k': 'level', disabled: L.busy,
@@ -3717,16 +3764,20 @@
         h('span', { class: 'dp-lvln', text: String(n) }), h('span', { class: 'dp-lvlt', text: i.name })); }))),
       h('div', { class: 'dp-lvlnow' }, name, L.busy && L.want != null ? h('span', { class: 'sub', text: ' · saving…' }) : null), text);
       if (asked && asked.kind === 'level') {
+        const to = levelInfo(asked.v, levels);
         out.push(h('div', { class: 'dp-approve dp-confirm' },
-          h('h4', { text: 'Switch to level 3, Full control?' }),
-          h('p', { text: 'Everything is then approved automatically: work in the workroom and overwriting your originals both run without asking you first.' }),
-          h('p', { class: 'sub', text: 'Control of this PC keeps its own switch. Set to automatic at this level, agents would act on the real PC without asking as well.' }),
+          h('h4', { text: `Switch to level ${to.level}, ${to.name}?` }),
+          h('p', { text: LEVEL_ASK[asked.v] || to.text }),
+          asked.v === 3 ? h('p', { class: 'sub', text: isRemote ? 'Control of this PC keeps its own switch, which is changed at the PC only: it stays as it is.'
+            : 'Control of this PC keeps its own switch. Set to automatic at this level, agents would act on the real PC without asking as well.' }) : null,
           h('div', { class: 'dp-btnrow' },
-            h('button', { type: 'button', class: 'dp-danger', 'data-k': 'lvl-yes', disabled: L.busy, text: 'Yes, switch to Full control', onclick: () => saveLevel({ level: 3 }) }),
+            h('button', { type: 'button', class: 'dp-danger', 'data-k': 'lvl-yes', disabled: L.busy, text: `Yes, switch to ${to.name}`, onclick: () => saveLevel({ level: asked.v }) }),
             h('button', { type: 'button', 'data-k': 'lvl-no', disabled: L.busy, text: `Stay at level ${lv}`, onclick: () => { L.confirm = null; renderSettings(); } }))));
       }
       out.push(...autoBox, h('h4', { text: 'Control of this PC' }));
-      if (choices.length > 1) {
+      if (isRemote) {
+        out.push(h('div', {}, h('b', { text: PC_LABEL[pc] + '. ' }), PC_TEXT[pc]), h('div', { class: 'sub', text: 'This one is changed at the PC only.' }));
+      } else if (choices.length > 1) {
         const pcName = h('b', { class: 'dp-lvlname', text: PC_LABEL[pcShown] }), pcText = h('div', { class: 'dp-lvltext', text: PC_TEXT[pcShown] });
         out.push(h('div', { class: 'dp-lvl dp-lvl-pc' },
           h('input', { type: 'range', class: 'dp-range dp-lvlrange', min: '0', max: String(choices.length - 1), step: '1', value: String(Math.max(0, choices.indexOf(pcShown))), 'data-k': 'pc',
@@ -3884,13 +3935,15 @@
     if (!p) return;
     const t = liveTasks().find((x) => x.id === p.id);
     if (!t || !p.anchor.isConnected) return closePop();
-    fill(p.box, JSON.stringify([t.state, t.status, t.text, CBM.ago(t.updated)]), () => [
+    const sv = t.service && t.service.can_restart ? t.service : null; // the service it waits for: restarted from here too
+    fill(p.box, JSON.stringify([t.state, t.status, t.text, CBM.ago(t.updated), sv ? sv.key : '', st.svcBusy || '']), () => [
       h('div', { class: 'dp-poptop' }, h('span', { class: 'dp-pill ' + stateClass(t.state), text: stateInfo(t.state).label }), h('span', { class: 'sub', text: CBM.ago(t.updated) })),
       h('div', { class: 'dp-poptask', text: t.text || '' }),
       h('div', { class: 'dp-popstatus', text: t.status || '' }),
       h('div', { class: 'dp-btnrow' },
         t.state === 'needs_approval' ? h('button', { type: 'button', class: 'primary', text: 'Review and decide', onclick: () => { closePop(); openConsent(t.id); } }) : null,
-        h('button', { type: 'button', class: t.state === 'needs_approval' ? '' : 'primary', text: 'Open task', onclick: () => openFromDock(t.id) }),
+        sv ? serviceButton(sv) : null,
+        h('button', { type: 'button', class: t.state === 'needs_approval' || sv ? '' : 'primary', text: 'Open task', onclick: () => openFromDock(t.id) }),
         h('button', { type: 'button', text: 'Close', onclick: closePop })),
     ]);
     const dock = CBM.dock.getBoundingClientRect(), at = p.anchor.getBoundingClientRect();
@@ -3937,6 +3990,12 @@
     }
     const items = d && Array.isArray(d.tasks) ? dockTasks(d.tasks, nowS()) : [];
     keyed(st.dockRow, st.dockItems, items, makeBubble, updateBubble);
+    // a service that is down is said here on every tab; the line opens the page with its restart button
+    if (!st.dockSvc) st.dockSvc = h('button', { type: 'button', class: 'dp-docknote dp-docksvc', onclick: () => CBM.setMode('crew', { view: 'services' }) });
+    if (st.dockSvc.parentNode !== dock) dock.insertBefore(st.dockSvc, st.dockRow);
+    const svcNote = downNote(d && d.services);
+    if (st.dockSvc.textContent !== svcNote) st.dockSvc.textContent = svcNote;
+    show(st.dockSvc, svcNote);
     let note = '';
     if (!d) note = 'Dispatcher: not running';
     else if (d.error) note = 'Dispatcher problem: ' + truncate(d.error, 90);
