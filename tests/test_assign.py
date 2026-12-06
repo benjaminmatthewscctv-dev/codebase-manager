@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -265,6 +266,29 @@ class Work(unittest.TestCase):
         code, a = call(self.app, "POST", "/api/crew/assign/start", {"goal": GOAL, **(body or {})}, route)
         self.assertEqual(code, 200, a)
         return self.wait(a["id"], **kw)
+
+    def test_built_and_tried_inside_the_desk_then_saved_out(self):
+        seeded, exported = [], []
+        with mock.patch.object(assign.desk, "ready", lambda: False):
+            code, out = call(self.app, "POST", "/api/crew/assign/start", {"goal": GOAL, "space": "desk"})
+            self.assertEqual(code, 409, out)
+        with mock.patch.object(assign.desk, "ready", lambda: True), \
+                mock.patch.object(assign.desk, "seed_workspace", lambda ws, source_dir=None, web=True:
+                                  seeded.append((ws, source_dir))), \
+                mock.patch.object(assign.desk, "export_workspace", lambda ws, dest, web=True:
+                                  (exported.append((ws, str(dest))), {"files": 3, "bytes": 99})[1]):
+            self.script(plan=THREE, check=COMPLETE)
+            a = self.go({"name": "Desk tool", "space": "desk", "executor": "claude"})
+            self.assertEqual((a["state"], a["space"], a["executor"]), ("done", "desk", "local"))
+            ws = "assign-" + a["id"]
+            self.assertEqual((a["desk_workspace"], seeded), (ws, [(ws, None)]))
+            for kind, text, kw, _ in self.agents.sent:      # nothing on this PC is written: the desk folder is
+                self.assertEqual((kw["scope"], kw["desk_workspace"]), ("read", ws), kind)
+                self.assertIn(f"/home/agent/spaces/{ws}", text)
+            code, a = call(self.app, "POST", "/api/crew/assign/save", {"id": a["id"]})
+            self.assertEqual(code, 200, a)
+            self.assertEqual((a["saved"]["files"], a["saved"]["from"]), (3, "desk"))
+            self.assertEqual(exported[0][0], ws)
 
     def test_planned_handed_out_in_parts_checked_and_finished(self):
         self.script(plan=THREE, check=COMPLETE)

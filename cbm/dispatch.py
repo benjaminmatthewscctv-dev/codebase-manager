@@ -1022,7 +1022,7 @@ class Dispatcher:
 
     def submit(self, text, source="text", actor="local", executor=None, model=None, project=None, scope=None,
                rerun_of=None, clip=None, heard=None, room=None, route="local", pull=None, direct=False, raised=None,
-               func=None, deep=False, assignment=None, practice=None, schedule=None):
+               func=None, deep=False, assignment=None, practice=None, schedule=None, desk_workspace=None):
         """`direct`: a brief the manager wrote itself (crew.py), which no router reads or rewrites. It is planned
         at the scope asked for (read when none is), and above read it passes the same gate as any other job.
         `raised`: this is a job run again because its agent said its access was too small (_more).
@@ -1062,6 +1062,12 @@ class Dispatcher:
                             and re.match(r"^sc-[0-9a-f]{6}$", str(schedule.get("id"))) else None),
                "raised": ({"from": str(raised.get("from")), "scope": str(raised.get("scope")),
                            "why": _one_line(raised.get("why") or "", 240)} if isinstance(raised, dict) else None)}
+        # `desk_workspace`: a direct brief that builds and tests in its own folder inside the desk
+        # (/home/agent/spaces/<name>, on its own virtual desktop). Only local models are given the desk.
+        dws = str(desk_workspace or "")
+        req["desk_workspace"] = dws if direct and dws and desk.SLUG_RE.match(dws) else None
+        if req["desk_workspace"] and not req["executor"]:
+            req["executor"] = "local"
         if req["direct"] and req["scope"] not in ("read", "workroom", "machine"):
             req["scope"] = "read"
         if model and not req["model"]:
@@ -2020,9 +2026,14 @@ class Dispatcher:
         if _opt(self.cfg, "model_pick") != "fixed" and info:
             p = capacity.probe(self.cfg)
             pins = _opt(self.cfg, "model_for")
+            try:
+                from . import practice as _practice     # imported here: practice.py imports this module
+                learned = _practice.record()
+            except Exception:
+                learned = None
             got = modelpick.pick(info, kind, need_tools=need_tools, budget=capacity.vram_budget(self.cfg, p),
                                  resident=res, preferred=cfg_m, slots=capacity.limits(self.cfg, p)["local"],
-                                 pinned=pins.get(kind) if isinstance(pins, dict) else None)
+                                 pinned=pins.get(kind) if isinstance(pins, dict) else None, practice=learned)
             if got["model"]:
                 return got
         # The fixed order: the configured model, then the one already loaded, then whatever is there.
@@ -3327,7 +3338,8 @@ class Dispatcher:
         practising = bool((task.get("_req") or {}).get("practice"))
         if practising:
             g["practice"] = True
-        desk_offer = desk.offer(self.cfg, task["id"], web, practice=practising)
+        desk_offer = desk.offer(self.cfg, task["id"], web, practice=practising,
+                                workspace=(task.get("_req") or {}).get("desk_workspace"), model=model)
         # Windows programs by the dispatcher's judgement (programs.py) and the real desktop by fingerprint
         # (desktop.py). Both act on the real PC: only for a job sent at the PC or over Tailscale, and never while
         # control of the PC is switched off.

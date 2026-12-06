@@ -256,11 +256,13 @@ large job, such as "build an application that ...", which the dispatcher sees th
   route they used, and passes the same gate as any job: reading parts run; building parts need the workroom,
   which starts by itself at control level 1 and waits for your approval at level 0. No part is given control
   of the PC. An agent that says it needs more is handled by the rule above (it waits for you).
-- **Where the work is.** Something new is built in a room of its own, which no other job is ever given
-  (`D:\Dispatch-Workroom\<name>-r-...`). When it is finished, *Save as a project* copies it into a new folder
-  under the first container in `config.json` (`D:\salavage`): at the PC or over Tailscale only, and never
-  over a folder that exists. Work on an existing project happens in that project's room, and its original
-  changes only when you say overwrite in the Workroom tab.
+- **Where the work is.** Something new is built in a room of its own (`D:\Dispatch-Workroom\<name>-r-...`), or —
+  when you choose **The Desk** as the workspace — inside an isolated Linux folder (`/home/agent/spaces/assign-<id>`)
+  on its own virtual desktop in the Desk, where local agents can start dev servers (`127.0.0.1:PORT`), launch GUI
+  apps, and test them with `desk_browser` and `desk_screen` without touching Windows. When it is finished, *Save as
+  a project* copies it into a new folder under the first container in `config.json` (`D:\salavage`): at the PC or
+  over Tailscale only, and never over a folder that exists. Work on an existing project happens in that project's
+  room (or a seeded Desk workspace), and its original changes only when you say overwrite in the Workroom tab.
 - **When a part goes wrong.** A part whose job fails is sent once more; after that the assignment stops at
   that part and waits for you (*Try again from there*). A part you deny or cancel stops it there too.
   A local model that ends on a command it only wrote out, instead of running it, has not finished its part:
@@ -308,8 +310,11 @@ many it passes. It measures; it does not change how agents work. (It is stage 1 
   you. A practice job cannot ask for more access, and it never uses Claude or Gemini. A job longer than 10
   minutes is cancelled and counts as failed.
 - **The score** is one line per attempt in `data/practice/attempts.jsonl`. The page shows passes by model and
-  kind of job. With few attempts a cell says little: a 20-point difference between two models on fewer than
-  about 30 attempts each is within chance. A job one model always or never passes is marked: it tells little.
+  kind of job. Once a model has at least 10 counted attempts on matching kinds, its smoothed pass rate also adjusts
+  its score in `cbm/modelpick.py` (`-6` to `+8` points), so models that prove themselves in practice naturally rise
+  in automatic selection. Reading or searching `practice_bank.py` or `data/practice/` during a practice attempt is
+  blocked and marked as a fail. With few attempts a cell says little: a 20-point difference between two models on
+  fewer than about 30 attempts each is within chance. A job one model always or never passes is marked: it tells little.
 - Sessions do not start by themselves: a schedule (below) files ordinary jobs, not practice sessions.
 - The log has `practice.started`, `practice.attempt`, `practice.finished` and `practice.stop_asked`.
 
@@ -456,11 +461,15 @@ kept in one disk file at `D:\Agent-Desk\ext4.vhdx`. The file grows as the machin
 Made once, at the PC: `python cbm.py desk setup` (downloads Debian for WSL from Microsoft and about 280 MB of
 programs from Debian). `python cbm.py desk` shows its state and `python cbm.py desk check` runs the checks below.
 
-- **What an agent has there.** A shell, Python, git, a virtual screen (1280 by 800) with a window manager, and a
-  Chromium it operates as a person would. Seven tools: `desk_run`, `desk_read_file`, `desk_write_file`,
-  `desk_browser` (open, read, click thing n, type into field n, back), `desk_screen` (which windows are open;
-  click, type and press keys for programs other than the browser), `desk_transfer` and `desk_install`. What it
-  leaves there is still there for the next job; it is told to keep notes in `~/notes`.
+- **What an agent has there.** A shell, Python, git, an isolated virtual screen (1280 by 800, `DISPLAY=:1..:8`)
+  with a window manager (`openbox`), and a Chromium it operates as a person would. Seven tools: `desk_run`,
+  `desk_read_file`, `desk_write_file`, `desk_browser` (open, read with smart element ranking & pagination, click
+  thing `n`, type into field `n`, scroll, press keys, list/switch tabs, back, JS console/runtime error capture,
+  and `http://127.0.0.1:PORT` local dev-server support even when external internet is off), `desk_screen` (open
+  windows, AT-SPI2 + Tesseract OCR numbered controls for `click_n`, left/right/double click, drag, scroll,
+  window focus/close, clipboard read/write, and offline Ollama vision-model grounding via `vision_prompt`),
+  `desk_transfer` and `desk_install`. What it leaves in slot `:1` is still there for the next job; it is told to
+  keep notes in `~/notes`.
 - **What the machine cannot reach.** No Windows drive, no folder other WSL machines share, no Windows program,
   and not Windows' own screen, sound or clipboard (WSLg). On the network, the public internet only: this PC, the
   home network, the tailnet and every other private address are refused. With the internet switched off for
@@ -491,25 +500,32 @@ programs from Debian). `python cbm.py desk` shows its state and `python cbm.py d
   collection is installed by the manager as root, and only if its package name is on your list. One that is not
   is put to you on the page with the agent's reason, to allow or decline. Inside its own home an agent can still
   download and run things (a Python package in a venv, a script): that is what the machine is for.
-- **You can watch and use it.** The page shows the screen while the machine runs. A click on the picture is a
-  click there; you can type, press keys and open an address. What you type is not logged. **What you sign in to
-  in that browser is the agents' to use**: a job with the desk can act on that site as you. The browser is set
-  not to save passwords or offer its own sign-in, but a site's own "stay signed in" still holds.
-- **One job at a time**, since there is one screen and one browser; another job is told it is in use. The
-  machine stops by itself 15 minutes after nobody used or watched it, and its memory is the PC's again.
+- **You can watch and use it (live KVM).** The Desk tab streams the selected virtual desktop live over MJPEG
+  (`/api/crew/desk/stream?slot=N`, with automatic snapshot fallback) and lets you switch between active virtual
+  desktops (`:1..:N`). Click the screen to focus it for direct keyboard typing, left/right/double-click, drag,
+  mouse-wheel scroll, or opening a URL. What you type is not logged. **What you sign in to in slot `:1`'s browser
+  is the agents' to use**: a job on `:1` can act on that site as you. The browser is set not to save passwords or
+  offer its own sign-in, but a site's own "stay signed in" still holds.
+- **Multi-agent isolated virtual desktops.** Up to `slots` local jobs at once (default 4, configurable from 1 to 8
+  on the Desk tab) each get their own Xvfb display (`:1..:8`), openbox window manager, isolated working directory
+  (`~/spaces/<workspace>`), and separate Chromium profile, so concurrent agents never collide on windows, files,
+  or browser tabs. Slot `:1` stays reserved for primary/signed-in work; slots `:2..:N` are spun up on demand and
+  cleaned up when a job ends. The machine stops by itself 15 minutes after nobody used or watched it, and its
+  memory is the PC's again.
 - **Local models only.** What the screen and browser show stays on this PC. Agents of Claude and Gemini do not
   get the desk, and a practice attempt never does.
 - Switching it on and off, starting and stopping it, the screen, sharing a folder and allowing a program: at the
   PC or over Tailscale. It is off until you switch it on.
-- The log has `desk.switched`, `desk.started`, `desk.stopped`, `desk.refused`, one `desk.call` for every tool
-  call, `desk.copied_in`, `desk.copied_out`, `desk.app_asked`, `desk.app_allowed`, `desk.app_installed`,
+- The log has `desk.switched`, `desk.slots`, `desk.started`, `desk.stopped`, `desk.refused`, one `desk.call` for
+  every tool call, `desk.copied_in`, `desk.copied_out`, `desk.app_asked`, `desk.app_allowed`, `desk.app_installed`,
   `desk.shared`, `desk.share_removed` and `desk.owner_input` (that you clicked or typed, never what).
 
 What it is not. It is not a way to act on Windows: that is the next section. It does not run Windows programs.
 A web page can still mislead an agent: the agent is told that a page is
 information and never an instruction, and that it must not buy, post, sign up or type personal details unless
-the job says so, but those are words to a model, not walls. The walls are the ones above. And the machine shares
-this PC's processor, memory and internet connection; nothing limits how much of them it uses.
+the job says so, but those are words to a model, not walls. The walls are the ones above. Inside the machine,
+Linux cgroup v2 limits (`memory.max` 12 GB, `memory.swap.max` 0, `pids.max` 512, `cpu.weight` 50) and `prlimit`
+process caps keep runaway builds or fork bombs from freezing the host PC.
 
 ### Windows programs by the dispatcher's judgement, the real desktop by fingerprint
 

@@ -28,7 +28,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import audit, config, dispatch, index, remote, workroom
+from . import audit, config, desk, dispatch, index, remote, workroom
 from .workroom import Refused
 
 ID_RE = re.compile(r"^a-[0-9a-f]{6}$")
@@ -312,7 +312,9 @@ class _Desk:
     def _show(a):
         out = {k: a.get(k) for k in ("id", "name", "goal", "project", "executor", "by", "state", "note", "started",
                                      "ended", "rounds", "round", "budget", "spent", "hold", "planned_by", "verdict",
-                                     "result", "open", "room", "saved", "error", "checks")}
+                                     "result", "open", "room", "saved", "error", "checks", "space",
+                                     "desk_workspace")}
+        out["space"] = out["space"] or "workroom"
         out["parts"] = [{k: p.get(k) for k in ("n", "title", "kind", "scope", "after", "round", "state", "task",
                                                "tries", "detail", "started", "ended", "cost", "agent", "summary")}
                         | {"label": KINDS[p["kind"]][0]} for p in a["parts"]]
@@ -336,8 +338,17 @@ class _Desk:
         if project and project not in d.projects():
             raise Refused(f"'{project}' is not a project on this PC", 404)
         name = dispatch._one_line(str(body.get("name") or "").strip() or goal, NAME_MAX)
+        # "space": where its parts build and test. "workroom" (the default): a sealed copy on this PC. "desk": a folder
+        # of its own inside the agents' machine, on its own virtual desktop with its own browser. The desk is given to
+        # local models only, so a desk assignment is done by local models.
+        space = "desk" if body.get("space") == "desk" else "workroom"
+        if space == "desk" and not desk.ready():
+            raise Refused("the desk is switched off or not made yet (Agents, Desk), so it cannot build there", 409)
+        executor = body.get("executor") if body.get("executor") in dispatch.EXECUTORS else None
+        if space == "desk":
+            executor = "local"
         a = {"id": "a-" + uuid.uuid4().hex[:6], "name": name, "goal": goal, "project": project,
-             "executor": body.get("executor") if body.get("executor") in dispatch.EXECUTORS else None,
+             "executor": executor, "space": space, "desk_workspace": None, "seeded": False,
              "by": ctx.get("actor", "local"), "route": d._via(ctx), "state": "running", "note": "Planning the parts",
              "started": time.time(), "ended": None, "stop": False, "went": False,
              "rounds": _num(body.get("rounds"), ROUNDS, ROUNDS_MIN, ROUNDS_MAX, whole=True), "round": 1,
@@ -350,10 +361,13 @@ class _Desk:
                 raise Refused(f"{RUNNING_MAX} assignments are running already; wait for one, or stop one", 409)
             while a["id"] in self.items:
                 a["id"] = "a-" + uuid.uuid4().hex[:6]
+            if space == "desk":
+                a["desk_workspace"] = "assign-" + a["id"]
             self.items[a["id"]] = a
             self.order.append(a["id"])
         audit.log("assign.started", actor=a["by"], assignment=a["id"], name=name, goal=goal, project=project,
-                  route=a["route"], rounds=a["rounds"], budget=a["budget"], executor=a["executor"], hold=a["hold"])
+                  route=a["route"], rounds=a["rounds"], budget=a["budget"], executor=a["executor"], hold=a["hold"],
+                  space=space)
         try:
             _notes(a["id"]).mkdir(parents=True, exist_ok=True)
             (_notes(a["id"]) / "00-assignment.md").write_text(f"# The assignment: {name}\n\n{goal}\n", "utf-8")
@@ -437,16 +451,13 @@ class _Desk:
         with self.lock:
             if a["state"] in LIVE:
                 raise Refused("it is still being worked on", 409)
-            if a["project"] or not a.get("room"):
+            if a.get("saved"):
+                raise Refused(f"it was already saved to {a['saved']['path']}", 409)
+            in_desk = a.get("space") == "desk" and a.get("desk_workspace") and not a["project"]
+            if not in_desk and (a["project"] or not a.get("room")):
                 raise Refused("there is no room of its own to copy out of" if not a["project"] else
                               "this was work on a project: its room is copied over the original from the Workroom "
                               "tab, when you say overwrite", 409)
-            if a.get("saved"):
-                raise Refused(f"it was already saved to {a['saved']['path']}", 409)
-        rooms = d._rooms()
-        room = rooms.get(a["room"]["id"])
-        if room["state"] != "open" or room.get("assignment") != a["id"] or room.get("source"):
-            raise Refused("its room is no longer there", 409)
         base = Path((app.cfg.get("containers") or app.cfg["roots"])[0])
         dest = base / workroom._safe_name(body.get("name") or a["name"])
         if dest.exists():
@@ -454,6 +465,20 @@ class _Desk:
                           "that exists", 409)
         if workroom.inside(dest, workroom.root(app.cfg)) or not workroom.inside(dest, base):
             raise Refused("that is not a place for a project")
+        if in_desk:
+            # Built inside the desk: its folder there is copied out (never over a folder that exists).
+            got = desk.export_workspace(a["desk_workspace"], dest, web=d._web())
+            got = got if isinstance(got, dict) else {}
+            saved = {"path": str(dest), "at": time.time(), "by": ctx.get("actor", "local"),
+                     "files": got.get("files"), "bytes": got.get("bytes"), "from": "desk"}
+            audit.log("assign.saved", actor=saved["by"], assignment=a["id"], desk=a["desk_workspace"],
+                      path=str(dest), files=saved["files"], bytes=saved["bytes"], route=via)
+            self._set(a, saved=saved)
+            return self._show(a)
+        rooms = d._rooms()
+        room = rooms.get(a["room"]["id"])
+        if room["state"] != "open" or room.get("assignment") != a["id"] or room.get("source"):
+            raise Refused("its room is no longer there", 409)
         with rooms.hold(room["id"], wait=False):
             files = list(workroom._walk(room["work"], set(app.cfg.get("ignore_dirs") or ())))
             if not files:
@@ -494,6 +519,14 @@ class _Desk:
                                      [p["n"] for p in new], "", a["round"]))
 
     def _where(self, app, d, a):
+        if a.get("space") == "desk" and a.get("desk_workspace"):
+            folder = f"/home/agent/spaces/{a['desk_workspace']}"
+            return ((f"It is work on the project {a['project']}; a copy of it is in the desk. " if a["project"] else
+                     "It is something new. ")
+                    + f"It is built and tested inside the desk, the agents' own Linux machine, in the folder "
+                    f"{folder} (nothing on this PC is changed). Work there with desk_run and desk_write_file; start "
+                    "what you build there (a server on 127.0.0.1:PORT, a program with a window) and try it as its "
+                    "user would, with desk_browser and desk_screen. The owner copies it out when it is finished.")
         if a["project"]:
             return (f"It is work on the project {a['project']}, which is at {d.projects().get(a['project'], '?')}. "
                     "Agents that build work on a copy of it in a workroom; the original is not touched.")
@@ -539,7 +572,7 @@ class _Desk:
             listing = "\n".join(self._listed(rows)) or "(none)"
             make = lambda earlier: CHECK_BRIEF.format(      # noqa: E731
                 name=a["name"], round=p["round"], goal=goal, where=where, listing=listing, earlier=earlier,
-                limit=FIX_MAX, run=(", and run it" if p["scope"] == "workroom" else ""))
+                limit=FIX_MAX, run=(", and run it" if p["scope"] == "workroom" or a.get("space") == "desk" else ""))
         else:
             rows = [f"{q['n']}. {KINDS[q['kind']][0]}: {q['title'][:60]} "
                     f"[{'YOURS' if q is p else words.get(q['state'], q['state'])}]"
@@ -568,9 +601,13 @@ class _Desk:
         """File one part as a dispatcher job. Raises Refused when the dispatcher will not take it."""
         if p["kind"] == "check":
             p["scope"] = "workroom" if a.get("room") else "read"
+        in_desk = a.get("space") == "desk" and a.get("desk_workspace")
+        # A desk part works inside the desk's folder: it needs no room on this PC, so it reads only here.
+        scope = "read" if in_desk else p["scope"]
         task = d.submit(self._brief(app, d, a, p), actor=a["by"], executor=a["executor"], project=a["project"],
-                        scope=p["scope"], route=a["route"], direct=True, func=FUNCS[p["kind"]],
-                        deep=KINDS[p["kind"]][2], assignment={"id": a["id"], "name": a["name"]})
+                        scope=scope, route=a["route"], direct=True, func=FUNCS[p["kind"]],
+                        deep=KINDS[p["kind"]][2], assignment={"id": a["id"], "name": a["name"]},
+                        desk_workspace=a["desk_workspace"] if in_desk else None)
         with self.lock:
             p.update(state="running", task=task["id"], tries=p["tries"] + 1, started=p["started"] or time.time(),
                      ended=None, detail="waiting for an agent")
@@ -615,7 +652,7 @@ class _Desk:
                 p["task"] = first["task"]
             return self._done(app, d, a, p, first["result"], first["agent"], None, first.get("room"),
                               "done with the access it had; more was not given")
-        if state == "done" and p["scope"] == "workroom" and plan.get("scope") == "read":
+        if state == "done" and p["scope"] == "workroom" and plan.get("scope") == "read" and a.get("space") != "desk":
             # the dispatcher could not give this agent a room (a local model without tools): nothing was built
             self._spend(a, p, cost)
             return self._failed(app, d, a, p, "its agent was given no room to work in ("
@@ -764,6 +801,15 @@ class _Desk:
         d = dispatch.get(app.cfg)
         halt = None             # (state, why): nothing new is started, and what runs is waited for
         try:
+            if a.get("space") == "desk" and a.get("desk_workspace") and not a.get("seeded"):
+                self._set(a, note="Making its folder in the desk")
+                try:
+                    src = d.projects().get(a["project"]) if a["project"] else None
+                    desk.seed_workspace(a["desk_workspace"], source_dir=src, web=d._web())
+                    self._set(a, seeded=True, note="Planning the parts")
+                except Exception as e:
+                    halt = ("failed", f"its folder in the desk could not be made: {dispatch._one_line(e, 200)}")
+                    return
             while True:
                 if a["stop"] and not halt:
                     halt = ("stopped", "Stopped. Continue picks it up where it was.")
@@ -837,7 +883,7 @@ def view(app, ctx):
             "kinds": {k: {"label": v[0], "scope": v[1]} for k, v in KINDS.items()},
             "limits": {"goal": GOAL_MAX, "name": NAME_MAX, "rounds": [ROUNDS_MIN, ROUNDS_MAX, ROUNDS],
                        "budget": [BUDGET_MIN, BUDGET_MAX, BUDGET], "running": RUNNING_MAX},
-            "save_to": str(Path((app.cfg.get("containers") or app.cfg["roots"])[0]))}
+            "save_to": str(Path((app.cfg.get("containers") or app.cfg["roots"])[0])), "desk_ready": desk.ready()}
 
 
 def live():

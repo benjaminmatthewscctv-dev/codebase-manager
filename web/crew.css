@@ -94,5 +94,7 @@
 .cr-table thead th { border-top: 0; color: var(--muted); font-weight: 600; font-size: 12.5px; }
 .cr-table tbody th { font-weight: 600; }
 .cr-desk { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; cursor: crosshair; background: #000; }
+.cr-desk:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+.cr-slots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .cr-form .cr-grow { flex: 1 1 220px; width: auto; }
 .cr-form > button { min-height: 38px; }

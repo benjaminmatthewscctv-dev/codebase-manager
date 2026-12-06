@@ -14,6 +14,9 @@ a benchmark, and they are meant to be read:
   derived     -12 for a model built on another one with a Modelfile (a persona for some other program): it
               works, but the plain model it was built on is the better agent
   writing     -8 for a coding model on a writing job: it was trained on programs, not prose
+  practice    once a model has done at least PRACTICE_MIN practice jobs of the matching kinds (practice.py), what
+              it passed counts too: from -6 (passes nothing) to +8 (passes everything), on a smoothed pass rate so a
+              short lucky or unlucky run does not swing it
 A quick job turns the size rule round: it wants a mid-sized model that answers at once.
 
 A model that does not fit on the card spills into system RAM and runs several times slower, so it is left out
@@ -28,6 +31,11 @@ from . import capacity
 KINDS = ("quick", "general", "code", "reasoning", "vision", "writing")
 FLOOR_B = 7.0       # billions of parameters below which a model is not trusted with tools, when there is a choice
 FIT_SLACK = 1.05    # what a model needs is an estimate: within 5% of the room there is counts as fitting
+PRACTICE_MIN = 10   # practice jobs of the matching kinds before their results count
+PRACTICE_UP, PRACTICE_DOWN = 8.0, 6.0
+# The practice kinds (practice.py) that tell about a kind of job here. "all": every practice job together.
+PRACTICE_KINDS = {"code": ("build", "fix", "test", "review"), "reasoning": ("review", "research"),
+                  "general": ("all",), "quick": ("all",), "writing": ("all",), "vision": ()}
 _VISION_RE = re.compile(r"\b(image|images|photo|photos|picture|pictures|screenshot|screenshots|camera|webcam|"
                         r"diagram|drawing|scan(?:ned)?)\b|\.(?:png|jpe?g|gif|webp|bmp)\b", re.I)
 # A picture is certainly meant (vision) / a camera is mentioned, which a video job does too.
@@ -126,8 +134,27 @@ def facts(entry):
             "thinker": "thinking" in caps or bool(_THINKER_RE.search(name)), "sees": "vision" in caps}
 
 
-def score(f, kind, resident=None, preferred=None):
-    """Points for a model on a kind of job. -> (points, [what earned them])"""
+def practice_points(stats, kind):
+    """Points from what a model passed in practice. `stats`: {practice kind: [passed, tried], "all": [...]}.
+    -> (points, why or None)"""
+    keys = PRACTICE_KINDS.get(kind, ("all",))
+    if not isinstance(stats, dict) or not keys:
+        return 0.0, None
+    passed = tried = 0
+    for k in keys:
+        cell = stats.get(k)
+        if isinstance(cell, (list, tuple)) and len(cell) == 2:
+            passed, tried = passed + int(cell[0]), tried + int(cell[1])
+    if tried < PRACTICE_MIN:
+        return 0.0, None
+    rate = (passed + 2.0) / (tried + 4.0)          # smoothed: 0 of 10 is not "never", 10 of 10 is not "always"
+    pts = (rate - 0.5) * 2.0 * (PRACTICE_UP if rate >= 0.5 else PRACTICE_DOWN)
+    return round(pts, 1), f"{round(100.0 * passed / tried)}% on {tried} practice jobs"
+
+
+def score(f, kind, resident=None, preferred=None, practice=None):
+    """Points for a model on a kind of job. `practice`: what practice showed of this model (practice_points).
+    -> (points, [what earned them])"""
     b = f["params"] or (f["size"] / 0.62e9 if f["size"] else 0.0)      # about 0.62 GB per billion at 4 bits
     why = []
     if kind == "quick":
@@ -157,13 +184,18 @@ def score(f, kind, resident=None, preferred=None):
     if preferred and f["name"] == preferred:
         pts += 5.0
         why.append("your preferred model")
+    extra, said = practice_points(practice, kind)
+    if said:
+        pts += extra
+        why.append(said)
     return round(pts, 1), why
 
 
 def pick(models, kind="general", need_tools=False, budget=None, resident=None, preferred=None, pinned=None,
-         slots=1, ctx=capacity.SLOT_CTX):
+         slots=1, ctx=capacity.SLOT_CTX, practice=None):
     """Choose a model. `models`: [{"name", "size", "params", "caps"}]; `budget`: bytes of graphics memory it may
-    plan on (None: unknown, so nothing is left out for size).
+    plan on (None: unknown, so nothing is left out for size); `practice`: {model: its practice results}
+    (practice.record()), or None to go by the rules of thumb alone.
     -> {"model", "kind", "fits", "why", "warning", "ranked": [{"name", "points", "need", "fits", "why"}]}"""
     kind = kind if kind in KINDS else "general"
     rows = []
@@ -173,7 +205,7 @@ def pick(models, kind="general", need_tools=False, budget=None, resident=None, p
             continue
         if need_tools and "tools" not in f["caps"]:
             continue
-        pts, why = score(f, kind, resident, preferred)
+        pts, why = score(f, kind, resident, preferred, (practice or {}).get(f["name"]))
         need = capacity.model_bytes(f["size"], slots, ctx) if f["size"] else 0
         rows.append({"name": f["name"], "points": pts, "need": need, "params": f["params"],
                      "fits": budget is None or need <= budget * FIT_SLACK, "why": why})

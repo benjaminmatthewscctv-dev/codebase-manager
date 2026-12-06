@@ -55,11 +55,11 @@
 
   const st = { tab: 'overview', ov: null, models: null, video: null, err: '', denied: false, main: null, busy: false, at: 0,
     confirm: null, episode: '', steps: null, notes: '', executor: '', access: 'read', form: null, formOf: '', dirty: false, hubBusy: '',
-    assign: null, aForm: { goal: '', name: '', project: '', executor: '', rounds: 0, budget: 0, hold: false }, aOpen: {},
+    assign: null, aForm: { goal: '', name: '', project: '', space: 'workroom', executor: '', rounds: 0, budget: 0, hold: false }, aOpen: {},
     practice: null, pForm: { model: '', minutes: 0, kinds: null },
     harness: null, hForm: { who: '', editor: '', minutes: 0, kinds: null },
     schedule: null, sForm: null, sOpen: {}, social: null, services: null,
-    desk: null, dForm: { text: '', hide: true, url: '', path: '', name: '', write: false, pkg: '' }, dShot: null, dImg: null, dBusy: false, progs: null, top: null };
+    desk: null, dForm: { text: '', hide: true, url: '', path: '', name: '', write: false, pkg: '' }, dShot: null, dImg: null, dBusy: false, dSlot: 1, dLive: true, dStreamUrl: '', dDrag: null, progs: null, top: null };
 
   /* ---------------------------------------------------------------- small helpers */
   const pill = (text, tone) => h('span', { class: 'cr-pill' + (tone ? ' ' + tone : ''), text });
@@ -540,9 +540,10 @@
     const told = st.aOpen[a.id + ':r'] !== undefined ? st.aOpen[a.id + ':r'] : a.state === 'done';
     const work = (a.parts || []).filter((p) => p.kind !== 'plan' && p.kind !== 'check');
     const doneN = work.filter((p) => p.state === 'done').length;
-    const savable = !a.project && a.room && !a.saved && !live && !held;
+    const savable = !a.project && (a.room || (a.space === 'desk' && a.desk_workspace)) && !a.saved && !live && !held;
     const facts = [work.length ? `${doneN} of ${work.length} parts done` : 'not planned yet', `check ${Math.min(a.round, a.rounds)} of at most ${a.rounds}`,
-      `${money(a.spent)} of ${money(a.budget)} spent`, a.project ? 'work on ' + a.project : 'something new'];
+      `${money(a.spent)} of ${money(a.budget)} spent`, a.project ? 'work on ' + a.project : 'something new',
+      a.space === 'desk' ? 'built in the desk' : null].filter(Boolean);
     return h('div', { class: 'cr-flow' },
       h('div', { class: 'cr-line' }, pill(A_STATE[a.state] || a.state, A_TONE[a.state]), h('b', { text: a.name }),
         h('span', { class: 'cr-time', text: live ? 'started ' + since(a.started) + ' ago' : a.ended ? since(a.ended) + ' ago' : '' })),
@@ -550,6 +551,7 @@
       h('div', { class: 'cr-sub', text: facts.join(' · ') }),
       (a.open || []).length ? h('div', { class: 'cr-sub', text: 'Still to do: ' + a.open.join('; ') }) : null,
       a.room ? h('div', { class: 'cr-sub' }, 'Where it is: ', h('span', { class: 'mono', text: a.room.work })) : null,
+      a.space === 'desk' && a.desk_workspace ? h('div', { class: 'cr-sub' }, 'Where it is: ', h('span', { class: 'mono', text: `/home/agent/spaces/${a.desk_workspace}` }), ' (in the desk)') : null,
       a.saved ? h('div', { class: 'cr-sub' }, `Saved as a project (${a.saved.files} files): `, h('span', { class: 'mono', text: a.saved.path })) : null,
       a.result && told ? h('pre', { class: 'cr-pre', text: a.result }) : null,
       shown ? h('ol', { class: 'cr-steps' }, (a.parts || []).map(partRow)) : null,
@@ -560,7 +562,8 @@
         h('button', { class: 'small', onclick: () => flip(a.id, shown) }, shown ? 'Hide the parts' : `Show the ${(a.parts || []).length} parts`),
         a.result ? h('button', { class: 'small', onclick: () => flip(a.id + ':r', told) }, told ? 'Hide the summary' : a.state === 'done' ? 'What was made' : 'What the last check said') : null,
         a.room ? h('button', { class: 'small', onclick: () => CBM.setMode('workroom') }, 'Open the Workroom') : null,
-        savable && v.can_save ? h('button', { class: 'small', onclick: () => ask(`Copy what was built into a new folder in ${v.save_to}? Nothing is written over a folder that exists, and the room stays as it is.`, 'Save it',
+        a.space === 'desk' ? h('button', { class: 'small', onclick: () => { st.tab = 'desk'; paint(); load(true); } }, 'Open the Desk') : null,
+        savable && v.can_save ? h('button', { class: 'small', onclick: () => ask(`Copy what was built into a new folder in ${v.save_to}? Nothing is written over a folder that exists, and the ${a.space === 'desk' ? 'desk folder' : 'room'} stays as it is.`, 'Save it',
           () => aPost('save', { id: a.id }, (r) => 'Saved to ' + ((r.saved || {}).path || 'the PC'))) }, 'Save as a project') : null,
         live || held ? h('button', { class: 'small danger', onclick: () => ask(`Stop the assignment "${a.name}"? The part that is running is stopped; what is done is kept, and it can be continued.`, 'Stop it',
           () => aPost('stop', { id: a.id }, 'Stopping')) }, 'Stop') : null,
@@ -571,7 +574,8 @@
     const f = st.aForm;
     if (f.goal.trim().length < 12) { CBM.toast('Say what you want made or done, in a sentence or more'); return; }
     act(async () => {
-      const r = await pc('/api/crew/assign/start', { goal: f.goal, name: f.name || undefined, project: f.project || undefined, executor: f.executor || undefined,
+      const r = await pc('/api/crew/assign/start', { goal: f.goal, name: f.name || undefined, project: f.project || undefined,
+        space: f.space || 'workroom', executor: f.space === 'desk' ? 'local' : (f.executor || undefined),
         rounds: Number(f.rounds), budget: Number(f.budget), hold: !!f.hold });
       st.aForm = { ...f, goal: '', name: '' };
       st.aOpen[r.id] = true;
@@ -601,10 +605,16 @@
           h('input', { class: 'cr-in', value: f.name, maxlength: lim.name, placeholder: 'e.g. Parts inventory', oninput: (e) => { f.name = e.target.value; } })),
         h('label', { class: 'cr-lab' }, h('span', { text: 'What it works on' }),
           h('select', { class: 'cr-sel', onchange: (e) => { f.project = e.target.value; } },
-            opt('', 'Something new, in a room of its own', f.project), (v.projects || []).map((p) => opt(p, 'The project ' + p + ' (on a workroom copy)', f.project)))),
+            opt('', 'Something new, in a space of its own', f.project), (v.projects || []).map((p) => opt(p, 'The project ' + p + ' (on an isolated copy)', f.project)))),
+        h('label', { class: 'cr-lab' }, h('span', { text: 'Where it builds and tests' }),
+          h('select', { class: 'cr-sel', onchange: (e) => { f.space = e.target.value; if (f.space === 'desk') f.executor = 'local'; paint(); } },
+            opt('workroom', 'Windows workroom (sealed copy on this PC)', f.space || 'workroom'),
+            h('option', { value: 'desk', selected: f.space === 'desk' ? true : null, disabled: v.desk_ready ? null : true,
+              text: v.desk_ready ? 'The Desk (isolated Linux virtual desktop & browser, local models)' : 'The Desk (switch on in Agents → Desk first)' })),
+          f.space === 'desk' ? h('span', { class: 'cr-sub', text: 'Runs on local models inside an isolated virtual desktop in the Desk so agents can start servers, launch GUI apps, and test them in Chromium. Nothing on Windows is changed until you Save as a project.' }) : null),
         h('label', { class: 'cr-lab' }, h('span', { text: 'Who does the work' }),
-          h('select', { class: 'cr-sel', onchange: (e) => { f.executor = e.target.value; } },
-            [['', 'The dispatcher decides'], ['claude', 'Claude'], ['gemini', 'Gemini'], ['local', 'Local models (stays on this PC)']].map(([val, t]) => opt(val, t, f.executor)))),
+          h('select', { class: 'cr-sel', disabled: f.space === 'desk' ? true : null, onchange: (e) => { f.executor = e.target.value; } },
+            [['', 'The dispatcher decides'], ['claude', 'Claude'], ['gemini', 'Gemini'], ['local', 'Local models (stays on this PC)']].map(([val, t]) => opt(val, t, f.space === 'desk' ? 'local' : f.executor)))),
         h('label', { class: 'cr-lab' }, h('span', { text: 'How often it may be checked' }),
           h('select', { class: 'cr-sel', onchange: (e) => { f.rounds = Number(e.target.value); } },
             rounds.map((n) => opt(n, n === 1 ? 'Once: no fixing afterwards' : `${n} times: up to ${n - 1} round${n > 2 ? 's' : ''} of fixes`, f.rounds))),
@@ -994,47 +1004,142 @@
     desk_screen: 'used the screen', desk_transfer: 'copied files', desk_install: 'asked for a program' };
   const D_KEYS = [['Return', 'Enter'], ['Tab', 'Tab'], ['Escape', 'Esc'], ['BackSpace', 'Backspace'], ['Page_Down', 'Page down'], ['Page_Up', 'Page up'],
     ['alt+Left', 'Back'], ['ctrl+a', 'Select all'], ['ctrl+w', 'Close tab']];
-  async function deskLook() {
+  const D_KEYMAP = { Enter: 'Return', Backspace: 'BackSpace', Escape: 'Escape', Tab: 'Tab', Delete: 'Delete',
+    ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End',
+    PageUp: 'Page_Up', PageDown: 'Page_Down', ' ': 'space' };
+  function stopDeskStream() {
+    if (st.dStreamUrl && st.dImg) st.dImg.removeAttribute('src');
+    st.dStreamUrl = '';
+  }
+  function imgXY(e) {
+    const r = st.dImg.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const s = (st.dShot && st.dShot.size) || [st.dImg.naturalWidth || 1280, st.dImg.naturalHeight || 800];
+    return [Math.max(0, Math.round(((e.clientX - r.left) * s[0]) / r.width)),
+      Math.max(0, Math.round(((e.clientY - r.top) * s[1]) / r.height))];
+  }
+  async function deskLook(force) {
     const v = st.desk;
-    if (st.tab !== 'desk' || !v || !v.running || !v.can_change) { st.dShot = null; return; }
+    if (st.tab !== 'desk' || !v || !v.running || !v.can_change) { st.dShot = null; stopDeskStream(); return; }
+    if (st.dLive && !force && st.dShot && st.dShot.slot === st.dSlot && !st.dShot.error) return;
     if (st.dBusy) return;
     st.dBusy = true;
     try {
-      const r = await pc('/api/crew/desk/screen');
-      st.dShot = r.running && r.picture ? r : (r.error ? { error: r.error } : null);
+      const slot = st.dSlot || 1;
+      const r = await pc('/api/crew/desk/screen?slot=' + enc(slot));
+      st.dShot = r.running && r.picture ? r : (r.error ? { error: r.error, slot } : null);
       if (st.dShot && st.dShot.picture) {
         st.dShot.src = `data:image/${r.fmt === 'png' ? 'png' : 'jpeg'};base64,${r.picture}`;
-        if (st.dImg) st.dImg.src = st.dShot.src;
+        if (st.dImg && !st.dLive) st.dImg.src = st.dShot.src;
       }
-    } catch (e) { st.dShot = { error: e.message }; }
+    } catch (e) { st.dShot = { error: e.message, slot: st.dSlot }; }
     st.dBusy = false;
   }
   async function deskTouch(body, wait) {
     try {
-      await pc('/api/crew/desk/touch', body);
-      await new Promise((ok) => setTimeout(ok, wait || 500));
-      await deskLook();
-      paint(true);
+      await pc('/api/crew/desk/touch', { slot: st.dSlot || 1, ...body });
+      if (!st.dLive) {
+        await new Promise((ok) => setTimeout(ok, wait || 400));
+        await deskLook(true);
+        paint(true);
+      }
     } catch (e) { CBM.toast(e instanceof NotHere ? 'That is not available over this route' : e.message); }
   }
   function deskScreen(v) {
     const f = st.dForm, shot = st.dShot;
+    const sessions = v.sessions || [];
+    const bySlot = {};
+    sessions.forEach((s) => { bySlot[s.slot] = s; });
+    const maxSlot = Math.max(v.slots || 1, ...sessions.map((s) => s.slot), st.dSlot || 1);
+    if (st.dSlot > maxSlot) st.dSlot = 1;
     if (!st.dImg) {
-      st.dImg = h('img', { class: 'cr-desk', alt: 'The screen of the agents\' machine. Click on it to click there.' });
+      st.dImg = h('img', { class: 'cr-desk', tabindex: '0', alt: 'Virtual desktop screen. Click to focus for keyboard, right-click, drag, or scroll.' });
+      st.dImg.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        st.dImg.focus();
+        const pt = imgXY(e);
+        if (pt) st.dDrag = { x: pt[0], y: pt[1], dragged: false };
+      });
+      st.dImg.addEventListener('mouseup', (e) => {
+        if (e.button !== 0 || !st.dDrag) return;
+        const pt = imgXY(e), d = st.dDrag;
+        st.dDrag = null;
+        if (pt && Math.hypot(pt[0] - d.x, pt[1] - d.y) > 8) {
+          st.dDrag = { dragged: true };
+          deskTouch({ drag: [d.x, d.y, pt[0], pt[1]] });
+        }
+      });
       st.dImg.addEventListener('click', (e) => {
-        const s = st.dShot && st.dShot.size, r = st.dImg.getBoundingClientRect();
-        if (!s || !r.width) return;
-        deskTouch({ click: [Math.round(((e.clientX - r.left) * s[0]) / r.width), Math.round(((e.clientY - r.top) * s[1]) / r.height)] });
+        if (st.dDrag && st.dDrag.dragged) { st.dDrag = null; return; }
+        st.dImg.focus();
+        const pt = imgXY(e);
+        if (pt) deskTouch({ click: pt });
+      });
+      st.dImg.addEventListener('dblclick', (e) => {
+        const pt = imgXY(e);
+        if (pt) deskTouch({ click: pt, double: true });
+      });
+      st.dImg.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const pt = imgXY(e);
+        if (pt) deskTouch({ click: pt, button: 3 });
+      });
+      st.dImg.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        deskTouch({ scroll: e.deltaY > 0 ? -3 : 3 });
+      }, { passive: false });
+      st.dImg.addEventListener('keydown', (e) => {
+        if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
+        e.preventDefault();
+        if (e.ctrlKey || e.altKey) {
+          const k = D_KEYMAP[e.key] || (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+          const pref = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '');
+          deskTouch({ keys: pref + k });
+        } else if (D_KEYMAP[e.key]) {
+          deskTouch({ keys: D_KEYMAP[e.key] });
+        } else if (e.key.length === 1) {
+          deskTouch({ text: e.key });
+        }
+      });
+      st.dImg.addEventListener('error', () => {
+        if (st.dLive) { st.dLive = false; stopDeskStream(); deskLook(true).then(() => paint(true)); }
       });
     }
-    if (shot && shot.src && st.dImg.getAttribute('src') !== shot.src) st.dImg.src = shot.src;   // the first picture came before the element
+    const wantStream = st.dLive ? `/api/crew/desk/stream?slot=${enc(st.dSlot || 1)}` : '';
+    if (st.dLive) {
+      if (st.dStreamUrl !== wantStream) { st.dStreamUrl = wantStream; st.dImg.src = wantStream; }
+    } else {
+      stopDeskStream();
+      if (shot && shot.src && st.dImg.getAttribute('src') !== shot.src) st.dImg.src = shot.src;
+    }
+    const pickSlot = (n) => {
+      st.dSlot = n;
+      st.dShot = null;
+      stopDeskStream();
+      paint();
+      deskLook(true).then(() => paint(true));
+    };
+    const slotBtns = [];
+    for (let n = 1; n <= maxSlot; n++) {
+      const s = bySlot[n];
+      const lbl = n === 1 ? (s ? `:1 · ${s.workspace || s.task}` : ':1 Primary') : (s ? `:${n} · ${s.workspace || s.task}` : `:${n} Idle`);
+      slotBtns.push(h('button', { class: 'cr-chip' + (st.dSlot === n ? ' on' : ''), onclick: () => pickSlot(n) }, lbl));
+    }
+    const curSess = bySlot[st.dSlot];
     const send = () => { const t = f.text; if (!t) return; f.text = ''; deskTouch({ text: t }); paint(); };
     const go = () => { const u = f.url.trim(); if (!u) return; f.url = ''; deskTouch({ url: u }, 1500); paint(); };
-    return box('Its screen',
-      shot && shot.picture ? st.dImg : none(shot && shot.error ? 'The screen could not be read: ' + shot.error : 'Waiting for the first picture…'),
-      shot && shot.picture ? h('div', { class: 'cr-sub', text: `${shot.size[0]} by ${shot.size[1]}. ${(shot.windows || []).length ? 'Windows: ' + shot.windows.map((w) => w.title).join(' · ') : 'No window is open.'} A click on the picture is a click there.` }) : null,
+    return box(`Virtual desktop :${st.dSlot}` + (curSess ? ` (${curSess.workspace || curSess.task})` : ''),
+      h('div', { class: 'cr-slots' }, slotBtns,
+        h('button', { class: 'small', onclick: () => { st.dLive = !st.dLive; if (!st.dLive) { stopDeskStream(); deskLook(true); } paint(); } },
+          st.dLive ? 'Pause live stream' : 'Resume live stream'),
+        !st.dLive ? h('button', { class: 'small', onclick: () => deskLook(true).then(() => paint(true)) }, 'Refresh picture') : null,
+        curSess ? h('button', { class: 'small', onclick: () => openTask(curSess.task) }, 'Open its job') : null),
+      st.dLive || (shot && shot.picture) ? st.dImg : none(shot && shot.error ? 'The screen could not be read: ' + shot.error : 'Waiting for the first picture…'),
+      h('div', { class: 'cr-sub', text: (shot && shot.size ? `${shot.size[0]} by ${shot.size[1]}. ` : '')
+        + (shot && (shot.windows || []).length ? 'Windows: ' + shot.windows.map((w) => w.title).join(' · ') + '. ' : '')
+        + 'Click the screen to focus it for direct keyboard typing, right-click, drag, or scroll.' }),
       h('div', { class: 'cr-form' },
-        h('input', { class: 'cr-in cr-grow', value: f.url, placeholder: 'Open a page in its browser: https://…', 'aria-label': 'Address to open in the desk\'s browser',
+        h('input', { class: 'cr-in cr-grow', value: f.url, placeholder: 'Open a page in its browser: https://… or http://127.0.0.1:PORT', 'aria-label': 'Address to open in the desk\'s browser',
           oninput: (e) => { f.url = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') go(); } }),
         h('button', { class: 'small', onclick: go }, 'Open')),
       h('div', { class: 'cr-form' },
@@ -1043,7 +1148,7 @@
         h('button', { class: 'small', onclick: send }, 'Type it')),
       check(f.hide, 'Hide what I type here', (on) => { f.hide = on; paint(); }),
       h('div', { class: 'cr-acts' }, D_KEYS.map(([keys, label]) => h('button', { class: 'small', onclick: () => deskTouch({ keys }) }, label))),
-      h('p', { class: 'cr-sub bad', text: 'Whatever you sign in to in this browser is the agents\' to use from then on: a job with the desk can act on that site as you. Sign in there only to accounts you mean agents to have.' }));
+      h('p', { class: 'cr-sub bad', text: 'Whatever you sign in to in slot :1\'s browser is the agents\' to use from then on: a job on :1 can act on that site as you. Sign in there only to accounts you mean agents to have.' }));
   }
   /* Windows itself: one program at a time by the dispatcher's judgement, the real desktop by fingerprint only */
   const SEV_TONE = { low: 'ok', medium: '', high: 'warn', critical: 'bad' };
@@ -1148,19 +1253,29 @@
         h('div', { class: 'cr-line' }, pill(v.on ? 'on: local agents are given it' : 'off: no agent is given it', v.on ? 'ok' : ''),
           pill(v.running ? 'running' : 'stopped', v.running ? 'ok' : ''),
           v.running ? pill(v.net === 'on' ? 'internet open' : 'internet closed', v.net === 'on' ? '' : 'warn') : null,
-          v.holder ? h('span', { class: 'cr-time', text: 'in use by a job for ' + since(v.holder.since) }) : null),
-        h('div', { class: 'cr-sub', text: 'A Linux computer inside this PC with its own disk, screen and browser. A local agent can run commands, keep notes, build things and operate web pages there. It cannot see your drives, start a Windows program, or reach this PC, the home network or the tailnet.' }),
+          pill(`${(v.sessions || []).length} / ${v.slots || 1} virtual desktop${(v.slots || 1) === 1 ? '' : 's'} busy`, (v.sessions || []).length ? 'ok' : ''),
+          v.holder ? h('span', { class: 'cr-time', text: 'active for ' + since(v.holder.since) }) : null),
+        h('div', { class: 'cr-sub', text: 'A Linux computer inside this PC with its own disk, isolated virtual desktops (:1..:N), and per-agent browser profiles. Local agents can run commands, build apps, start dev servers, and operate web pages or GUI windows there without reaching your drives, Windows programs, or networks.' }),
+        (v.sessions || []).length ? h('div', { class: 'cr-acts' }, (v.sessions || []).map((s) => h('button', { class: 'small',
+          onclick: () => { st.dSlot = s.slot; st.dShot = null; stopDeskStream(); paint(); deskLook(true).then(() => paint(true)); } },
+          `View :${s.slot} (${s.workspace || s.task})`))) : null,
+        h('div', { class: 'cr-form' },
+          h('label', { class: 'cr-sub' }, 'Concurrent virtual desktops: ',
+            h('select', { class: 'cr-sel', style: 'width:auto;display:inline-block', 'aria-label': 'Concurrent virtual desktops', disabled: can ? null : true,
+              onchange: (e) => act(() => pc('/api/crew/desk', { slots: Number(e.target.value) }), 'Saved') },
+              Array.from({ length: v.max_slots || 8 }, (_, i) => i + 1).map((n) => h('option', { value: n, selected: (v.slots || 4) === n ? true : null, text: String(n) }))))),
         h('div', { class: 'cr-acts' },
           h('button', { class: v.on ? 'small danger' : 'primary', disabled: can ? null : true, onclick: flip }, v.on ? 'Switch off' : 'Switch on'),
           v.running ? h('button', { class: 'small', disabled: can ? null : true, onclick: () => power({ stop: true }, 'The machine is stopped') }, 'Stop the machine')
             : h('button', { class: 'small', disabled: can ? null : true, onclick: () => power({ start: true }, 'The machine is running') }, 'Start it to look'),
           v.holder ? h('button', { class: 'small', onclick: () => openTask(v.holder.task) }, 'Open the job') : null),
         why ? h('div', { class: 'cr-sub', text: why }) : null,
-        v.web ? null : h('div', { class: 'cr-sub', text: 'The internet is switched off for agents (Overview), so the desk has none either and its browser is not offered.' }),
+        v.web ? null : h('div', { class: 'cr-sub', text: 'The internet is switched off for agents (Overview), so external sites are blocked (local servers on 127.0.0.1 inside the desk still work).' }),
         h('div', { class: 'cr-sub', text: `Starting takes a few seconds: the lock-down is checked every time. It stops by itself ${v.idle_min} minutes after nobody used or watched it.` })),
       v.running && can ? deskScreen(v) : null,
       box('Closed off', v.checks.length ? v.checks.map((c) => h('div', { class: 'cr-line' }, pill(c.ok ? 'ok' : 'not so', c.ok ? 'ok' : 'bad'), h('span', { text: c.text })))
         : none('Checked each time the machine is started. It has not been started since the manager was.'),
+        v.cgroup ? h('div', { class: 'cr-sub', text: `Resource limits active (cgroup v2): ${v.cgroup}` }) : null,
         v.checked ? h('div', { class: 'cr-sub', text: `Checked ${since(v.checked)} ago, from inside the machine as the agents' own user. If one of these fails, the desk is handed to nobody.` }) : null),
       box('Its disk',
         h('div', { class: 'cr-mhead' }, h('span', { text: v.dir }), h('b', { text: v.disk ? `${gb(used)} of ${v.cap_gb} GB` : `up to ${v.cap_gb} GB` })),
@@ -1197,10 +1312,10 @@
         h('details', {}, h('summary', { text: `Already in it (${v.base.length})` }), h('div', { class: 'cr-sub', text: v.base.join(', ') })),
         h('p', { class: 'cr-sub', text: 'Agents have no administrator rights in the desk. A program from Debian\'s collection is installed by the manager, and only if its name is on your list; the first job that asks for it then gets it. An allowed name stays allowed after the program is in. In its own home an agent can still download and run things (a Python package, a script): that is what the machine is for, and why it is closed off.' })),
       box('What agents did there', v.recent.length ? v.recent.map((r) => h('div', { class: 'cr-row' },
-        h('div', { class: 'cr-line' }, pill(r.refused ? 'refused' : D_TOOL[r.tool] || r.tool, r.refused ? 'warn' : ''), h('span', { class: 'mono', text: r.what }), h('span', { class: 'cr-time', text: since(r.at) + ' ago' })),
+        h('div', { class: 'cr-line' }, r.slot ? pill(':' + r.slot) : null, pill(r.refused ? 'refused' : D_TOOL[r.tool] || r.tool, r.refused ? 'warn' : ''), h('span', { class: 'mono', text: r.what }), h('span', { class: 'cr-time', text: since(r.at) + ' ago' })),
         h('div', { class: 'cr-acts' }, h('button', { class: 'small', onclick: () => openTask(r.task) }, 'The job'))))
         : none('Nothing since the manager was started. Every use is also in the audit log.')),
-      h('p', { class: 'cr-sub', text: 'Only local models are given the desk, so what its screen and browser show stays on this PC. Claude and Gemini jobs do not get it. One job has it at a time. The desk cannot reach Windows. What agents may do on Windows itself is below.' }),
+      h('p', { class: 'cr-sub', text: `Only local models are given the desk, so what its screens and browsers show stays on this PC. Claude and Gemini jobs do not get it. Up to ${v.slots || 1} local jobs can run side by side, each on its own virtual desktop, browser profile and folder. The desk cannot reach Windows. What agents may do on Windows itself is below.` }),
       ...onWindows(),
     ];
   }
@@ -1209,7 +1324,8 @@
   const VIEWS = { overview, services, assign, schedule, practice, harness, desk, social, jobs, rules, limits, models, video };
   function paint(soft) {
     const main = st.main;
-    if (!main || !main.isConnected || CBM.S.route.m !== 'crew') return;
+    if (!main || !main.isConnected || CBM.S.route.m !== 'crew') { stopDeskStream(); return; }
+    if (st.tab !== 'desk') stopDeskStream();
     if (soft && (st.confirm || typing(main))) return;
     const y = main.scrollTop;
     const head = h('div', { class: 'cr-head' }, h('h2', { text: 'Agents' }), h('button', { onclick: () => load(true) }, 'Refresh'));
@@ -1224,7 +1340,7 @@
       const badge = { desk: (st.ov.asks || 0) + (st.ov.desktop_held ? 1 : 0), services: (st.ov.services_down || []).length, schedule: st.ov.schedules || 0, jobs: st.ov.jobs.length, video: (st.ov.video.flows || []).length, assign: (st.ov.assign || []).length,
         rules: ((st.ov.rules || {}).rules || []).filter((i) => i.rule.state === 'offered').length };
       body = [h('div', { class: 'cr-chips' }, TABS.map(([id, label]) => h('button', { class: 'cr-chip' + (st.tab === id ? ' on' : ''),
-        onclick: () => { st.tab = id; paint(); load(true); } }, label, badge[id] ? h('span', { class: 'badge', text: badge[id] }) : null))),
+        onclick: () => { if (id !== 'desk') stopDeskStream(); st.tab = id; paint(); load(true); } }, label, badge[id] ? h('span', { class: 'badge', text: badge[id] }) : null))),
         st.err ? h('div', { class: 'cr-warn', text: 'Last refresh failed: ' + st.err }) : null, VIEWS[st.tab]()];
     }
     main.replaceChildren(h('div', { class: 'cr-main' }, head, body, confirmSheet()));

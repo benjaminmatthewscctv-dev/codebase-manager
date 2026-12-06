@@ -222,7 +222,7 @@ class _Machine:
     def shares(self):
         return []
 
-    def call(self, task, web, name, a):
+    def call(self, task, web, name, a, workspace=None, model=None):
         if name == "desk_run":
             self.ran.append(a.get("command"))
             if "/agents/register" in a["command"]:
@@ -259,7 +259,9 @@ class Agent(unittest.TestCase):
         self.d = dispatch.Dispatcher({"roots": [str(_tmp)], "containers": []})
         self.d.settings.update(web=True)
         self.m = _Machine()
-        desk.offer = lambda cfg, task, web, practice=False: desk.Offer(self.m, task, web)
+        desk.offer = lambda cfg, task, web, practice=False, **kw: desk.Offer(self.m, task, web,
+                                                                             workspace=kw.get("workspace"),
+                                                                             model=kw.get("model"))
         self.work = _tmp / "work"
         self.work.mkdir(exist_ok=True)
         self.task = {"id": "t-join1", "state": "running", "events": [], "status": "", "updated": 0, "text": JOB,

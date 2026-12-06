@@ -232,6 +232,22 @@ class Picking(unittest.TestCase):
         self.assertEqual(modelpick.pick([], "code")["model"], "")
         self.assertIn("no installed model can use tools", modelpick.pick(INSTALLED[-2:], "code", need_tools=True)["why"])
 
+    def test_practice_results_count_once_there_are_enough_of_them(self):
+        self.assertEqual(modelpick.practice_points({"build": [9, 9]}, "code"), (0.0, None))       # too few yet
+        up, why = modelpick.practice_points({"build": [10, 10], "fix": [10, 10]}, "code")
+        self.assertTrue(0 < up <= modelpick.PRACTICE_UP)
+        self.assertEqual(why, "100% on 20 practice jobs")
+        down, _ = modelpick.practice_points({"all": [0, 30]}, "general")
+        self.assertTrue(-modelpick.PRACTICE_DOWN <= down < 0)
+        self.assertEqual(modelpick.practice_points({"all": [30, 30]}, "vision"), (0.0, None))    # it says nothing
+        # Two coding models that both fit: the bigger one fails practice builds while the 14B passes them, so the 14B wins.
+        learned = {"devstral:24b": {"build": [0, 40], "all": [0, 40]},
+                   "qwen2.5-coder:14b": {"build": [38, 40], "all": [38, 40]}}
+        self.assertEqual(self.pick("code", budget_gb=15)["model"], "devstral:24b")
+        got = self.pick("code", budget_gb=15, practice=learned)
+        self.assertEqual(got["model"], "qwen2.5-coder:14b")
+        self.assertIn("95% on 40 practice jobs", got["why"])
+
 
 def tree(stem_name, sizes):
     return [{"path": f"{stem_name}-{q}.gguf", "size": 1, "lfs": {"size": int(gb * GB)}} for q, gb in sizes.items()]

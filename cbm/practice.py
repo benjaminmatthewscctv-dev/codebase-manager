@@ -518,6 +518,21 @@ class _Desk:
 _desk = _Desk()
 
 
+def record():
+    """What practice has shown of each model, for modelpick: {model: {kind: [passed, tried], "all": [passed, tried]}}.
+    Attempts that could not be run at all (void) say nothing about the model and are left out."""
+    with _lock:
+        rows = [(r.get("model"), r.get("kind"), r.get("outcome")) for r in _desk.attempts
+                if r.get("outcome") in ("pass", "fail") and r.get("model")]
+    out = {}
+    for model, kind, outcome in rows:
+        m = out.setdefault(model, {"all": [0, 0]})
+        for cell in (m.setdefault(kind, [0, 0]), m["all"]):
+            cell[0] += outcome == "pass"
+            cell[1] += 1
+    return out
+
+
 def live():
     with _lock:
         return bool(_desk.session and _desk.session["state"] == "running")

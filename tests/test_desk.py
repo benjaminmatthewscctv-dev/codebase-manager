@@ -37,7 +37,7 @@ class FakeLink:
     """The helper inside the machine, as a script."""
 
     def __init__(self):
-        self.asked, self.up, self.sent = [], False, []
+        self.asked, self.up, self.sent, self.sent_kw = [], False, [], []
 
     def start(self):
         self.up = True
@@ -50,6 +50,7 @@ class FakeLink:
 
     def send(self, op, **kw):
         self.sent.append(op)
+        self.sent_kw.append((op, kw))
 
     def ask(self, op, wait=60, **kw):
         self.asked.append((op, kw))
@@ -251,6 +252,7 @@ class NeverUnchecked(unittest.TestCase):
 
     def test_one_job_at_a_time(self):
         d, _ = a_desk()
+        d.settings["slots"] = 1                                          # one virtual desktop: one job
         d.call("t-1", True, "desk_run", {"command": "true"})
         text, refused = d.call("t-2", True, "desk_run", {"command": "true"})
         self.assertTrue(refused)
@@ -267,6 +269,118 @@ class NeverUnchecked(unittest.TestCase):
         self.assertEqual(links[0].sent, [])
         d.cancel("t-1")
         self.assertEqual(links[0].sent, ["cancel"])
+
+
+class ManyDesktops(unittest.TestCase):
+    """Several local agents at once, each on its own virtual desktop (:1..:N) with its own folder and browser."""
+
+    def test_each_job_gets_its_own_desktop_until_they_are_all_taken(self):
+        d, links = a_desk()
+        self.assertEqual(d.settings["slots"], desk.DEFAULT_SLOTS)
+        for i in range(1, desk.DEFAULT_SLOTS + 1):
+            self.assertFalse(d.call(f"t-{i}", True, "desk_run", {"command": "true"})[1])
+        self.assertEqual(sorted(d.sessions), list(range(1, desk.DEFAULT_SLOTS + 1)))
+        runs = [kw for op, kw in links[0].asked if op == "run"]
+        self.assertNotIn("slot", runs[0])                               # :1 is the primary desktop
+        self.assertEqual([kw.get("slot") for kw in runs[1:]], list(range(2, desk.DEFAULT_SLOTS + 1)))
+        self.assertTrue(all(kw.get("workspace", "").startswith("job-") for kw in runs[1:]))
+        text, refused = d.call("t-x", True, "desk_run", {"command": "true"})
+        self.assertTrue(refused)
+        self.assertIn("virtual desktops", text)
+
+    def test_cancel_and_release_touch_only_that_jobs_desktop(self):
+        d, links = a_desk()
+        d.call("t-1", True, "desk_run", {"command": "true"})
+        d.call("t-2", True, "desk_run", {"command": "sleep 100"})
+        d.cancel("t-2")
+        self.assertEqual(links[0].sent_kw, [("cancel", {"slot": 2})])
+        d.release("t-2")
+        self.assertEqual(links[0].sent_kw[-1], ("close_slot", {"slot": 2}))
+        self.assertEqual(sorted(d.sessions), [1])
+        d.release("t-1")                                                # :1 stays up for the owner's sign-ins
+        self.assertEqual(len(links[0].sent_kw), 2)
+
+    def test_a_named_workspace_prefers_a_spare_desktop(self):
+        d, links = a_desk()
+        d.call("a-1", True, "desk_run", {"command": "ls"}, workspace="assign-a-1")
+        run = [kw for op, kw in links[0].asked if op == "run"][-1]
+        self.assertEqual((run.get("slot"), run.get("workspace")), (2, "assign-a-1"))
+
+    def test_a_quiet_job_gives_its_desktop_back(self):
+        d, links = a_desk()
+        d.settings["slots"] = 2
+        d.call("t-1", True, "desk_run", {"command": "true"})
+        d.call("t-2", True, "desk_run", {"command": "true"})
+        d.sessions[2]["at"] -= desk.HOLD_S + 1
+        self.assertFalse(d.call("t-3", True, "desk_run", {"command": "true"})[1])
+        self.assertEqual(d.sessions[2]["task"], "t-3")
+        self.assertIn(("close_slot", {"slot": 2}), links[0].sent_kw)
+
+    def test_the_owner_sets_how_many(self):
+        d, _ = a_desk()
+        self.assertEqual(d.set(App, {"slots": 6}, PC)["slots"], 6)
+        for bad in (0, 9, "3", True):
+            with self.assertRaises(workroom.Refused):
+                d.set(App, {"slots": bad}, PC)
+        with self.assertRaises(workroom.Refused):
+            d.set(App, {"slots": 2}, LAN)
+
+
+class ScreenAndBrowserControls(unittest.TestCase):
+    def test_screen_actions_are_passed_on(self):
+        d, links = a_desk()
+        d.call("t-1", True, "desk_screen", {"click_n": 3})
+        d.call("t-1", True, "desk_screen", {"click_x": 1, "click_y": 2, "to_x": 30, "to_y": 40})
+        d.call("t-1", True, "desk_screen", {"click_x": 5, "click_y": 6, "button": 3, "double": True})
+        d.call("t-1", True, "desk_screen", {"scroll": -4, "focus_window": 2})
+        inputs = [kw for op, kw in links[0].asked if op == "input"]
+        self.assertEqual(inputs[0], {"click_n": 3})
+        self.assertEqual(inputs[1], {"drag": [1, 2, 30, 40]})
+        self.assertEqual(inputs[2], {"click": [5, 6], "button": 3, "double": True})
+        self.assertEqual(inputs[3], {"scroll": -4, "focus_window": 2})
+
+    def test_vision_stays_on_this_pc(self):
+        d, links = a_desk()
+        asked = []
+        d.vision = lambda cfg, pic, q, model_hint=None: (asked.append((pic, q, model_hint)), "A dialog says Saved.")[1]
+        text, _ = d.call("t-1", True, "desk_screen", {"vision_prompt": "what does the dialog say?"}, model="qwen3:14b")
+        self.assertEqual(asked, [("AAAA", "what does the dialog say?", "qwen3:14b")])
+        self.assertIn("A dialog says Saved.", text)
+        shot = [kw for op, kw in links[0].asked if op == "screen"][-1]
+        self.assertTrue(shot["picture"])
+
+    def test_new_browser_actions(self):
+        d, links = a_desk()
+        for args in ({"action": "scroll", "amount": 3}, {"action": "press", "keys": "Enter"}, {"action": "tabs"},
+                     {"action": "read", "els_start": 40}):
+            self.assertFalse(d.call("t-1", True, "desk_browser", args)[1])
+        got = [kw for op, kw in links[0].asked if op == "browser"]
+        self.assertEqual([g["action"] for g in got], ["scroll", "press", "tabs", "read"])
+        self.assertEqual((got[0]["amount"], got[1]["keys"], got[3]["els_start"]), (3, "Enter", 40))
+        text, _ = d.call("t-1", True, "desk_browser", {"action": "jump"})
+        self.assertIn("action is one of", text)
+
+    def test_a_local_server_is_reachable_with_the_internet_off(self):
+        d, links = a_desk()
+        d.call("t-1", False, "desk_browser", {"action": "open", "url": "http://127.0.0.1:5173/"})
+        self.assertTrue(any(op == "browser" for op, _ in links[-1].asked))
+
+    def test_the_live_picture_streams(self):
+        d, links = a_desk()
+        d.ensure(True)
+        links[0].ask = lambda op, wait=60, **kw: {"ok": True, "fmt": "jpg", "picture": "/9j/AA==", "size": [1, 1],
+                                                  "windows": []}
+        s = d.stream(App, {"slot": "2"}, PC)
+        frame = next(iter(s.chunks))
+        self.assertTrue(frame.startswith(b"--deskframe\r\nContent-Type: image/jpeg"))
+        s.close()
+        with self.assertRaises(workroom.Refused):
+            d.stream(App, {}, LAN)
+
+    def test_the_machine_is_capped(self):
+        self.assertIn("memory.max", desk.BOOT)
+        self.assertIn("pids.max", desk.BOOT)
+        self.assertIn("prlimit", desk.ENTER)
 
 
 class TheOwnerOnly(unittest.TestCase):
