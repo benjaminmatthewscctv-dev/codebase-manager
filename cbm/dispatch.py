@@ -93,7 +93,8 @@ DEFAULTS = {"concurrency": "auto", "limits": {}, "timeout_s": 2700, "budget_usd"
             "ollama_url": "http://localhost:11434", "stt_url": "http://127.0.0.1:8099", "stt_model": "base.en",
             # A local model working with tools: how many steps it gets, and the context window it is loaded with
             # when it is not the resident model (the resident keeps its own, so it is not reloaded).
-            "local_agent_steps": 40, "local_agent_ctx": 8192}
+            "local_agent_steps": 40, "local_agent_ctx": 8192,
+            "gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 0}
 LOCAL_SCOPES = ("read", "workroom", "machine")      # what a local model that can use tools may be given
 # "web": agents may search the internet and read pages on it (webtools.py). Like the rest, changed only at the PC.
 # "rules": standing approvals (standing.py): "auto" makes a rule once the owner has approved one function
@@ -406,14 +407,23 @@ def _ollama_resident(cfg):
     return info["name"] if info else None
 
 
-def _ollama_options_for(cfg, model, desired_ctx=None, **extra):
-    """Options for an Ollama call, keeping the resident model's exact context_length so Ollama never reloads it."""
+def _ollama_options_for(cfg, model, desired_ctx=None, compute="gpu", **extra):
+    """Options for an Ollama call. Runs on GPU primarily (`num_gpu: 999`), keeping the resident model's exact
+    context_length so Ollama never reloads it; when `compute == 'cpu'` (small concurrent tasks while the GPU is
+    busy), runs on CPU (`num_gpu: 0`) with bounded context so the active GPU model is never evicted."""
     info = _ollama_resident_info(cfg)
     if info and info["name"] == model and info["context_length"] >= 2048:
         ctx = info["context_length"]
     else:
         ctx = int(desired_ctx or OLLAMA_OPTIONS["num_ctx"])
-    return {**OLLAMA_OPTIONS, "num_ctx": ctx, **extra}
+    opts = {**OLLAMA_OPTIONS, "num_ctx": ctx}
+    if compute == "cpu":
+        threads = int(_opt(cfg, "cpu_threads") or max(2, (os.cpu_count() or 8) - 2))
+        opts.update(num_gpu=0, num_thread=max(2, threads), num_ctx=min(ctx, 4096))
+    elif _opt(cfg, "gpu_primary"):
+        opts["num_gpu"] = 999
+    opts.update(extra)
+    return opts
 
 
 def _probe_cli():
@@ -1822,7 +1832,9 @@ class Dispatcher:
             raise RuntimeError("Ollama is not answering")
         body = {
             "model": model, "stream": False, "think": False, "format": PLAN_SCHEMA, "keep_alive": OLLAMA_KEEP_ALIVE,
-            "options": _ollama_options_for(self.cfg, model, temperature=0.1, num_predict=1000),
+            "options": _ollama_options_for(self.cfg, model,
+                                           compute=("cpu" if self._local_running > 0 and _opt(self.cfg, "cpu_small_concurrent") else "gpu"),
+                                           temperature=0.1, num_predict=1000),
             "messages": [{"role": "system", "content": ROUTER_SYSTEM}, {"role": "user", "content": prompt}],
         }
         url = _opt(self.cfg, "ollama_url") + "/api/chat"
@@ -1845,7 +1857,9 @@ class Dispatcher:
         if not model:
             return None
         body = {"model": model, "stream": False, "think": False, "format": schema, "keep_alive": OLLAMA_KEEP_ALIVE,
-                "options": _ollama_options_for(self.cfg, model, temperature=0.0, num_predict=220),
+                "options": _ollama_options_for(self.cfg, model,
+                                               compute=("cpu" if self._local_running > 0 and _opt(self.cfg, "cpu_small_concurrent") else "gpu"),
+                                               temperature=0.0, num_predict=220),
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         url = _opt(self.cfg, "ollama_url") + "/api/chat"
         for delay in (2, 4, 0):
@@ -3173,9 +3187,23 @@ class Dispatcher:
         return (f"The administrator command was not approved ({r['state']}: {r.get('error')}). Do not try to bypass "
                 f"this; say in your report that it was not approved."), True
 
+    @staticmethod
+    def _is_small_task(task, prompt, scope):
+        """Small read-only tasks that can run concurrently on the CPU when the GPU is already occupied."""
+        if scope != "read":
+            return False
+        req = task.get("_req") or {}
+        if req.get("deep") or req.get("assignment") or req.get("desk_workspace"):
+            return False
+        kind = (task.get("plan") or {}).get("kind") or ""
+        if kind == "vision":
+            return False
+        return kind == "quick" or len(str(prompt or "")) <= 5000
+
     def _run_local(self, task, prompt, model, scope, target, cwd, transcript, res):
-        """A local model. One that can use tools works as an agent, with the manager as its hands
-        (localagent.py); one that cannot answers from the code map, at read scope only."""
+        """A local model. Primary work runs on the GPU (`num_gpu: 999`); when the GPU is busy and a small read-only
+        task arrives concurrently, it runs on the CPU (`num_gpu: 0`) so it finishes without waiting on or evicting
+        the GPU model."""
         if scope not in LOCAL_SCOPES:
             raise _Stop(f"refused: a local model cannot run at {scope} scope")
         if not MODEL_RE.match(model):
@@ -3187,7 +3215,27 @@ class Dispatcher:
         if scope == "workroom":
             room, can_run = self._rooms().get(task["plan"]["room"]), bool(task["plan"].get("_can_run"))
         with self.lock:
+            gpu_busy = self._local_running > 0
             self._local_running += 1
+        use_cpu = bool(gpu_busy and _opt(self.cfg, "cpu_small_concurrent") and self._is_small_task(task, prompt, scope))
+        compute = "cpu" if use_cpu else "gpu"
+        if isinstance(task.get("plan"), dict):
+            task["plan"]["compute"] = compute
+        if use_cpu:
+            try:
+                self._event(task, "status", "Running small task on CPU (GPU busy with primary job)", status=True)
+                deadline = time.time() + float(_opt(self.cfg, "timeout_s"))
+                if tools:
+                    self._local_agent(task, prompt, model, scope, target, cwd, transcript, res, room, can_run,
+                                      None, deadline, compute="cpu")
+                else:
+                    self._local_answer(task, prompt, model, scope, target, cwd, transcript, res, deadline, compute="cpu")
+            except _Gone:
+                return
+            finally:
+                with self.lock:
+                    self._local_running = max(0, self._local_running - 1)
+            return
         slots = self.limits()["local"]      # requests Ollama answers side by side for one loaded model
         ticket = self.gate.join(model)
         try:
@@ -3208,9 +3256,9 @@ class Dispatcher:
                 deadline = time.time() + float(_opt(self.cfg, "timeout_s"))
                 if tools:
                     self._local_agent(task, prompt, model, scope, target, cwd, transcript, res, room, can_run,
-                                      resident, deadline)
+                                      resident, deadline, compute="gpu")
                 else:
-                    self._local_answer(task, prompt, model, scope, target, cwd, transcript, res, deadline)
+                    self._local_answer(task, prompt, model, scope, target, cwd, transcript, res, deadline, compute="gpu")
             except _Gone:       # cancelled: the task already says so
                 return
             finally:
@@ -3296,7 +3344,7 @@ class Dispatcher:
             cleaned += "\n\n[Note: report cut short at the time limit.]"
         return cleaned, calls
 
-    def _local_answer(self, task, prompt, model, scope, target, cwd, transcript, res, deadline):
+    def _local_answer(self, task, prompt, model, scope, target, cwd, transcript, res, deadline, compute="gpu"):
         """A local model that cannot use tools: one answer, from the code-map context it is handed."""
         project = task["plan"].get("project")
         messages = [
@@ -3306,7 +3354,8 @@ class Dispatcher:
              "missing. Be brief and concrete."},
             {"role": "user", "content": self._context(task["text"], project) + "\n\n# Request\n" + prompt}]
         body = {"model": model, "messages": messages, "stream": True, "think": False,
-                "options": _ollama_options_for(self.cfg, model, temperature=0.3), "keep_alive": OLLAMA_KEEP_ALIVE}
+                "options": _ollama_options_for(self.cfg, model, compute=compute, temperature=0.3),
+                "keep_alive": OLLAMA_KEEP_ALIVE}
         audit.log("agent.started", task["id"], executor="local", model=model, scope=scope, target=target, cwd=cwd,
                   flags={"url": _opt(self.cfg, "ollama_url") + "/api/chat", "think": False, "options": body["options"],
                          "keep_alive": OLLAMA_KEEP_ALIVE, "tools": []}, prompt_sha256=_sha(messages[1]["content"]),
@@ -3323,7 +3372,7 @@ class Dispatcher:
         res["result"] = text
 
     def _local_agent(self, task, prompt, model, scope, target, cwd, transcript, res, room, can_run, resident,
-                     deadline):
+                     deadline, compute="gpu"):
         """A local model with tools. It asks for a tool, the manager's guard decides, the manager carries it out
         and hands back the result, until the model writes its report. Every call is logged like any agent's."""
         if room:
@@ -3370,7 +3419,7 @@ class Dispatcher:
         hold["box"] = box
         # The resident model keeps the window it was actually loaded with so Ollama never reloads it.
         options = _ollama_options_for(self.cfg, model, desired_ctx=max(4096, int(_opt(self.cfg, "local_agent_ctx"))),
-                                      temperature=0.2)
+                                      compute=compute, temperature=0.2)
         ctx = options["num_ctx"]
         options["num_predict"] = min(4096, max(2048, ctx // 4))
         steps_max = max(1, int(_opt(self.cfg, "local_agent_steps")))

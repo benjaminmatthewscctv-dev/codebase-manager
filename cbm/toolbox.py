@@ -134,12 +134,14 @@ def _llm_insight(cfg, tool, target, args, why, expected_effect, floor_score, flo
             f"Working memory precedent: {precedent or 'none yet'}\n"
             f"<agent_claim>\nWhy: {str(why or '')[:300]}\nExpected effect: {str(expected_effect or '')[:200]}\n</agent_claim>"
         )
+        d = dispatch.get(cfg)
+        compute = "cpu" if d._local_running > 0 and dispatch._opt(cfg, "cpu_small_concurrent") else "gpu"
         body = {
             "model": model,
             "stream": False,
             "think": False,
             "format": "json",
-            "options": {"temperature": 0.1, "num_predict": 220},
+            "options": dispatch._ollama_options_for(cfg, model, compute=compute, temperature=0.1, num_predict=220),
             "messages": [
                 {"role": "system", "content": _TOOLBOX_SYSTEM},
                 {"role": "user", "content": prompt},

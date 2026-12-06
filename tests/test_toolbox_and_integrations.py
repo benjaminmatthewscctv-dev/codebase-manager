@@ -126,5 +126,21 @@ class IntegrationsHubTests(unittest.TestCase):
         self.assertIn("search_code", names)
 
 
+class GpuPrimaryCpuConcurrentTests(unittest.TestCase):
+    def test_gpu_primary_and_cpu_small_task_options(self):
+        from cbm import dispatch
+        cfg = {"dispatch": {"gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 12}}
+        gpu_opts = dispatch._ollama_options_for(cfg, "qwen3:14b", desired_ctx=8192, compute="gpu")
+        self.assertEqual(gpu_opts["num_gpu"], 999)
+        cpu_opts = dispatch._ollama_options_for(cfg, "qwen3:14b", desired_ctx=8192, compute="cpu")
+        self.assertEqual(cpu_opts["num_gpu"], 0)
+        self.assertEqual(cpu_opts["num_thread"], 12)
+        self.assertLessEqual(cpu_opts["num_ctx"], 4096)
+
+        self.assertTrue(dispatch.Dispatcher._is_small_task({"plan": {"kind": "quick"}}, "what port?", "read"))
+        self.assertFalse(dispatch.Dispatcher._is_small_task({"plan": {"kind": "code"}}, "edit file", "workroom"))
+        self.assertFalse(dispatch.Dispatcher._is_small_task({"plan": {"kind": "vision"}}, "check pic", "read"))
+
+
 if __name__ == "__main__":
     unittest.main()

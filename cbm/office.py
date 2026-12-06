@@ -65,6 +65,7 @@ def _slot_card(slot_num, task, desk_map):
         "status": _short(task.get("status") or ui_state, 120),
         "executor": plan.get("executor") or req.get("executor") or "local",
         "model": plan.get("model") or req.get("model") or "",
+        "compute": plan.get("compute") or ("gpu" if (plan.get("executor") or req.get("executor") or "local") == "local" else None),
         "project": plan.get("project") or req.get("project") or "",
         "started": task.get("started") or task.get("created"),
         "desk_slot": ds["slot"] if ds else None,

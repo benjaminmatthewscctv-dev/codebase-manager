@@ -9,6 +9,9 @@
     "local_model": "qwen3:14b",
     "router": ["claude:haiku", "ollama:resident"],
     "workroom_root": "workroom",
-    "desk_dir": "desk"
+    "desk_dir": "desk",
+    "gpu_primary": true,
+    "cpu_small_concurrent": true,
+    "cpu_threads": 12
   }
 }

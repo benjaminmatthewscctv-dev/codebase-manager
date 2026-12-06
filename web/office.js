@@ -450,6 +450,7 @@
           h('div', { class: 'of-card-top' },
             h('span', { class: 'of-pill ' + (s.state === 'approval' ? 'warn' : s.state !== 'idle' ? 'run' : ''), text: s.state }),
             s.executor ? h('span', { class: 'of-pill accent', text: s.executor + (s.model ? ' · ' + s.model : '') }) : null,
+            s.compute ? h('span', { class: 'of-pill', text: s.compute.toUpperCase() }) : null,
             s.desk_slot ? h('span', { class: 'of-pill', text: `VM :${s.desk_slot}` }) : null),
           h('div', { class: 'of-card-title', style: 'margin-top:6px', text: s.title }),
           h('div', { class: 'of-card-sub', text: s.status + (s.started ? ` · ${elapsed(s.started)}` : '') }),
