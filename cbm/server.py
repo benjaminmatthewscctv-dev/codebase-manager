@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import agents, config, desktop, index, programs, query, remote, sealed, security
 
-EXTENSIONS = ("office", "search", "studio", "dispatch", "talk", "persona", "workroom", "elevate", "security", "appupdate", "crew")
+EXTENSIONS = ("office", "toolbox", "integrations", "search", "studio", "dispatch", "talk", "persona", "workroom", "elevate", "security", "appupdate", "crew")
 STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
                 ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json",
                 ".json": "application/json", ".woff2": "font/woff2"}
@@ -425,6 +425,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_header("Content-Length", str(out.length))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             sent = 0
             for chunk in out.chunks:
@@ -487,6 +489,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if ctype == "text/html":
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+                             "frame-ancestors 'none'; base-uri 'self'")
         if enc:
             self.send_header("Content-Encoding", enc)
         self.end_headers()

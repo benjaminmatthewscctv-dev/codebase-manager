@@ -7,7 +7,7 @@ Standard library only.
 import threading
 import time
 
-from . import assign, desk, dispatch, persona
+from . import assign, audit, desk, dispatch, persona, remote
 
 MAX_AGENTS = 4
 _lock = threading.Lock()
@@ -189,7 +189,10 @@ def snapshot(app, ctx):
 
 
 def note(app, body, ctx):
-    """Record a quick office huddle/broadcast message in the live comms feed."""
+    """Record a quick office huddle/broadcast message in the live comms feed (PC or Tailscale)."""
+    route = ctx.get("route") or (None if ctx.get("remote") else "local")
+    if route not in remote.MACHINE_ROUTES:
+        return 403, {"error": "Office broadcasts are allowed at the PC or over Tailscale"}
     text = _short((body or {}).get("text") or "", 200)
     if not text:
         return {"ok": False}
@@ -198,6 +201,7 @@ def note(app, body, ctx):
     with _lock:
         _comms.append(row)
         del _comms[:-30]
+    audit.log("office.note", actor=row["from"], text=text)
     return {"ok": True, "item": row}
 
 

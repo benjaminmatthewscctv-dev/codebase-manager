@@ -1355,7 +1355,7 @@ async function poll() {
 
 /* ---------------------------------------------------------------- module tabs (search, dispatcher, studio) */
 const Modes = {};
-const MODE_ORDER = ['office', 'dispatch', 'crew', 'search', 'studio'];
+const MODE_ORDER = ['office', 'dispatch', 'toolbox', 'crew', 'search', 'studio'];
 
 // Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen). The tab only
 // opens that screen: nothing of the page goes into it and nothing comes back. A browser, an older app, or a phone

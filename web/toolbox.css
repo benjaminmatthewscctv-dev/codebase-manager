@@ -1,0 +1,22 @@
+/* Toolbox Agent, Permission Broker, Working Memory & Connections/MCP UI */
+.tb-wrap { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 28px; max-width: 1040px; width: 100%; overflow: auto; }
+.tb-box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tb-box h3 { margin: 0 0 8px; font-family: var(--mono); font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.tb-sev { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-family: var(--mono); font-size: 11.5px; font-weight: 650; }
+.tb-sev.low { background: rgba(63,185,80,.14); color: var(--fresh); border: 1px solid rgba(63,185,80,.4); }
+.tb-sev.medium { background: rgba(88,166,255,.14); color: var(--partial); border: 1px solid rgba(88,166,255,.4); }
+.tb-sev.high { background: rgba(227,179,65,.15); color: var(--stale); border: 1px solid rgba(227,179,65,.5); }
+.tb-sev.critical { background: rgba(248,81,73,.16); color: var(--danger); border: 1px solid rgba(248,81,73,.55); }
+.tb-req { border: 1px solid var(--accent); border-radius: 9px; background: var(--panel2); padding: 10px 12px; margin-bottom: 10px; }
+.tb-row { padding: 8px 0; border-top: 1px solid var(--border); }
+.tb-box > .tb-row:first-of-type { border-top: 0; padding-top: 2px; }
+.tb-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tb-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+.tb-insight { margin-top: 6px; padding: 7px 10px; border-radius: 6px; background: var(--code-bg); border-left: 3px solid var(--accent); font-size: 12.5px; }
+.tb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.tb-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel2); display: flex; flex-direction: column; gap: 6px; }
+.tb-card.on { border-color: rgba(63,185,80,.55); }
+.tb-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+.tb-in { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--code-bg); font-family: var(--mono); font-size: 12px; min-width: 140px; flex: 1 1 180px; }
+.tb-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tb-acts button.danger { color: var(--danger); border-color: var(--danger); }

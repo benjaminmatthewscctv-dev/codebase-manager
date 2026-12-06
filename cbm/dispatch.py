@@ -52,8 +52,8 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import (agents, audit, capacity, config, deckroute, desk, desktop, elevate, handover, hub, index, localagent,
-               modelpick, programs, remote, services, social, standing, webtools, workroom)
+from . import (agents, audit, capacity, config, deckroute, desk, desktop, elevate, handover, hub, index, integrations,
+               localagent, modelpick, programs, remote, services, social, standing, webtools, workroom)
 
 # read: look and answer. workroom: change a copy in the Dispatcher's own room and run commands sealed there.
 # overwrite: copy a room's changes over the original. machine: act on the real PC.
@@ -3362,7 +3362,8 @@ class Dispatcher:
                     and RANK["machine"] > RANK[self.settings["remote_max_scope"]]}
             pc_offer = programs.offer(slim, scope, cwd, host, practising)
             top_offer = desktop.offer(slim, scope, host, practising)
-        extras = programs.join(desk_offer, pc_offer, top_offer)
+        ext_offer = integrations.offer(self.cfg, task["id"], model, task.get("text"), practice=practising)
+        extras = programs.join(desk_offer, pc_offer, top_offer, ext_offer)
         box = localagent.Toolbox(scope, cwd, g, deadline, can_run,
                                  admin_fn=lambda cmd, why, b: self._agent_admin_run(task, cmd, why, b), web=web,
                                  social=social_offer, desk=extras)

@@ -1,0 +1,130 @@
+"""Toolbox Agent, Permission Broker, Working Memory, and Integrations/MCP tests."""
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from cbm import config, integrations, toolbox  # noqa: E402
+from cbm.workroom import Refused  # noqa: E402
+
+_real_data = config.DATA
+_tmp = None
+PC = {"actor": "local"}
+WEB = {"actor": "phone", "remote": True, "route": "web"}
+
+
+def setUpModule():
+    global _tmp
+    _tmp = Path(tempfile.mkdtemp(prefix="cbm-tb-"))
+    config.DATA = _tmp / "data"
+
+
+def tearDownModule():
+    config.DATA = _real_data
+    shutil.rmtree(_tmp, ignore_errors=True)
+
+
+class ToolboxBrokerTests(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(config.DATA, ignore_errors=True)
+        self.b = toolbox._Broker()
+        self.b.llm_fn = None
+
+    def test_deterministic_severity_floor_and_llm_can_only_raise(self):
+        self.assertLessEqual(toolbox.deterministic_floor("list_installed_apps")[0], 24)
+        self.assertGreaterEqual(toolbox.deterministic_floor("read_secret_file", "C:\\.env")[0], 75)
+        self.assertGreaterEqual(toolbox.deterministic_floor("write_pc_file", r"C:\Windows\System32\x.dll")[0], 75)
+        self.assertGreaterEqual(toolbox.deterministic_floor("run_pc_app", "powershell")[0], 75)
+
+        # Low read auto-allows without pausing
+        r = self.b.request({}, "t-1", "qwen3:14b", "list_installed_apps", why="", use_llm=False)
+        self.assertTrue(r["allowed"])
+        self.assertEqual(r["decision"], "allow")
+
+    def test_medium_requires_why_and_pauses_until_owner_answers(self):
+        bad = self.b.request({}, "t-1", "qwen3:14b", "http_request", "https://example.org/api",
+                             {"method": "POST"}, why="", use_llm=False)
+        self.assertFalse(bad["allowed"])
+        self.assertIn("Explain why", bad["note"])
+
+        out = {}
+
+        def worker():
+            out["r"] = self.b.request({}, "t-2", "qwen3:14b", "http_request", "https://example.org/api",
+                                      {"method": "POST"}, why="Create a test issue", wait_s=5, use_llm=False)
+
+        th = threading.Thread(target=worker)
+        th.start()
+        for _ in range(100):
+            if self.b.pending:
+                break
+            time.sleep(0.01)
+        req_id = next(iter(self.b.pending))
+        with self.assertRaises(Refused):
+            self.b.answer({"id": req_id, "decision": "allow_once"}, WEB)
+        self.b.answer({"id": req_id, "decision": "always", "note": "Safe API host"}, PC)
+        th.join(5)
+        self.assertTrue(out["r"]["allowed"])
+        # Working memory & standing rule now auto-allow subsequent calls to that host
+        again = self.b.request({}, "t-3", "qwen3:14b", "http_request", "https://example.org/other",
+                               {"method": "POST"}, why="Second call", use_llm=False)
+        self.assertTrue(again["allowed"])
+        self.assertIn("Safe API host", self.b.precedent_for("http_request:example.org")["summary"])
+
+    def test_critical_cannot_be_set_to_always_allow(self):
+        out = {}
+
+        def worker():
+            out["r"] = self.b.request({}, "t-c1", "qwen3:14b", "run_pc_app", "powershell",
+                                      {"args": ["-c", "dir"]}, why="Inspect folder", wait_s=5, use_llm=False)
+
+        th = threading.Thread(target=worker)
+        th.start()
+        for _ in range(100):
+            if self.b.pending:
+                break
+            time.sleep(0.01)
+        req_id = next(iter(self.b.pending))
+        ans = self.b.answer({"id": req_id, "decision": "always"}, PC)
+        th.join(5)
+        self.assertEqual(ans["decision"], "allow_once")
+        self.assertNotIn("run_pc_app:powershell", self.b.rules)
+
+
+class IntegrationsHubTests(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(config.DATA, ignore_errors=True)
+        self.h = integrations._Hub()
+        integrations.hub = self.h
+
+    def test_toggles_secrets_masking_and_ssrf_block(self):
+        v = self.h.view(PC)
+        self.assertFalse(v["features"]["internet_api"])
+        self.h.toggle({"internet_api": True, "coding_platforms": True, "mcp_client": True}, PC)
+        self.h.set_secret({"key": "github_token", "value": "ghp_supersecret123"}, PC)
+        v2 = self.h.view(PC)
+        self.assertTrue(v2["github_token_set"])
+        self.assertNotIn("ghp_supersecret123", str(v2))
+        # SSRF to localhost is blocked even with internet_api ON
+        msg, refused = self.h.http_request({}, "t-1", "local", "GET", "http://127.0.0.1:8765/api/state", why="probe")
+        self.assertTrue(refused)
+        self.assertIn("SSRF", msg)
+
+    def test_mcp_stdio_discovery_against_own_codemap_server(self):
+        self.h.toggle({"mcp_client": True}, PC)
+        self.h.save_mcp({"name": "codemap", "transport": "stdio", "command": sys.executable,
+                         "args": [str(config.TOOL_DIR / "cbm.py"), "mcp"]}, PC)
+        res = self.h.discover_mcp("codemap", PC)
+        self.assertTrue(res["ok"])
+        names = [t["name"] for t in res["tools"]]
+        self.assertIn("list_projects", names)
+        self.assertIn("search_code", names)
+
+
+if __name__ == "__main__":
+    unittest.main()
