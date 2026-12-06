@@ -48,6 +48,9 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 #projects, #detail { background: var(--panel); overflow: auto; }
 #projects { border-right: 1px solid var(--border); padding: 8px; }
 #detail { border-left: 1px solid var(--border); padding: 14px 16px 30px; }
+#detail:empty, #detail.dp-empty { display: none; }
+#layout:has(#detail:empty), #layout:has(#detail.dp-empty) { grid-template-columns: 250px minmax(0, 1fr); }
+#layout:has(#projects[hidden]):has(#detail:empty), #layout:has(#projects[hidden]):has(#detail.dp-empty) { grid-template-columns: minmax(0, 1fr); }
 #main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
 .proj { padding: 7px 9px; border-radius: 7px; cursor: pointer; margin-bottom: 2px; }

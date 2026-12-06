@@ -449,10 +449,7 @@
     badge: (ws) => (ws && ws.security && ws.security.blocked) || 0,
     render(main, detail) {
       st.main = main;
-      detail.replaceChildren(h('div', { class: 'sec-side' }, h('h2', { text: 'How this works' }),
-        h('p', { text: 'Phone access is this manager\'s own guard: every request its phone listeners refuse is logged with the caller\'s address, and repeat or probing callers are blocked.' }),
-        h('p', { text: 'Harbor Sentry watches the PC itself: port scans, failed Windows sign-ins and probes of the Harbor server. Blocking an address here blocks it in both.' }),
-        h('p', { text: 'This tab answers at the PC and over Tailscale only.' })));
+      detail.replaceChildren();
       paint();
       load(true);
     },

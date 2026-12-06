@@ -1962,31 +1962,6 @@
 
   function closeTask() { go(st.view, ''); reveal(st.root); }
   function altContent() {
-    if (st.view === 'audit') {
-      return [h('h2', { text: 'About the audit log' }),
-        h('p', { text: 'The dispatcher writes each step of handling a request to this log as it happens. Select an entry to see everything recorded with it.' }),
-        h('p', { text: 'Verify integrity re-checks the whole log. A pass shows that no entry was altered or removed since it was written.' }),
-        h('p', { class: 'sub', text: 'A pass cannot show that the whole file was not swapped for a different one. To be able to tell, copy the head hash and the number of entries somewhere outside this PC after a check, and compare them later.' })];
-    }
-    if (st.view === 'settings') {
-      return [h('h2', { text: 'About the control level' }),
-        h('p', { text: 'The control level sets how much the Dispatcher may do without asking you. At every level, reading and answering runs on its own, and whatever waits is put to you as a prompt on the screen.' }),
-        h('p', { class: 'sub', text: 'Control of this PC is separate: it lets an agent act on the real PC instead of a copy. "Ask me each time" is available at every level; "Automatic" is available at level 3.' }),
-        h('h2', { text: 'About remote use' }),
-        h('p', { text: 'A paired phone sees this same dashboard over Tailscale. It can send tasks, watch them and approve them, up to the scope you allow here.' }),
-        h('p', { class: 'sub', text: 'Pairing and revoking are done only at the PC. The control level is changed at the PC, or in the phone app while it is connected over Tailscale. "Voice on this device" is kept on each device.' }),
-        h('h2', { text: 'About administrator commands' }),
-        h('p', { text: 'Some things need administrator rights on this PC. Such a command is never run on trust: it is shown to you, and the PC runs it once, exactly as shown, only after your phone has signed it with a key that your fingerprint unlocks.' }),
-        h('p', { class: 'sub', text: 'The key stays inside your phone and is enrolled at the PC by hand. This page holds no key: it can show a command and refuse it, never approve it.' }),
-        h('h2', { text: 'About the persona' }),
-        h('p', { text: `${pname()} is the character that answers you: it talks with you itself, and puts an agent on the job when work is needed. You give it its name and its personality, and it remembers what it learns about you as you talk.` }),
-        h('p', { text: 'Rating what it says is how you teach it. "Good" keeps a reply as an example of what you want. "Not like that" lets you write what it should have said, and a rule for it to follow from now on.' }),
-        h('p', { class: 'sub', text: 'The persona pack holds the character, what it knows about you, its rules and the conversations it can learn from, so that the same character can be given to BiMo.' }),
-        h('h2', { text: 'About voice learning' }),
-        h('p', { text: 'The dispatcher hears you and speaks with the same engines BMO uses, and both run on this PC. While "Learn from my voice" is on, what you say into the microphone here is kept with the words that were recognised.' }),
-        h('p', { text: 'Checking those words is how you teach it: play a recording, fix the words if they are wrong, and press Enter. The bundle for BMO holds the recordings, their words and what was measured about how you speak.' }),
-        h('p', { class: 'sub', text: 'Recordings stay on this PC. They are never sent to an online service.' })];
-    }
     if (st.sel) {
       if (st.taskErr) {
         return [h('h2', { text: 'Task ' + st.sel }), h('div', { class: 'err', text: 'Could not load this task: ' + st.taskErr }),
@@ -1995,24 +1970,7 @@
       }
       return [h('div', { class: 'sub', text: 'Loading task…' })];
     }
-    if (st.view === 'workroom') {
-      return [h('h2', { text: 'About the workroom' }),
-        h('p', { text: 'A job that changes files does not touch your project. It gets a room: a copy of the project in the workroom\'s folder. The agent changes the copy, and the commands it runs are sealed in that room: they can read what they need and write nowhere else.' }),
-        h('p', { text: 'Open a room to see what changed in it, file by file, with the lines that were added and removed. A file you do not want changed can be put back as the original has it.' }),
-        h('p', {}, h('b', { text: 'Overwrite the original' }), ' copies the room\'s changed files over your project. It always asks first and shows every file. Each file it replaces is backed up before it is replaced.'),
-        h('p', { class: 'sub', text: 'A conflict is a file that changed in the original after the copy was made. An overwrite leaves it alone until you say which version to keep. Files deleted in a room stay in the original.' })];
-    }
-    return [h('h2', { text: 'How the Dispatcher works' }),
-      h('p', { text: 'Say or type what you want done. The dispatcher plans the task, picks a project and who runs it, and works out how far the job needs to reach.' }),
-      h('p', { text: 'There are four reaches, smallest first:' }),
-      h('ul', { class: 'list' },
-        h('li', {}, h('b', { text: 'Read only: ' }), 'look and answer. This never asks.'),
-        h('li', {}, h('b', { text: 'Workroom: ' }), 'an agent works on a copy of the project in a room of its own and runs commands sealed there. The original is never touched.'),
-        h('li', {}, h('b', { text: 'Overwrite an original: ' }), 'copy what changed in a room back over the original. Every replaced file is backed up first.'),
-        h('li', {}, h('b', { text: 'Control of this PC: ' }), 'an agent acts on the real PC. This is off unless you switch it on.')),
-      h('p', { text: 'The control level, in Settings, decides which of these run on their own and which wait for you. When one waits, a prompt asks you on the screen: nothing is ever allowed by voice.' }),
-      h('p', {}, h('b', { text: 'An administrator command ' }), 'stands apart from these: one command run with administrator rights on this PC. It always waits, and it is approved only in the Dispatch app on your phone, with your fingerprint.'),
-      h('p', { class: 'sub', text: 'Progress shows here and in the strip at the bottom of every tab. Every step is written to the audit log.' })];
+    return [];
   }
 
   // who: the name to put on the line when it was not the agent that spoke but the persona, acknowledging the task.
@@ -2042,6 +2000,8 @@
 
   function renderDetail() {
     const el = st.el, t = taskView() && st.task && st.task.id === st.sel ? st.task : null;
+    const host = st.side && st.side.parentElement;
+    if (host && host.id === 'detail') host.classList.toggle('dp-empty', !t && !st.sel);
     show(el.dTask, !!t); show(el.dAlt, !t);
     if (!t) return fill(el.dAlt, JSON.stringify([taskView() ? 'tasks' : st.view, taskView() ? st.sel : '', st.taskErr, st.view === 'settings' ? pname() : '']), altContent);
     const info = stateInfo(t.state), p = t.plan, need = t.state === 'needs_approval', busy = !!st.act;

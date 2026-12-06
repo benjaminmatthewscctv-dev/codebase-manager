@@ -1212,10 +1212,7 @@ function renderDetail() {
   const box = $('#detail');
   let kids;
   if (!S.P) {
-    kids = [h('h2', { text: 'How this works' }),
-      h('p', { text: 'Every project is indexed into sections (folders), the functions inside them, and the connectors between them: imports, calls and HTTP routes. That index is rebuilt automatically and costs no model tokens.' }),
-      h('p', { text: 'Each section can also carry written notes: what it is for, its category, and what its key functions do. Notes remember the exact file contents they describe, so when code changes the section is flagged as out of date and you can send an agent to bring the notes back in line.' }),
-      h('p', { class: 'sub', text: 'Select the ball to open the workspace, then a project bubble to see its components. Dots inside a bubble are functions; the lines between dots are calls.' })];
+    kids = [];
   } else if (S.sel && S.sel.type === 'fn') kids = fnDetail(S.sel.fi, S.sel.si);
   else if (S.sel && S.sel.type === 'file') kids = fileDetail(S.sel.fi);
   else if (S.sel && S.sel.type === 'section') kids = sectionDetail(S.sel.sec);

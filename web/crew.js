@@ -1354,17 +1354,7 @@
       st.main = main;
       const x = CBM.params ? CBM.params() : {};
       if (x.view && VIEWS[x.view]) st.tab = x.view;
-      detail.replaceChildren(h('div', { class: 'cr-side' }, h('h2', { text: 'How this works' }),
-        h('p', { text: 'The dispatcher runs agents of three kinds: Claude, Gemini and local models in Ollama. Each kind has a limit, and all of them together have one. A job over the limit waits and starts by itself.' }),
-        h('p', { text: 'Limits and model choices are changed at the PC or over Tailscale. What an agent may touch is the control level, which is set in the Dispatcher tab under Settings: at the PC, or in the phone app over Tailscale.' }),
-        h('p', { text: 'An assignment is one large job. The dispatcher plans it, hands the parts to separate agents, has the result checked by an agent that did none of the work, and fixes what the check finds until it is complete or your limits are reached. Each part is an ordinary job and passes the same approvals.' }),
-        h('p', { text: 'Services are the programs all of this stands on. They are checked every half minute and before a job starts. When one is down, the job that needs it waits and says so, and you restart the service with its button: here, on the task, or from the line at the bottom of every tab.' }),
-        h('p', { text: 'A schedule files a job by itself: at set times of day, or every so often for research that keeps going. Each run can be handed the notes of the runs before it, so it says what is new. A schedule never acts on the real PC.' }),
-        h('p', { text: 'Social sites are read in a second Chrome that belongs to the agents. You sign in there yourself, at the PC; local agents can then search and read the sites you ticked, and nothing more.' }),
-        h('p', { text: 'Practice sets a local model small jobs whose result a program can check, and keeps the score by model. It measures; it does not change how agents work.' }),
-        h('p', { text: 'Harness works on the notes an agent is given with its jobs, the way Google\'s Harness² does: an editor proposes edits from what a practice run shows, each edit is tried, and only what makes a failed job pass is kept. Notes are tried against the ones in use before they are offered to you, and are in no real job until you switch them on.' }),
-        h('p', { text: 'The desk is a computer of the agents\' own: a Linux machine inside this PC with a screen, a browser and a disk on D:, closed off from your drives, this PC and your networks. Local agents are given it when you switch it on. Files pass only as copies from folders you share, and results come back into a new folder.' }),
-        h('p', { text: 'The video workflow asks the studio to transcribe and cut, then has an agent draft the YouTube text. You publish; nothing is uploaded from here.' })));
+      detail.replaceChildren();
       paint();
       load(true);
     },

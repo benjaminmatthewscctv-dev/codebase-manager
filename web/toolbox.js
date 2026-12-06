@@ -195,11 +195,7 @@
       queueBox, featBox, mcpBox, memBox));
 
     if (st.detail && st.detail.isConnected) {
-      st.detail.replaceChildren(h('div', { class: 'cr-side' },
-        h('h2', { text: 'Toolbox Security Model' }),
-        h('p', { text: 'Every privileged tool call (host PC writes, Windows apps, external APIs, GitHub, and MCP servers) is scored 0–100 by deterministic rules plus the resident local Ollama Toolbox Agent.' }),
-        h('p', { text: 'The Toolbox Agent can raise severity when arguments look risky, but can never lower it below the deterministic floor. Critical actions (75–100) always require explicit human approval.' }),
-        h('p', { text: 'Every approval, rejection, and note is saved to Working Memory so the Dispatcher and agents learn your preferences and never nag repeatedly.' })));
+      st.detail.replaceChildren();
     }
   }
 
