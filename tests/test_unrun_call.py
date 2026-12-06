@@ -184,7 +184,7 @@ class Agent(unittest.TestCase):
         told = self.asked[1]["last"]
         self.assertEqual(told["role"], "user")
         self.assertIn("You wrote a tool call out as text, so nothing ran", told["content"])
-        self.assertIn("read_file, list_files, search_text", told["content"])
+        self.assertIn("read_file, list_files, glob_files, search_text", told["content"])
 
     def test_one_that_ends_that_way_again_is_marked_as_not_done(self):
         res = self.run_agent(SEEN, SEEN)

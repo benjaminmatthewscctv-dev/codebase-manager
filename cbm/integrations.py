@@ -510,6 +510,9 @@ class Offer:
     def stop(self):
         pass
 
+    def done(self):
+        pass
+
 
 def offer(cfg, task_id, agent, task_text="", practice=False):
     if practice:

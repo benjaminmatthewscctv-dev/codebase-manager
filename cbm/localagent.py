@@ -22,6 +22,7 @@ import base64
 import fnmatch
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -33,8 +34,13 @@ import uuid
 
 from . import config, guard, webtools, workroom
 
-GUARD_NAME = {"read_file": "Read", "list_files": "Glob", "search_text": "Grep", "write_file": "Write",
-              "replace_in_file": "Edit", "run_command": "PowerShell", "run_admin_command": "AdminPowerShell"}
+GUARD_NAME = {"read_file": "Read", "list_files": "Glob", "glob_files": "Glob", "search_text": "Grep",
+              "write_file": "Write", "replace_in_file": "Edit", "multi_edit": "Edit",
+              "delete_file": "Write", "move_file": "Write",
+              "run_command": "PowerShell", "run_admin_command": "AdminPowerShell"}
+_TOOL_ALIASES = {"Read": "read_file", "Edit": "replace_in_file", "MultiEdit": "multi_edit",
+                 "Write": "write_file", "Glob": "glob_files", "Grep": "search_text",
+                 "Bash": "run_command", "PowerShell": "run_command"}
 READ_LINES = 250            # lines of a file handed over per call
 READ_CHARS = 9000
 MAX_WRITE = 400_000
@@ -91,14 +97,18 @@ _READ_BASE = [
     _fn("read_file", "Read a text file. Returns numbered lines. Long files come in parts: ask again with start_line.",
         {"path": {**_S, "description": "The file: absolute, or relative to the working folder."},
          "start_line": {"type": "integer", "description": "First line to return (default 1)."}}, ["path"]),
+    _fn("glob_files", "Find files by glob pattern (e.g. **/*.py, src/**/*.kt), sorted newest first.",
+        {"pattern": {**_S, "description": "Glob pattern such as **/*.py or *.json."},
+         "path": {**_S, "description": "Folder to search in (default: working folder)."}}, ["pattern"]),
     _fn("search_text", "Search inside files for a regular expression. Returns file, line number and the line.",
         {"pattern": {**_S, "description": "A regular expression (or plain text)."},
          "path": {**_S, "description": "A folder or one file (default: the working folder)."},
          "glob": {**_S, "description": "Only files whose name matches, e.g. *.py (default: every file)."}},
         ["pattern"]),
 ]
-_READ = [_READ_BASE[0], _list_files_fn(False), _READ_BASE[1]]
-_READ_SAVE = [_READ_BASE[0], _list_files_fn(True), _READ_BASE[1]]
+_READ = [_READ_BASE[0], _list_files_fn(False), _READ_BASE[1], _READ_BASE[2]]
+_READ_SAVE = [_READ_BASE[0], _list_files_fn(True), _READ_BASE[1], _READ_BASE[2]]
+_EDIT_ITEM = {"type": "object", "properties": {"old": _S, "new": _S}, "required": ["old", "new"]}
 _WRITE = [
     _fn("write_file", "Create a file or replace its whole contents. Only inside your workroom.",
         {"path": {**_S, "description": "The file, inside the workroom."},
@@ -107,6 +117,14 @@ _WRITE = [
         "The old text must appear in the file exactly once.",
         {"path": _S, "old": {**_S, "description": "The exact text to replace."},
          "new": {**_S, "description": "What to put in its place."}}, ["path", "old", "new"]),
+    _fn("multi_edit", "Apply several exact text replacements to one file atomically in a single call.",
+        {"path": _S, "edits": {"type": "array", "items": _EDIT_ITEM,
+         "description": "Ordered list of {old, new} replacements; each old must appear once."}}, ["path", "edits"]),
+    _fn("delete_file", "Delete a single file inside your workroom.",
+        {"path": {**_S, "description": "The file to delete."}}, ["path"]),
+    _fn("move_file", "Rename or move a file inside your workroom.",
+        {"path": {**_S, "description": "Current file path."},
+         "destination": {**_S, "description": "New file path."}}, ["path", "destination"]),
 ]
 _RUN = [
     _fn("run_command", "Run one Windows PowerShell command, sealed inside your workroom: it can read everything and "
@@ -124,6 +142,14 @@ _PC_WRITE = [
         "old text must appear in the file exactly once.",
         {"path": _S, "old": {**_S, "description": "The exact text to replace."},
          "new": {**_S, "description": "What to put in its place."}}, ["path", "old", "new"]),
+    _fn("multi_edit", "Apply several exact text replacements to one file on the real PC atomically.",
+        {"path": _S, "edits": {"type": "array", "items": _EDIT_ITEM,
+         "description": "Ordered list of {old, new} replacements; each old must appear once."}}, ["path", "edits"]),
+    _fn("delete_file", "Delete a file on the real PC.",
+        {"path": {**_S, "description": "The file to delete."}}, ["path"]),
+    _fn("move_file", "Rename or move a file on the real PC.",
+        {"path": {**_S, "description": "Current file path."},
+         "destination": {**_S, "description": "New file path."}}, ["path", "destination"]),
 ]
 _PC_RUN = [
     _fn("run_command", "Run one Windows PowerShell command on the real PC, as the owner, without administrator "
@@ -414,6 +440,8 @@ class Toolbox:
     # ---- the one way in
     def call(self, name, args):
         """Carry out one tool call. -> (the text the model is given, whether it was refused)"""
+        if name not in self.names and name in _TOOL_ALIASES and _TOOL_ALIASES[name] in self.names:
+            name = _TOOL_ALIASES[name]
         if name not in self.names:
             return (f"There is no tool named {name!r} here. Your tools: {', '.join(self.names)}.", True)
         if isinstance(args, str):
@@ -423,7 +451,15 @@ class Toolbox:
                 args = None
         if not isinstance(args, dict):
             return "The arguments must be one JSON object.", True
-        args = _coerce_args({k: v for k, v in args.items() if v is not None}, self._props.get(name))
+        # Normalize Claude Code parameter aliases (file_path -> path, old_string -> old, new_string -> new)
+        norm = {}
+        for k, v in args.items():
+            if v is None:
+                continue
+            nk = {"file_path": "path", "old_string": "old", "old_str": "old",
+                  "new_string": "new", "new_str": "new"}.get(k, k)
+            norm[nk] = v
+        args = _coerce_args(norm, self._props.get(name))
         if name in webtools.LOCAL_TOOLS:        # the internet: nothing on this PC is touched, so no guard is asked
             return self._web(name, args)
         if name in SOCIAL_NAMES:                # a page of a social site, read in the agents' own Chrome
@@ -433,13 +469,13 @@ class Toolbox:
         path = args.get("path")
         if path is not None and not isinstance(path, str):
             return "path must be text.", True
-        if name in ("read_file", "write_file", "replace_in_file") and not path:
+        if name in ("read_file", "write_file", "replace_in_file", "multi_edit", "delete_file", "move_file") and not path:
             return "Give the path of the file.", True
-        full = self._full(path) if (path or name in ("list_files", "search_text")) else None
+        full = self._full(path) if (path or name in ("list_files", "glob_files", "search_text")) else None
         ask = {"tool_name": GUARD_NAME[name], "cwd": self.cwd, "tool_input": {
-            "file_path": full if name in ("read_file", "write_file", "replace_in_file") else None,
+            "file_path": full if name in ("read_file", "write_file", "replace_in_file", "multi_edit", "delete_file", "move_file") else None,
             "path": full, "glob": args.get("glob") if name == "search_text" else args.get("pattern")
-            if name == "list_files" else None, "command": args.get("command")}}
+            if name in ("list_files", "glob_files") else None, "command": args.get("command")}}
         if self.scope == "machine":     # the real PC: the dispatcher's gate was passed before the job started
             if name in ("run_command", "run_admin_command") and not str(args.get("command") or "").strip():
                 return "There is no command to run.", True
@@ -918,6 +954,82 @@ class Toolbox:
         with open(full, "w", encoding="utf-8", newline="") as f:
             f.write(text.replace(old, new))
         return f"Changed {self._rel(full)}."
+
+    def _glob_files(self, a):
+        base = self._full(a.get("path"))
+        pat = str(a.get("pattern") or "*").strip() or "*"
+        if not os.path.isdir(base):
+            raise _Bad(f"There is no folder {self._rel(base)}.")
+        hits = []
+        for p in Path(base).glob(pat):
+            full = str(p)
+            if self._closed(full) or p.is_dir():
+                continue
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                mt = 0
+            hits.append((mt, self._rel(full)))
+            if len(hits) >= MAX_LISTED * 2:
+                break
+        hits.sort(key=lambda x: -x[0])
+        shown = [rel for _, rel in hits[:MAX_LISTED]]
+        if not shown:
+            return f"No files matched {pat} in {self._rel(base)}."
+        return f"Matched {len(shown)} file(s):\n" + "\n".join(shown)
+
+    def _multi_edit(self, a):
+        full = self._full(a.get("path"))
+        edits = a.get("edits")
+        if not isinstance(edits, list) or not edits:
+            raise _Bad("edits must be a non-empty list of {old, new} objects.")
+        with open(full, encoding="utf-8", newline="") as f:
+            text = f.read()
+        crlf = "\r\n" in text
+        updated = text
+        for i, item in enumerate(edits, 1):
+            if not isinstance(item, dict):
+                raise _Bad(f"edit #{i} must be an object with old and new.")
+            old = item.get("old") if "old" in item else item.get("old_string")
+            new = item.get("new") if "new" in item else item.get("new_string")
+            if not isinstance(old, str) or not old or not isinstance(new, str):
+                raise _Bad(f"edit #{i}: old and new must be text, and old must not be empty.")
+            if crlf and "\r\n" not in old:
+                old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+            c = updated.count(old)
+            if c != 1:
+                raise _Bad(f"edit #{i}: old text appears {c} times in {self._rel(full)}; it must appear exactly once. No edits applied.")
+            updated = updated.replace(old, new, 1)
+        with open(full, "w", encoding="utf-8", newline="") as f:
+            f.write(updated)
+        return f"Applied {len(edits)} edit(s) to {self._rel(full)}."
+
+    def _delete_file(self, a):
+        full = self._full(a.get("path"))
+        if not os.path.exists(full):
+            raise _Bad(f"There is no file {self._rel(full)}.")
+        if os.path.isdir(full):
+            raise _Bad(f"{self._rel(full)} is a folder; delete_file removes files only.")
+        os.remove(full)
+        return f"Deleted {self._rel(full)}."
+
+    def _move_file(self, a):
+        src = self._full(a.get("path"))
+        dst_raw = a.get("destination")
+        if not isinstance(dst_raw, str) or not dst_raw.strip():
+            raise _Bad("destination path is required.")
+        dst = self._full(dst_raw)
+        if self._closed(dst):
+            raise _Denied("Credential files stay closed.")
+        if self.scope != "machine":
+            dec, why, _ = guard.decide({"tool_name": "Write", "cwd": self.cwd, "tool_input": {"file_path": dst}}, self.g)
+            if dec != "allow":
+                raise _Denied(why)
+        if not os.path.exists(src):
+            raise _Bad(f"There is no file {self._rel(src)}.")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(src, dst)
+        return f"Moved {self._rel(src)} -> {self._rel(dst)}."
 
     # ---- running: sealed in the room, or at machine scope on the real PC
     def _run_command(self, a):

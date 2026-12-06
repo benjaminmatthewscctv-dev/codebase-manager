@@ -201,6 +201,34 @@ class GpuPrimaryCpuConcurrentTests(unittest.TestCase):
         self.assertEqual(text, "Recovered on local fallback!")
         self.assertEqual(calls, [])
 
+    def test_claude_code_tool_parity_and_aliases(self):
+        from cbm import localagent, workroom
+        room = _tmp / "cc-room"
+        room.mkdir(exist_ok=True)
+        g = {"secret": workroom.SECRET_NAMES, "work": str(room), "room": str(room), "timeout_s": 30}
+        box = localagent.Toolbox("workroom", room, g, time.time() + 60, can_run=True)
+        for tool in ("read_file", "write_file", "replace_in_file", "multi_edit", "delete_file", "move_file",
+                     "glob_files", "search_text", "run_command"):
+            self.assertIn(tool, box.names)
+        # Test Claude Code aliases (Write with file_path, MultiEdit, Glob, move_file, delete_file)
+        msg, denied = box.call("Write", {"file_path": "demo.py", "content": "a = 1\nb = 2\n"})
+        self.assertFalse(denied, msg)
+        msg, denied = box.call("MultiEdit", {"file_path": "demo.py", "edits": [
+            {"old_string": "a = 1", "new_string": "a = 10"},
+            {"old_string": "b = 2", "new_string": "b = 20"},
+        ]})
+        self.assertFalse(denied, msg)
+        self.assertEqual((room / "demo.py").read_text("utf-8"), "a = 10\nb = 20\n")
+        msg, denied = box.call("Glob", {"pattern": "*.py"})
+        self.assertFalse(denied)
+        self.assertIn("demo.py", msg)
+        msg, denied = box.call("move_file", {"path": "demo.py", "destination": "renamed.py"})
+        self.assertFalse(denied)
+        self.assertTrue((room / "renamed.py").exists())
+        msg, denied = box.call("delete_file", {"path": "renamed.py"})
+        self.assertFalse(denied)
+        self.assertFalse((room / "renamed.py").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
