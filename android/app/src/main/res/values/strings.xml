@@ -3,8 +3,11 @@
     <string name="app_name">Dispatch</string>
 
     <!-- Bottom bar -->
-    <string name="tab_dispatch">Dispatcher</string>
-    <string name="tab_map">Map</string>
+    <string name="tab_office">Office</string>
+    <string name="tab_dispatch">Chat</string>
+    <string name="tab_toolbox">Toolbox</string>
+    <string name="tab_agents">Agents</string>
+    <string name="tab_map">Code Map</string>
     <string name="tab_studio">Studio</string>
     <string name="voice_button">Talk to the Dispatcher</string>
     <string name="voice_button_named">Talk to %1$s</string>
@@ -19,6 +22,7 @@
     <string name="menu_route">Route: %1$s (%2$s)</string>
     <string name="menu_route_none">No route to the PC works right now</string>
     <string name="menu_watch">Watch for approvals and answers</string>
+    <string name="menu_assistant">Set as device assistant</string>
     <string name="menu_admin_key">Fingerprint key</string>
     <string name="menu_local_ai">Offline model</string>
     <string name="menu_update">Check for an update</string>
@@ -193,6 +197,20 @@
     </plurals>
     <string name="ask_alert_title">An agent asks to use a program on your PC</string>
     <string name="ask_alert_text">Tap to read which and answer under Agents, Desk. With no answer in five minutes it is refused.</string>
+    <string name="toolbox_alert_title">Tool approval waiting in Toolbox</string>
+    <string name="toolbox_alert_text">Tap to review the Severity Index and Toolbox Agent insight, then Allow or Reject.</string>
+
+    <!-- Device Assistant overlay -->
+    <string name="assist_title">❯ Dispatch Assistant</string>
+    <string name="assist_hint">Ask Dispatch or send an agent task…</string>
+    <string name="assist_send">Send</string>
+    <string name="assist_voice">Speak</string>
+    <string name="assist_open">Open Office</string>
+    <string name="assist_offline">Offline AI</string>
+    <string name="assist_sending">Sending to Qwen 4 Dispatcher…</string>
+    <string name="assist_sent">Sent to your PC (%1$s)</string>
+    <string name="assist_not_paired">Pair with your PC in Dispatch first, or tap Offline AI.</string>
+    <string name="assist_settings_missing">Open Android Settings → Apps → Default apps → Digital assistant app and choose Dispatch.</string>
 
     <!-- The consent screen for an administrator command (AdminActivity) -->
     <string name="admin_title_ask">Run this as administrator on %1$s?</string>

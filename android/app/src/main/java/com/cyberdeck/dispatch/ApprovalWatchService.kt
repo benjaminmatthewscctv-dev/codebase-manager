@@ -191,11 +191,42 @@ class ApprovalWatchService : Service() {
         if (alerted != waiting.keys) PairStore.setAlerted(this, waiting.keys)
         val admins = adminReview(admin)
         val asks = askReview(ProgramAsk.waiting(state))
+        val tbPending = toolboxReview(state.optJSONObject("toolbox")?.optInt("pending") ?: 0)
         val parts = ArrayList<String>()
         if (waiting.isNotEmpty()) parts.add(resources.getQuantityString(R.plurals.watch_waiting, waiting.size, waiting.size))
         if (admins > 0) parts.add(resources.getQuantityString(R.plurals.watch_admin_waiting, admins, admins))
         if (asks > 0) parts.add(resources.getQuantityString(R.plurals.watch_ask_waiting, asks, asks))
+        if (tbPending > 0) parts.add("$tbPending tool approval(s) in Toolbox")
         status(if (parts.isEmpty()) getString(R.string.watch_none) else parts.reduce { a, b -> getString(R.string.watch_both, a, b) })
+    }
+
+    private var lastToolboxPending = 0
+
+    private fun toolboxReview(pending: Int): Int {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (pending > 0 && pending != lastToolboxPending) {
+            val intent = Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .setAction(MainActivity.ACTION_OPEN_TOOLBOX)
+            val open = PendingIntent.getActivity(this, 7, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val body = getString(R.string.toolbox_alert_text)
+            val n = Notification.Builder(this, CH_APPROVALS)
+                .setSmallIcon(R.drawable.ic_stat_glob)
+                .setColor(getColor(R.color.accent))
+                .setContentTitle(getString(R.string.toolbox_alert_title))
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setTimeoutAfter(ADMIN_ALERT_MS)
+                .build()
+            nm.notify("toolbox", ID_ASK + 1, n)
+        } else if (pending == 0 && lastToolboxPending > 0) {
+            nm.cancel("toolbox", ID_ASK + 1)
+        }
+        lastToolboxPending = pending
+        return pending
     }
 
     /**

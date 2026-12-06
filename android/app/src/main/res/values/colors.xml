@@ -5,16 +5,16 @@
   glob areas of the pages are always dark.
 -->
 <resources>
-    <!-- The one theme colour. Change it here and the icon, the glob, the bar, the buttons and the alerts follow. -->
-    <color name="accent">#FF9A1F</color>
+    <!-- Claude Code-inspired palette matching the Dispatch 2.0 web dashboard. -->
+    <color name="accent">#D97757</color>
 
-    <color name="bg">#040403</color>          <!-- the field the globs sit on -->
-    <color name="bar">#000000</color>         <!-- bottom bar, status bar, navigation bar -->
-    <color name="surface">#14100B</color>     <!-- menus and dialogs -->
-    <color name="field">#0D0A07</color>       <!-- the link field -->
-    <color name="border">#2B2218</color>
-    <color name="text">#F3ECE1</color>
-    <color name="muted">#A39887</color>
-    <color name="on_accent">#1A0F00</color>   <!-- text and icons on amber -->
-    <color name="danger">#FF7A66</color>      <!-- errors: a warm red that reads on black -->
+    <color name="bg">#0D0F12</color>          <!-- deep charcoal canvas -->
+    <color name="bar">#13161C</color>         <!-- bottom bar, status bar, navigation bar -->
+    <color name="surface">#1A1E26</color>     <!-- menus, assistant sheet, and dialogs -->
+    <color name="field">#0A0C10</color>       <!-- command & link fields -->
+    <color name="border">#272C36</color>
+    <color name="text">#E6E8EC</color>
+    <color name="muted">#8B949E</color>
+    <color name="on_accent">#0D0F12</color>   <!-- text and icons on accent -->
+    <color name="danger">#F85149</color>      <!-- errors and critical alerts -->
 </resources>

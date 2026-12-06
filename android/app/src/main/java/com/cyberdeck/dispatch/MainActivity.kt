@@ -14,6 +14,7 @@ import android.net.http.SslCertificate
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.View
 import android.webkit.CookieManager
@@ -66,7 +67,7 @@ class MainActivity : Activity() {
     private lateinit var stateSecondary: Button
     private lateinit var tabs: Map<String, View>
 
-    private var wanted = HASH_DISPATCH      // the place in the page to show, as a URL hash
+    private var wanted = HASH_OFFICE        // default to the Claude Code 4-agent Office dashboard
     private var route: Routes.Route? = null // the route of the PC the page was last loaded over
     private var screen = Screen.CONNECTING  // what is on show
     private var started = false             // between onStart and onStop
@@ -104,9 +105,10 @@ class MainActivity : Activity() {
         statePrimary = findViewById(R.id.state_primary)
         stateSecondary = findViewById(R.id.state_secondary)
         tabs = mapOf(
+            HASH_OFFICE to findViewById(R.id.tab_office),
             HASH_DISPATCH to findViewById(R.id.tab_dispatch),
-            HASH_MAP to findViewById(R.id.tab_map),
-            HASH_STUDIO to findViewById(R.id.tab_studio),
+            HASH_TOOLBOX to findViewById(R.id.tab_toolbox),
+            HASH_AGENTS to findViewById(R.id.tab_agents),
         )
         for ((hash, tab) in tabs) tab.setOnClickListener { navigate(hash) }
 
@@ -132,9 +134,12 @@ class MainActivity : Activity() {
         setUpWebView()
         setUpBack()
 
-        wanted = savedInstanceState?.getString(STATE_HASH) ?: placeHash(intent) ?: HASH_DISPATCH
+        wanted = savedInstanceState?.getString(STATE_HASH) ?: placeHash(intent) ?: HASH_OFFICE
         selectTab(wanted)
         connect()
+        if (intent?.action == Intent.ACTION_ASSIST) {
+            window.decorView.postDelayed({ micPressed() }, 450)
+        }
 
         // The watcher does not survive a reboot or a force stop; opening the app brings it back if it is turned on.
         if (PairStore.watch(this)) ApprovalWatchService.start(this)
@@ -599,10 +604,11 @@ class MainActivity : Activity() {
     private fun selectTab(hash: String) {
         val mode = hash.removePrefix("#").split('&').firstOrNull { it.startsWith("m=") }?.substring(2) ?: ""
         val current = when (mode) {
+            "office" -> HASH_OFFICE
             "dispatch" -> HASH_DISPATCH
-            "studio" -> HASH_STUDIO
-            "" -> HASH_MAP            // every route without a mode is the map
-            else -> null              // another tab of the page, such as Search
+            "toolbox" -> HASH_TOOLBOX
+            "crew" -> HASH_AGENTS
+            else -> null              // secondary pages (Map, Studio, Search, Security)
         }
         for ((key, tab) in tabs) tab.isSelected = key == current
     }
@@ -716,6 +722,9 @@ class MainActivity : Activity() {
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.menu_watch -> if (PairStore.watch(this)) stopWatching() else askToWatch()
+                R.id.menu_assistant -> openAssistantSettings()
+                R.id.menu_map -> navigate(HASH_MAP)
+                R.id.menu_studio -> navigate(HASH_STUDIO)
                 R.id.menu_admin_key -> startActivity(Intent(this, AdminKeyActivity::class.java))
                 R.id.menu_local_ai -> openLocalAi()
                 R.id.menu_update -> startActivity(UpdateActivity.intent(this))
@@ -729,6 +738,18 @@ class MainActivity : Activity() {
 
     /** The "Offline" screen: a language model on the phone itself, which needs neither the PC nor a network. */
     private fun openLocalAi() = startActivity(Intent(this, LocalAiActivity::class.java))
+
+    /** Open Android's Digital Assistant settings so the user can choose Dispatch as their device assistant. */
+    private fun openAssistantSettings() {
+        for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
+        Toast.makeText(this, getString(R.string.assist_settings_missing), Toast.LENGTH_LONG).show()
+    }
 
     private fun confirmForget() {
         // The fingerprint key is not part of the pairing (the PC trusts it separately), so forgetting leaves it alone.
@@ -967,12 +988,23 @@ class MainActivity : Activity() {
         /** Open the page on Agents, Desk: where a program an agent asks for is answered. */
         const val ACTION_OPEN_DESK = "com.cyberdeck.dispatch.OPEN_DESK"
 
+        /** Open the Toolbox permission queue where Severity Index tool approvals wait. */
+        const val ACTION_OPEN_TOOLBOX = "com.cyberdeck.dispatch.OPEN_TOOLBOX"
+
+        fun openTaskIntent(context: android.content.Context, taskId: String): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_TASK, taskId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
         /** True while this screen is showing: the watcher then leaves the persona's answers to the page. */
         @Volatile
         var visible = false
             private set
 
+        private const val HASH_OFFICE = "#m=office"
         private const val HASH_DISPATCH = "#m=dispatch"
+        private const val HASH_TOOLBOX = "#m=toolbox"
+        private const val HASH_AGENTS = "#m=crew"
         private const val HASH_MAP = "#w=1"
         private const val HASH_STUDIO = "#m=studio"
         private const val HASH_DESK = "#m=crew&x.view=desk"
@@ -994,7 +1026,11 @@ class MainActivity : Activity() {
             intent?.getStringExtra(EXTRA_TASK)?.takeIf { TASK_ID.matches(it) }?.let { taskHash(it) }
 
         /** The place in the page an intent asks for: a fixed one of this app's own, never a hash from outside. */
-        private fun placeHash(intent: Intent?): String? =
-            if (intent?.action == ACTION_OPEN_DESK) HASH_DESK else taskHash(intent)
+        private fun placeHash(intent: Intent?): String? = when (intent?.action) {
+            ACTION_OPEN_DESK -> HASH_DESK
+            ACTION_OPEN_TOOLBOX -> HASH_TOOLBOX
+            Intent.ACTION_ASSIST -> HASH_DISPATCH
+            else -> taskHash(intent)
+        }
     }
 }
