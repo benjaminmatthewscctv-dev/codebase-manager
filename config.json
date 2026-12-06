@@ -6,8 +6,10 @@
   "agent_concurrency": 4,
   "remote": {"enabled": true, "host": "tailscale", "port": 8766, "lan": true, "lan_port": 8768, "web": true, "web_port": 8769, "web_front_port": 8770},
   "dispatch": {
-    "local_model": "qwen3:14b",
-    "router": ["claude:haiku", "ollama:resident"],
+    "local_model": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M",
+    "supervisor_model": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M",
+    "supervise_every": 5,
+    "router": ["ollama:hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M", "ollama:resident"],
     "workroom_root": "workroom",
     "desk_dir": "desk",
     "gpu_primary": true,

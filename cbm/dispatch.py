@@ -53,7 +53,7 @@ import wave
 from pathlib import Path
 
 from . import (agents, audit, capacity, config, deckroute, desk, desktop, elevate, handover, hub, index, integrations,
-               localagent, modelpick, programs, remote, services, social, standing, webtools, workroom)
+               localagent, modelpick, programs, remote, services, social, standing, supervisor, webtools, workroom)
 
 # read: look and answer. workroom: change a copy in the Dispatcher's own room and run commands sealed there.
 # overwrite: copy a room's changes over the original. machine: act on the real PC.
@@ -94,7 +94,8 @@ DEFAULTS = {"concurrency": "auto", "limits": {}, "timeout_s": 2700, "budget_usd"
             # A local model working with tools: how many steps it gets, and the context window it is loaded with
             # when it is not the resident model (the resident keeps its own, so it is not reloaded).
             "local_agent_steps": 40, "local_agent_ctx": 8192,
-            "gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 0}
+            "gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 0,
+            "supervisor_model": supervisor.DEFAULT_MODEL, "supervise_every": 5}
 LOCAL_SCOPES = ("read", "workroom", "machine")      # what a local model that can use tools may be given
 # "web": agents may search the internet and read pages on it (webtools.py). Like the rest, changed only at the PC.
 # "rules": standing approvals (standing.py): "auto" makes a rule once the owner has approved one function
@@ -3541,6 +3542,17 @@ class Dispatcher:
         secrets, for_owner, ran_cmds, sent_back = set(), {}, [], 0
         page_job = bool(desk_offer) and desk.needs_page(task.get("text"))
         job = prompt
+        prep = None
+        sup_every = int(_opt(self.cfg, "supervise_every") or 0)
+        if not practising and sup_every > 0 and (scope != "read" or bool((task.get("_req") or {}).get("desk_workspace"))):
+            self._event(task, "status", "Dispatcher (Qwen 4): preparing files, tools, and blueprint", status=True)
+            prep = supervisor.prepare(self.cfg, task, prompt, scope, target, cwd, box.names, web=web)
+            if isinstance(task.get("plan"), dict):
+                task["plan"]["prep"] = prep
+            block = supervisor.format_prep_block(prep)
+            if block:
+                job = block + "\n\n" + job
+        sup_steps, consec_err = [], 0
         if page_job:
             try:
                 job += self._accounts_hint(task, box, secrets, for_owner)
@@ -3773,9 +3785,27 @@ class Dispatcher:
                         if c.get("id"):
                             reply["tool_call_id"] = c["id"]
                         messages.append(reply)
+                        sup_steps.append(f"step {steps}: {name}({self._tool_input(handover.hide_in(args, secrets))[:80]}) -> "
+                                         + ("DENIED: " if denied else "") + _one_line(handover.hide(result, secrets), 140))
+                        failed_step = denied or result.startswith(("That did not work", "Refused", "Exit code 1", "Exit code 2"))
+                        consec_err = consec_err + 1 if failed_step else 0
                     dup_steps = dup_steps + 1 if all_dups else 0
                     if dup_steps >= 2:
                         force_close = True
+                    # Qwen 4 Supervisor mid-flight corrective check-in (periodic, on consecutive errors, or manual)
+                    if not practising and not force_close and sup_every > 0:
+                        manual_hit = supervisor.consume_manual_checkin(task["id"])
+                        if manual_hit or consec_err >= 2 or (steps > 0 and steps % sup_every == 0):
+                            steer = supervisor.checkin(self.cfg, task, prep, sup_steps, steps, consec_err)
+                            self._event(task, "status",
+                                        f"Qwen 4 check-in ({steer['quality_score']}/100 {steer['status']}): {steer['diagnosis']}",
+                                        status=True)
+                            if steer["status"] in ("steer", "intervene") and steer.get("guidance"):
+                                messages.append({"role": "user", "content": (
+                                    f"[Dispatcher Check-in (Qwen 4) — Corrective Guidance (score {steer['quality_score']}/100)]: "
+                                    f"{steer['guidance']}"
+                                )})
+                            consec_err = 0
         finally:
             box.stop()
             if extras:

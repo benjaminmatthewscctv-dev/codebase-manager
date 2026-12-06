@@ -480,6 +480,9 @@
               s.state === 'approval' ? 'Review & Approve' : 'Open Task') : null,
             s.desk_slot ? h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, `View Desk :${s.desk_slot}`) : null,
             s.task_id ? h('button', { class: 'small', onclick: async () => {
+              try { await CBM.api('/api/supervisor/checkin', { id: s.task_id }); CBM.toast('Qwen 4 Supervisor check-in queued'); } catch (e) { CBM.toast(e.message); }
+            } }, 'Qwen 4 Check-in') : null,
+            s.task_id ? h('button', { class: 'small', onclick: async () => {
               try { await CBM.api('/api/dispatch/cancel', { id: s.task_id }); CBM.toast('Stopped'); fetchOffice(); } catch (e) { CBM.toast(e.message); }
             } }, 'Stop') : null,
             !s.task_id ? h('button', { class: 'small', onclick: () => {
