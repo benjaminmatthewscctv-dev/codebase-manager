@@ -1881,6 +1881,7 @@ class Dispatcher:
             "messages": [{"role": "system", "content": ROUTER_SYSTEM}, {"role": "user", "content": prompt}],
         }
         url = _opt(self.cfg, "ollama_url") + "/api/chat"
+        tried_models = {model}
         for delay in (3, 5, 8, 10, 12, 0):
             try:
                 d = _http(url, timeout=240, body=body)
@@ -1890,6 +1891,15 @@ class Dispatcher:
                 if delay and (e.code in (429, 503) or "busy" in err_txt.lower() or "pending" in err_txt.lower()):
                     time.sleep(delay)
                     continue
+                if e.code in (400, 402, 404, 422, 500, 502, 504):
+                    alt = self._fallback_local_model(tried_models)
+                    if alt:
+                        tried_models.add(alt)
+                        body = {**body, "model": alt}
+                        continue
+                    if "think" in body:
+                        body = {k: v for k, v in body.items() if k != "think"}
+                        continue
                 raise RuntimeError(f"Ollama refused routing ({e.code}): {err_txt}")
 
     def _judge(self, system, prompt, schema):
@@ -3311,17 +3321,39 @@ class Dispatcher:
             with self.lock:
                 self._local_running = max(0, self._local_running - 1)
 
+    def _fallback_local_model(self, tried):
+        """Pick an alternate locally installed Ollama model (skipping already-tried or :cloud models)."""
+        try:
+            models = _ollama_models(self.cfg) or []
+        except Exception:
+            models = []
+        for m in models:
+            if m in tried or "embed" in m.lower() or ":cloud" in m.lower():
+                continue
+            return m
+        return None
+
+    @staticmethod
+    def _trim_messages(messages):
+        if not isinstance(messages, list) or len(messages) <= 6:
+            return messages
+        return messages[:2] + messages[-4:]
+
     def _ollama_stream(self, task, body, deadline, out, hold, status):
-        """One reply from Ollama, read as it is written. -> (text, tool calls). `hold["resp"]` is the open
-        connection, so a cancel can close it; `status(characters so far)` is called every couple of seconds."""
+        """One reply from Ollama, read as it is written, with automatic self-healing recovery on unexpected HTTP
+        errors (402, 400, 422, 500, 502, 503, 429): retries with sanitized options, CPU fallback, trimmed history,
+        alternate local model, or tool-free fallback before giving up."""
         url = _opt(self.cfg, "ollama_url") + "/api/chat"
-        payload = json.dumps(body).encode()
+        cur_body = dict(body)
+        tried_models = {cur_body.get("model")}
+        stage = 0
         hold["done_reason"], hold["cut_short"] = None, False
         resp = None
         for delay in (3, 5, 8, 10, 12, 15, 15, 0):
             with self.lock:
                 if task["state"] != "running":
                     raise _Gone()
+            payload = json.dumps(cur_body).encode()
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
             try:
                 resp = _OPENER.open(req, timeout=600)   # a large model can take minutes to load before it answers
@@ -3333,7 +3365,47 @@ class Dispatcher:
                                 status=True, replace_status=True)
                     time.sleep(delay)
                     continue
-                raise _Stop(f"Ollama refused the request: {err_txt}")
+                # Automatic recovery ladder for unexpected HTTP errors (402, 400, 404, 422, 500, 502, 504)
+                if e.code in (400, 402, 404, 422, 500, 502, 504) and stage < 4:
+                    stage += 1
+                    if stage == 1 and e.code in (402, 404):
+                        alt = self._fallback_local_model(tried_models)
+                        if alt:
+                            tried_models.add(alt)
+                            cur_body["model"] = alt
+                            self._event(task, "status",
+                                        f"Recovered from HTTP {e.code} on {body.get('model')}: switching to local model {alt}",
+                                        status=True)
+                            continue
+                    if stage <= 2:
+                        opts = dict(cur_body.get("options") or {})
+                        opts["num_ctx"] = min(int(opts.get("num_ctx") or 4096), 4096)
+                        if e.code in (500, 502, 504) or any(w in err_txt.lower() for w in ("memory", "vram", "cuda", "rocm", "runner")):
+                            opts["num_gpu"] = 0
+                        cur_body["options"] = opts
+                        cur_body.pop("think", None)
+                        cur_body["messages"] = self._trim_messages(cur_body.get("messages"))
+                        self._event(task, "status",
+                                    f"Ollama returned HTTP {e.code} ({err_txt[:80]}); retrying with safe options & trimmed context…",
+                                    status=True)
+                        time.sleep(1)
+                        continue
+                    if stage == 3:
+                        alt = self._fallback_local_model(tried_models)
+                        if alt:
+                            tried_models.add(alt)
+                            cur_body["model"] = alt
+                            self._event(task, "status",
+                                        f"Retrying on alternate local model {alt} after HTTP {e.code}…",
+                                        status=True)
+                            continue
+                    if stage == 4 and "tools" in cur_body:
+                        cur_body = {k: v for k, v in cur_body.items() if k != "tools"}
+                        self._event(task, "status",
+                                    f"Ollama returned HTTP {e.code} with tool schema; retrying as plain chat…",
+                                    status=True)
+                        continue
+                raise _Stop(f"Ollama refused the request (HTTP {e.code}): {err_txt}")
             except OSError as e:
                 if delay and "timed out" not in str(e).lower():
                     time.sleep(delay)

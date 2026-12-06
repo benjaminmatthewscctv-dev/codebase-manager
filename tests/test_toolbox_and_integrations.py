@@ -164,6 +164,43 @@ class GpuPrimaryCpuConcurrentTests(unittest.TestCase):
         with self.assertRaises(Refused):
             d.delete("t-cur222", PC)
 
+    def test_ollama_stream_recovers_from_http_402_by_switching_local_model(self):
+        import io
+        import json
+        import urllib.error
+        from unittest import mock
+        from cbm import dispatch
+
+        d = dispatch.Dispatcher({"roots": [str(_tmp)], "containers": []})
+        task = {"id": "t-402", "state": "running", "status": "Running", "events": [], "updated": time.time()}
+        seen_models = []
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_open(req, timeout=60):
+            body = json.loads(req.data.decode("utf-8"))
+            seen_models.append(body["model"])
+            if len(seen_models) == 1:
+                raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {}, io.BytesIO(b"cloud quota"))
+            line = json.dumps({"message": {"content": "Recovered on local fallback!"}, "done": True}).encode("utf-8") + b"\n"
+            return _FakeResp(line)
+
+        with mock.patch.object(dispatch._OPENER, "open", side_effect=fake_open), \
+                mock.patch.object(dispatch, "_ollama_models", lambda cfg: ["bad:cloud", "gemma4:12b"]):
+            text, calls = d._ollama_stream(
+                task,
+                {"model": "bad:cloud", "messages": [{"role": "user", "content": "hi"}], "stream": True, "options": {}},
+                time.time() + 60, io.StringIO(), {}, lambda n: None,
+            )
+        self.assertEqual(seen_models, ["bad:cloud", "gemma4:12b"])
+        self.assertEqual(text, "Recovered on local fallback!")
+        self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
