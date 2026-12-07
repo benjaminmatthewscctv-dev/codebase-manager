@@ -905,6 +905,13 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                 )
         if pending_topic:
             prompt_parts.append(f"Focus topic requested right now: {pending_topic}")
+        try:
+            from . import context_engine
+            pctx = context_engine.retrieve(pending_topic or transcript, max_chars=700)
+            if pctx:
+                prompt_parts.append(pctx)
+        except Exception:
+            pass
         if reply_to_owner:
             prompt_parts.append("The Owner just spoke in Office Comms. Reply directly to the Owner (set `to` to 'Owner') and coordinate with the team.")
         if research_text:
@@ -1246,6 +1253,11 @@ def note(app, body, ctx):
         del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
     _save_lounge()
     audit.log("office.note", actor=row["from"], text=text)
+    try:
+        from . import context_engine
+        context_engine.observe(app.cfg, text, source="office", actor=ctx.get("actor"))
+    except Exception:
+        pass
     if (body or {}).get("reply", True):
         threading.Thread(target=step_lounge, args=(app,), kwargs={"reply_to_owner": True, "force": True},
                          daemon=True, name="office-reply").start()
@@ -1432,6 +1444,11 @@ def lounge_action(app, body, ctx):
             del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
         _boost_pet(agent_name, happiness=6, bond=8, xp=8)
         _save_lounge()
+        try:
+            from . import context_engine
+            context_engine.observe(app.cfg, text, source="office", actor=ctx.get("actor"))
+        except Exception:
+            pass
         if b.get("reply", True):
             threading.Thread(target=step_lounge, args=(app,),
                              kwargs={"topic": f"The Owner is talking directly to you ({agent_name}): {text}",

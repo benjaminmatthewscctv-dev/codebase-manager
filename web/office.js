@@ -50,6 +50,7 @@
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', cmdTarget: 'Office', showTopChat: true, listening: false,
+    showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
     huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
@@ -338,6 +339,64 @@
       const r = await CBM.api('/api/office/lounge', { action: 'toggle' });
       CBM.toast(r.enabled ? 'Downtime Lounge & Research ON' : 'Downtime Lounge paused');
       await fetchOffice();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function fetchContext() {
+    try {
+      st.ctxData = await CBM.api('/api/context');
+    } catch (e) { CBM.toast(e.message); }
+    paint();
+  }
+
+  async function toggleContextPanel() {
+    st.showCtx = !st.showCtx;
+    if (st.showCtx) await fetchContext();
+    else paint();
+  }
+
+  async function switchContextUser(uid) {
+    try {
+      await CBM.api('/api/context/user', { action: 'switch', user_id: uid });
+      CBM.toast('Switched active context profile');
+      await fetchContext();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function addContextUser() {
+    const name = (st.newUserName || '').trim();
+    if (!name) return;
+    st.newUserName = '';
+    try {
+      await CBM.api('/api/context/user', { action: 'add', name, activate: true });
+      CBM.toast(`Added & activated user "${name}"`);
+      await fetchContext();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function teachConcept() {
+    const label = (st.teachLabel || '').trim(), meaning = (st.teachMeaning || '').trim();
+    if (!label || !meaning) return;
+    st.teachLabel = ''; st.teachMeaning = '';
+    try {
+      await CBM.api('/api/context/teach', { label, meaning });
+      CBM.toast(`Learned "${label}"`);
+      await fetchContext();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function forgetConcept(key) {
+    try {
+      await CBM.api('/api/context/forget', { key });
+      await fetchContext();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function distillContextNow() {
+    try {
+      await CBM.api('/api/context/distill', {});
+      CBM.toast('Distilling personal context from recent interactions…');
+      setTimeout(fetchContext, 4000);
     } catch (e) { CBM.toast(e.message); }
   }
 
@@ -1121,6 +1180,8 @@
         h('button', { class: 'small of-wild-btn' + (lounge.tomagyattchi ? ' on' : ''), onclick: toggleTomagyattchi },
           lounge.tomagyattchi ? '🔥 Tomagyattchi: ON' : '🔥 Tomagyattchi'),
         h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'Brainstorm'),
+        h('button', { class: 'small', title: 'Personal Context Engine & User Profiles', onclick: toggleContextPanel },
+          `🧠 ${(st.ctxData && st.ctxData.profile && st.ctxData.profile.name) || 'Context'}`),
         h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, sum.desk_running ? 'Desk: ON' : 'Desk')));
 
     const topComms = [...st.localComms, ...((d.comms) || [])]
@@ -1224,8 +1285,43 @@
           h('button', { class: 'small', onclick: () => dismissIdea(idea.id) }, 'Dismiss')))))
         : h('div', { class: 'of-empty', text: 'Idle agents are warming up in the lounge. Click Brainstorm or wait a moment for researched opportunities.' }));
 
+    const ctxPanel = st.showCtx ? (() => {
+      const cd = st.ctxData || { active_user: 'owner', users: [{ id: 'owner', name: 'Owner' }], profile: { name: 'Owner', concepts: [], preferences: [] } };
+      const prof = cd.profile || { name: 'Owner', concepts: [], preferences: [] };
+      return h('section', { class: 'of-ctx-panel' },
+        h('div', { class: 'of-col-head' },
+          h('span', { text: `🧠 Personal Context Engine · ${prof.name}` }),
+          h('div', { style: 'display:flex;gap:6px;align-items:center' },
+            h('button', { class: 'small', onclick: distillContextNow }, 'Learn Now'),
+            h('button', { class: 'small', onclick: toggleContextPanel }, 'Close'))),
+        h('div', { class: 'of-ctx-row' },
+          h('span', { class: 'mono', style: 'color:var(--muted)', text: 'User:' }),
+          h('select', { value: cd.active_user, onchange: (e) => switchContextUser(e.target.value) },
+            ...(cd.users || []).map((u) => h('option', { value: u.id, selected: u.id === cd.active_user, text: `${u.name} (${u.id})` }))),
+          h('input', { value: st.newUserName, placeholder: 'Add new user name…', style: 'width:160px',
+            oninput: (e) => { st.newUserName = e.target.value; },
+            onkeydown: (e) => { if (e.key === 'Enter') addContextUser(); } }),
+          h('button', { class: 'small', onclick: addContextUser }, '+ Add User')),
+        h('div', { class: 'of-ctx-row' },
+          h('input', { value: st.teachLabel, placeholder: 'Shorthand / concept (e.g. the deck)…', style: 'flex:1 1 150px',
+            oninput: (e) => { st.teachLabel = e.target.value; } }),
+          h('input', { value: st.teachMeaning, placeholder: 'What I mean when I say this…', style: 'flex:2 1 220px',
+            oninput: (e) => { st.teachMeaning = e.target.value; },
+            onkeydown: (e) => { if (e.key === 'Enter') teachConcept(); } }),
+          h('button', { class: 'small primary', onclick: teachConcept }, 'Teach')),
+        (prof.concepts || []).length ? h('div', { class: 'of-ctx-list' },
+          prof.concepts.slice(0, 12).map((c) => h('div', { class: 'of-ctx-chip' },
+            h('div', { class: 'top' },
+              h('span', { class: 'of-pill accent', text: c.label }),
+              h('span', { style: 'color:var(--muted)', text: `${c.kind} · ×${c.mentions || 1}` }),
+              h('button', { class: 'del', title: 'Forget', onclick: () => forgetConcept(c.key) }, '×')),
+            h('div', { style: 'color:var(--muted)', text: c.meaning }))))
+          : h('div', { class: 'of-empty', text: 'No concepts learned yet — just talk normally or teach a shorthand above.' }));
+    })() : null;
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       bar,
+      ctxPanel,
       topChat,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
       stage,

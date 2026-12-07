@@ -1061,6 +1061,12 @@ class Dispatcher:
         text = str(text or "").strip()
         if not text:
             raise Refused("say or type what you want done")
+        if not direct and not practice and not schedule:
+            try:
+                from . import context_engine
+                context_engine.observe(self.cfg, text, source="dispatch", actor=actor, project=project)
+            except Exception:
+                pass
         if len(text) > MAX_TEXT:
             raise Refused(f"the command is too long ({len(text)} characters; the limit is {MAX_TEXT})")
         req = {"executor": executor if executor in EXECUTORS else None,
@@ -1609,6 +1615,14 @@ class Dispatcher:
             reply_keys = ("- reply: null when an agent has to do the work. Otherwise your own short spoken answer to "
                           "conversation or to something you can answer from general knowledge. Never guess at what "
                           "is inside the owner's files.\n- say: null.\n- mood: null.\n- remember: null.")
+        if private:
+            try:
+                from . import context_engine
+                pctx = context_engine.retrieve(text, max_chars=1200)
+                if pctx:
+                    who = who + "\n\n" + pctx
+            except Exception:
+                pass
         ex = []
         if av["claude"]["available"]:
             ex.append("- claude: Claude Code agent. Models: haiku (questions, small edits), sonnet (most coding "

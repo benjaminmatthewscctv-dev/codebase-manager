@@ -228,6 +228,13 @@ class Persona:
         if hits:
             out.append("Code-map notes that match what they just said (leads, not proof):\n" + "\n".join(hits))
         try:
+            from . import context_engine
+            pctx = context_engine.retrieve(text, max_chars=1400)
+            if pctx:
+                out.append(pctx)
+        except Exception:
+            pass
+        try:
             from . import office
             brief = office.briefing_context(self.cfg)
             if brief:

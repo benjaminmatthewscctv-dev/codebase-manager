@@ -130,3 +130,16 @@
   font-size: 12px; line-height: 1.5; display: flex; flex-direction: column-reverse; }
 .of-top-chat.collapsed .of-top-chat-log { display: none; }
 .of-msg-link { color: var(--accent); margin-left: 6px; font-size: 11px; cursor: pointer; text-decoration: underline; }
+
+/* Personal Context Engine Drawer / Modal */
+.of-ctx-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px; }
+.of-ctx-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.of-ctx-row input, .of-ctx-row select { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+  background: var(--code-bg); font-family: var(--mono); font-size: 12px; }
+.of-ctx-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; }
+.of-ctx-chip { background: var(--panel2); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px;
+  font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+.of-ctx-chip .top { display: flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 11px; }
+.of-ctx-chip .del { margin-left: auto; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 3px; }
+.of-ctx-chip .del:hover { color: var(--danger); }
