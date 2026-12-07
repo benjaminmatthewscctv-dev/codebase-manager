@@ -17,9 +17,15 @@
     'Risk & Execution Lead',
   ];
 
+  const DEFAULT_STYLE = {
+    theme: 'modern_studio', label: 'Modern Studio',
+    floor_color: '#2b231d', wall_color: '#1c222e', wood_color: '#5c402c', accent_color: '#d97757',
+    time_of_day: 'day', window_count: 3,
+  };
   const DEFAULT_ROOM = {
-    name: 'Classic Studio',
+    name: 'Modern Studio',
     arranged_by: 'System',
+    style: Object.assign({}, DEFAULT_STYLE),
     desks: [
       { x: 0.24, y: 0.27, label: 'Desk 1' },
       { x: 0.72, y: 0.27, label: 'Desk 2' },
@@ -31,10 +37,16 @@
     lounge: { x: 0.90, y: 0.50, label: 'LOUNGE' },
     server: { x: 0.05, y: 0.50, label: 'DESK' },
     extras: [
-      { kind: 'plant', x: 0.11, y: 0.14, label: 'Ficus' },
-      { kind: 'plant', x: 0.89, y: 0.86, label: 'Monstera' },
+      { id: 'item-plant1', kind: 'plant', x: 0.11, y: 0.14, label: 'Ficus' },
+      { id: 'item-plant2', kind: 'plant', x: 0.89, y: 0.86, label: 'Monstera' },
+      { id: 'item-lamp1', kind: 'lamp', x: 0.84, y: 0.20, label: 'Floor Lamp' },
+      { id: 'item-book1', kind: 'bookshelf', x: 0.12, y: 0.86, label: 'Bookshelf' },
     ],
   };
+
+  function roomStyle() {
+    return Object.assign({}, DEFAULT_STYLE, (st.room && st.room.style) || {});
+  }
 
   function cloneRoom(r) { return JSON.parse(JSON.stringify(r || DEFAULT_ROOM)); }
   function seatFor(d) { return { x: d.x, y: d.y > 0.62 ? d.y - 0.08 : d.y + 0.08 }; }
@@ -51,7 +63,9 @@
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', cmdTarget: 'Office', showTopChat: true, listening: false,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
+    showStyle: false,
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
+    dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
     huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
@@ -123,7 +137,27 @@
       st.targetRoom = cloneRoom(st.data.lounge.layout);
       st.room.name = st.targetRoom.name || st.room.name;
       st.room.arranged_by = st.targetRoom.arranged_by || st.room.arranged_by;
+      if (st.targetRoom.style) st.room.style = Object.assign({}, DEFAULT_STYLE, st.targetRoom.style);
       if (!st.dragging) st.room.extras = st.targetRoom.extras || [];
+    }
+    // Sync Dispatcher physical check-in visit state
+    const dv = st.data.lounge && st.data.lounge.dispatcher_visit;
+    if (dv && dv.active && (dv.until || 0) > Date.now() / 1000) {
+      st.dispatcher.active = true;
+      st.dispatcher.visible = true;
+      st.dispatcher.say = dv.say || dv.reason || 'Checking in on the team!';
+      const targetDesk = dv.target_slot ? st.room.desks[dv.target_slot - 1] : null;
+      if (targetDesk) {
+        st.dispatcher.tx = Math.max(0.12, Math.min(0.88, targetDesk.x + (targetDesk.x < 0.5 ? 0.09 : -0.09)));
+        st.dispatcher.ty = Math.max(0.18, Math.min(0.84, targetDesk.y + 0.04));
+      } else {
+        st.dispatcher.tx = st.room.huddle.x;
+        st.dispatcher.ty = Math.min(0.86, st.room.huddle.y + 0.11);
+      }
+    } else {
+      st.dispatcher.active = false;
+      st.dispatcher.tx = 0.06;
+      st.dispatcher.ty = 0.90;
     }
     const now = Date.now();
     st.data.slots.forEach((s, i) => {
@@ -401,6 +435,23 @@
     } catch (e) { CBM.toast(e.message); }
   }
 
+  async function saveRoomStyle(patch) {
+    st.room.style = Object.assign({}, roomStyle(), patch);
+    try {
+      const r = await CBM.api('/api/office/lounge', Object.assign({ action: 'style' }, patch));
+      if (r && r.style) st.room.style = Object.assign({}, DEFAULT_STYLE, r.style);
+      paint();
+    } catch (e) { CBM.toast(e.message || 'Could not update room style'); }
+  }
+
+  async function summonDispatcherVisit() {
+    try {
+      await CBM.api('/api/office/lounge', { action: 'dispatcher_visit', reason: 'Checking in on your latest updates!' });
+      CBM.toast('👔 Dispatcher is walking into the office for a check-in…');
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
   async function requestDebrief() {
     try {
       const r = await CBM.api('/api/office/debrief');
@@ -555,6 +606,22 @@
       }
     });
 
+    // Step Dispatcher visitor walking in/out of the office doorway
+    const dv = st.dispatcher;
+    if (dv.visible) {
+      dv.phase += dt * 3.0;
+      const ddx = dv.tx - dv.x, ddy = dv.ty - dv.y;
+      const ddist = Math.hypot(ddx, ddy);
+      if (ddist > 0.006) {
+        const s = Math.min(ddist, 0.24 * dt);
+        dv.x += (ddx / ddist) * s;
+        dv.y += (ddy / ddist) * s;
+      } else {
+        dv.x = dv.tx; dv.y = dv.ty;
+        if (!dv.active) dv.visible = false;
+      }
+    }
+
     // Step floating Tamagotchi particles
     for (let pi = st.particles.length - 1; pi >= 0; pi--) {
       const p = st.particles[pi];
@@ -588,36 +655,73 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Floor background + subtle architectural grid
-    ctx.fillStyle = '#0d1016';
-    ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = 'rgba(255,255,255,0.035)';
-    ctx.lineWidth = 1;
-    for (let gx = 28; gx < W; gx += 28) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
-    for (let gy = 28; gy < H; gy += 28) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
-
-    // Room perimeter walls
-    ctx.strokeStyle = '#262d3a';
-    ctx.lineWidth = 2;
-    roundRect(ctx, 10, 10, W - 20, H - 20, 10);
-    ctx.stroke();
-
     const sum = (st.data && st.data.summary) || { running: 0, idle: MAX_AGENTS, queued: 0, desk_running: false };
     const slots = (st.data && st.data.slots) || [];
     const wildMode = !!(st.data && st.data.lounge && st.data.lounge.tomagyattchi);
     const now = Date.now();
     const R = st.room;
+    const sty = roomStyle();
+
+    // 1. Lifelike Wood-Plank Floor + Architectural Walls + Panoramic Windows + Sunlight Beams
+    ctx.fillStyle = sty.floor_color || '#2b231d';
+    ctx.fillRect(0, 0, W, H);
+    // Warm wood floor planks
+    ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+    ctx.lineWidth = 1;
+    for (let gy = 18; gy < H; gy += 18) {
+      ctx.beginPath(); ctx.moveTo(10, gy); ctx.lineTo(W - 10, gy); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+    for (let gx = 48; gx < W; gx += 48) {
+      ctx.beginPath(); ctx.moveTo(gx, 10); ctx.lineTo(gx, H - 10); ctx.stroke();
+    }
+
+    // Perimeter architectural wall trim
+    ctx.strokeStyle = sty.wall_color || '#1c222e';
+    ctx.lineWidth = 10;
+    roundRect(ctx, 6, 6, W - 12, H - 12, 10);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1.5;
+    roundRect(ctx, 11, 11, W - 22, H - 22, 8);
+    ctx.stroke();
+
+    // Panoramic Windows along top wall + angled sunlight/sunset/moonlight shafts across the floor
+    const winN = sty.window_count || 3;
+    const skyCol = sty.time_of_day === 'sunset' ? '#f59e0b' : sty.time_of_day === 'night' ? '#38bdf8' : '#7dd3fc';
+    const beamCol = sty.time_of_day === 'sunset' ? 'rgba(245, 158, 11, 0.11)'
+      : sty.time_of_day === 'night' ? 'rgba(56, 189, 248, 0.06)' : 'rgba(254, 243, 199, 0.09)';
+    for (let wi = 0; wi < winN; wi++) {
+      const wx = W * (0.14 + (wi * 0.72) / Math.max(1, winN - 1)) - 34;
+      // Soft floor light beam
+      ctx.fillStyle = beamCol;
+      ctx.beginPath();
+      ctx.moveTo(wx, 12); ctx.lineTo(wx + 68, 12);
+      ctx.lineTo(wx + 94, H * 0.28); ctx.lineTo(wx + 18, H * 0.28);
+      ctx.closePath(); ctx.fill();
+      // Window glass sill
+      ctx.fillStyle = skyCol;
+      roundRect(ctx, wx, 5, 68, 7, 2); ctx.fill();
+      ctx.strokeStyle = '#0d1016'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(wx + 34, 5); ctx.lineTo(wx + 34, 12); ctx.stroke();
+    }
+
+    // Office Doorway (bottom-left) where the Dispatcher enters & exits
+    ctx.fillStyle = '#4a3525';
+    roundRect(ctx, 18, H - 13, 46, 8, 2); ctx.fill();
+    ctx.fillStyle = '#e3b341'; ctx.font = '600 8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('DOOR', 41, H - 16);
 
     // 1.2 Tomagyattchi Disco Floor Spotlights
     if (wildMode) {
       const hue1 = (now / 18) % 360;
       const hue2 = (hue1 + 140) % 360;
       const g1 = ctx.createRadialGradient(W * (0.35 + Math.sin(now / 900) * 0.2), H * 0.45, 10, W * 0.35, H * 0.45, W * 0.32);
-      g1.addColorStop(0, `hsla(${hue1}, 90%, 60%, 0.14)`);
+      g1.addColorStop(0, `hsla(${hue1}, 90%, 60%, 0.16)`);
       g1.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H);
       const g2 = ctx.createRadialGradient(W * (0.65 + Math.cos(now / 1100) * 0.2), H * 0.55, 10, W * 0.65, H * 0.55, W * 0.32);
-      g2.addColorStop(0, `hsla(${hue2}, 90%, 60%, 0.13)`);
+      g2.addColorStop(0, `hsla(${hue2}, 90%, 60%, 0.14)`);
       g2.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
     }
@@ -761,57 +865,103 @@
       ctx.restore();
     });
 
-    // 5. Dynamic Center Conference / Huddle Table
+    // 5. Woven Area Rug + Lifelike Walnut Conference / Huddle Table + Chairs + Mugs & Tablet
     const hx = R.huddle.x * W, hy = R.huddle.y * H;
-    ctx.fillStyle = now < st.huddleUntil ? 'rgba(217, 119, 87, 0.14)' : '#181c24';
-    ctx.strokeStyle = now < st.huddleUntil ? '#d97757' : '#2d3545';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.ellipse(hx, hy, Math.min(78, W * 0.085), 28, 0, 0, Math.PI * 2);
+    const hRx = Math.min(82, W * 0.088);
+    // Cozy woven rug beneath huddle table
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    ctx.strokeStyle = 'rgba(217, 119, 87, 0.25)';
+    ctx.lineWidth = 1;
+    roundRect(ctx, hx - hRx - 22, hy - 44, (hRx + 22) * 2, 88, 12);
     ctx.fill(); ctx.stroke();
-    ctx.fillStyle = now < st.huddleUntil ? '#d97757' : '#6e7887';
-    ctx.font = '600 9.5px ui-monospace, monospace'; ctx.textAlign = 'center';
-    ctx.fillText(now < st.huddleUntil ? 'HUDDLE' : (R.huddle.label || 'TABLE'), hx, hy + 3);
+    // 4 subtle swivel chairs around the huddle table
+    for (const [cxo, cyo] of [[-hRx * 0.55, -34], [hRx * 0.55, -34], [-hRx * 0.55, 34], [hRx * 0.55, 34]]) {
+      ctx.fillStyle = '#1f2532'; ctx.strokeStyle = '#364054'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(hx + cxo, hy + cyo, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = now < st.huddleUntil ? '#4d3022' : (sty.wood_color || '#5c402c');
+    ctx.strokeStyle = now < st.huddleUntil ? (sty.accent_color || '#d97757') : 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, hRx, 28, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    // Small items on huddle table: blueprint pad + 2 coffee mugs
+    ctx.fillStyle = '#e2e8f0'; ctx.fillRect(hx - 14, hy - 8, 28, 16);
+    ctx.fillStyle = '#38bdf8'; ctx.fillRect(hx - 11, hy - 5, 16, 2); ctx.fillRect(hx - 11, hy - 1, 20, 2);
+    ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(hx - 28, hy + 4, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#d97757'; ctx.beginPath(); ctx.arc(hx + 28, hy - 5, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.font = '600 8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+    ctx.fillText(now < st.huddleUntil ? 'HUDDLE' : (R.huddle.label || 'TABLE'), hx, hy + 22);
 
-    // 6. Four Dynamic Agent Desks (Max 4 Concurrent)
+    // 6. Four Lifelike Agent Desks with Chairs, Dual Monitors & Small Office Desk Items
     R.desks.forEach((d, i) => {
       const s = slots[i] || { state: 'idle' };
       const dx = d.x * W, dy = d.y * H;
-      const dw = Math.min(144, W * 0.16), dh = 44;
+      const dw = Math.min(156, W * 0.175), dh = 50;
       const busy = s.state !== 'idle';
       const sel = st.selected === i + 1;
+      const chairY = d.y > 0.62 ? dy - dh / 2 - 11 : dy + dh / 2 + 11;
 
-      // Desk surface
-      ctx.fillStyle = sel ? '#24201f' : '#1b1f29';
-      ctx.strokeStyle = sel ? '#d97757' : busy ? (EXEC_COLOR[s.executor] || '#3fb950') : '#2c3444';
-      ctx.lineWidth = sel ? 2 : 1.2;
+      // Ergonomic swivel chair behind desk
+      ctx.fillStyle = '#1c222e'; ctx.strokeStyle = '#364154'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(dx, chairY, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      // Desk drop shadow + warm wood tabletop
+      ctx.fillStyle = 'rgba(0,0,0,0.32)';
+      roundRect(ctx, dx - dw / 2 + 3, dy - dh / 2 + 4, dw, dh, 7); ctx.fill();
+      ctx.fillStyle = sty.wood_color || '#5c402c';
+      ctx.strokeStyle = sel ? (sty.accent_color || '#d97757') : busy ? (EXEC_COLOR[s.executor] || '#3fb950') : 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = sel ? 2.2 : 1.3;
       roundRect(ctx, dx - dw / 2, dy - dh / 2, dw, dh, 7);
       ctx.fill(); ctx.stroke();
 
-      // Dual monitors on desk
-      const mw = dw * 0.34;
+      // Desk mat + mechanical keyboard & wireless mouse
+      ctx.fillStyle = 'rgba(13, 16, 22, 0.72)';
+      roundRect(ctx, dx - 28, dy + 4, 56, 13, 3); ctx.fill();
+      ctx.fillStyle = '#3b4456'; ctx.fillRect(dx - 22, dy + 7, 30, 7);
+      ctx.fillStyle = '#64748b'; roundRect(ctx, dx + 13, dy + 7, 7, 8, 3); ctx.fill();
+
+      // Small desk clutter: glowing desk lamp (left), coffee mug, sticky notes (right), mini succulent
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.18)';
+      ctx.beginPath(); ctx.arc(dx - dw / 2 + 13, dy - 8, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.arc(dx - dw / 2 + 13, dy - 8, 3.5, 0, Math.PI * 2); ctx.fill();
+      // Ceramic coffee mug
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath(); ctx.arc(dx - dw / 2 + 14, dy + 11, 3.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#5c3a21';
+      ctx.beginPath(); ctx.arc(dx - dw / 2 + 14, dy + 11, 2.2, 0, Math.PI * 2); ctx.fill();
+      // Sticky notes & notebook
+      ctx.fillStyle = '#facc15'; ctx.fillRect(dx + dw / 2 - 22, dy + 6, 8, 8);
+      ctx.fillStyle = '#fb7185'; ctx.fillRect(dx + dw / 2 - 16, dy + 10, 7, 7);
+      // Tiny green desk succulent
+      ctx.fillStyle = '#92400e'; ctx.beginPath(); ctx.arc(dx + dw / 2 - 12, dy - 10, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#3fb950'; ctx.beginPath(); ctx.arc(dx + dw / 2 - 12, dy - 11, 3.2, 0, Math.PI * 2); ctx.fill();
+
+      // Dual slim-bezel monitors on desk
+      const mw = dw * 0.28;
       for (const off of [-mw * 0.62, mw * 0.62]) {
         ctx.fillStyle = busy ? '#0f1722' : '#101319';
-        roundRect(ctx, dx + off - mw / 2, dy - 12, mw, 16, 3);
+        roundRect(ctx, dx + off - mw / 2, dy - 17, mw, 16, 3);
         ctx.fill();
         ctx.strokeStyle = busy ? (EXEC_COLOR[s.executor] || '#3fb950') : '#29303e';
         ctx.lineWidth = 1; ctx.stroke();
         if (busy) {
-          // Animated code lines on monitor
           const tick = Math.floor(now / 260 + i * 3) % 3;
           ctx.fillStyle = EXEC_COLOR[s.executor] || '#3fb950';
           for (let l = 0; l < 3; l++) {
             const lw = (mw - 8) * (0.45 + ((l + tick) % 3) * 0.22);
-            ctx.fillRect(dx + off - mw / 2 + 4, dy - 9 + l * 4, lw, 2);
+            ctx.fillRect(dx + off - mw / 2 + 4, dy - 14 + l * 4, lw, 2);
           }
         }
       }
 
       // Desk nameplate
-      ctx.fillStyle = busy ? '#e6e8ec' : '#7d8590';
-      ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
-      const tag = busy ? `${d.label} · ${s.executor || 'local'}` : `${d.label} · idle`;
-      ctx.fillText(tag, dx, dy + 15);
+      ctx.fillStyle = busy ? '#ffffff' : 'rgba(255,255,255,0.75)';
+      ctx.font = '600 9px ui-monospace, monospace'; ctx.textAlign = 'center';
+      const tag = busy ? `${d.label} · ${s.executor || 'local'}` : d.label;
+      ctx.fillText(tag, dx, dy + dh / 2 - 2);
     });
 
     // 6.5 Active Inter-Agent Conversation Arc (who is talking to whom)
@@ -896,6 +1046,40 @@
       ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
       ctx.fillText(`${a.name} · L${pet.level || 1}`, ax, ay + 23);
     });
+
+    // 7.2 Draw the Dispatcher Visitor when checking in on the Office!
+    if (st.dispatcher && st.dispatcher.visible) {
+      const dv = st.dispatcher;
+      const vx = dv.x * W, vy = dv.y * H;
+      const vbob = Math.sin(dv.phase * 2) * 1.5;
+      // Golden glow halo
+      ctx.save();
+      ctx.strokeStyle = '#e3b341'; ctx.globalAlpha = 0.55; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(vx, vy + vbob, 16 + Math.sin(now / 240) * 2, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+      // Obsidian & gold coat + head + holographic clipboard
+      ctx.fillStyle = '#181c28'; ctx.strokeStyle = '#e3b341'; ctx.lineWidth = 1.6;
+      roundRect(ctx, vx - 10, vy - 2 + vbob, 20, 14, 5); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#f1d7c4';
+      ctx.beginPath(); ctx.arc(vx, vy - 8 + vbob, 6.8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#e3b341'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('✦', vx, vy - 16 + vbob);
+      // Glowing clipboard
+      ctx.fillStyle = '#38bdf8'; ctx.fillRect(vx + 8, vy - 1 + vbob, 6, 8);
+      ctx.fillStyle = '#e3b341'; ctx.font = '700 10px ui-monospace, monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Dispatcher', vx, vy + 24);
+      if (dv.active && dv.say) {
+        const txt = dv.say.length > 44 ? dv.say.slice(0, 43) + '…' : dv.say;
+        ctx.font = '11px ui-monospace, monospace';
+        const tw = ctx.measureText(txt).width + 16;
+        const bx = Math.max(16, Math.min(W - tw - 16, vx - tw / 2));
+        const by = Math.max(14, vy - 44);
+        ctx.fillStyle = 'rgba(20, 22, 30, 0.96)'; ctx.strokeStyle = '#e3b341'; ctx.lineWidth = 1.4;
+        roundRect(ctx, bx, by, tw, 22, 6); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#fef3c7'; ctx.textAlign = 'left';
+        ctx.fillText(txt, bx + 8, by + 14.5);
+      }
+    }
 
     // 7.5 Floating Tamagotchi Particles (hearts, sparkles, coffee, zZz)
     st.particles.forEach((p) => {
@@ -1170,37 +1354,69 @@
     const wildMode = !!(st.data && st.data.lounge && st.data.lounge.tomagyattchi);
     const now = Date.now();
     const R = st.room;
+    const sty = roomStyle();
 
     // 1. Sky / Ceiling & Floor backdrop
     const grad = ctx.createLinearGradient(0, 0, 0, H);
-    grad.addColorStop(0, wildMode ? '#1b0f26' : '#0b0e14');
-    grad.addColorStop(0.5, '#111620');
+    grad.addColorStop(0, wildMode ? '#1b0f26' : (sty.time_of_day === 'sunset' ? '#2c1824' : '#0b0e14'));
+    grad.addColorStop(0.5, sty.wall_color || '#1c222e');
     grad.addColorStop(1, '#090c11');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
 
-    // 2. Room Shell (Floor, Ceiling, 4 Walls)
+    // 2. Lifelike Room Shell (Custom Wood Floor, Architectural Walls, Baseboards, Ceiling Lights)
     const RM = 10, CH = 3.2;
-    drawPoly3D([[0, 0, 0], [RM, 0, 0], [RM, 0, RM], [0, 0, RM]], wildMode ? '#141020' : '#0f131b', '#262d3a', 1.2);
-    drawPoly3D([[0, CH, 0], [RM, CH, 0], [RM, CH, RM], [0, CH, RM]], '#0c0f15', '#1d2430', 1);
+    drawPoly3D([[0, 0, 0], [RM, 0, 0], [RM, 0, RM], [0, 0, RM]], wildMode ? '#181024' : (sty.floor_color || '#2b231d'), '#262d3a', 1.2);
+    drawPoly3D([[0, CH, 0], [RM, CH, 0], [RM, CH, RM], [0, CH, RM]], '#0f131c', '#1d2430', 1);
+    const wallBase = sty.wall_color || '#1c222e';
     const walls = [
       [[0, 0, 0], [RM, 0, 0], [RM, CH, 0], [0, CH, 0]],
       [[RM, 0, 0], [RM, 0, RM], [RM, CH, RM], [RM, CH, 0]],
       [[RM, 0, RM], [0, 0, RM], [0, CH, RM], [RM, CH, RM]],
       [[0, 0, RM], [0, 0, 0], [0, CH, 0], [0, CH, RM]],
     ];
-    walls.forEach((w) => drawPoly3D(w, '#131822', '#242c3b', 1.2));
+    walls.forEach((w) => drawPoly3D(w, wallBase, 'rgba(255,255,255,0.1)', 1.2));
 
-    // Floor perspective grid + ceiling light strips
-    const gridCol = wildMode ? 'rgba(244, 114, 182, 0.14)' : 'rgba(255,255,255,0.06)';
-    for (let g = 1; g < RM; g++) {
-      drawLine3D([g, 0.01, 0], [g, 0.01, RM], gridCol, 1);
+    // Wood-plank perspective floor lines + ceiling architectural light strips
+    const gridCol = wildMode ? 'rgba(244, 114, 182, 0.16)' : 'rgba(0,0,0,0.22)';
+    for (let g = 0.5; g < RM; g += 0.5) {
       drawLine3D([0, 0.01, g], [RM, 0.01, g], gridCol, 1);
     }
-    for (const lx of [2.5, 5.0, 7.5]) {
-      drawPoly3D([[lx - 0.15, CH - 0.02, 2.0], [lx + 0.15, CH - 0.02, 2.0], [lx + 0.15, CH - 0.02, 8.0], [lx - 0.15, CH - 0.02, 8.0]],
-        wildMode ? 'rgba(244,114,182,0.35)' : 'rgba(217,119,87,0.22)', null);
+    for (let g = 1; g < RM; g += 2) {
+      drawLine3D([g, 0.01, 0], [g, 0.01, RM], 'rgba(255,255,255,0.04)', 1);
     }
+    for (const lx of [2.5, 5.0, 7.5]) {
+      drawPoly3D([[lx - 0.14, CH - 0.02, 1.8], [lx + 0.14, CH - 0.02, 1.8], [lx + 0.14, CH - 0.02, 8.2], [lx - 0.14, CH - 0.02, 8.2]],
+        wildMode ? 'rgba(244,114,182,0.4)' : 'rgba(254,243,199,0.28)', null);
+    }
+
+    // 2.5 Panoramic 3D Windows along the North (z=0.04) & East (x=9.96) Walls + Live Sky + Sunlight Pools!
+    const winN = sty.window_count || 3;
+    const skyTop = sty.time_of_day === 'sunset' ? '#7c2d12' : sty.time_of_day === 'night' ? '#090d1a' : '#0284c7';
+    const skyBot = sty.time_of_day === 'sunset' ? '#fb923c' : sty.time_of_day === 'night' ? '#1e293b' : '#bae6fd';
+    const beamFill = sty.time_of_day === 'sunset' ? 'rgba(251, 146, 60, 0.12)'
+      : sty.time_of_day === 'night' ? 'rgba(56, 189, 248, 0.07)' : 'rgba(254, 243, 199, 0.10)';
+    for (let wi = 0; wi < winN; wi++) {
+      const wx = 1.4 + (wi * 7.2) / Math.max(1, winN - 1);
+      // Window frame + two-tone sky panes
+      drawPoly3D([[wx - 0.95, 1.85, 0.05], [wx + 0.95, 1.85, 0.05], [wx + 0.95, 2.75, 0.05], [wx - 0.95, 2.75, 0.05]], skyTop, '#0f172a', 2);
+      drawPoly3D([[wx - 0.95, 0.85, 0.05], [wx + 0.95, 0.85, 0.05], [wx + 0.95, 1.85, 0.05], [wx - 0.95, 1.85, 0.05]], skyBot, '#0f172a', 2);
+      // Distant skyline silhouette or sunlit clouds inside the window
+      if (sty.time_of_day === 'night') {
+        drawPoly3D([[wx - 0.7, 0.88, 0.06], [wx - 0.25, 0.88, 0.06], [wx - 0.25, 1.65, 0.06], [wx - 0.7, 1.65, 0.06]], '#0f172a', null);
+        drawPoly3D([[wx + 0.1, 0.88, 0.06], [wx + 0.65, 0.88, 0.06], [wx + 0.65, 1.9, 0.06], [wx + 0.1, 1.9, 0.06]], '#0f172a', null);
+      } else {
+        const drift = ((now / 12000 + wi * 0.3) % 1) * 0.9 - 0.45;
+        drawPoly3D([[wx + drift - 0.32, 2.15, 0.06], [wx + drift + 0.32, 2.15, 0.06], [wx + drift + 0.26, 2.38, 0.06], [wx + drift - 0.26, 2.38, 0.06]],
+          sty.time_of_day === 'sunset' ? 'rgba(254,215,170,0.6)' : 'rgba(255,255,255,0.65)', null);
+      }
+      // Vertical window mullion + floor sunlight pool
+      drawLine3D([wx, 0.85, 0.07], [wx, 2.75, 0.07], '#0f172a', 2);
+      drawPoly3D([[wx - 0.9, 0.02, 0.15], [wx + 0.9, 0.02, 0.15], [wx + 1.1, 0.02, 2.2], [wx - 0.7, 0.02, 2.2]], beamFill, null);
+    }
+
+    // 3D Office Doorway (south-west wall where the Dispatcher enters)
+    drawPoly3D([[0.45, 0, 9.95], [1.65, 0, 9.95], [1.65, 2.25, 9.95], [0.45, 2.25, 9.95]], '#3f2c1f', '#e3b341', 1.6);
 
     // 3. Collect all 3D drawables (furnishings + other agents) & sort back-to-front
     const items = [];
@@ -1231,13 +1447,32 @@
           if (f.kind === 'desk') {
             const s = slots[f.idx] || { state: 'idle' };
             const busy = s.state !== 'idle';
-            const col = hl || (busy ? (EXEC_COLOR[s.executor] || '#3fb950') : '#384357');
-            drawBox3D(fx, 0, fz, 1.45, 0.76, 0.72, '#222836', '#171c26', col);
-            // Dual glowing monitors
-            drawBox3D(fx - 0.34, 0.78, fz - 0.14, 0.52, 0.36, 0.08, '#101826', busy ? col : '#151c28', col);
-            drawBox3D(fx + 0.34, 0.78, fz - 0.14, 0.52, 0.36, 0.08, '#101826', busy ? col : '#151c28', col);
+            const col = hl || (busy ? (EXEC_COLOR[s.executor] || '#3fb950') : (sty.accent_color || '#d97757'));
+            const wood = sty.wood_color || '#5c402c';
+            // Steel desk legs + warm wood tabletop + ergonomic chair behind desk
+            drawBox3D(fx - 0.64, 0, fz, 0.08, 0.72, 0.62, '#1f2430', '#161b24', '#2c3444');
+            drawBox3D(fx + 0.64, 0, fz, 0.08, 0.72, 0.62, '#1f2430', '#161b24', '#2c3444');
+            drawBox3D(fx, 0.72, fz, 1.56, 0.08, 0.78, wood, '#3a281c', col);
+            const chZ = f.obj.y > 0.62 ? fz - 0.62 : fz + 0.62;
+            drawBox3D(fx, 0, chZ, 0.44, 0.46, 0.44, '#242b38', '#181d27', '#384357');
+            // Dual slim monitors + stands
+            drawBox3D(fx - 0.34, 0.82, fz - 0.18, 0.52, 0.36, 0.06, '#101826', busy ? col : '#151c28', col);
+            drawBox3D(fx + 0.34, 0.82, fz - 0.18, 0.52, 0.36, 0.06, '#101826', busy ? col : '#151c28', col);
+            // Small lifelike 3D desk items: keyboard mat, ceramic mug, yellow sticky notes, warm desk lamp, mini succulent
+            drawBox3D(fx, 0.80, fz + 0.14, 0.54, 0.03, 0.18, '#1e2430', '#12161f', '#384357');
+            drawBox3D(fx - 0.58, 0.80, fz + 0.16, 0.10, 0.12, 0.10, '#f8fafc', '#cbd5e1', '#94a3b8');
+            drawBox3D(fx - 0.62, 0.80, fz - 0.18, 0.12, 0.34, 0.12, '#f59e0b', '#384152', '#f59e0b');
+            drawBox3D(fx + 0.56, 0.80, fz + 0.16, 0.14, 0.03, 0.14, '#facc15', '#eab308', '#ca8a04');
+            drawBox3D(fx + 0.60, 0.80, fz - 0.16, 0.12, 0.16, 0.12, '#3fb950', '#92400e', '#2ea043');
           } else if (f.kind === 'huddle') {
-            drawBox3D(fx, 0, fz, 1.75, 0.74, 1.15, now < st.huddleUntil ? '#32221c' : '#202634', '#161b24', hl || '#455166');
+            // Woven rug under table + walnut tabletop + central tablet & mugs
+            drawPoly3D([[fx - 1.4, 0.02, fz - 1.0], [fx + 1.4, 0.02, fz - 1.0], [fx + 1.4, 0.02, fz + 1.0], [fx - 1.4, 0.02, fz + 1.0]],
+              'rgba(255,255,255,0.06)', 'rgba(217,119,87,0.3)', 1);
+            drawBox3D(fx, 0, fz, 0.45, 0.72, 0.45, '#1e2430', '#141922', '#2c3444');
+            drawBox3D(fx, 0.72, fz, 1.85, 0.08, 1.2, now < st.huddleUntil ? '#4d3022' : (sty.wood_color || '#5c402c'), '#38261a', hl || (sty.accent_color || '#d97757'));
+            drawBox3D(fx, 0.80, fz, 0.42, 0.03, 0.28, '#e2e8f0', '#94a3b8', '#38bdf8');
+            drawBox3D(fx - 0.52, 0.80, fz + 0.2, 0.10, 0.12, 0.10, '#f8fafc', '#cbd5e1', '#94a3b8');
+            drawBox3D(fx + 0.52, 0.80, fz - 0.2, 0.10, 0.12, 0.10, '#d97757', '#b45309', '#92400e');
           } else if (f.kind === 'whiteboard') {
             drawBox3D(fx, 1.15, fz, 2.3, 1.1, 0.12, '#1e2634', '#18202c', hl || (wildMode ? '#f472b6' : '#d97757'));
             const wp = projWorld(fx, 1.72, fz);
@@ -1337,6 +1572,40 @@
         },
       });
     });
+
+    // Dispatcher Visitor in 3D space when checking in on updates!
+    if (st.dispatcher && st.dispatcher.visible) {
+      const dv = st.dispatcher;
+      const vx = dv.x * 10, vz = dv.y * 10;
+      const vdist = Math.hypot(vx - camX, vz - camZ);
+      items.push({
+        d: vdist,
+        draw: () => {
+          drawBox3D(vx, 0, vz, 0.62, 1.24, 0.44, '#181c28', '#141824', '#e3b341');
+          drawBox3D(vx + 0.36, 0.78, vz, 0.14, 0.24, 0.06, '#38bdf8', '#0284c7', '#e3b341');
+          const hp = projWorld(vx, 1.52, vz);
+          if (hp && vdist > 0.3) {
+            const rad = Math.max(9, Math.min(40, (0.26 / vdist) * fov));
+            ctx.fillStyle = '#f1d7c4';
+            ctx.beginPath(); ctx.arc(hp.x, hp.y, rad, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = '#e3b341'; ctx.lineWidth = 2.2; ctx.stroke();
+            ctx.fillStyle = '#e3b341'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'center';
+            ctx.fillText('✦ Dispatcher', hp.x, hp.y - rad - 9);
+            if (dv.active && dv.say) {
+              const txt = dv.say.length > 38 ? dv.say.slice(0, 37) + '…' : dv.say;
+              ctx.font = '11px ui-monospace, monospace';
+              const tw = ctx.measureText(txt).width + 14;
+              const bx = Math.max(12, Math.min(W - tw - 12, hp.x - tw / 2));
+              const by = Math.max(12, hp.y - rad - 44);
+              ctx.fillStyle = 'rgba(20, 22, 30, 0.96)'; ctx.strokeStyle = '#e3b341'; ctx.lineWidth = 1.4;
+              roundRect(ctx, bx, by, tw, 22, 6); ctx.fill(); ctx.stroke();
+              ctx.fillStyle = '#fef3c7'; ctx.textAlign = 'left';
+              ctx.fillText(txt, bx + 7, by + 14.5);
+            }
+          }
+        },
+      });
+    }
 
     st.fpvTarget = bestTarget;
     items.sort((a, b) => b.d - a.d);
@@ -1704,19 +1973,41 @@
           h('button', { onclick: () => toggleFpv() }, 'Exit FPV')))) : null;
 
     const curLayout = (lounge && lounge.layout) || st.room || DEFAULT_ROOM;
+    const sty = roomStyle();
+    const styleBar = st.showStyle ? h('div', { class: 'of-style-bar' },
+      h('span', { style: 'color:var(--accent);font-weight:650', text: '🎨 Theme:' }),
+      h('select', { value: sty.theme || 'modern_studio', onchange: (e) => saveRoomStyle({ theme: e.target.value }) },
+        h('option', { value: 'modern_studio', selected: sty.theme === 'modern_studio', text: 'Modern Studio' }),
+        h('option', { value: 'sunset_loft', selected: sty.theme === 'sunset_loft', text: 'Sunset Loft' }),
+        h('option', { value: 'midnight_cyber', selected: sty.theme === 'midnight_cyber', text: 'Midnight Cyber' }),
+        h('option', { value: 'botanical_bright', selected: sty.theme === 'botanical_bright', text: 'Botanical Bright' })),
+      h('span', { text: 'Sky:' }),
+      h('button', { class: 'small' + (sty.time_of_day === 'day' ? ' primary' : ''), onclick: () => saveRoomStyle({ time_of_day: 'day' }) }, '☀️ Day'),
+      h('button', { class: 'small' + (sty.time_of_day === 'sunset' ? ' primary' : ''), onclick: () => saveRoomStyle({ time_of_day: 'sunset' }) }, '🌅 Sunset'),
+      h('button', { class: 'small' + (sty.time_of_day === 'night' ? ' primary' : ''), onclick: () => saveRoomStyle({ time_of_day: 'night' }) }, '🌙 Night'),
+      h('label', {}, 'Floor', h('input', { type: 'color', value: sty.floor_color || '#2b231d', onchange: (e) => saveRoomStyle({ floor_color: e.target.value }) })),
+      h('label', {}, 'Wall', h('input', { type: 'color', value: sty.wall_color || '#1c222e', onchange: (e) => saveRoomStyle({ wall_color: e.target.value }) })),
+      h('label', {}, 'Wood', h('input', { type: 'color', value: sty.wood_color || '#5c402c', onchange: (e) => saveRoomStyle({ wood_color: e.target.value }) })),
+      h('label', {}, 'Accent', h('input', { type: 'color', value: sty.accent_color || '#d97757', onchange: (e) => saveRoomStyle({ accent_color: e.target.value }) })),
+      h('label', {}, 'Windows', h('select', { value: String(sty.window_count || 3), onchange: (e) => saveRoomStyle({ window_count: Number(e.target.value) }) },
+        ...[1, 2, 3, 4].map((n) => h('option', { value: String(n), selected: (sty.window_count || 3) === n, text: String(n) }))))) : null;
+
     const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') },
       h('div', { class: 'of-stage-head' },
         h('span', {},
           h('b', { text: st.fpv ? `❯ 3D FPV · ${AGENT_NAMES[st.fpvSlot - 1]}` : '❯ AGENT OFFICE' }),
-          ` · ${curLayout.name || 'Classic Studio'}` + (curLayout.arranged_by && curLayout.arranged_by !== 'System' ? ` (arranged by ${curLayout.arranged_by})` : '')),
+          ` · ${curLayout.name || 'Modern Studio'}` + (curLayout.arranged_by && curLayout.arranged_by !== 'System' ? ` (arranged by ${curLayout.arranged_by})` : '')),
         h('div', { class: 'of-stage-acts' },
           h('select', { class: 'of-fpv-sel', title: 'Choose which agent to FPV', value: String(st.fpvSlot),
             onchange: (e) => setFpvAgent(e.target.value) },
             ...AGENT_NAMES.map((nm, idx) => h('option', { value: String(idx + 1), selected: st.fpvSlot === idx + 1, text: nm }))),
           h('button', { class: 'small' + (st.fpv ? ' primary' : ''), title: 'Toggle 3D First-Person View', onclick: () => toggleFpv() }, 'FPV'),
+          h('button', { class: 'small' + (st.showStyle ? ' primary' : ''), title: 'Customize room theme, colors, windows & sky', onclick: () => { st.showStyle = !st.showStyle; paint(); } }, '🎨 Style'),
+          h('button', { class: 'small', title: 'Have the Dispatcher visit the office for a check-in', onclick: summonDispatcherVisit }, '👔 Visit'),
           h('button', { class: 'small', onclick: triggerRearrange }, 'Rearrange'),
           h('span', { text: sum.web ? 'web: on' : 'web: off' }),
           h('span', { text: `level ${sum.level ?? 0}` }))),
+      styleBar,
       h('div', { class: 'of-stage-body' }, st.canvas, fpvHud),
       h('div', { class: 'of-workshop' },
         h('span', { class: 'lbl', text: '🔨 Workshop:' }),

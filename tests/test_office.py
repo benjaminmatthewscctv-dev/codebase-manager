@@ -432,6 +432,38 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(r2["ok"])
                 self.assertEqual(r2["moved"]["x"], 0.82)  # safely clamped inside room bounds
 
+    def test_room_style_customization_and_dispatcher_visit_on_checkins(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                # Customize theme + custom colors + windows
+                st_res = office.lounge_action(
+                    _App,
+                    {"action": "style", "theme": "sunset_loft", "floor_color": "#3a2b20", "window_count": 4},
+                    {"actor": "local"},
+                )
+                self.assertTrue(st_res["ok"])
+                self.assertEqual(st_res["style"]["theme"], "sunset_loft")
+                self.assertEqual(st_res["style"]["floor_color"], "#3a2b20")
+                self.assertEqual(st_res["style"]["window_count"], 4)
+
+                # Debrief automatically triggers a Dispatcher office visit
+                office._dispatcher_visit["active"] = False
+                office.debrief(_App)
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertTrue(snap["lounge"]["dispatcher_visit"]["active"])
+                self.assertEqual(snap["lounge"]["layout"]["style"]["theme"], "sunset_loft")
+
 
 if __name__ == "__main__":
     unittest.main()

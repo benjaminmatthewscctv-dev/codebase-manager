@@ -241,6 +241,16 @@ def checkin(cfg, task, prep, recent_steps, step_num, consecutive_errors=0, call_
     """Mid-flight corrective check-in by Qwen 4 Supervisor.
     Inspects recent steps + live Virtual Desk screen (if active) and returns corrective guidance."""
     desk_view = inspect_agent_desk(task.get("id"))
+    try:
+        from . import office
+        office.trigger_dispatcher_visit(
+            reason=f"Qwen 4 check-in (step {step_num})",
+            target_slot=1,
+            say=f"Checking in on step {step_num}: {str(task.get('text') or '')[:42]}",
+            duration_s=24,
+        )
+    except Exception:
+        pass
     user_msg = (
         f"Owner goal: {str(task.get('text') or '')[:600]}\n"
         f"Pre-flight blueprint: {(prep or {}).get('blueprint') or '(none)'}\n"

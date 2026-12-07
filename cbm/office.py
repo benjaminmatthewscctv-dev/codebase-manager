@@ -63,11 +63,55 @@ _SEED_QUERIES = [
 
 EXTRA_KINDS = ("plant", "sofa", "bookshelf", "monitor_wall", "arcade", "lamp", "coffee_bar", "rug")
 
+ROOM_THEMES = {
+    "modern_studio": {
+        "theme": "modern_studio",
+        "label": "Modern Studio",
+        "floor_color": "#2b231d",
+        "wall_color": "#1c222e",
+        "wood_color": "#5c402c",
+        "accent_color": "#d97757",
+        "time_of_day": "day",
+        "window_count": 3,
+    },
+    "sunset_loft": {
+        "theme": "sunset_loft",
+        "label": "Sunset Loft",
+        "floor_color": "#33241b",
+        "wall_color": "#261d2e",
+        "wood_color": "#6e472b",
+        "accent_color": "#f59e0b",
+        "time_of_day": "sunset",
+        "window_count": 3,
+    },
+    "midnight_cyber": {
+        "theme": "midnight_cyber",
+        "label": "Midnight Cyber",
+        "floor_color": "#131824",
+        "wall_color": "#0f1524",
+        "wood_color": "#273247",
+        "accent_color": "#38bdf8",
+        "time_of_day": "night",
+        "window_count": 3,
+    },
+    "botanical_bright": {
+        "theme": "botanical_bright",
+        "label": "Botanical Bright",
+        "floor_color": "#453729",
+        "wall_color": "#24302a",
+        "wood_color": "#8a6644",
+        "accent_color": "#3fb950",
+        "time_of_day": "day",
+        "window_count": 3,
+    },
+}
+
 DEFAULT_LAYOUT = {
-    "name": "Classic Studio",
-    "note": "Default 4-desk studio layout — agents may rearrange anytime.",
+    "name": "Modern Studio",
+    "note": "Warm studio office with panoramic windows, wood desks, and full customizability.",
     "arranged_by": "System",
     "updated": 0.0,
+    "style": dict(ROOM_THEMES["modern_studio"]),
     "desks": [
         {"x": 0.24, "y": 0.27, "label": "Desk 1"},
         {"x": 0.72, "y": 0.27, "label": "Desk 2"},
@@ -79,8 +123,10 @@ DEFAULT_LAYOUT = {
     "lounge": {"x": 0.90, "y": 0.50, "label": "LOUNGE"},
     "server": {"x": 0.05, "y": 0.50, "label": "DESK"},
     "extras": [
-        {"kind": "plant", "x": 0.11, "y": 0.14, "label": "Ficus"},
-        {"kind": "plant", "x": 0.89, "y": 0.86, "label": "Monstera"},
+        {"id": "item-plant1", "kind": "plant", "x": 0.11, "y": 0.14, "label": "Ficus"},
+        {"id": "item-plant2", "kind": "plant", "x": 0.89, "y": 0.86, "label": "Monstera"},
+        {"id": "item-lamp1", "kind": "lamp", "x": 0.84, "y": 0.20, "label": "Floor Lamp"},
+        {"id": "item-book1", "kind": "bookshelf", "x": 0.12, "y": 0.86, "label": "Bookshelf"},
     ],
 }
 
@@ -275,6 +321,31 @@ _last_briefing = 0.0
 _last_briefing_sig = ""
 _busy = False
 _thread_started = False
+_dispatcher_visit = {
+    "active": False,
+    "until": 0.0,
+    "at": 0.0,
+    "reason": "",
+    "say": "",
+    "target_slot": None,
+}
+
+
+def trigger_dispatcher_visit(reason="Checking in on team progress", target_slot=None, say="", duration_s=22):
+    """Have the Dispatcher physically walk into the 2D/3D Agent Office to check in on updates."""
+    now = time.time()
+    slot = int(target_slot) if target_slot in (1, 2, 3, 4) else None
+    msg = _short(say or reason or "Checking in on your updates!", 120)
+    with _lock:
+        _dispatcher_visit.update({
+            "active": True,
+            "at": now,
+            "until": now + max(8, float(duration_s)),
+            "reason": _short(reason, 120),
+            "say": msg,
+            "target_slot": slot,
+        })
+        return dict(_dispatcher_visit)
 
 
 def _lounge_path():
@@ -416,6 +487,24 @@ def _sanitize_layout(raw, arranged_by, fallback=None):
         out["note"] = _short(raw["note"], 140)
     out["arranged_by"] = _short(arranged_by or raw.get("arranged_by") or "Team", 24)
     out["updated"] = float(raw.get("updated") or time.time())
+    # Preserve and sanitize room visual style (theme, colors, time_of_day, windows)
+    base_style = dict(base.get("style") or ROOM_THEMES["modern_studio"])
+    if isinstance(raw.get("style"), dict):
+        rs = raw["style"]
+        t_key = str(rs.get("theme") or base_style.get("theme") or "modern_studio").strip().lower()
+        if t_key in ROOM_THEMES and t_key != base_style.get("theme"):
+            base_style.update(ROOM_THEMES[t_key])
+        for ck in ("floor_color", "wall_color", "wood_color", "accent_color"):
+            if rs.get(ck):
+                base_style[ck] = _safe_color(rs[ck], base_style[ck])
+        if str(rs.get("time_of_day") or "").lower() in ("day", "sunset", "night"):
+            base_style["time_of_day"] = str(rs["time_of_day"]).lower()
+        if "window_count" in rs:
+            try:
+                base_style["window_count"] = max(1, min(4, int(rs["window_count"])))
+            except (TypeError, ValueError):
+                pass
+    out["style"] = base_style
     if isinstance(raw.get("desks"), list) and len(raw["desks"]) >= MAX_AGENTS:
         desks = []
         for i in range(MAX_AGENTS):
@@ -1074,6 +1163,14 @@ def record_briefing(app, kind="periodic", agent="Office Team", note="", force=Fa
         _last_briefing_sig = sig
     _save_lounge()
     audit.log("office.briefing", actor=agent, kind=kind, summary=_short(entry["summary"], 180))
+    # Dispatcher visits the office during check-ins / debriefs so the user sees them checking in!
+    target_slot = 1 if active_rows else None
+    trigger_dispatcher_visit(
+        reason=note or ("Checking in on active jobs" if active_rows else "Checking in on team updates & ideas"),
+        target_slot=target_slot,
+        say=note or (f"Checking in on {active_rows[0]['title'][:42]}…" if active_rows else "Stopping by for a quick team debrief!"),
+        duration_s=24,
+    )
     return entry
 
 
@@ -1191,6 +1288,10 @@ def snapshot(app, ctx):
     running_n = sum(1 for s in slots if s["state"] != "idle")
     approvals_n = sum(1 for s in slots if s["state"] == "approval")
     with _lock:
+        dv = dict(_dispatcher_visit)
+        if dv.get("active") and time.time() > float(dv.get("until") or 0):
+            dv["active"] = False
+            _dispatcher_visit["active"] = False
         lounge_view = {
             "enabled": _lounge["enabled"],
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
@@ -1201,6 +1302,8 @@ def snapshot(app, ctx):
             "ideas": list(reversed(_lounge["ideas"][-LOUNGE_MAX_IDEAS:])),
             "briefings": list(reversed(_lounge["briefings"][-8:])),
             "layout": json.loads(json.dumps(_lounge["layout"])),
+            "themes": ROOM_THEMES,
+            "dispatcher_visit": dv,
             "pets": json.loads(json.dumps(_lounge["pets"])),
             "roster": AGENT_ROSTER,
         }
@@ -1492,6 +1595,35 @@ def lounge_action(app, body, ctx):
                                      "reply_to_owner": True, "force": True, "target_agent": agent_name},
                              daemon=True, name="office-direct-talk").start()
         return {"ok": True, "item": row}
+    if action == "style":
+        with _lock:
+            lay = _lounge["layout"]
+            cur_style = dict(lay.get("style") or ROOM_THEMES["modern_studio"])
+            t_key = str(b.get("theme") or "").strip().lower()
+            if t_key in ROOM_THEMES:
+                cur_style.update(ROOM_THEMES[t_key])
+                lay["name"] = ROOM_THEMES[t_key]["label"]
+            for ck in ("floor_color", "wall_color", "wood_color", "accent_color"):
+                if b.get(ck):
+                    cur_style[ck] = _safe_color(b[ck], cur_style[ck])
+            if str(b.get("time_of_day") or "").lower() in ("day", "sunset", "night"):
+                cur_style["time_of_day"] = str(b["time_of_day"]).lower()
+            if "window_count" in b:
+                try:
+                    cur_style["window_count"] = max(1, min(4, int(b["window_count"])))
+                except (TypeError, ValueError):
+                    pass
+            lay["style"] = cur_style
+            lay["arranged_by"] = _short(ctx.get("actor", "owner"), 24)
+            lay["updated"] = time.time()
+        _save_lounge()
+        audit.log("office.style", actor=ctx.get("actor", "owner"), theme=cur_style.get("theme"), time_of_day=cur_style.get("time_of_day"))
+        return {"ok": True, "style": cur_style}
+    if action == "dispatcher_visit":
+        reason = _short(b.get("reason") or "Checking in on the office team!", 120)
+        slot = b.get("target_slot")
+        dv = trigger_dispatcher_visit(reason=reason, target_slot=slot, say=reason, duration_s=24)
+        return {"ok": True, "dispatcher_visit": dv}
     if action == "clear_chat":
         with _lock:
             _lounge["messages"] = []
