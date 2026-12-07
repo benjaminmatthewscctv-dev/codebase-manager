@@ -725,6 +725,8 @@ class MainActivity : Activity() {
                 R.id.menu_watch -> if (PairStore.watch(this)) stopWatching() else askToWatch()
                 R.id.menu_tomagyattchi -> toggleTomagyattchi()
                 R.id.menu_craft_item -> promptCraftItem()
+                R.id.menu_debrief -> showAgentDebrief()
+                R.id.menu_context_user -> showContextUsers()
                 R.id.menu_assistant -> openAssistantSettings()
                 R.id.menu_map -> navigate(HASH_MAP)
                 R.id.menu_studio -> navigate(HASH_STUDIO)
@@ -793,6 +795,95 @@ class MainActivity : Activity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /** Fetch a live structured debrief of current agent tasks & business ideas from the PC. */
+    private fun showAgentDebrief() {
+        io.execute {
+            try {
+                val r = Link.get(applicationContext, pairing, "/api/office/debrief")
+                val text = r.json()?.optString("text")?.ifBlank { null }
+                    ?: r.json()?.optJSONObject("latest")?.optString("summary")
+                    ?: "No active agent updates yet."
+                runOnUiThread {
+                    if (r.code in 200..299) {
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.debrief_title)
+                            .setMessage(text)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .setNeutralButton(R.string.assist_open) { _, _ -> navigate(HASH_OFFICE) }
+                            .show()
+                    } else {
+                        Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Show the Personal Context Engine's active user profile & allow switching or adding a user. */
+    private fun showContextUsers() {
+        io.execute {
+            try {
+                val r = Link.get(applicationContext, pairing, "/api/context")
+                val j = r.json()
+                val active = j?.optString("active_user") ?: "owner"
+                val usersArr = j?.optJSONArray("users")
+                val ids = mutableListOf<String>()
+                val labels = mutableListOf<String>()
+                if (usersArr != null) {
+                    for (i in 0 until usersArr.length()) {
+                        val u = usersArr.optJSONObject(i) ?: continue
+                        val uid = u.optString("id")
+                        val nm = u.optString("name", uid)
+                        ids.add(uid)
+                        labels.add(if (uid == active) "● $nm ($uid)" else "$nm ($uid)")
+                    }
+                }
+                val counts = j?.optJSONObject("profile")?.optJSONObject("counts")
+                val cCount = counts?.optInt("concepts") ?: 0
+                val pCount = counts?.optInt("preferences") ?: 0
+                runOnUiThread {
+                    if (r.code !in 200..299) {
+                        Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("${getString(R.string.context_title)} ($cCount concepts · $pCount prefs)")
+                        .setItems(labels.toTypedArray()) { _, which ->
+                            val target = ids.getOrNull(which) ?: return@setItems
+                            io.execute {
+                                Link.post(applicationContext, pairing, "/api/context/user",
+                                    JSONObject().put("action", "switch").put("user_id", target))
+                                runOnUiThread { Toast.makeText(this, "Active context: $target", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                        .setPositiveButton("+ Add User") { _, _ ->
+                            val inp = EditText(this).apply { hint = "New user name"; setSingleLine(true) }
+                            AlertDialog.Builder(this)
+                                .setTitle("Add Context User")
+                                .setView(inp)
+                                .setPositiveButton("Add") { _, _ ->
+                                    val nm = inp.text?.toString()?.trim().orEmpty()
+                                    if (nm.isEmpty()) return@setPositiveButton
+                                    io.execute {
+                                        Link.post(applicationContext, pairing, "/api/context/user",
+                                            JSONObject().put("action", "add").put("name", nm).put("activate", true))
+                                        runOnUiThread { Toast.makeText(this, "Added & switched to $nm", Toast.LENGTH_SHORT).show() }
+                                    }
+                                }
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .show()
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+            }
+        }
     }
 
     /** Open Android's Digital Assistant settings so the user can choose Dispatch as their device assistant. */

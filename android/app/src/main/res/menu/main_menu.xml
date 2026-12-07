@@ -6,6 +6,8 @@
     <item android:id="@+id/menu_watch" android:checkable="true" android:title="@string/menu_watch" />
     <item android:id="@+id/menu_tomagyattchi" android:title="@string/menu_tomagyattchi" />
     <item android:id="@+id/menu_craft_item" android:title="@string/menu_craft_item" />
+    <item android:id="@+id/menu_debrief" android:title="@string/menu_debrief" />
+    <item android:id="@+id/menu_context_user" android:title="@string/menu_context_user" />
     <item android:id="@+id/menu_assistant" android:title="@string/menu_assistant" />
     <item android:id="@+id/menu_map" android:title="@string/tab_map" />
     <item android:id="@+id/menu_studio" android:title="@string/tab_studio" />

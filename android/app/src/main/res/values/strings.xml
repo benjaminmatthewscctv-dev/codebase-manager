@@ -216,6 +216,10 @@
     <string name="craft_dialog_title">Build an Object for the Office</string>
     <string name="craft_dialog_hint">e.g. neon fish tank, lava lamp, bonsai tree…</string>
     <string name="craft_dialog_build">Build &amp; Place</string>
+    <string name="menu_debrief">📋 Agent Debrief</string>
+    <string name="menu_context_user">🧠 Personal Context &amp; Users…</string>
+    <string name="debrief_title">Agent Activity Debrief</string>
+    <string name="context_title">Personal Context Engine</string>
 
     <!-- The consent screen for an administrator command (AdminActivity) -->
     <string name="admin_title_ask">Run this as administrator on %1$s?</string>
