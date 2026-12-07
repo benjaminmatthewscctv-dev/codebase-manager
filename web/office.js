@@ -49,7 +49,8 @@
 
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
-    cmdText: '', noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
+    cmdText: '', cmdTarget: 'Office', showTopChat: true, listening: false,
+    noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
     huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
     activeLink: null, // {fromIdx, toIdx, until}
@@ -166,19 +167,76 @@
     }
   }
 
-  async function quickDispatch() {
+  const TASK_ORDER_RE = /^\s*(?:(?:please|hey|ok(?:ay)?|can you|could you|go ahead and|i need you to|i want you to)\s+)*(?:build|fix|create|implement|refactor|edit|write|delete|remove|rename|run|execute|install|uninstall|deploy|restart|test|commit|push|pull|download|upload|open|scan|index|dispatch|compile|flash|debug|audit|benchmark|research)\b|\b(?:send|have|tell|ask)\s+(?:an?|the)\s+agents?\b/i;
+
+  async function quickDispatch(forceDispatch) {
     const text = st.cmdText.trim();
     if (!text) return;
     st.cmdText = '';
     const inp = st.main && st.main.querySelector('.of-cmd input');
     if (inp) inp.value = '';
+    const target = st.cmdTarget || 'Office';
+    const shouldDispatch = !!forceDispatch || (target === 'Office' && TASK_ORDER_RE.test(text));
+    if (shouldDispatch) {
+      try {
+        const r = await CBM.api('/api/dispatch', { text, source: 'text' });
+        CBM.toast('Dispatched: ' + (r.id || 'queued'));
+        pushComms('Owner', 'Dispatcher', `❯ ${text}`, 'owner');
+        await fetchOffice();
+      } catch (e) {
+        CBM.toast(e.message || 'Could not dispatch');
+      }
+      return;
+    }
+    // Casual conversation directly with the Office agents
     try {
-      const r = await CBM.api('/api/dispatch', { text, source: 'text' });
-      CBM.toast('Dispatched: ' + (r.id || 'queued'));
-      pushComms('Owner', 'Office', `❯ ${text}`, 'owner');
+      if (target !== 'Office') {
+        await CBM.api('/api/office/lounge', { action: 'talk', agent: target, text });
+        const idx = AGENT_NAMES.indexOf(target);
+        if (idx >= 0 && st.agents[idx]) {
+          st.agents[idx].bubble = 'Listening…';
+          st.agents[idx].bubbleUntil = Date.now() + 5000;
+          spawnParticles(st.agents[idx].x, st.agents[idx].y, '💬', '#58a6ff', 3);
+        }
+      } else {
+        await CBM.api('/api/office/note', { text });
+        const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle');
+        if (idle) { idle.bubble = 'Listening…'; idle.bubbleUntil = Date.now() + 5000; }
+      }
       await fetchOffice();
+      setTimeout(fetchOffice, 3500);
     } catch (e) {
-      CBM.toast(e.message || 'Could not dispatch');
+      CBM.toast(e.message || 'Could not send message');
+    }
+  }
+
+  function startVoiceInput() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      CBM.toast('Tap the bottom mic button or keyboard mic to speak');
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      st.listening = true;
+      CBM.toast('Listening… speak to the agents');
+      rec.onresult = (ev) => {
+        const heard = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
+        st.listening = false;
+        if (heard.trim()) {
+          st.cmdText = heard.trim();
+          quickDispatch(false);
+        }
+      };
+      rec.onerror = () => { st.listening = false; };
+      rec.onend = () => { st.listening = false; };
+      rec.start();
+    } catch (e) {
+      st.listening = false;
+      CBM.toast('Voice input unavailable here');
     }
   }
 
@@ -890,7 +948,9 @@
       m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
       m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
       h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
-      h('span', { text: m.text }))) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
+      h('span', { text: m.text }),
+      m.task_id ? h('a', { class: 'of-msg-link', text: 'open task',
+        onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: m.task_id }) }) : null)) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
 
   function paintDetail() {
@@ -975,11 +1035,20 @@
 
   function paint() {
     if (!st.main || !st.main.isConnected || CBM.S.route.m !== 'office') return;
-    // Keep focus if user is actively typing in command or comms input
+    // Keep focus if user is actively typing in command, workshop, or comms input — update live chat logs in place
     const activeEl = document.activeElement;
     const typingMain = activeEl && st.main.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
     const typingDetail = activeEl && st.detail && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-    if (typingMain || typingDetail) { paintDetail(); return; }
+    if (typingMain || typingDetail) {
+      const topLog = st.main.querySelector('.of-top-chat-log');
+      if (topLog) {
+        const merged = [...st.localComms, ...((st.data && st.data.comms) || [])]
+          .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
+        topLog.replaceChildren(...renderCommsRows(merged));
+      }
+      paintDetail();
+      return;
+    }
 
     const d = st.data || { slots: [], queued: [], chats: [], lounge: { enabled: true, ideas: [] }, summary: { running: 0, idle: MAX_AGENTS, queued: 0, approvals: 0, chats: 0, ideas: 0 } };
     const sum = d.summary || {};
@@ -1021,10 +1090,18 @@
     const bar = h('div', { class: 'of-bar' },
       h('div', { class: 'of-cmd' },
         h('span', { class: 'of-prompt', text: '❯' }),
-        h('input', { value: st.cmdText, placeholder: 'Dispatch a task to the office (Enter to run)…',
+        h('select', { value: st.cmdTarget, title: 'Choose who to talk to (or All for auto chat/dispatch)',
+          onchange: (e) => { st.cmdTarget = e.target.value; } },
+          h('option', { value: 'Office', selected: st.cmdTarget === 'Office', text: 'All' }),
+          ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.cmdTarget === nm, text: '@' + nm }))),
+        h('input', { value: st.cmdText, placeholder: st.cmdTarget === 'Office'
+            ? 'Chat with the agents or dispatch a task (Enter to send)…'
+            : `Chat directly with ${st.cmdTarget} (Enter to send)…`,
           oninput: (e) => { st.cmdText = e.target.value; },
-          onkeydown: (e) => { if (e.key === 'Enter') quickDispatch(); } }),
-        h('button', { class: 'small primary', onclick: quickDispatch }, 'Run')),
+          onkeydown: (e) => { if (e.key === 'Enter') quickDispatch(false); } }),
+        h('button', { class: 'small', title: 'Speak to agents', onclick: startVoiceInput }, '🎙'),
+        h('button', { class: 'small', title: 'Chat or auto-dispatch if actionable', onclick: () => quickDispatch(false) }, 'Send'),
+        h('button', { class: 'small primary', title: 'Force-dispatch as an agent job', onclick: () => quickDispatch(true) }, 'Dispatch')),
       h('div', { class: 'of-stats' },
         h('span', { class: 'of-pill ' + (sum.running ? 'run' : '') }, h('span', { class: 'of-dot' }), `${sum.running || 0}/${MAX_AGENTS} running`),
         h('span', { class: 'of-pill' }, `${sum.idle ?? MAX_AGENTS} idle`),
@@ -1035,6 +1112,14 @@
           lounge.tomagyattchi ? '🔥 Tomagyattchi: ON' : '🔥 Tomagyattchi'),
         h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'Brainstorm'),
         h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, sum.desk_running ? 'Desk: ON' : 'Desk')));
+
+    const topComms = [...st.localComms, ...((d.comms) || [])]
+      .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
+    const topChat = h('section', { class: 'of-top-chat' + (st.showTopChat ? '' : ' collapsed') },
+      h('div', { class: 'of-top-chat-head' },
+        h('span', { text: lounge.tomagyattchi ? '🔥 LIVE AGENT CHAT · TOMAGYATTCHI' : '❯ LIVE AGENT CHAT · casual talk or auto-dispatch' }),
+        h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show')),
+      h('div', { class: 'of-top-chat-log' }, ...renderCommsRows(topComms)));
 
     const curLayout = (lounge && lounge.layout) || st.room || DEFAULT_ROOM;
     const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') },
@@ -1129,6 +1214,7 @@
 
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       bar,
+      topChat,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
       stage,
       ideasBoard,
