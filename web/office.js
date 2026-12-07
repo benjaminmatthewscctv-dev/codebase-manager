@@ -341,6 +341,16 @@
     } catch (e) { CBM.toast(e.message); }
   }
 
+  async function requestDebrief() {
+    try {
+      const r = await CBM.api('/api/office/debrief');
+      const summary = (r.latest && r.latest.summary) || (r.text || '').split('\n').slice(0, 4).join(' · ') || 'All quiet in the office.';
+      pushComms('Dispatcher', 'Owner', `📋 Debrief: ${summary}`, 'claude');
+      CBM.toast('Debrief updated');
+      paint();
+    } catch (e) { CBM.toast(e.message || 'Could not fetch debrief'); }
+  }
+
   async function toggleTomagyattchi() {
     try {
       const r = await CBM.api('/api/office/lounge', { action: 'tomagyattchi' });
@@ -1118,7 +1128,9 @@
     const topChat = h('section', { class: 'of-top-chat' + (st.showTopChat ? '' : ' collapsed') },
       h('div', { class: 'of-top-chat-head' },
         h('span', { text: lounge.tomagyattchi ? '🔥 LIVE AGENT CHAT · TOMAGYATTCHI' : '❯ LIVE AGENT CHAT · casual talk or auto-dispatch' }),
-        h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show')),
+        h('div', { style: 'display:flex;gap:6px;align-items:center' },
+          h('button', { class: 'small', title: 'Get a live Dispatcher debrief of agent activities & ideas', onclick: requestDebrief }, '📋 Debrief'),
+          h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show'))),
       h('div', { class: 'of-top-chat-log' }, ...renderCommsRows(topComms)));
 
     const curLayout = (lounge && lounge.layout) || st.room || DEFAULT_ROOM;

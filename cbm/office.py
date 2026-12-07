@@ -21,7 +21,9 @@ from . import assign, audit, config, desk, dispatch, persona, remote, webtools
 MAX_AGENTS = 4
 LOUNGE_MAX_MESSAGES = 60
 LOUNGE_MAX_IDEAS = 30
+LOUNGE_MAX_BRIEFINGS = 40
 DEFAULT_INTERVAL_S = 45
+BRIEFING_INTERVAL_S = 90
 
 AGENT_ROSTER = [
     {
@@ -264,10 +266,13 @@ _lounge = {
     "pending_topic": "",
     "messages": [],
     "ideas": [],
+    "briefings": [],
     "layout": json.loads(json.dumps(DEFAULT_LAYOUT)),
     "pets": _default_pets(),
 }
 _last_run = 0.0
+_last_briefing = 0.0
+_last_briefing_sig = ""
 _busy = False
 _thread_started = False
 
@@ -297,6 +302,8 @@ def _load_lounge():
                         _lounge["messages"] = raw["messages"][-LOUNGE_MAX_MESSAGES:]
                     if isinstance(raw.get("ideas"), list):
                         _lounge["ideas"] = raw["ideas"][-LOUNGE_MAX_IDEAS:]
+                    if isinstance(raw.get("briefings"), list):
+                        _lounge["briefings"] = raw["briefings"][-LOUNGE_MAX_BRIEFINGS:]
                     if isinstance(raw.get("layout"), dict):
                         _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
                     if isinstance(raw.get("pets"), dict):
@@ -320,6 +327,7 @@ def _save_lounge():
             "pending_topic": _lounge["pending_topic"],
             "messages": _lounge["messages"][-LOUNGE_MAX_MESSAGES:],
             "ideas": _lounge["ideas"][-LOUNGE_MAX_IDEAS:],
+            "briefings": _lounge["briefings"][-LOUNGE_MAX_BRIEFINGS:],
             "layout": _lounge["layout"],
             "pets": _lounge["pets"],
         }
@@ -948,6 +956,9 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                    xp=12 if saved_idea else 8,
                    activity=("roasting" if stunt == "roast" else "party" if stunt in ("dance", "party", "zoomies", "flip") else ""),
                    duration_s=10 if stunt else 0)
+        if saved_idea:
+            record_briefing(app, kind="research", agent=speaker["name"],
+                            note=f"{speaker['name']} updated opportunity '{saved_idea['title']}' ({saved_idea.get('model','')}, {saved_idea.get('est_revenue','')})")
         _save_lounge()
         audit.log("office.lounge", actor=speaker["name"], to=to_who, query=research_query or "",
                   idea=saved_idea["title"] if saved_idea else "",
@@ -960,8 +971,174 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             _busy = False
 
 
+def _task_brief(t):
+    """Compact progress snapshot of one Dispatcher task, including its latest tool/status steps."""
+    plan = t.get("plan") or {}
+    events = t.get("events") or []
+    recent_steps = []
+    for ev in events[-6:]:
+        if not isinstance(ev, dict):
+            continue
+        k = ev.get("kind") or ev.get("type") or ""
+        txt = ev.get("text") or ev.get("status") or ev.get("tool") or ""
+        if txt and k in ("status", "tool", "say", "step", "supervisor", "result", "error"):
+            recent_steps.append(_short(f"{k}: {txt}" if k == "tool" else txt, 110))
+    return {
+        "id": t.get("id"),
+        "title": _short(t.get("text") or "", 90),
+        "state": t.get("state") or "",
+        "status": _short(t.get("status") or t.get("say") or "", 120),
+        "executor": plan.get("executor") or "local",
+        "project": plan.get("project") or "",
+        "recent_steps": recent_steps[-3:],
+    }
+
+
+def record_briefing(app, kind="periodic", agent="Office Team", note="", force=False):
+    """Compile a periodic progress update from the agents to the Dispatcher so the Dispatcher can debrief the owner."""
+    global _last_briefing, _last_briefing_sig
+    _load_lounge()
+    now = time.time()
+    try:
+        d = dispatch.get(app.cfg)
+        active, queued, recent = _live_tasks(d)
+    except Exception:
+        active, queued, recent = [], [], []
+
+    active_rows = [_task_brief(t) for t in active[:MAX_AGENTS]]
+    recent_rows = [_task_brief(t) for t in recent[:4]]
+    with _lock:
+        ideas = [
+            {
+                "title": i.get("title"),
+                "summary": _short(i.get("summary") or "", 140),
+                "model": i.get("model"),
+                "est_revenue": i.get("est_revenue"),
+                "next_step": _short(i.get("next_step") or "", 120),
+                "proposed_by": i.get("proposed_by"),
+                "votes": i.get("votes", 1),
+            }
+            for i in reversed(_lounge["ideas"][-5:])
+        ]
+        recent_chat = [
+            f"{m.get('from')}->{m.get('to')}: {_short(m.get('text'), 120)}"
+            for m in _lounge["messages"][-5:]
+        ]
+        wild = bool(_lounge.get("tomagyattchi", False))
+
+    sig = json.dumps({"a": [(r["id"], r["state"], r["status"]) for r in active_rows],
+                      "i": [(x["title"], x["votes"]) for x in ideas],
+                      "c": recent_chat[-1:] if recent_chat else [], "n": note}, sort_keys=True)
+    if not force and kind == "periodic" and sig == _last_briefing_sig:
+        _last_briefing = now
+        return None
+
+    parts = []
+    if note:
+        parts.append(note)
+    if active_rows:
+        parts.append("Active jobs: " + "; ".join(
+            f"{r['title']} [{r['state']}: {r['status']}]" for r in active_rows
+        ))
+    elif queued:
+        parts.append(f"{len(queued)} task(s) queued.")
+    else:
+        parts.append("All 4 desks idle" + (" (Tomagyattchi leisure mode)." if wild else " (Downtime Research Lounge)."))
+    if ideas:
+        parts.append("Current business/money ideas: " + "; ".join(
+            f"{x['title']} ({x['model']}, {x['est_revenue']})" for x in ideas[:3]
+        ))
+
+    entry = {
+        "id": "br-" + uuid.uuid4().hex[:8],
+        "at": now,
+        "kind": kind,
+        "agent": agent,
+        "summary": _short(" | ".join(parts), 420),
+        "active_tasks": active_rows,
+        "recent_tasks": recent_rows,
+        "top_ideas": ideas,
+        "recent_chat": recent_chat,
+    }
+    with _lock:
+        _lounge["briefings"].append(entry)
+        del _lounge["briefings"][:-LOUNGE_MAX_BRIEFINGS]
+        _last_briefing = now
+        _last_briefing_sig = sig
+    _save_lounge()
+    audit.log("office.briefing", actor=agent, kind=kind, summary=_short(entry["summary"], 180))
+    return entry
+
+
+def briefing_context(cfg=None, max_chars=2400):
+    """Live agent progress debrief block injected into the Dispatcher (persona.py / dispatch.py) so it can answer
+    owner questions about what the agents are working on, their business plans/ideas, and recent updates."""
+    _load_lounge()
+    lines = []
+    # 1. Live tasks & recent tool steps directly from dispatch
+    active, queued, recent = [], [], []
+    if cfg is not None:
+        try:
+            d = dispatch.get(cfg)
+            active, queued, recent = _live_tasks(d)
+        except Exception:
+            pass
+    if active:
+        lines.append("Active agent workstations right now:")
+        for idx, t in enumerate(active[:MAX_AGENTS]):
+            b = _task_brief(t)
+            name = AGENT_ROSTER[idx]["name"]
+            step_txt = (" | latest: " + " -> ".join(b["recent_steps"])) if b["recent_steps"] else ""
+            lines.append(f"- {name} ({b['executor']}, {b['state']}): {b['title']} — {b['status']}{step_txt}")
+    else:
+        lines.append("All 4 agent desks are currently idle in the Office Lounge.")
+    if queued:
+        lines.append("Queued tasks: " + ", ".join(_short(t.get("text"), 60) for t in queued[:4]))
+    if recent:
+        lines.append("Recently completed tasks:")
+        for t in recent[:3]:
+            lines.append(f"- [{t.get('state')}] {_short(t.get('text'), 75)}: {_short(t.get('say') or t.get('status') or '', 100)}")
+
+    with _lock:
+        ideas = list(reversed(_lounge["ideas"][-5:]))
+        recent_msgs = list(_lounge["messages"][-6:])
+        briefs = list(reversed(_lounge["briefings"][-4:]))
+        wild = bool(_lounge.get("tomagyattchi", False))
+
+    if ideas:
+        lines.append("Active business plans & money-making ideas the agents are researching:")
+        for i in ideas:
+            lines.append(
+                f"- {i.get('title')} (by {i.get('proposed_by','Team')}, refined x{i.get('votes',1)}): "
+                f"{_short(i.get('summary'), 130)} | Model: {i.get('model')} | Est: {i.get('est_revenue')} | Next: {_short(i.get('next_step'), 90)}"
+            )
+    if recent_msgs:
+        lines.append("Latest Office inter-agent discussion" + (" (Tomagyattchi wild mode)" if wild else "") + ":")
+        for m in recent_msgs:
+            lines.append(f"- {m.get('from')} -> {m.get('to')}: {_short(m.get('text'), 130)}")
+    if briefs:
+        lines.append("Recent periodic agent check-ins to Dispatcher:")
+        for br in briefs[:3]:
+            age = max(0, int((time.time() - (br.get("at") or 0)) // 60))
+            lines.append(f"- [{age}m ago · {br.get('agent')}] {_short(br.get('summary'), 180)}")
+
+    text = "\n".join(lines)
+    return text[:max_chars]
+
+
+def debrief(app, ctx=None):
+    """On-demand structured debrief of all agent activities, business plans, and periodic check-ins."""
+    _load_lounge()
+    latest = record_briefing(app, kind="debrief", agent="Dispatcher", force=True)
+    text = briefing_context(app.cfg)
+    with _lock:
+        briefs = list(reversed(_lounge["briefings"][-12:]))
+        ideas = list(reversed(_lounge["ideas"][-10:]))
+    return {"ok": True, "text": text, "latest": latest, "briefings": briefs, "ideas": ideas}
+
+
 def _lounge_loop(app):
-    """Background daemon that lets idle agents talk openly and research money-making ideas."""
+    """Background daemon that lets idle agents talk openly, research ideas, and send periodic updates to Dispatcher."""
     time.sleep(8)
     while True:
         try:
@@ -970,9 +1147,12 @@ def _lounge_loop(app):
                 enabled = _lounge["enabled"]
                 interval = max(20, int(_lounge.get("interval_s") or DEFAULT_INTERVAL_S))
                 elapsed = time.time() - _last_run
+                brief_elapsed = time.time() - _last_briefing
                 busy = _busy
             if enabled and not busy and elapsed >= interval:
                 step_lounge(app)
+            if brief_elapsed >= BRIEFING_INTERVAL_S:
+                record_briefing(app, kind="periodic")
         except Exception:
             pass
         time.sleep(5)
@@ -1012,6 +1192,7 @@ def snapshot(app, ctx):
             "turn": _lounge["turn"],
             "last_run": _last_run,
             "ideas": list(reversed(_lounge["ideas"][-LOUNGE_MAX_IDEAS:])),
+            "briefings": list(reversed(_lounge["briefings"][-8:])),
             "layout": json.loads(json.dumps(_lounge["layout"])),
             "pets": json.loads(json.dumps(_lounge["pets"])),
             "roster": AGENT_ROSTER,
@@ -1279,6 +1460,7 @@ def state(app):
 def routes(app):
     return {
         ("GET", "/api/office"): lambda a, p, ctx: snapshot(a, ctx),
+        ("GET", "/api/office/debrief"): lambda a, p, ctx: debrief(a, ctx),
         ("POST", "/api/office/note"): lambda a, p, ctx: note(a, p, ctx),
         ("POST", "/api/office/lounge"): lambda a, p, ctx: lounge_action(a, p, ctx),
     }

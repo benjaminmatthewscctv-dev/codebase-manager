@@ -304,6 +304,59 @@ class OfficeSnapshot(unittest.TestCase):
                 snap = office.snapshot(_App, {"actor": "local"})
                 self.assertTrue(snap["lounge"]["tomagyattchi"])
 
+    def test_periodic_agent_briefings_and_dispatcher_debrief_context(self):
+        import tempfile
+        now = time.time()
+        tasks = [{
+            "id": "t-bp1",
+            "text": "Draft a SaaS business plan for local AI automation",
+            "state": "running",
+            "status": "Analyzing unit economics",
+            "started": now - 60,
+            "created": now - 60,
+            "plan": {"executor": "local", "project": "Ventures"},
+            "events": [
+                {"kind": "tool", "text": "web_search: SMB AI automation pricing"},
+                {"kind": "status", "text": "Drafting revenue model section"},
+            ],
+        }]
+        fake = _FakeDispatch(tasks)
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                office._lounge_loaded = False
+                office._last_briefing_sig = ""
+                office._lounge.update(
+                    enabled=True, tomagyattchi=False, turn=0, pending_query="", pending_topic="",
+                    messages=[{"from": "Atlas", "to": "Nova", "text": "Our pricing tier should start at $29/mo."}],
+                    ideas=[{"id": "idea-1", "title": "AutoDesk AI", "summary": "Local workflow bot for shops",
+                            "model": "$29/mo", "est_revenue": "$1.5k-$4k/mo", "next_step": "Ship landing page",
+                            "proposed_by": "Atlas", "votes": 2}],
+                    briefings=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                br = office.record_briefing(_App, kind="periodic")
+                self.assertIsNotNone(br)
+                self.assertIn("Draft a SaaS business plan", br["summary"])
+                self.assertIn("AutoDesk AI", br["summary"])
+
+                # Duplicate periodic briefing with unchanged state is skipped
+                self.assertIsNone(office.record_briefing(_App, kind="periodic"))
+
+                # Debrief context gives the Dispatcher rich live detail
+                ctx_txt = office.briefing_context(_App.cfg)
+                self.assertIn("AutoDesk AI", ctx_txt)
+                self.assertIn("Drafting revenue model section", ctx_txt)
+                self.assertIn("Atlas -> Nova", ctx_txt)
+
+                # On-demand debrief endpoint returns full structured response
+                db = office.debrief(_App)
+                self.assertTrue(db["ok"])
+                self.assertIn("AutoDesk AI", db["text"])
+                self.assertGreaterEqual(len(db["briefings"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

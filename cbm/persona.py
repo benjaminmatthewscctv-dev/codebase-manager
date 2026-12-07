@@ -227,6 +227,15 @@ class Persona:
         hits = [h for h in (ctx.get("hits") or []) if "[section]" in h][:3]
         if hits:
             out.append("Code-map notes that match what they just said (leads, not proof):\n" + "\n".join(hits))
+        try:
+            from . import office
+            brief = office.briefing_context(self.cfg)
+            if brief:
+                out.append("Live Agent Briefings & Office Activities (periodic updates from the agents — use this to "
+                           "give a clear, specific debrief whenever your owner asks what the agents are working on, "
+                           "their progress, or their current business plans/ideas):\n" + brief)
+        except Exception:
+            pass
         return "\n".join(out)
 
     def _history(self):
@@ -327,7 +336,8 @@ class Persona:
             "- work: true only when your owner is asking for something an agent has to do: looking inside their "
             "files or code, changing anything, running, building or installing something, or checking something on "
             "this PC. Conversation, opinions, general knowledge, and questions about you, about the tasks listed "
-            "above or about what was said earlier are not work.\n"
+            "above, about what the agents are working on / debriefs / business plans from Live Agent Briefings, "
+            "or about what was said earlier are not work.\n"
             f"- reply: what you say out loud, in character. {LENGTHS[c['length']]} When work is true it is one short "
             "sentence saying, in your own words, that you are putting an agent on it: never answer the request from "
             "imagination and never say it is done. When you cannot tell what they want, ask one short question.\n"
