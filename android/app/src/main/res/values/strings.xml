@@ -201,16 +201,28 @@
     <string name="toolbox_alert_text">Tap to review the Severity Index and Toolbox Agent insight, then Allow or Reject.</string>
 
     <!-- Device Assistant overlay -->
-    <string name="assist_title">❯ Dispatch Assistant</string>
-    <string name="assist_hint">Ask Dispatch or send an agent task…</string>
+    <string name="assist_title">❯ Dispatch Voice Assistant</string>
+    <string name="assist_hint">Ask Qwen 4 Dispatcher or send a task…</string>
+    <string name="assist_hint_office">Message the Agent Office…</string>
     <string name="assist_send">Send</string>
     <string name="assist_voice">Speak</string>
+    <string name="assist_listening">🎙 Listening… speak now</string>
+    <string name="assist_processing_voice">Processing speech…</string>
     <string name="assist_open">Open Office</string>
     <string name="assist_offline">Offline AI</string>
     <string name="assist_sending">Sending to Qwen 4 Dispatcher…</string>
+    <string name="assist_sending_office">Sending to Agent Office…</string>
+    <string name="assist_office_sent">Sent to Office · waiting for agent reply…</string>
+    <string name="assist_waiting_reply">Sent (%1$s) · waiting for reply…</string>
+    <string name="assist_replied">Voice Persona replied</string>
     <string name="assist_sent">Sent to your PC (%1$s)</string>
     <string name="assist_not_paired">Pair with your PC in Dispatch first, or tap Offline AI.</string>
     <string name="assist_settings_missing">Open Android Settings → Apps → Default apps → Digital assistant app and choose Dispatch.</string>
+
+    <!-- Home-Screen Agent Office Widget -->
+    <string name="widget_label">Agent Office</string>
+    <string name="widget_desc">Live 4-agent Office view with customizable Agent or Dispatcher chatbox (top or bottom).</string>
+    <string name="widget_config_title">Configure Agent Office Widget</string>
     <string name="menu_tomagyattchi">🔥 Toggle Tomagyattchi Mode</string>
     <string name="menu_craft_item">🔨 Build Room Object…</string>
     <string name="craft_dialog_title">Build an Object for the Office</string>

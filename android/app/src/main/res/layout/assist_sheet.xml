@@ -15,8 +15,9 @@
         android:clickable="true"
         android:focusable="true"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:padding="16dp">
 
+        <!-- Header row: Title + Open Office + Offline AI -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -24,13 +25,14 @@
             android:orientation="horizontal">
 
             <TextView
+                android:id="@+id/assist_title_view"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:fontFamily="monospace"
                 android:text="@string/assist_title"
                 android:textColor="@color/accent"
-                android:textSize="15sp"
+                android:textSize="14.5sp"
                 android:textStyle="bold" />
 
             <Button
@@ -46,6 +48,63 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/assist_offline" />
+        </LinearLayout>
+
+        <!-- Mode & Voice Controls Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/assist_mode_dispatch"
+                style="@style/TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="❯ Dispatcher"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/assist_mode_office"
+                style="@style/TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="💬 Office"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/assist_debrief"
+                style="@style/TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="📋 Debrief"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/assist_tts_toggle"
+                style="@style/TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="🔊 On"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
@@ -66,15 +125,47 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:textColor="@color/muted"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:visibility="gone" />
 
+        <!-- Scrollable Reply Bubble from Voice Persona / Agents -->
+        <ScrollView
+            android:id="@+id/assist_reply_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/field_bg"
+            android:maxHeight="150dp"
+            android:padding="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/assist_reply"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:textColor="@color/text"
+                android:textSize="13.5sp" />
+        </ScrollView>
+
+        <!-- Input + Voice Mic + Send -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/assist_mic"
+                style="@style/TextButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/field_bg"
+                android:padding="0dp"
+                android:text="🎙"
+                android:textSize="18sp" />
 
             <EditText
                 android:id="@+id/assist_input"

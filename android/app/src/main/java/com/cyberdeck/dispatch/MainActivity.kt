@@ -174,6 +174,9 @@ class MainActivity : Activity() {
         when (intent.action) {
             ACTION_OPEN_DEBRIEF -> window.decorView.postDelayed({ showAgentDebrief() }, 300)
             ACTION_OPEN_OFFLINE -> openLocalAi()
+            ACTION_WIDGET_VOICE -> window.decorView.postDelayed({ micPressed() }, 350)
+            ACTION_WIDGET_CHAT_AGENT -> window.decorView.postDelayed({ showWidgetChatDialog(isDispatcher = false) }, 250)
+            ACTION_WIDGET_CHAT_DISPATCH -> window.decorView.postDelayed({ showWidgetChatDialog(isDispatcher = true) }, 250)
             Intent.ACTION_SEND -> {
                 val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
                 if (shared.isEmpty()) return
@@ -188,6 +191,43 @@ class MainActivity : Activity() {
                 showShareDialog(shared)
             }
         }
+    }
+
+    /** Quick-send dialog launched when tapping the Agent Office or Dispatcher chatbox on the home-screen widget. */
+    private fun showWidgetChatDialog(isDispatcher: Boolean) {
+        val input = EditText(this).apply {
+            hint = if (isDispatcher) getString(R.string.assist_hint) else getString(R.string.assist_hint_office)
+            setSingleLine(false)
+            maxLines = 4
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (isDispatcher) "❯ Qwen 4 Dispatcher" else "💬 Agent Office Chat")
+            .setView(input)
+            .setPositiveButton(if (isDispatcher) "Send" else "Post") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setPositiveButton
+                val app = applicationContext
+                io.execute {
+                    val reply = if (isDispatcher) {
+                        Link.post(app, pairing, "/api/dispatch", JSONObject().put("text", txt).put("source", "text"))
+                    } else {
+                        Link.post(app, pairing, "/api/office/note", JSONObject().put("text", txt))
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        if (reply.code in 200..299) {
+                            toast(if (isDispatcher) "Dispatched to Qwen 4" else "Sent to Agent Office")
+                            navigate(if (isDispatcher) HASH_DISPATCH else HASH_OFFICE)
+                            DispatchOfficeWidget.refreshAll(this)
+                        } else {
+                            toast(getString(R.string.voice_failed_unreachable))
+                        }
+                    }
+                }
+            }
+            .setNeutralButton("🎙 Voice") { _, _ -> micPressed() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Native Share-to-Dispatch sheet: dispatch a task, share with Office agents, or teach Personal Context. */
@@ -1298,6 +1338,9 @@ class MainActivity : Activity() {
         const val ACTION_OPEN_CHAT = "com.cyberdeck.dispatch.OPEN_CHAT"
         const val ACTION_OPEN_DEBRIEF = "com.cyberdeck.dispatch.OPEN_DEBRIEF"
         const val ACTION_OPEN_OFFLINE = "com.cyberdeck.dispatch.OPEN_OFFLINE"
+        const val ACTION_WIDGET_CHAT_AGENT = "com.cyberdeck.dispatch.WIDGET_CHAT_AGENT"
+        const val ACTION_WIDGET_CHAT_DISPATCH = "com.cyberdeck.dispatch.WIDGET_CHAT_DISPATCH"
+        const val ACTION_WIDGET_VOICE = "com.cyberdeck.dispatch.WIDGET_VOICE"
 
         /** Open the Toolbox permission queue where Severity Index tool approvals wait. */
         const val ACTION_OPEN_TOOLBOX = "com.cyberdeck.dispatch.OPEN_TOOLBOX"
@@ -1338,8 +1381,8 @@ class MainActivity : Activity() {
 
         /** The place in the page an intent asks for: a fixed one of this app's own, never a hash from outside. */
         private fun placeHash(intent: Intent?): String? = when (intent?.action) {
-            ACTION_OPEN_OFFICE -> HASH_OFFICE
-            ACTION_OPEN_CHAT -> HASH_DISPATCH
+            ACTION_OPEN_OFFICE, ACTION_WIDGET_CHAT_AGENT -> HASH_OFFICE
+            ACTION_OPEN_CHAT, ACTION_WIDGET_CHAT_DISPATCH -> HASH_DISPATCH
             ACTION_OPEN_DESK -> HASH_DESK
             ACTION_OPEN_TOOLBOX -> HASH_TOOLBOX
             Intent.ACTION_ASSIST -> HASH_DISPATCH
