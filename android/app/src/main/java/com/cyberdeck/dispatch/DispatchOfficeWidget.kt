@@ -3,7 +3,6 @@ package com.cyberdeck.dispatch
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,9 +13,10 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
- * Customizable Android Home-Screen Agent Office Widget.
- * Displays live status of the 4 Office agents (Atlas, Nova, Koda, Vega), latest comms/mission,
- * and an optional top or bottom chatbox for either Office Agents or Qwen 4 Dispatcher (+ voice mic).
+ * Live Visual Home-Screen Agent Office Widget.
+ * Renders a 2D visual representation of the Office space (desks, huddle table, lounge, custom items,
+ * and the 4 agents moving around with live speech bubbles) plus a configurable live chat feed
+ * at the bottom (default) or top showing what the agents are talking about.
  */
 class DispatchOfficeWidget : AppWidgetProvider() {
 
@@ -65,9 +65,6 @@ class DispatchOfficeWidget : AppWidgetProvider() {
         const val POS_TOP = "top"
 
         private const val PREFS = "dispatch_widgets"
-        private val DEFAULT_NAMES = arrayOf("Atlas", "Nova", "Koda", "Vega")
-        private val NAME_IDS = intArrayOf(R.id.w_a1_name, R.id.w_a2_name, R.id.w_a3_name, R.id.w_a4_name)
-        private val SUB_IDS = intArrayOf(R.id.w_a1_sub, R.id.w_a2_sub, R.id.w_a3_sub, R.id.w_a4_sub)
 
         private val io = Executors.newSingleThreadExecutor { r ->
             Thread(r, "dispatch-widget").apply { isDaemon = true }
@@ -98,8 +95,8 @@ class DispatchOfficeWidget : AppWidgetProvider() {
         fun updateOne(context: Context, appWidgetId: Int) {
             val app = context.applicationContext
             val mgr = AppWidgetManager.getInstance(app)
-            // Render immediately with current config so widget appears right away
-            mgr.updateAppWidget(appWidgetId, buildViews(app, appWidgetId, null, "Syncing office…"))
+            // Render immediately so widget appears right away, then sync live state
+            mgr.updateAppWidget(appWidgetId, buildViews(app, appWidgetId, null, "Syncing live office…"))
             io.execute {
                 updateWidgetsSync(app, mgr, intArrayOf(appWidgetId))
             }
@@ -120,23 +117,25 @@ class DispatchOfficeWidget : AppWidgetProvider() {
             var officeJson: JSONObject? = null
             var statusNote: String? = null
             if (pairing == null) {
-                statusNote = "Pair Dispatch with your PC to view live office"
+                statusNote = "Pair Dispatch with your PC to see the live Agent Office."
             } else {
                 try {
                     val reply = Link.get(context, pairing, "/api/office", timeoutMs = 6000)
                     if (reply.code in 200..299) {
                         officeJson = reply.json()
                     } else if (reply.code == 0) {
-                        statusNote = "PC offline · tap ↻ to retry"
+                        statusNote = "PC offline · tap ↻ to sync live office."
                     } else {
-                        statusNote = "PC replied ${reply.code} · tap to open"
+                        statusNote = "PC replied ${reply.code} · tap to open."
                     }
                 } catch (_: Exception) {
-                    statusNote = "PC offline · tap ↻ to retry"
+                    statusNote = "PC offline · tap ↻ to sync live office."
                 }
             }
+            val nowMs = System.currentTimeMillis()
+            val roomBitmap = OfficeWidgetRenderer.render(officeJson, nowMs)
             for (id in ids) {
-                val views = buildViews(context, id, officeJson, statusNote)
+                val views = buildViews(context, id, officeJson, statusNote, roomBitmap)
                 mgr.updateAppWidget(id, views)
             }
         }
@@ -146,22 +145,54 @@ class DispatchOfficeWidget : AppWidgetProvider() {
             appWidgetId: Int,
             office: JSONObject?,
             fallbackNote: String?,
+            preRenderedBmp: android.graphics.Bitmap? = null,
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_office)
             val mode = loadMode(context, appWidgetId)
             val pos = loadPos(context, appWidgetId)
 
-            // Configure optional Top / Bottom chatbox
+            // Render the visual 2D Office space
+            val bmp = preRenderedBmp ?: OfficeWidgetRenderer.render(office)
+            views.setImageViewBitmap(R.id.w_office_canvas, bmp)
+
+            // Configure optional Top / Bottom live chatbox
             val showTop = mode != MODE_OFF && pos == POS_TOP
             val showBottom = mode != MODE_OFF && pos != POS_TOP
             views.setViewVisibility(R.id.w_chat_top, if (showTop) View.VISIBLE else View.GONE)
             views.setViewVisibility(R.id.w_chat_bottom, if (showBottom) View.VISIBLE else View.GONE)
 
-            val chatHint = if (mode == MODE_DISPATCHER) "❯ Ask Qwen 4 Dispatcher…" else "💬 Chat with Office Agents…"
+            val chatHint = if (mode == MODE_DISPATCHER) "❯ Ask Qwen 4 Dispatcher…" else "💬 Reply to Office Agents…"
             val chatAction = if (mode == MODE_DISPATCHER) MainActivity.ACTION_WIDGET_CHAT_DISPATCH else MainActivity.ACTION_WIDGET_CHAT_AGENT
 
             views.setTextViewText(R.id.w_chat_top_text, chatHint)
             views.setTextViewText(R.id.w_chat_bottom_text, chatHint)
+
+            // Live conversation feed lines for the chatbox
+            val feedText = buildLiveFeedText(office, fallbackNote)
+            views.setTextViewText(R.id.w_chat_top_feed, feedText)
+            views.setTextViewText(R.id.w_chat_bottom_feed, feedText)
+
+            // Header title & live active badge
+            val layoutName = office?.optJSONObject("lounge")?.optJSONObject("layout")?.optString("name")?.ifBlank { null }
+            views.setTextViewText(R.id.w_title, if (layoutName != null) "❯ OFFICE · $layoutName" else "❯ AGENT OFFICE")
+
+            if (office != null) {
+                val slots = office.optJSONArray("slots") ?: JSONArray()
+                var activeCount = 0
+                for (i in 0 until slots.length().coerceAtMost(4)) {
+                    val st = slots.optJSONObject(i)?.optString("state")?.lowercase().orEmpty()
+                    if (st == "running" || st == "working" || st == "planning" || st == "approval") activeCount++
+                }
+                val wild = office.optJSONObject("lounge")?.optBoolean("tomagyattchi", false) == true
+                val badge = when {
+                    activeCount > 0 -> "🟢 $activeCount/4 working"
+                    wild -> "🔥 Wild"
+                    else -> "● Live"
+                }
+                views.setTextViewText(R.id.w_badge, badge)
+            } else {
+                views.setTextViewText(R.id.w_badge, "Offline")
+            }
 
             // PendingIntents
             val openOfficePi = activityPendingIntent(
@@ -173,8 +204,7 @@ class DispatchOfficeWidget : AppWidgetProvider() {
                 }
             )
             views.setOnClickPendingIntent(R.id.w_header, openOfficePi)
-            views.setOnClickPendingIntent(R.id.w_office_grid, openOfficePi)
-            views.setOnClickPendingIntent(R.id.w_latest, openOfficePi)
+            views.setOnClickPendingIntent(R.id.w_office_canvas, openOfficePi)
 
             val refreshPi = PendingIntent.getBroadcast(
                 context,
@@ -207,6 +237,8 @@ class DispatchOfficeWidget : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.w_chat_top_text, chatPi)
             views.setOnClickPendingIntent(R.id.w_chat_bottom_text, chatPi)
+            views.setOnClickPendingIntent(R.id.w_chat_top_feed, chatPi)
+            views.setOnClickPendingIntent(R.id.w_chat_bottom_feed, chatPi)
 
             val voicePi = activityPendingIntent(
                 context,
@@ -219,68 +251,32 @@ class DispatchOfficeWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.w_chat_top_mic, voicePi)
             views.setOnClickPendingIntent(R.id.w_chat_bottom_mic, voicePi)
 
-            // Populate Office data
-            if (office != null) {
-                val slots = office.optJSONArray("slots") ?: JSONArray()
-                val lounge = office.optJSONObject("lounge")
-                val pets = lounge?.optJSONObject("pets")
-                var activeCount = 0
-
-                for (i in 0 until 4) {
-                    val slot = if (i < slots.length()) slots.optJSONObject(i) else null
-                    val name = slot?.optString("name")?.ifBlank { DEFAULT_NAMES[i] } ?: DEFAULT_NAMES[i]
-                    val state = slot?.optString("state")?.lowercase().orEmpty()
-                    val isBusy = state == "working" || state == "running" || state == "busy" || state == "thinking"
-                    if (isBusy) activeCount++
-
-                    val dot = if (isBusy) "🟢" else "●"
-                    views.setTextViewText(NAME_IDS[i], "$dot $name")
-
-                    val taskLabel = slot?.optString("task")?.ifBlank { null }
-                        ?: slot?.optString("detail")?.ifBlank { null }
-                        ?: slot?.optString("activity")?.ifBlank { null }
-                    val petMood = pets?.optJSONObject(name)?.optString("mood")?.ifBlank { null }
-                    val sub = when {
-                        isBusy && !taskLabel.isNullOrBlank() -> taskLabel
-                        isBusy -> "Working on task…"
-                        !taskLabel.isNullOrBlank() -> taskLabel
-                        !petMood.isNullOrBlank() -> "Lounge · $petMood"
-                        else -> "Idle in lounge"
-                    }
-                    views.setTextViewText(SUB_IDS[i], sub)
-                }
-
-                views.setTextViewText(R.id.w_badge, "$activeCount/4 active")
-
-                // Latest message or idle mission
-                val mission = lounge?.optString("idle_mission")?.trim().orEmpty()
-                    .ifEmpty { lounge?.optString("mission")?.trim().orEmpty() }
-                val msgs = lounge?.optJSONArray("messages") ?: office.optJSONArray("messages")
-                val lastMsg = if (msgs != null && msgs.length() > 0) {
-                    val m = msgs.optJSONObject(msgs.length() - 1)
-                    val who = m?.optString("from")?.ifBlank { m.optString("agent") }.orEmpty()
-                    val body = m?.optString("text")?.ifBlank { m.optString("body") }.orEmpty().trim()
-                    if (body.isNotEmpty()) {
-                        if (who.isNotEmpty()) "$who: $body" else body
-                    } else ""
-                } else ""
-
-                val latestLine = when {
-                    lastMsg.isNotEmpty() -> lastMsg
-                    mission.isNotEmpty() -> "🎯 Mission: $mission"
-                    else -> "Tap to open Agent Office"
-                }
-                views.setTextViewText(R.id.w_latest, latestLine)
-            } else {
-                for (i in 0 until 4) {
-                    views.setTextViewText(NAME_IDS[i], "● ${DEFAULT_NAMES[i]}")
-                    views.setTextViewText(SUB_IDS[i], "Tap to connect")
-                }
-                views.setTextViewText(R.id.w_badge, "Offline")
-                views.setTextViewText(R.id.w_latest, fallbackNote ?: "Tap to open Agent Office")
-            }
-
             return views
+        }
+
+        private fun buildLiveFeedText(office: JSONObject?, fallbackNote: String?): String {
+            if (office == null) return fallbackNote ?: "Tap ↻ to sync live office chat."
+            val comms = office.optJSONArray("comms")
+            val lines = ArrayList<String>(3)
+            if (comms != null) {
+                // comms is newest-first; grab the 2 newest readable lines and show chronological
+                for (i in 0 until comms.length()) {
+                    val m = comms.optJSONObject(i) ?: continue
+                    val body = m.optString("text").replace(Regex("\\s+"), " ").trim()
+                    if (body.isEmpty()) continue
+                    val from = m.optString("from").trim().ifEmpty { "Agent" }
+                    val to = m.optString("to").trim()
+                    val prefix = if (to.isNotEmpty() && !to.equals("Office", ignoreCase = true)) "$from→$to" else from
+                    val shortBody = if (body.length > 78) body.take(77).trimEnd() + "…" else body
+                    lines.add("$prefix: $shortBody")
+                    if (lines.size >= 2) break
+                }
+            }
+            if (lines.isNotEmpty()) {
+                return lines.reversed().joinToString("\n")
+            }
+            val mission = office.optJSONObject("lounge")?.optString("mission")?.trim().orEmpty()
+            return if (mission.isNotEmpty()) "🎯 Mission: $mission" else "Agents are hanging out in the Office. Tap to chat!"
         }
 
         private fun activityPendingIntent(context: Context, requestCode: Int, intent: Intent): PendingIntent =

@@ -5,39 +5,58 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="10dp">
 
-    <!-- Optional Top Chatbox (Agent Chat or Dispatcher Chat) -->
+    <!-- Optional Top Live Chatbox (Live conversation feed + quick reply & mic) -->
     <LinearLayout
         android:id="@+id/w_chat_top"
         android:layout_width="match_parent"
-        android:layout_height="38dp"
-        android:layout_marginBottom="8dp"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
         android:background="@drawable/widget_card_bg"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="10dp"
+        android:orientation="vertical"
+        android:padding="8dp"
         android:visibility="gone">
 
         <TextView
-            android:id="@+id/w_chat_top_text"
-            android:layout_width="0dp"
+            android:id="@+id/w_chat_top_feed"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:ellipsize="end"
-            android:fontFamily="monospace"
-            android:maxLines="1"
-            android:text="❯ Ask Dispatcher…"
-            android:textColor="@color/muted"
-            android:textSize="12sp" />
+            android:fontFamily="sans-serif"
+            android:lineSpacingExtra="1.5dp"
+            android:maxLines="3"
+            android:text="Waiting for live office chat…"
+            android:textColor="@color/text"
+            android:textSize="11sp" />
 
-        <TextView
-            android:id="@+id/w_chat_top_mic"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:gravity="center"
-            android:text="🎙"
-            android:textSize="15sp" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/w_chat_top_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="❯ Ask Dispatcher…"
+                android:textColor="@color/muted"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/w_chat_top_mic"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:gravity="center"
+                android:text="🎙"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Office Header -->
@@ -58,7 +77,7 @@
             android:maxLines="1"
             android:text="❯ AGENT OFFICE"
             android:textColor="@color/accent"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -67,14 +86,14 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
             android:fontFamily="monospace"
-            android:text="0/4 active"
+            android:text="Live"
             android:textColor="@color/muted"
-            android:textSize="11sp" />
+            android:textSize="10.5sp" />
 
         <TextView
             android:id="@+id/w_refresh"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:gravity="center"
             android:text="↻"
             android:textColor="@color/text"
@@ -82,210 +101,74 @@
 
         <TextView
             android:id="@+id/w_config"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:gravity="center"
             android:text="⚙"
             android:textColor="@color/muted"
             android:textSize="14sp" />
     </LinearLayout>
 
-    <!-- 2x2 Agent Office Floor Grid -->
-    <LinearLayout
-        android:id="@+id/w_office_grid"
+    <!-- Live Visual 2D Agent Office Stage -->
+    <ImageView
+        android:id="@+id/w_office_canvas"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="5dp"
         android:layout_weight="1"
-        android:orientation="vertical">
+        android:background="@drawable/widget_card_bg"
+        android:contentDescription="@string/widget_label"
+        android:scaleType="centerCrop" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_marginBottom="5dp"
-            android:layout_weight="1"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/widget_card_bg"
-                android:gravity="center_vertical"
-                android:orientation="vertical"
-                android:padding="7dp">
-
-                <TextView
-                    android:id="@+id/w_a1_name"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:maxLines="1"
-                    android:text="● Atlas"
-                    android:textColor="@color/text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/w_a1_sub"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Idle in lounge"
-                    android:textColor="@color/muted"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/widget_card_bg"
-                android:gravity="center_vertical"
-                android:orientation="vertical"
-                android:padding="7dp">
-
-                <TextView
-                    android:id="@+id/w_a2_name"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:maxLines="1"
-                    android:text="● Nova"
-                    android:textColor="@color/text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/w_a2_sub"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Idle in lounge"
-                    android:textColor="@color/muted"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/widget_card_bg"
-                android:gravity="center_vertical"
-                android:orientation="vertical"
-                android:padding="7dp">
-
-                <TextView
-                    android:id="@+id/w_a3_name"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:maxLines="1"
-                    android:text="● Koda"
-                    android:textColor="@color/text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/w_a3_sub"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Idle in lounge"
-                    android:textColor="@color/muted"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/widget_card_bg"
-                android:gravity="center_vertical"
-                android:orientation="vertical"
-                android:padding="7dp">
-
-                <TextView
-                    android:id="@+id/w_a4_name"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:maxLines="1"
-                    android:text="● Vega"
-                    android:textColor="@color/text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/w_a4_sub"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Idle in lounge"
-                    android:textColor="@color/muted"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Live Latest Office Message / Mission -->
-    <TextView
-        android:id="@+id/w_latest"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:ellipsize="end"
-        android:fontFamily="monospace"
-        android:maxLines="1"
-        android:text="Tap to open Agent Office"
-        android:textColor="@color/muted"
-        android:textSize="10.5sp" />
-
-    <!-- Optional Bottom Chatbox (Agent Chat or Dispatcher Chat) -->
+    <!-- Optional Bottom Live Chatbox (Live conversation feed + quick reply & mic) -->
     <LinearLayout
         android:id="@+id/w_chat_bottom"
         android:layout_width="match_parent"
-        android:layout_height="38dp"
-        android:layout_marginTop="8dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
         android:background="@drawable/widget_card_bg"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="10dp"
+        android:orientation="vertical"
+        android:padding="8dp"
         android:visibility="visible">
 
         <TextView
-            android:id="@+id/w_chat_bottom_text"
-            android:layout_width="0dp"
+            android:id="@+id/w_chat_bottom_feed"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:ellipsize="end"
-            android:fontFamily="monospace"
-            android:maxLines="1"
-            android:text="💬 Chat with Office Agents…"
-            android:textColor="@color/muted"
-            android:textSize="12sp" />
+            android:fontFamily="sans-serif"
+            android:lineSpacingExtra="1.5dp"
+            android:maxLines="3"
+            android:text="Waiting for live office chat…"
+            android:textColor="@color/text"
+            android:textSize="11sp" />
 
-        <TextView
-            android:id="@+id/w_chat_bottom_mic"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:gravity="center"
-            android:text="🎙"
-            android:textSize="15sp" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/w_chat_bottom_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="💬 Reply to Office Agents…"
+                android:textColor="@color/muted"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/w_chat_bottom_mic"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:gravity="center"
+                android:text="🎙"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

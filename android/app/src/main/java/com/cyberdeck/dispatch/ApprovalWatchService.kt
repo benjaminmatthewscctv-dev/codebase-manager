@@ -142,6 +142,7 @@ class ApprovalWatchService : Service() {
                 review(state)
                 answers(pairing, state)
                 updateReview(state)
+                DispatchOfficeWidget.refreshAll(this)
             }
             401 -> {
                 // The device was revoked on the PC. Say so once and stop asking.
