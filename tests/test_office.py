@@ -357,6 +357,50 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertIn("AutoDesk AI", db["text"])
                 self.assertGreaterEqual(len(db["briefings"]), 2)
 
+    def test_debrief_query_not_routed_to_ulefone_and_recovers_tool_call_error(self):
+        import io
+        from cbm import dispatch as disp_mod
+        d = disp_mod.Dispatcher.__new__(disp_mod.Dispatcher)
+        d.cfg = {"root": "D:\\"}
+        d.lock = threading.Lock()
+        d.projects = lambda: {"ulefone": {"root": "D:\\ulefone"}}
+        d._event = lambda *a, **kw: None
+
+        q = "Check in with the agents and get a high level debrief of the business idea"
+        self.assertFalse(d._is_order(q))
+        fake_hits = [{"project": "ulefone", "text": "MediaTek Download Agent"}]
+        av = {"claude": {"available": False}, "gemini": {"available": False}, "local": {"available": True}}
+        plan = d._heuristic(q, fake_hits, av)
+        self.assertIsNone(plan["project"])
+        self.assertEqual(plan["executor"], "dispatcher")
+        self.assertTrue(plan.get("reply"))
+
+        # Verify _ollama_stream recovers from in-stream "expected '{' in tool call"
+        class _FakeResp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        calls = []
+        def _fake_open(req, timeout=600):
+            body = office.json.loads(req.data.decode("utf-8"))
+            calls.append(body)
+            if "tools" in body:
+                return _FakeResp(b'{"error":"expected \'{\' in tool call"}\n')
+            return _FakeResp(b'{"message":{"content":"Recovered clean debrief answer."},"done":true}\n')
+
+        task = {"id": "t-rec", "state": "running"}
+        hold = {}
+        with mock.patch.object(disp_mod._OPENER, "open", side_effect=_fake_open):
+            txt, tcalls = d._ollama_stream(
+                task,
+                {"model": "qwen4", "messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function"}]},
+                time.time() + 60, io.StringIO(), hold, lambda n: None,
+            )
+        self.assertEqual(txt, "Recovered clean debrief answer.")
+        self.assertEqual(tcalls, [])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("tools", calls[1])
+
 
 if __name__ == "__main__":
     unittest.main()

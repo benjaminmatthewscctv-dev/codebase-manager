@@ -238,6 +238,15 @@ _ORDER_RE = re.compile(r"^\W*(?:(?:please|now|ok(?:ay)?|hey|so|and|then|can you|
 # The owner speaks of an agent doing something ("have an agent ...", "the agent can ..."): that is a job too.
 _AGENT_ASK_RE = re.compile(r"\b(?:send|have|get|tell|ask|use|want|need|let)\b[^.?!\n]{0,24}\bagents?\b|"
                            r"\bthe agents? (?:can|may|should|must|will|is to|needs? to)\b", re.I)
+# Debrief / check-in questions about what the agents are currently working on or their business ideas:
+# answered directly by the Dispatcher from live Office briefings (never routed to a random code project).
+_DEBRIEF_RE = re.compile(
+    r"\b(?:debrief|briefing|check[\s-]?in\s+with\s+(?:the\s+)?agents?|"
+    r"what\s+(?:are|is)\s+(?:the\s+)?agents?\s+(?:working|doing|up\s+to|researching)|"
+    r"status\s+(?:of|on)\s+(?:the\s+)?agents?|"
+    r"(?:high[\s-]?level\s+)?(?:debrief|summary|update|overview)\s+(?:of|on|for)\s+(?:the\s+)?(?:business|agents?|ideas?|plan))\b",
+    re.I,
+)
 # A quick reply that promises work ("I'll send an agent", "on it") has not done it: the planner must see the request.
 _PROMISE_RE = re.compile(r"\b(?:i'?ll|i will|i'?m going to|i am going to|let me(?! know)|we'?ll)\b[^.?!\n]{0,40}\b(?:"
                          r"send|dispatch|sign|file|schedule|arrange|set (?:it|that|this|up)|look into|take care|"
@@ -1775,6 +1784,8 @@ class Dispatcher:
         return {"reply": out["reply"], "mood": out["mood"]}, router
 
     def _is_order(self, text):
+        if _DEBRIEF_RE.search(text) and not (_WRITE_RE.search(text) or _SHELL_RE.search(text)):
+            return False
         if _ORDER_RE.match(text) or _AGENT_ASK_RE.search(text):
             return True
         if not (_WRITE_RE.search(text) or _SHELL_RE.search(text)):
@@ -1941,11 +1952,24 @@ class Dispatcher:
         return _json_obj(str(_json_obj(out).get("response") or ""))
 
     def _heuristic(self, text, hits, av):
+        if _DEBRIEF_RE.search(text) and not (_WRITE_RE.search(text) or _SHELL_RE.search(text)):
+            try:
+                from . import office
+                brief = office.briefing_context(self.cfg)
+            except Exception:
+                brief = ""
+            return {"summary": _one_line(text, 160), "project": None, "executor": "dispatcher",
+                    "model": "", "scope": "read",
+                    "reason": "Direct office debrief from live agent briefings.",
+                    "reply": brief or "All 4 office agents are standing by with no active business plan updates yet.",
+                    "prompt": text}
         low = re.sub(r"[-_]+", " ", text.lower())
         project = next((n for n in sorted(self.projects(), key=len, reverse=True)
                         if re.search(r"(?<![a-z0-9])" + re.escape(re.sub(r"[-_]+", " ", n.lower())) + r"(?![a-z0-9])",
                                      low)), None)
-        if not project and hits:
+        # Only fall back to code-map hits when the request actually asks for code/file work,
+        # never binding general/office questions to an unrelated repo (e.g. "agent" matching "Download Agent").
+        if not project and hits and (_WRITE_RE.search(text) or _SHELL_RE.search(text)):
             project = hits[0].get("project")
         scope = ("overwrite" if _APPLY_RE.search(text) else "machine" if _MACHINE_RE.search(text) else
                  "workroom" if _WRITE_RE.search(text) or _SHELL_RE.search(text) else "read")
@@ -3435,7 +3459,15 @@ class Dispatcher:
                     except ValueError:
                         continue
                     if d.get("error"):
-                        raise _Stop(f"Ollama: {_one_line(d['error'], 200)}")
+                        err_msg = _one_line(d["error"], 200)
+                        err_l = err_msg.lower()
+                        if ("tool call" in err_l or "expected '{'" in err_l or "parsing tool" in err_l) and "tools" in cur_body:
+                            self._event(task, "status",
+                                        f"Ollama hit a malformed tool call ({err_msg}); retrying as plain response…",
+                                        status=True)
+                            plain_body = {k: v for k, v in cur_body.items() if k != "tools"}
+                            return self._ollama_stream(task, plain_body, deadline, out, hold, status)
+                        raise _Stop(f"Ollama: {err_msg}")
                     m = d.get("message") or {}
                     said.append(m.get("content") or "")
                     calls += [c for c in m.get("tool_calls") or [] if isinstance(c, dict)]
