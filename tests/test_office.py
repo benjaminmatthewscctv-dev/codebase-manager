@@ -148,6 +148,48 @@ class OfficeSnapshot(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertEqual(r["reason"], "agents_busy")
 
+    def test_agents_can_reorganize_room_layout_with_clamping_and_extras(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        reply = {
+            "to": "Office",
+            "say": "I turned the room into a Trading War Room with a live monitor wall!",
+            "web_query": "",
+            "idea": None,
+            "layout": {
+                "name": "Trading War Room",
+                "note": "Side-by-side desks facing the live telemetry wall.",
+                "desks": [
+                    {"x": 0.2, "y": 0.35}, {"x": 0.4, "y": 0.35},
+                    {"x": 0.6, "y": 0.35}, {"x": 0.99, "y": 0.35},  # x=0.99 clamps to 0.87
+                ],
+                "huddle": {"x": 0.5, "y": 0.68, "label": "WAR TABLE"},
+                "extras": [
+                    {"kind": "monitor_wall", "x": 0.5, "y": 0.16, "label": "Market Wall"},
+                    {"kind": "plant", "x": 0.12, "y": 0.82, "label": "Palm"},
+                    {"kind": "invalid_item", "x": 0.5, "y": 0.5, "label": "Ignore"},
+                ],
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=reply), \
+                    mock.patch.object(office.webtools, "search", return_value=[]):
+                office._lounge_loaded = False
+                office._lounge.update(enabled=True, turn=0, pending_query="", pending_topic="", messages=[], ideas=[])
+                r = office.step_lounge(_App)
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["message"]["kind"], "layout")
+                self.assertEqual(r["layout"]["name"], "Trading War Room")
+                self.assertEqual(r["layout"]["desks"][3]["x"], 0.87)
+                self.assertEqual(len(r["layout"]["extras"]), 2)
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertEqual(snap["lounge"]["layout"]["name"], "Trading War Room")
+
 
 if __name__ == "__main__":
     unittest.main()

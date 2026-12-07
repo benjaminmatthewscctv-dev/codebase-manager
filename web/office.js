@@ -17,31 +17,49 @@
     'Risk & Execution Lead',
   ];
 
-  // Floorplan normalized coordinates (0..1 x 0..1) so canvas scales cleanly to any width
-  const DESKS = [
-    { x: 0.24, y: 0.27, seatX: 0.24, seatY: 0.35, label: 'Desk 1' },
-    { x: 0.72, y: 0.27, seatX: 0.72, seatY: 0.35, label: 'Desk 2' },
-    { x: 0.24, y: 0.75, seatX: 0.24, seatY: 0.67, label: 'Desk 3' },
-    { x: 0.72, y: 0.75, seatX: 0.72, seatY: 0.67, label: 'Desk 4' },
-  ];
-  const HUDDLE = [
-    { x: 0.44, y: 0.47 }, { x: 0.56, y: 0.47 }, { x: 0.44, y: 0.57 }, { x: 0.56, y: 0.57 },
-  ];
-  const LOUNGE = [
-    { x: 0.89, y: 0.32 }, { x: 0.91, y: 0.48 }, { x: 0.88, y: 0.64 }, { x: 0.50, y: 0.16 },
-  ];
+  const DEFAULT_ROOM = {
+    name: 'Classic Studio',
+    arranged_by: 'System',
+    desks: [
+      { x: 0.24, y: 0.27, label: 'Desk 1' },
+      { x: 0.72, y: 0.27, label: 'Desk 2' },
+      { x: 0.24, y: 0.75, label: 'Desk 3' },
+      { x: 0.72, y: 0.75, label: 'Desk 4' },
+    ],
+    huddle: { x: 0.50, y: 0.52, label: 'TABLE' },
+    whiteboard: { x: 0.50, y: 0.09, label: 'BOARD' },
+    lounge: { x: 0.90, y: 0.50, label: 'LOUNGE' },
+    server: { x: 0.05, y: 0.50, label: 'DESK' },
+    extras: [
+      { kind: 'plant', x: 0.11, y: 0.14, label: 'Ficus' },
+      { kind: 'plant', x: 0.89, y: 0.86, label: 'Monstera' },
+    ],
+  };
+
+  function cloneRoom(r) { return JSON.parse(JSON.stringify(r || DEFAULT_ROOM)); }
+  function seatFor(d) { return { x: d.x, y: d.y > 0.62 ? d.y - 0.08 : d.y + 0.08 }; }
+  function huddleSpot(hObj, i) {
+    const off = [{ x: -0.06, y: -0.05 }, { x: 0.06, y: -0.05 }, { x: -0.06, y: 0.06 }, { x: 0.06, y: 0.06 }][i % 4];
+    return { x: Math.max(0.08, Math.min(0.92, hObj.x + off.x)), y: Math.max(0.12, Math.min(0.88, hObj.y + off.y)) };
+  }
+  function loungeSpot(lObj, i) {
+    const off = [{ x: -0.02, y: -0.10 }, { x: 0.02, y: -0.02 }, { x: -0.02, y: 0.08 }, { x: 0.02, y: 0.12 }][i % 4];
+    return { x: Math.max(0.08, Math.min(0.93, lObj.x + off.x)), y: Math.max(0.14, Math.min(0.88, lObj.y + off.y)) };
+  }
 
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', noteText: '', huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
     activeLink: null, // {fromIdx, toIdx, until}
+    room: cloneRoom(DEFAULT_ROOM),
+    targetRoom: cloneRoom(DEFAULT_ROOM),
     agents: Array.from({ length: MAX_AGENTS }, (_, i) => ({
       slot: i + 1,
       name: AGENT_NAMES[i],
       role: AGENT_ROLES[i],
-      x: DESKS[i].seatX, y: DESKS[i].seatY,
-      tx: DESKS[i].seatX, ty: DESKS[i].seatY,
+      x: seatFor(DEFAULT_ROOM.desks[i]).x, y: seatFor(DEFAULT_ROOM.desks[i]).y,
+      tx: seatFor(DEFAULT_ROOM.desks[i]).x, ty: seatFor(DEFAULT_ROOM.desks[i]).y,
       wanderAt: Date.now() + 2000 + i * 1700,
       bubble: '', bubbleUntil: 0,
       phase: i * 1.4,
@@ -76,6 +94,12 @@
 
   function syncAgentsFromData() {
     if (!st.data || !st.data.slots) return;
+    if (st.data.lounge && st.data.lounge.layout) {
+      st.targetRoom = cloneRoom(st.data.lounge.layout);
+      st.room.name = st.targetRoom.name || st.room.name;
+      st.room.arranged_by = st.targetRoom.arranged_by || st.room.arranged_by;
+      st.room.extras = st.targetRoom.extras || [];
+    }
     const now = Date.now();
     st.data.slots.forEach((s, i) => {
       const a = st.agents[i];
@@ -100,11 +124,12 @@
         const first = st.seenMsgIds.values().next().value;
         st.seenMsgIds.delete(first);
       }
-      if ((m.kind === 'lounge' || m.kind === 'research') && (now / 1000 - (m.at || 0)) < 120) {
+      if ((m.kind === 'lounge' || m.kind === 'research' || m.kind === 'layout') && (now / 1000 - (m.at || 0)) < 120) {
         const fromIdx = m.from_slot ? m.from_slot - 1 : AGENT_NAMES.indexOf(m.from);
         const toIdx = AGENT_NAMES.indexOf(m.to);
         if (fromIdx >= 0 && st.agents[fromIdx]) {
-          st.agents[fromIdx].bubble = (m.kind === 'research' ? '🔎 ' : '') + (m.text || '').slice(0, 44);
+          const ico = m.kind === 'research' ? '🔎 ' : m.kind === 'layout' ? '🛋 ' : '';
+          st.agents[fromIdx].bubble = ico + (m.text || '').slice(0, 44);
           st.agents[fromIdx].bubbleUntil = now + 9000;
           if (toIdx >= 0 && toIdx !== fromIdx) {
             st.activeLink = { fromIdx, toIdx, until: now + 9000 };
@@ -183,11 +208,42 @@
     } catch (e) { CBM.toast(e.message); }
   }
 
+  async function triggerRearrange() {
+    try {
+      await CBM.api('/api/office/lounge', { action: 'rearrange' });
+      CBM.toast('Asked idle agents to reorganize the room…');
+      const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle');
+      if (idle) { idle.bubble = 'Redesigning the room…'; idle.bubbleUntil = Date.now() + 6000; }
+      setTimeout(fetchOffice, 3500);
+      setTimeout(fetchOffice, 8000);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
   /* ---------------------------------------------------------------- 2D Office Simulation & Renderer */
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
   function stepSim(dt) {
     const now = Date.now();
     const slots = (st.data && st.data.slots) || [];
     const huddling = now < st.huddleUntil;
+
+    // Smoothly glide furniture toward the agents' latest room layout
+    const k = Math.min(1, dt * 3.8);
+    const R = st.room, T = st.targetRoom;
+    for (let i = 0; i < MAX_AGENTS; i++) {
+      if (R.desks[i] && T.desks[i]) {
+        R.desks[i].x = lerp(R.desks[i].x, T.desks[i].x, k);
+        R.desks[i].y = lerp(R.desks[i].y, T.desks[i].y, k);
+        R.desks[i].label = T.desks[i].label || R.desks[i].label;
+      }
+    }
+    ['huddle', 'whiteboard', 'lounge', 'server'].forEach((key) => {
+      if (R[key] && T[key]) {
+        R[key].x = lerp(R[key].x, T[key].x, k);
+        R[key].y = lerp(R[key].y, T[key].y, k);
+        R[key].label = T[key].label || R[key].label;
+      }
+    });
 
     // Group active assignment IDs so collaborating agents can huddle briefly
     const assignCounts = {};
@@ -195,29 +251,31 @@
 
     st.agents.forEach((a, i) => {
       const s = slots[i] || { state: 'idle' };
+      const deskSeat = seatFor(R.desks[i] || DEFAULT_ROOM.desks[i]);
+      const hSpot = huddleSpot(R.huddle, i);
+      const lSpot = loungeSpot(R.lounge, i);
+      const wbSpot = { x: Math.max(0.1, Math.min(0.9, R.whiteboard.x + (i - 1.5) * 0.05)), y: Math.min(0.85, R.whiteboard.y + 0.08) };
       a.phase += dt * (s.state !== 'idle' ? 4.2 : 2.0);
       if (s.state !== 'idle' && !huddling) {
-        a.tx = DESKS[i].seatX;
-        a.ty = DESKS[i].seatY;
+        a.tx = deskSeat.x;
+        a.ty = deskSeat.y;
       } else if (huddling && s.state === 'idle') {
-        a.tx = HUDDLE[i].x;
-        a.ty = HUDDLE[i].y;
+        a.tx = hSpot.x;
+        a.ty = hSpot.y;
       } else if (huddling && s.state !== 'idle') {
-        // Active agents stay at desk unless they share an assignment
         if (s.assignment_id && assignCounts[s.assignment_id] > 1) {
-          a.tx = HUDDLE[i].x; a.ty = HUDDLE[i].y;
+          a.tx = hSpot.x; a.ty = hSpot.y;
         } else {
-          a.tx = DESKS[i].seatX; a.ty = DESKS[i].seatY;
+          a.tx = deskSeat.x; a.ty = deskSeat.y;
         }
       } else if (now >= a.wanderAt) {
-        // When Downtime Lounge is active, idle agents gravitate toward the huddle table & whiteboard
         const loungeOn = !!(st.data && st.data.lounge && st.data.lounge.enabled);
         const spots = loungeOn
-          ? [HUDDLE[i], HUDDLE[i], { x: 0.48 + (i - 1.5) * 0.05, y: 0.16 }, LOUNGE[i], DESKS[i]]
-          : [LOUNGE[i], HUDDLE[i], DESKS[i], { x: 0.48 + (i - 1.5) * 0.05, y: 0.16 }];
+          ? [hSpot, hSpot, wbSpot, lSpot, deskSeat]
+          : [lSpot, hSpot, deskSeat, wbSpot];
         const pick = spots[Math.floor(Math.random() * spots.length)];
-        a.tx = pick.seatX || pick.x;
-        a.ty = pick.seatY || pick.y;
+        a.tx = pick.x;
+        a.ty = pick.y;
         a.wanderAt = now + 5500 + Math.random() * 6500;
       }
       const dx = a.tx - a.x, dy = a.ty - a.y;
@@ -276,68 +334,128 @@
     const sum = (st.data && st.data.summary) || { running: 0, idle: MAX_AGENTS, queued: 0, desk_running: false };
     const slots = (st.data && st.data.slots) || [];
     const now = Date.now();
+    const R = st.room;
 
-    // 2. Whiteboard (top center)
-    const wbW = Math.min(200, W * 0.24), wbX = W * 0.5 - wbW / 2;
+    // 1.5 Agent-placed Rugs (drawn under furniture)
+    (R.extras || []).filter((ex) => ex.kind === 'rug').forEach((ex) => {
+      const rx = ex.x * W, ry = ex.y * H;
+      ctx.fillStyle = 'rgba(163, 113, 247, 0.07)';
+      ctx.strokeStyle = 'rgba(163, 113, 247, 0.22)';
+      ctx.lineWidth = 1;
+      roundRect(ctx, rx - 58, ry - 34, 116, 68, 10);
+      ctx.fill(); ctx.stroke();
+    });
+
+    // 2. Dynamic Whiteboard
+    const wbW = Math.min(220, W * 0.26), wbX = Math.max(18, Math.min(W - wbW - 18, R.whiteboard.x * W - wbW / 2));
+    const wbY = Math.max(14, Math.min(H - 50, R.whiteboard.y * H - 14));
     ctx.fillStyle = '#181e28';
-    roundRect(ctx, wbX, 14, wbW, 28, 5);
+    roundRect(ctx, wbX, wbY, wbW, 28, 5);
     ctx.fill();
     ctx.strokeStyle = '#333d4f'; ctx.lineWidth = 1; ctx.stroke();
     ctx.fillStyle = '#d97757';
     ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(`❯ RUN ${sum.running}/4 · IDLE ${sum.idle} · Q ${sum.queued}`, W * 0.5, 32);
+    ctx.fillText(`❯ RUN ${sum.running}/4 · IDLE ${sum.idle} · Q ${sum.queued}`, wbX + wbW / 2, wbY + 18);
 
-    // 3. Server Rack & Virtual Desk Wall (left wall)
+    // 3. Dynamic Server Rack & Virtual Desk Wall
+    const svX = Math.max(16, Math.min(W - 56, R.server.x * W - 18));
+    const svY = Math.max(24, Math.min(H - 130, R.server.y * H - 56));
     ctx.fillStyle = '#141922';
-    roundRect(ctx, 18, H * 0.36, 36, H * 0.28, 5);
+    roundRect(ctx, svX, svY, 36, 112, 5);
     ctx.fill();
     ctx.strokeStyle = '#2a3342'; ctx.stroke();
     for (let r = 0; r < 4; r++) {
-      const ry = H * 0.39 + r * (H * 0.055);
+      const ry = svY + 12 + r * 22;
       ctx.fillStyle = '#1e2532';
-      ctx.fillRect(23, ry, 26, 10);
+      ctx.fillRect(svX + 5, ry, 26, 12);
       const on = sum.desk_running && slots.some((s) => s.desk_slot === r + 1);
       ctx.fillStyle = on ? '#3fb950' : sum.desk_running ? '#58a6ff' : '#3d4554';
-      ctx.beginPath(); ctx.arc(28, ry + 5, 2.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(svX + 10, ry + 6, 2.5, 0, Math.PI * 2); ctx.fill();
     }
     ctx.fillStyle = '#6e7887'; ctx.font = '9.5px ui-monospace, monospace'; ctx.textAlign = 'center';
-    ctx.fillText('DESK', 36, H * 0.68);
+    ctx.fillText(R.server.label || 'DESK', svX + 18, svY + 125);
 
-    // 4. Coffee Bar & Lounge (right side)
-    const lgX = W * 0.84, lgW = W * 0.135;
+    // 4. Dynamic Coffee Bar & Lounge Zone
+    const lgW = Math.min(130, W * 0.145), lgH = Math.min(200, H * 0.44);
+    const lgX = Math.max(18, Math.min(W - lgW - 18, R.lounge.x * W - lgW / 2));
+    const lgY = Math.max(20, Math.min(H - lgH - 20, R.lounge.y * H - lgH / 2));
     ctx.fillStyle = 'rgba(217, 119, 87, 0.06)';
-    roundRect(ctx, lgX, H * 0.22, lgW, H * 0.56, 8);
+    roundRect(ctx, lgX, lgY, lgW, lgH, 8);
     ctx.fill();
     ctx.strokeStyle = 'rgba(217, 119, 87, 0.22)'; ctx.stroke();
-    // Espresso counter
     ctx.fillStyle = '#2a221d';
-    roundRect(ctx, lgX + 8, H * 0.26, lgW - 16, 20, 4); ctx.fill();
+    roundRect(ctx, lgX + 8, lgY + 12, lgW - 16, 22, 4); ctx.fill();
     ctx.fillStyle = '#d97757'; ctx.font = '600 9.5px ui-monospace, monospace'; ctx.textAlign = 'center';
-    ctx.fillText('☕ COFFEE', lgX + lgW / 2, H * 0.26 + 13);
-    // Lounge sofa
+    ctx.fillText('☕ COFFEE', lgX + lgW / 2, lgY + 26);
     ctx.fillStyle = '#1e2430';
-    roundRect(ctx, lgX + 10, H * 0.56, lgW - 20, 34, 6); ctx.fill();
+    roundRect(ctx, lgX + 10, lgY + lgH - 48, lgW - 20, 34, 6); ctx.fill();
     ctx.strokeStyle = '#333d4f'; ctx.stroke();
     ctx.fillStyle = '#7d8590'; ctx.font = '9px ui-monospace, monospace';
-    ctx.fillText('LOUNGE', lgX + lgW / 2, H * 0.56 + 21);
+    ctx.fillText(R.lounge.label || 'LOUNGE', lgX + lgW / 2, lgY + lgH - 27);
 
-    // 5. Center Conference / Huddle Table
+    // 4.5 Agent-placed Room Extras (plants, sofas, bookshelves, monitor walls, arcade, lamps, coffee bars)
+    (R.extras || []).filter((ex) => ex.kind !== 'rug').forEach((ex) => {
+      const exX = ex.x * W, exY = ex.y * H;
+      ctx.save();
+      if (ex.kind === 'plant') {
+        ctx.fillStyle = '#4a3525';
+        ctx.beginPath(); ctx.arc(exX, exY + 5, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#2ea043';
+        for (const [ox, oy] of [[-6, -3], [6, -3], [0, -7], [-4, 2], [4, 2]]) {
+          ctx.beginPath(); ctx.arc(exX + ox, exY + oy, 5.5, 0, Math.PI * 2); ctx.fill();
+        }
+      } else if (ex.kind === 'sofa') {
+        ctx.fillStyle = '#242b3a'; ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.2;
+        roundRect(ctx, exX - 30, exY - 11, 60, 22, 6); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#1a202c'; roundRect(ctx, exX - 24, exY - 7, 48, 12, 4); ctx.fill();
+      } else if (ex.kind === 'bookshelf') {
+        ctx.fillStyle = '#2a221d'; ctx.strokeStyle = '#5c4738'; ctx.lineWidth = 1.2;
+        roundRect(ctx, exX - 24, exY - 10, 48, 20, 4); ctx.fill(); ctx.stroke();
+        ['#d97757', '#58a6ff', '#3fb950', '#e3b341', '#a371f7'].forEach((c, bi) => {
+          ctx.fillStyle = c; ctx.fillRect(exX - 18 + bi * 7.5, exY - 6, 5, 12);
+        });
+      } else if (ex.kind === 'monitor_wall') {
+        ctx.fillStyle = '#101826'; ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 1.4;
+        roundRect(ctx, exX - 40, exY - 12, 80, 24, 4); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = '#3fb950'; ctx.beginPath();
+        ctx.moveTo(exX - 32, exY + 4); ctx.lineTo(exX - 12, exY - 4); ctx.lineTo(exX + 6, exY + 1); ctx.lineTo(exX + 30, exY - 7);
+        ctx.stroke();
+      } else if (ex.kind === 'arcade') {
+        ctx.fillStyle = '#211834'; ctx.strokeStyle = '#a371f7'; ctx.lineWidth = 1.3;
+        roundRect(ctx, exX - 14, exY - 14, 28, 28, 5); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#58a6ff'; ctx.fillRect(exX - 9, exY - 9, 18, 11);
+      } else if (ex.kind === 'lamp') {
+        ctx.fillStyle = 'rgba(227, 179, 65, 0.14)';
+        ctx.beginPath(); ctx.arc(exX, exY, 22, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#e3b341';
+        ctx.beginPath(); ctx.arc(exX, exY, 5, 0, Math.PI * 2); ctx.fill();
+      } else if (ex.kind === 'coffee_bar') {
+        ctx.fillStyle = '#2a221d'; ctx.strokeStyle = '#d97757'; ctx.lineWidth = 1.2;
+        roundRect(ctx, exX - 24, exY - 10, 48, 20, 4); ctx.fill(); ctx.stroke();
+      }
+      ctx.fillStyle = '#7d8590'; ctx.font = '8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+      ctx.fillText(ex.label || ex.kind, exX, exY + 21);
+      ctx.restore();
+    });
+
+    // 5. Dynamic Center Conference / Huddle Table
+    const hx = R.huddle.x * W, hy = R.huddle.y * H;
     ctx.fillStyle = now < st.huddleUntil ? 'rgba(217, 119, 87, 0.14)' : '#181c24';
     ctx.strokeStyle = now < st.huddleUntil ? '#d97757' : '#2d3545';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.ellipse(W * 0.5, H * 0.52, Math.min(72, W * 0.085), 26, 0, 0, Math.PI * 2);
+    ctx.ellipse(hx, hy, Math.min(78, W * 0.085), 28, 0, 0, Math.PI * 2);
     ctx.fill(); ctx.stroke();
     ctx.fillStyle = now < st.huddleUntil ? '#d97757' : '#6e7887';
     ctx.font = '600 9.5px ui-monospace, monospace'; ctx.textAlign = 'center';
-    ctx.fillText(now < st.huddleUntil ? 'HUDDLE' : 'TABLE', W * 0.5, H * 0.52 + 3);
+    ctx.fillText(now < st.huddleUntil ? 'HUDDLE' : (R.huddle.label || 'TABLE'), hx, hy + 3);
 
-    // 6. Four Agent Desks (Max 4 Concurrent)
-    DESKS.forEach((d, i) => {
+    // 6. Four Dynamic Agent Desks (Max 4 Concurrent)
+    R.desks.forEach((d, i) => {
       const s = slots[i] || { state: 'idle' };
       const dx = d.x * W, dy = d.y * H;
-      const dw = Math.min(138, W * 0.165), dh = 42;
+      const dw = Math.min(144, W * 0.16), dh = 44;
       const busy = s.state !== 'idle';
       const sel = st.selected === i + 1;
 
@@ -473,7 +591,7 @@
       if (d < best) { best = d; hit = a.slot; }
     });
     if (!hit) {
-      DESKS.forEach((d, i) => {
+      (st.room.desks || []).forEach((d, i) => {
         if (Math.abs(d.x - nx) < 0.1 && Math.abs(d.y - ny) < 0.09) hit = i + 1;
       });
     }
@@ -488,6 +606,7 @@
     return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
       h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
       m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
+      m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
       h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
       h('span', { text: m.text }))) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
@@ -583,10 +702,14 @@
         h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'Brainstorm'),
         h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, sum.desk_running ? 'Desk: ON' : 'Desk')));
 
+    const curLayout = (lounge && lounge.layout) || st.room || DEFAULT_ROOM;
     const stage = h('section', { class: 'of-stage' },
       h('div', { class: 'of-stage-head' },
-        h('span', {}, h('b', { text: '❯ AGENT OFFICE' }), ' · max 4 concurrent workstations · click an agent to inspect'),
+        h('span', {},
+          h('b', { text: '❯ AGENT OFFICE' }),
+          ` · ${curLayout.name || 'Classic Studio'}` + (curLayout.arranged_by && curLayout.arranged_by !== 'System' ? ` (arranged by ${curLayout.arranged_by})` : '')),
         h('div', { class: 'of-stage-acts' },
+          h('button', { class: 'small', onclick: triggerRearrange }, 'Rearrange'),
           h('span', { text: sum.web ? 'web: on' : 'web: off' }),
           h('span', { text: `level ${sum.level ?? 0}` }))),
       st.canvas,

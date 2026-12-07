@@ -1,5 +1,8 @@
 /* Claude Code-style Office Dashboard & 4-Agent Workspace */
-.of-wrap { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 24px; overflow: auto; height: 100%; }
+/* Give the Office tile the dominant share of the browser window */
+#layout.modal:has(.of-wrap) { grid-template-columns: minmax(0, 1fr) 310px; }
+@media (max-width: 1100px) { #layout.modal:has(.of-wrap) { grid-template-columns: minmax(0, 1fr) 270px; } }
+.of-wrap { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 24px; overflow: auto; height: 100%; }
 
 /* Top Claude Code command + telemetry strip */
 .of-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
@@ -19,16 +22,17 @@
 .of-pill.run .of-dot { animation: ofPulse 1.6s ease-in-out infinite; }
 @keyframes ofPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.82); } }
 
-/* Office 2D Stage */
+/* Office 2D Stage — fills the larger primary section of the browser window */
 .of-stage { position: relative; background: #0b0d11; border: 1px solid var(--border); border-radius: 12px;
-  overflow: hidden; min-height: 360px; flex: 0 0 auto; box-shadow: var(--shadow); }
+  overflow: hidden; min-height: clamp(500px, calc(100vh - 155px), 920px); display: flex; flex-direction: column;
+  flex: 0 0 auto; box-shadow: var(--shadow); }
 .of-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px;
-  background: rgba(19, 22, 28, .92); border-bottom: 1px solid #232833; font-family: var(--mono); font-size: 11.5px; color: #9aa4b2; }
+  background: rgba(19, 22, 28, .92); border-bottom: 1px solid #232833; font-family: var(--mono); font-size: 11.5px; color: #9aa4b2; flex: none; }
 .of-stage-head b { color: #e6e8ec; }
-.of-stage-acts { display: flex; align-items: center; gap: 6px; }
-.of-canvas { display: block; width: 100%; height: 350px; cursor: pointer; }
+.of-stage-acts { display: flex; align-items: center; gap: 8px; }
+.of-canvas { display: block; width: 100%; flex: 1 1 auto; min-height: clamp(430px, calc(100vh - 225px), 850px); cursor: pointer; }
 .of-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 6px 12px; background: rgba(19, 22, 28, .92);
-  border-top: 1px solid #232833; font-family: var(--mono); font-size: 11px; color: #8b949e; }
+  border-top: 1px solid #232833; font-family: var(--mono); font-size: 11px; color: #8b949e; flex: none; }
 .of-leg { display: inline-flex; align-items: center; gap: 5px; }
 .of-swatch { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
 

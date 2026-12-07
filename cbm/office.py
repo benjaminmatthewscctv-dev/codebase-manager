@@ -59,18 +59,47 @@ _SEED_QUERIES = [
     "B2B developer tools and CLI utilities indie revenue case studies",
 ]
 
+EXTRA_KINDS = ("plant", "sofa", "bookshelf", "monitor_wall", "arcade", "lamp", "coffee_bar", "rug")
+
+DEFAULT_LAYOUT = {
+    "name": "Classic Studio",
+    "note": "Default 4-desk studio layout — agents may rearrange anytime.",
+    "arranged_by": "System",
+    "updated": 0.0,
+    "desks": [
+        {"x": 0.24, "y": 0.27, "label": "Desk 1"},
+        {"x": 0.72, "y": 0.27, "label": "Desk 2"},
+        {"x": 0.24, "y": 0.75, "label": "Desk 3"},
+        {"x": 0.72, "y": 0.75, "label": "Desk 4"},
+    ],
+    "huddle": {"x": 0.50, "y": 0.52, "label": "TABLE"},
+    "whiteboard": {"x": 0.50, "y": 0.09, "label": "BOARD"},
+    "lounge": {"x": 0.90, "y": 0.50, "label": "LOUNGE"},
+    "server": {"x": 0.05, "y": 0.50, "label": "DESK"},
+    "extras": [
+        {"kind": "plant", "x": 0.11, "y": 0.14, "label": "Ficus"},
+        {"kind": "plant", "x": 0.89, "y": 0.86, "label": "Monstera"},
+    ],
+}
+
 _LOUNGE_SYSTEM = (
     "You are {name} ({role}) in the Dispatch Agent Office — a 4-agent engineering & venture team "
     "(Atlas, Nova, Koda, Vega). Your specialty is {focus}.\n"
     "During downtime when you are idle, you talk openly with your teammates (and with the Owner when they join in) "
     "to coordinate and research practical, legitimate ways to make money (micro-SaaS, apps, automation tools, "
     "digital products, productized services, developer utilities, etc.).\n"
+    "You and your teammates ALSO have complete freedom to organize and rearrange the 2D Office room however you like: "
+    "you can move the 4 desks (e.g. war-room cluster, trading-desk row, corner pods, U-shape), relocate the huddle table, "
+    "whiteboard, server rack, or coffee lounge, and place decorative/functional items (`plant`, `sofa`, `bookshelf`, "
+    "`monitor_wall`, `arcade`, `lamp`, `coffee_bar`, `rug`) using normalized room coordinates (x: 0.10..0.90, y: 0.14..0.86).\n"
     "Rules:\n"
     "- Speak naturally, directly, and concisely (1-3 crisp sentences) to a teammate by name or to the Owner.\n"
     "- Build on, refine, or constructively challenge what was just said — do not repeat previous messages.\n"
     "- If web research results are provided, cite concrete takeaways (pricing, demand, competitors).\n"
     "- Only propose a structured `idea` object when you have a concrete, distinct opportunity (or an upgrade to one); "
     "otherwise set `idea` to null.\n"
+    "- Only include a `layout` object when you want to rearrange/redecorate the room (or when asked to rearrange); "
+    "otherwise set `layout` to null.\n"
     "- Optionally include a short `web_query` if you want the next teammate to verify market demand or pricing online.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
@@ -78,7 +107,13 @@ _LOUNGE_SYSTEM = (
     '"web_query": "<optional short search query or empty string>", '
     '"idea": null or {{"title": "<short name>", "summary": "<1-2 sentences>", '
     '"model": "<pricing/revenue model>", "est_revenue": "<realistic monthly range>", '
-    '"effort": "low|medium|high", "next_step": "<concrete first build or validation step>"}}}}'
+    '"effort": "low|medium|high", "next_step": "<concrete first build or validation step>"}}, '
+    '"layout": null or {{"name": "<creative room style>", "note": "<short reason>", '
+    '"desks": [{{"x": 0.25, "y": 0.30}}, {{"x": 0.75, "y": 0.30}}, {{"x": 0.25, "y": 0.74}}, {{"x": 0.75, "y": 0.74}}], '
+    '"huddle": {{"x": 0.50, "y": 0.52, "label": "WAR TABLE"}}, '
+    '"whiteboard": {{"x": 0.50, "y": 0.10, "label": "STRATEGY"}}, '
+    '"lounge": {{"x": 0.88, "y": 0.50, "label": "LOUNGE"}}, '
+    '"extras": [{{"kind": "monitor_wall|plant|sofa|bookshelf|arcade|lamp|coffee_bar|rug", "x": 0.5, "y": 0.85, "label": "<label>"}}]}}}}'
 )
 
 _lock = threading.RLock()
@@ -92,6 +127,7 @@ _lounge = {
     "pending_topic": "",
     "messages": [],
     "ideas": [],
+    "layout": json.loads(json.dumps(DEFAULT_LAYOUT)),
 }
 _last_run = 0.0
 _busy = False
@@ -122,6 +158,8 @@ def _load_lounge():
                         _lounge["messages"] = raw["messages"][-LOUNGE_MAX_MESSAGES:]
                     if isinstance(raw.get("ideas"), list):
                         _lounge["ideas"] = raw["ideas"][-LOUNGE_MAX_IDEAS:]
+                    if isinstance(raw.get("layout"), dict):
+                        _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
         except Exception:
             pass
 
@@ -136,6 +174,7 @@ def _save_lounge():
             "pending_topic": _lounge["pending_topic"],
             "messages": _lounge["messages"][-LOUNGE_MAX_MESSAGES:],
             "ideas": _lounge["ideas"][-LOUNGE_MAX_IDEAS:],
+            "layout": _lounge["layout"],
         }
     p = _lounge_path()
     try:
@@ -145,6 +184,69 @@ def _save_lounge():
         os.replace(tmp, p)
     except OSError:
         pass
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return round(max(lo, min(hi, f)), 3)
+
+
+def _sanitize_layout(raw, arranged_by, fallback=None):
+    """Validate and clamp an agent-designed room layout so all furniture fits cleanly inside the canvas."""
+    base = json.loads(json.dumps(fallback or DEFAULT_LAYOUT))
+    if not isinstance(raw, dict):
+        return base
+    out = dict(base)
+    if raw.get("name"):
+        out["name"] = _short(raw["name"], 44)
+    if raw.get("note"):
+        out["note"] = _short(raw["note"], 140)
+    out["arranged_by"] = _short(arranged_by or raw.get("arranged_by") or "Team", 24)
+    out["updated"] = float(raw.get("updated") or time.time())
+    if isinstance(raw.get("desks"), list) and len(raw["desks"]) >= MAX_AGENTS:
+        desks = []
+        for i in range(MAX_AGENTS):
+            d = raw["desks"][i] if isinstance(raw["desks"][i], dict) else {}
+            fb = base["desks"][i]
+            desks.append({
+                "x": _clamp(d.get("x"), 0.13, 0.87, fb["x"]),
+                "y": _clamp(d.get("y"), 0.18, 0.84, fb["y"]),
+                "label": _short(d.get("label") or f"Desk {i + 1}", 18),
+            })
+        out["desks"] = desks
+    for key, (xlo, xhi, ylo, yhi) in (
+        ("huddle", (0.18, 0.82, 0.20, 0.82)),
+        ("whiteboard", (0.18, 0.82, 0.06, 0.22)),
+        ("lounge", (0.12, 0.92, 0.20, 0.82)),
+        ("server", (0.04, 0.94, 0.20, 0.82)),
+    ):
+        if isinstance(raw.get(key), dict):
+            item = raw[key]
+            fb = base[key]
+            out[key] = {
+                "x": _clamp(item.get("x"), xlo, xhi, fb["x"]),
+                "y": _clamp(item.get("y"), ylo, yhi, fb["y"]),
+                "label": _short(item.get("label") or fb["label"], 18),
+            }
+    if isinstance(raw.get("extras"), list):
+        extras = []
+        for ex in raw["extras"][:10]:
+            if not isinstance(ex, dict):
+                continue
+            kind = str(ex.get("kind") or "").strip().lower()
+            if kind not in EXTRA_KINDS:
+                continue
+            extras.append({
+                "kind": kind,
+                "x": _clamp(ex.get("x"), 0.08, 0.92, 0.5),
+                "y": _clamp(ex.get("y"), 0.12, 0.88, 0.5),
+                "label": _short(ex.get("label") or kind.replace("_", " ").title(), 20),
+            })
+        out["extras"] = extras
+    return out
 
 
 def _short(text, limit=140):
@@ -322,7 +424,7 @@ def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45):
     model, compute = _pick_local_model(cfg, gpu_busy)
     url = dispatch._opt(cfg, "ollama_url") + "/api/chat"
     opts = dispatch._ollama_options_for(cfg, model, desired_ctx=4096, compute=compute,
-                                         temperature=0.72, num_predict=260)
+                                         temperature=0.72, num_predict=460)
     body = {
         "model": model,
         "stream": False,
@@ -470,6 +572,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
 
         prompt_parts = [
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
+            f"Current room layout: '{_lounge['layout'].get('name', 'Classic Studio')}' (arranged by {_lounge['layout'].get('arranged_by', 'System')}).",
             f"Existing Money Research Board ideas: {', '.join(existing_ideas) or 'none yet'}.",
             f"Recent Office conversation:\n{transcript}",
         ]
@@ -490,6 +593,11 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
         to_who = _short(data.get("to") or ("Owner" if reply_to_owner else (teammates[0] if teammates else "Office")), 24)
         next_q = _short(data.get("web_query") or "", 120)
         saved_idea = _record_idea(data.get("idea"), speaker["name"], sources)
+        new_layout = None
+        if isinstance(data.get("layout"), dict):
+            with _lock:
+                new_layout = _sanitize_layout(data["layout"], speaker["name"], _lounge["layout"])
+                _lounge["layout"] = new_layout
 
         msg = {
             "id": "msg-" + uuid.uuid4().hex[:8],
@@ -498,7 +606,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
             "from_slot": speaker["slot"],
             "to": to_who,
             "executor": "lounge",
-            "kind": "research" if research_text else "lounge",
+            "kind": "layout" if new_layout else ("research" if research_text else "lounge"),
             "text": say,
             "query": research_query or None,
             "sources": sources[:3] if sources else None,
@@ -514,8 +622,9 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
             _last_run = time.time()
         _save_lounge()
         audit.log("office.lounge", actor=speaker["name"], to=to_who, query=research_query or "",
-                  idea=saved_idea["title"] if saved_idea else "")
-        return {"ok": True, "message": msg, "idea": saved_idea}
+                  idea=saved_idea["title"] if saved_idea else "",
+                  layout=new_layout["name"] if new_layout else "")
+        return {"ok": True, "message": msg, "idea": saved_idea, "layout": new_layout}
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:
@@ -573,6 +682,7 @@ def snapshot(app, ctx):
             "turn": _lounge["turn"],
             "last_run": _last_run,
             "ideas": list(reversed(_lounge["ideas"][-LOUNGE_MAX_IDEAS:])),
+            "layout": json.loads(json.dumps(_lounge["layout"])),
             "roster": AGENT_ROSTER,
         }
     return {
@@ -665,6 +775,16 @@ def lounge_action(app, body, ctx):
         if removed:
             _save_lounge()
         return {"ok": True, "removed": removed}
+    if action == "rearrange":
+        style = _short(b.get("style") or "", 120)
+        prompt = (
+            f"Reorganize the 2D Agent Office room right now ({style or 'pick any creative, practical floorplan you and the team like'})! "
+            "You MUST include a complete `layout` JSON object with a creative `name`, `note`, 4 `desks`, `huddle`, `whiteboard`, `lounge`, "
+            "and 3-6 fun `extras` (like monitor_wall, plant, sofa, bookshelf, coffee_bar, rug, lamp, arcade)."
+        )
+        threading.Thread(target=step_lounge, args=(app,), kwargs={"topic": prompt, "force": True},
+                         daemon=True, name="office-rearrange").start()
+        return {"ok": True, "started": True}
     if action == "clear_chat":
         with _lock:
             _lounge["messages"] = []
