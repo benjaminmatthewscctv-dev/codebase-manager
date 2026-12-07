@@ -28,6 +28,22 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 
 #top { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel);
   border-bottom: 1px solid var(--border); flex: none; }
+/* AAA Clean Header: hide developer search/reindex/drawer buttons outside Code Map & Search,
+   hide redundant web header inside Android native app, and slim #dock on Office & Chat */
+body:not([data-mode="map"]):not([data-mode="search"]) #searchbox,
+body:not([data-mode="map"]):not([data-mode="search"]) #reindex,
+body:not([data-mode="map"]):not([data-mode="search"]) #agentsBtn,
+body:not([data-mode="map"]) #crumbs { display: none; }
+body.native-app #top { display: none; }
+body[data-mode="office"] #dock:not(:has(.ask)):not(:has(.warn)),
+body[data-mode="dispatch"] #dock:not(:has(.ask)):not(:has(.warn)) { display: none; }
+.nav-more { position: relative; display: inline-flex; }
+.nav-more-menu { position: absolute; left: 0; top: calc(100% + 5px); min-width: 170px; z-index: 40;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 4px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 2px; }
+.nav-more-menu[hidden] { display: none; }
+.nav-more-menu button { text-align: left; border: 0; background: transparent; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; }
+.nav-more-menu button:hover, .nav-more-menu button.on { background: var(--accent-soft); color: var(--accent); }
 .brand { font-weight: 650; color: var(--text); white-space: nowrap; }
 #crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 #crumbs .sep { color: var(--muted); }

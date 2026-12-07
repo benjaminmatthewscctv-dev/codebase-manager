@@ -1299,6 +1299,7 @@ function wireSearch() {
 function render() {
   renderTop();
   const mode = S.route.m ? Modes[S.route.m] : null;
+  document.body.dataset.mode = S.route.m || 'map';
   $('#layout').classList.toggle('modal', !!S.route.m);
   if (S.route.m) {
     const main = $('#main'), detail = $('#detail');
@@ -1353,43 +1354,62 @@ async function poll() {
 /* ---------------------------------------------------------------- module tabs (search, dispatcher, studio) */
 const Modes = {};
 const MODE_ORDER = ['office', 'dispatch', 'toolbox', 'crew', 'search', 'studio'];
+const PRIMARY_MODES = ['office', 'dispatch', 'toolbox', 'crew'];
+const PRIMARY_LABELS = { office: 'Office', dispatch: 'Chat', toolbox: 'Toolbox', crew: 'Agents' };
 
-// Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen). The tab only
-// opens that screen: nothing of the page goes into it and nothing comes back. A browser, an older app, or a phone
-// the app has no engine for, has no such screen and gets no tab.
+// Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen).
 let nativeOffline = null;
-function hasNativeOffline() {
-  if (nativeOffline !== null) return nativeOffline;
+let nativeApp = null;
+function detectNative() {
   const n = window.CBMNative;
-  if (!n || typeof n.info !== 'function' || typeof n.offline !== 'function') { nativeOffline = false; return false; }
+  if (!n || typeof n.info !== 'function') { nativeApp = false; nativeOffline = false; return; }
   try {
     const info = JSON.parse(n.info() || '{}');
-    // "{}" is the app saying it does not count this page as the PC's yet: ask again at the next drawing.
-    if (info.app) nativeOffline = info.offline === true;
-  } catch (e) { nativeOffline = false; }
+    if (info.app) {
+      nativeApp = true;
+      nativeOffline = info.offline === true;
+      document.body.classList.add('native-app');
+    }
+  } catch (e) { nativeApp = false; nativeOffline = false; }
+}
+function hasNativeOffline() {
+  if (nativeOffline === null) detectNative();
   return nativeOffline === true;
 }
 
 function renderTabs() {
+  if (nativeApp === null) detectNative();
   const box = $('#tabs');
   if (!box) return;
   const ids = Object.keys(Modes).sort((a, b) => (MODE_ORDER.indexOf(a) + 99) % 99 - (MODE_ORDER.indexOf(b) + 99) % 99);
   if (!ids.length) { box.replaceChildren(); return; }
   const tab = (id, label, on, badge) => h('button', { class: 'tab' + (on ? ' on' : ''), onclick: () => (id ? CBM.setMode(id) : go({ w: S.ws ? '1' : '' })) },
     label, badge ? h('span', { class: 'badge', text: badge }) : null);
-  box.replaceChildren(...ids.filter((id) => id === 'office').map((id) => {
+
+  const primary = PRIMARY_MODES.filter((id) => Modes[id]).map((id) => {
     let badge = 0;
     try { badge = Modes[id].badge ? Modes[id].badge(S.ws) : 0; } catch (e) { badge = 0; }
-    return tab(id, Modes[id].label || id, S.route.m === id, badge);
-  }), tab('', 'Map', !S.route.m), ...ids.filter((id) => id !== 'office').map((id) => {
-    let badge = 0;
-    try { badge = Modes[id].badge ? Modes[id].badge(S.ws) : 0; } catch (e) { badge = 0; }
-    return tab(id, Modes[id].label || id, S.route.m === id, badge);
-  }));
-  if (hasNativeOffline()) {
-    box.append(h('button', { class: 'tab', title: 'A language model that runs on this phone, with no PC',
-      onclick: () => { try { window.CBMNative.offline(); } catch (e) { /* the app has gone */ } } }, 'Offline'));
-  }
+    return tab(id, PRIMARY_LABELS[id] || Modes[id].label || id, S.route.m === id, badge);
+  });
+
+  // Secondary developer / utility views tucked cleanly into a "⋯ More" menu
+  const secondaryIds = ids.filter((id) => !PRIMARY_MODES.includes(id));
+  const inMore = !S.route.m || secondaryIds.includes(S.route.m);
+  const moreMenu = h('div', { class: 'nav-more-menu', hidden: true },
+    h('button', { class: !S.route.m ? 'on' : '', onclick: () => { moreMenu.hidden = true; go({ w: S.ws ? '1' : '' }); } }, 'Code Map'),
+    ...secondaryIds.map((id) => h('button', { class: S.route.m === id ? 'on' : '',
+      onclick: () => { moreMenu.hidden = true; CBM.setMode(id); } }, Modes[id].label || id)),
+    h('button', { onclick: () => { moreMenu.hidden = true; const b = $('#reindex'); if (b) b.click(); } }, 'Re-index Workspace'),
+    h('button', { onclick: () => { moreMenu.hidden = true; const b = $('#agentsBtn'); if (b) b.click(); } }, 'Agent Runs Drawer'),
+    hasNativeOffline() ? h('button', { onclick: () => { moreMenu.hidden = true; try { window.CBMNative.offline(); } catch (e) {} } }, 'Offline AI') : null);
+  const moreBtn = h('button', { class: 'tab' + (inMore ? ' on' : ''), onclick: (e) => {
+    e.stopPropagation();
+    moreMenu.hidden = !moreMenu.hidden;
+  } }, '⋯ More');
+  const moreWrap = h('div', { class: 'nav-more' }, moreBtn, moreMenu);
+  document.addEventListener('click', () => { moreMenu.hidden = true; }, { once: true });
+
+  box.replaceChildren(...primary, moreWrap);
 }
 
 function afterPoll() {

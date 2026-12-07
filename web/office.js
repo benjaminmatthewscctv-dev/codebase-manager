@@ -61,9 +61,9 @@
 
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
-    cmdText: '', cmdTarget: 'Office', showTopChat: true, listening: false,
+    cmdText: '', cmdTarget: 'Office', cmdMode: 'auto', showTopChat: true, listening: false,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
-    showStyle: false,
+    showStyle: false, showWorkshop: false, bottomTab: 'ideas',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
@@ -1785,18 +1785,6 @@
     const slots = (st.data && st.data.slots) || [];
     const s = slots[st.selected - 1] || { slot: st.selected, state: 'idle', title: 'Idle · Ready for work', status: 'Standing by' };
     const agent = st.agents[st.selected - 1] || st.agents[0];
-    const mergedComms = [...st.localComms, ...((st.data && st.data.comms) || [])]
-      .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
-
-    // If the user is actively typing in the Office Comms input, only update the message log in place
-    // so the input box never loses focus or drops characters on background polls.
-    const activeEl = document.activeElement;
-    if (activeEl && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
-      const log = st.detail.querySelector('.of-comms-log');
-      if (log) log.replaceChildren(...renderCommsRows(mergedComms));
-      return;
-    }
-
     const pet = petFor(agent.name);
     const vbar = (lbl, val, col) => h('div', { class: 'of-vrow' },
       h('div', { class: 'top' }, h('span', { text: lbl }), h('span', { text: `${val}%` })),
@@ -1805,6 +1793,11 @@
 
     st.detail.replaceChildren(h('div', { class: 'of-side' },
       h('div', {},
+        h('div', { class: 'of-agent-tabs' },
+          ...AGENT_NAMES.map((nm, idx) => h('button', {
+            class: st.selected === idx + 1 ? 'on' : '',
+            onclick: () => { st.selected = idx + 1; paint(); },
+          }, nm))),
         h('h3', { text: `❯ ${agent.name} · Lv.${pet.level || 1} ${pet.title || 'Rookie'}` }),
         h('div', { class: 'of-inspect' },
           h('div', { class: 'of-card-top' },
@@ -1828,7 +1821,7 @@
               `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
             pet.gifts.map((g) => h('span', { class: 'of-gift-chip', text: `🎁 ${g}` }))) : null,
-          h('div', { class: 'of-card-title', style: 'margin-top:7px', text: s.title }),
+          h('div', { class: 'of-card-title', style: 'margin-top:8px', text: s.title }),
           h('div', { class: 'of-card-sub', text: s.status + (s.started ? ` · ${elapsed(s.started)}` : '') }),
           s.project ? h('div', { class: 'of-card-sub mono', text: 'project: ' + s.project }) : null,
           h('div', { class: 'of-card-acts' },
@@ -1841,23 +1834,13 @@
             s.task_id ? h('button', { class: 'small', onclick: async () => {
               try { await CBM.api('/api/dispatch/cancel', { id: s.task_id }); CBM.toast('Stopped'); fetchOffice(); } catch (e) { CBM.toast(e.message); }
             } }, 'Stop') : null,
-            !s.task_id ? h('button', { class: 'small', onclick: () => {
-              st.noteTarget = agent.name; paintDetail();
-              const inp = st.detail && st.detail.querySelector('.of-comms-in input');
+            h('button', { class: 'small', onclick: () => {
+              st.cmdTarget = agent.name; st.showTopChat = true; paint();
+              const inp = st.main && st.main.querySelector('.of-cmd input');
               if (inp) inp.focus();
-            } }, `Chat with ${agent.name}`) : null))),
-      h('div', { style: 'flex:1;display:flex;flex-direction:column;min-height:0' },
-        h('h3', { text: '❯ Office Comms' }),
-        h('div', { class: 'of-comms' },
-          h('div', { class: 'of-comms-log' }, ...renderCommsRows(mergedComms)),
-          h('div', { class: 'of-comms-in' },
-            h('select', { value: st.noteTarget, onchange: (e) => { st.noteTarget = e.target.value; } },
-              h('option', { value: 'Office', selected: st.noteTarget === 'Office', text: 'All' }),
-              ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.noteTarget === nm, text: '@' + nm }))),
-            h('input', { value: st.noteText, placeholder: st.noteTarget === 'Office' ? 'Talk to office…' : `Talk to ${st.noteTarget}…`,
-              oninput: (e) => { st.noteText = e.target.value; },
-              onkeydown: (e) => { if (e.key === 'Enter') sendNote(); } }),
-            h('button', { class: 'small', onclick: sendNote }, 'Say'))))));
+            } }, `💬 Chat with ${agent.name}`),
+            h('button', { class: 'small', onclick: () => { setFpvAgent(agent.slot); if (!st.fpv) toggleFpv(agent.slot); } },
+              `👁 FPV ${agent.name}`))))));
   }
 
   function paint() {
@@ -1917,30 +1900,26 @@
     const bar = h('div', { class: 'of-bar' },
       h('div', { class: 'of-cmd' },
         h('span', { class: 'of-prompt', text: '❯' }),
-        h('select', { value: st.cmdTarget, title: 'Choose who to talk to (or All for auto chat/dispatch)',
+        h('select', { value: st.cmdTarget, title: 'Recipient (All or specific agent)',
           onchange: (e) => { st.cmdTarget = e.target.value; } },
           h('option', { value: 'Office', selected: st.cmdTarget === 'Office', text: 'All' }),
           ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.cmdTarget === nm, text: '@' + nm }))),
         h('input', { value: st.cmdText, placeholder: st.cmdTarget === 'Office'
-            ? 'Chat with the agents or dispatch a task (Enter to send)…'
-            : `Chat directly with ${st.cmdTarget} (Enter to send)…`,
+            ? (st.cmdMode === 'task' ? 'Dispatch an agent task (Enter to run)…' : 'Chat with agents or dispatch a task (Enter)…')
+            : `Chat directly with ${st.cmdTarget}…`,
           oninput: (e) => { st.cmdText = e.target.value; },
-          onkeydown: (e) => { if (e.key === 'Enter') quickDispatch(false); } }),
-        h('button', { class: 'small', title: 'Speak to agents', onclick: startVoiceInput }, '🎙'),
-        h('button', { class: 'small', title: 'Chat or auto-dispatch if actionable', onclick: () => quickDispatch(false) }, 'Send'),
-        h('button', { class: 'small primary', title: 'Force-dispatch as an agent job', onclick: () => quickDispatch(true) }, 'Dispatch')),
+          onkeydown: (e) => { if (e.key === 'Enter') quickDispatch(st.cmdMode === 'task'); } }),
+        h('select', { value: st.cmdMode, title: 'Auto detects chat vs task; Task forces a job',
+          onchange: (e) => { st.cmdMode = e.target.value; paint(); } },
+          h('option', { value: 'auto', selected: st.cmdMode === 'auto', text: 'Auto' }),
+          h('option', { value: 'task', selected: st.cmdMode === 'task', text: 'Task' })),
+        h('button', { class: 'small', title: 'Speak', onclick: startVoiceInput }, '🎙'),
+        h('button', { class: 'small primary', onclick: () => quickDispatch(st.cmdMode === 'task') }, st.cmdMode === 'task' ? 'Run' : 'Send')),
       h('div', { class: 'of-stats' },
-        h('span', { class: 'of-pill ' + (sum.running ? 'run' : '') }, h('span', { class: 'of-dot' }), `${sum.running || 0}/${MAX_AGENTS} running`),
-        h('span', { class: 'of-pill' }, `${sum.idle ?? MAX_AGENTS} idle`),
+        h('span', { class: 'of-pill ' + (sum.running ? 'run' : '') },
+          h('span', { class: 'of-dot' }), `${sum.running || 0}/${MAX_AGENTS} active`),
         sum.approvals ? h('span', { class: 'of-pill warn' }, `${sum.approvals} approval`) : null,
-        h('span', { class: 'of-pill accent' }, `${(lounge.ideas || []).length} ideas`),
-        h('button', { class: 'small', onclick: toggleLounge }, lounge.enabled ? 'Lounge: ON' : 'Lounge: OFF'),
-        h('button', { class: 'small of-wild-btn' + (lounge.tomagyattchi ? ' on' : ''), onclick: toggleTomagyattchi },
-          lounge.tomagyattchi ? '🔥 Tomagyattchi: ON' : '🔥 Tomagyattchi'),
-        h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'Brainstorm'),
-        h('button', { class: 'small', title: 'Personal Context Engine & User Profiles', onclick: toggleContextPanel },
-          `🧠 ${(st.ctxData && st.ctxData.profile && st.ctxData.profile.name) || 'Context'}`),
-        h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, sum.desk_running ? 'Desk: ON' : 'Desk')));
+        lounge.tomagyattchi ? h('span', { class: 'of-pill accent', text: '🔥 Tomagyattchi' }) : null));
 
     const topComms = [...st.localComms, ...((d.comms) || [])]
       .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
@@ -1992,102 +1971,101 @@
       h('label', {}, 'Windows', h('select', { value: String(sty.window_count || 3), onchange: (e) => saveRoomStyle({ window_count: Number(e.target.value) }) },
         ...[1, 2, 3, 4].map((n) => h('option', { value: String(n), selected: (sty.window_count || 3) === n, text: String(n) }))))) : null;
 
+    const actMenu = h('div', { class: 'of-menu', hidden: true },
+      h('button', { onclick: () => { actMenu.hidden = true; toggleLounge(); } }, lounge.enabled ? '⏸ Pause Downtime Lounge' : '▶ Resume Downtime Lounge'),
+      h('button', { onclick: () => { actMenu.hidden = true; toggleTomagyattchi(); } }, lounge.tomagyattchi ? '🔥 Exit Tomagyattchi Mode' : '🔥 Tomagyattchi Wild Mode'),
+      h('button', { onclick: () => { actMenu.hidden = true; triggerBrainstorm(); } }, lounge.busy ? '🧠 Researching…' : '🧠 Brainstorm Now'),
+      h('button', { onclick: () => { actMenu.hidden = true; requestDebrief(); } }, '📋 Live Agent Debrief'),
+      h('button', { onclick: () => { actMenu.hidden = true; summonDispatcherVisit(); } }, '👔 Summon Dispatcher Visit'),
+      h('button', { onclick: () => { actMenu.hidden = true; triggerRearrange(); } }, '🔀 Agents Rearrange Room'),
+      h('button', { onclick: () => { actMenu.hidden = true; CBM.setMode('crew', { view: 'desk' }); } }, sum.desk_running ? '🖥 Virtual Desk (ON)' : '🖥 Virtual Desk'));
+    const actWrap = h('div', { class: 'of-menu-wrap' },
+      h('button', { class: 'small', onclick: (e) => { e.stopPropagation(); actMenu.hidden = !actMenu.hidden; } }, 'Activity ▾'),
+      actMenu);
+    document.addEventListener('click', () => { actMenu.hidden = true; }, { once: true });
+
+    const workshopBar = st.showWorkshop ? h('div', { class: 'of-workshop' },
+      h('span', { class: 'lbl', text: '🔨 Workshop:' }),
+      h('input', { value: st.craftText, placeholder: 'Type any object to build (e.g. neon fish tank, bonsai, lava lamp)…',
+        oninput: (e) => { st.craftText = e.target.value; },
+        onkeydown: (e) => { if (e.key === 'Enter') craftItem(); } }),
+      h('select', { value: st.craftGift, onchange: (e) => { st.craftGift = e.target.value; } },
+        h('option', { value: '', selected: !st.craftGift, text: 'Place in Room' }),
+        ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.craftGift === nm, text: `Gift to ${nm}` }))),
+      h('button', { class: 'small primary', onclick: craftItem }, 'Build & Give')) : null;
+
     const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') },
       h('div', { class: 'of-stage-head' },
         h('span', {},
           h('b', { text: st.fpv ? `❯ 3D FPV · ${AGENT_NAMES[st.fpvSlot - 1]}` : '❯ AGENT OFFICE' }),
-          ` · ${curLayout.name || 'Modern Studio'}` + (curLayout.arranged_by && curLayout.arranged_by !== 'System' ? ` (arranged by ${curLayout.arranged_by})` : '')),
+          ` · ${curLayout.name || 'Modern Studio'}`),
         h('div', { class: 'of-stage-acts' },
-          h('select', { class: 'of-fpv-sel', title: 'Choose which agent to FPV', value: String(st.fpvSlot),
+          h('div', { class: 'of-seg' },
+            h('button', { class: !st.fpv ? 'on' : '', onclick: () => { if (st.fpv) toggleFpv(); } }, '2D'),
+            h('button', { class: st.fpv ? 'on' : '', onclick: () => { if (!st.fpv) toggleFpv(); } }, '3D FPV')),
+          h('select', { class: 'of-fpv-sel', title: 'Agent POV', value: String(st.fpvSlot),
             onchange: (e) => setFpvAgent(e.target.value) },
             ...AGENT_NAMES.map((nm, idx) => h('option', { value: String(idx + 1), selected: st.fpvSlot === idx + 1, text: nm }))),
-          h('button', { class: 'small' + (st.fpv ? ' primary' : ''), title: 'Toggle 3D First-Person View', onclick: () => toggleFpv() }, 'FPV'),
-          h('button', { class: 'small' + (st.showStyle ? ' primary' : ''), title: 'Customize room theme, colors, windows & sky', onclick: () => { st.showStyle = !st.showStyle; paint(); } }, '🎨 Style'),
-          h('button', { class: 'small', title: 'Have the Dispatcher visit the office for a check-in', onclick: summonDispatcherVisit }, '👔 Visit'),
-          h('button', { class: 'small', onclick: triggerRearrange }, 'Rearrange'),
-          h('span', { text: sum.web ? 'web: on' : 'web: off' }),
-          h('span', { text: `level ${sum.level ?? 0}` }))),
+          actWrap,
+          h('button', { class: 'small' + (st.showWorkshop ? ' primary' : ''), title: 'Build & gift custom room items', onclick: () => { st.showWorkshop = !st.showWorkshop; paint(); } }, '🔨 Build'),
+          h('button', { class: 'small' + (st.showStyle ? ' primary' : ''), title: 'Customize room theme, colors & windows', onclick: () => { st.showStyle = !st.showStyle; paint(); } }, '🎨 Style'),
+          h('button', { class: 'small' + (st.showCtx ? ' primary' : ''), title: 'Personal Context & Users', onclick: toggleContextPanel }, '🧠 Context'))),
       styleBar,
       h('div', { class: 'of-stage-body' }, st.canvas, fpvHud),
-      h('div', { class: 'of-workshop' },
-        h('span', { class: 'lbl', text: '🔨 Workshop:' }),
-        h('input', { value: st.craftText, placeholder: 'Type any object to build (e.g. neon fish tank, bonsai, lava lamp, mini hoop)…',
-          oninput: (e) => { st.craftText = e.target.value; },
-          onkeydown: (e) => { if (e.key === 'Enter') craftItem(); } }),
-        h('select', { value: st.craftGift, onchange: (e) => { st.craftGift = e.target.value; } },
-          h('option', { value: '', selected: !st.craftGift, text: 'Place in Room' }),
-          ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.craftGift === nm, text: `Gift to ${nm}` }))),
-        h('button', { class: 'small primary', onclick: craftItem }, 'Build & Give')),
+      workshopBar,
       h('div', { class: 'of-legend' },
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.claude}` }), 'Claude'),
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.gemini}` }), 'Gemini'),
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.local}` }), 'Local / Ollama'),
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.idle}` }), 'Idle / Lounge')));
 
-    const runningCol = h('section', { class: 'of-col' },
-      h('div', { class: 'of-col-head' }, h('span', { text: 'Running' }), h('span', { text: `${runningSlots.length}/${MAX_AGENTS}` })),
-      runningSlots.length ? runningSlots.map((s) => h('div', { class: 'of-card' + (st.selected === s.slot ? ' sel' : ''),
-        onclick: () => { st.selected = s.slot; paint(); } },
-        h('div', { class: 'of-card-top' },
-          h('span', { class: 'of-pill ' + (s.state === 'approval' ? 'warn' : 'run'), text: `Desk ${s.slot}` }),
-          h('span', { class: 'of-pill accent', text: s.executor || 'local' }),
-          h('span', { style: 'margin-left:auto;color:var(--muted)', text: elapsed(s.started) })),
-        h('div', { class: 'of-card-title', text: s.title }),
-        h('div', { class: 'of-card-sub', text: s.status }),
-        h('div', { class: 'of-card-acts' },
-          h('button', { class: 'small', onclick: (e) => { e.stopPropagation(); CBM.setMode('dispatch', { view: 'tasks', task: s.task_id }); } },
-            s.state === 'approval' ? 'Approve' : 'Open'),
-          s.desk_slot ? h('button', { class: 'small', onclick: (e) => { e.stopPropagation(); CBM.setMode('crew', { view: 'desk' }); } }, `VM :${s.desk_slot}`) : null)))
-        : h('div', { class: 'of-empty', text: 'All 4 desks are clear. Type a command above to start an agent.' }));
-
-    const idleCol = h('section', { class: 'of-col' },
-      h('div', { class: 'of-col-head' }, h('span', { text: 'Idle & Queue' }), h('span', { text: `${idleSlots.length} open` })),
-      idleSlots.map((s) => h('div', { class: 'of-card' + (st.selected === s.slot ? ' sel' : ''),
-        onclick: () => { st.selected = s.slot; paint(); } },
-        h('div', { class: 'of-card-top' },
-          h('span', { class: 'of-pill', text: `Desk ${s.slot}` }),
-          h('span', { style: 'color:var(--muted)', text: AGENT_NAMES[s.slot - 1] })),
-        h('div', { class: 'of-card-sub', text: `${s.role || AGENT_ROLES[s.slot - 1]} · ${lounge.enabled ? 'coordinating in lounge' : 'standing by'}` }))),
-      (d.queued || []).map((q) => h('div', { class: 'of-card', onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: q.task_id }) },
-        h('div', { class: 'of-card-top' }, h('span', { class: 'of-pill warn', text: 'queued' })),
-        h('div', { class: 'of-card-title', text: q.title }))));
-
-    const chatsCol = h('section', { class: 'of-col' },
-      h('div', { class: 'of-col-head' }, h('span', { text: 'Active Chats' }), h('span', { text: String((d.chats || []).length) })),
-      (d.chats || []).length ? d.chats.map((c) => h('div', { class: 'of-card',
-        onclick: () => CBM.setMode('dispatch', c.task_id ? { view: 'tasks', task: c.task_id } : {}) },
-        h('div', { class: 'of-card-top' },
-          h('span', { class: 'of-pill ' + (c.active ? 'run' : ''), text: c.active ? 'active' : (c.state || 'chat') }),
-          h('span', { style: 'margin-left:auto;color:var(--muted)', text: CBM.ago(c.at) })),
-        h('div', { class: 'of-card-title', text: c.title }),
-        c.preview ? h('div', { class: 'of-card-sub', text: c.preview }) : null))
-        : h('div', { class: 'of-empty', text: 'No active chats yet.' }));
-
     const ideas = lounge.ideas || [];
-    const ideasBoard = h('section', { class: 'of-ideas' },
+    const activityCount = runningSlots.length + (d.queued || []).length;
+    const bottomBoard = h('section', { class: 'of-ideas' },
       h('div', { class: 'of-col-head' },
-        h('span', { text: '❯ Downtime Venture & Money Research' }),
-        h('div', { style: 'display:flex;gap:6px;align-items:center' },
-          h('span', { text: lounge.busy ? 'agents researching…' : `${ideas.length} opportunities` }),
-          h('button', { class: 'small', onclick: () => triggerBrainstorm() }, 'New Research'))),
-      ideas.length ? h('div', { class: 'of-ideas-grid' }, ideas.map((idea) => h('div', { class: 'of-card' },
-        h('div', { class: 'of-card-top' },
-          h('span', { class: 'of-pill accent', text: idea.proposed_by || 'Team' }),
-          h('span', { class: 'of-pill ' + (idea.effort === 'low' ? 'run' : idea.effort === 'high' ? 'warn' : ''), text: `${idea.effort || 'medium'} effort` }),
-          h('span', { style: 'margin-left:auto;color:var(--fresh);font-weight:600', text: idea.est_revenue || '' })),
-        h('div', { class: 'of-card-title', text: idea.title }),
-        h('div', { class: 'of-card-sub', text: idea.summary }),
-        h('div', { class: 'of-idea-meta' },
-          h('span', { text: `model: ${idea.model || 'TBD'}` }),
-          idea.votes > 1 ? h('span', { text: `· refined ×${idea.votes}` }) : null),
-        idea.next_step ? h('div', { class: 'of-idea-next', text: `next: ${idea.next_step}` }) : null,
-        (idea.sources || []).length ? h('div', { class: 'of-idea-srcs' },
-          idea.sources.map((src) => h('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: `↗ ${(src.title || src.url).slice(0, 36)}` }))) : null,
-        h('div', { class: 'of-card-acts' },
-          h('button', { class: 'small primary', onclick: () => dispatchIdea(idea) }, 'Dispatch to Build'),
-          h('button', { class: 'small', onclick: () => triggerBrainstorm({ idea_id: idea.id }) }, 'Discuss'),
-          h('button', { class: 'small', onclick: () => dismissIdea(idea.id) }, 'Dismiss')))))
-        : h('div', { class: 'of-empty', text: 'Idle agents are warming up in the lounge. Click Brainstorm or wait a moment for researched opportunities.' }));
+        h('div', { class: 'of-subtabs' },
+          h('button', { class: st.bottomTab === 'ideas' ? 'on' : '', onclick: () => { st.bottomTab = 'ideas'; paint(); } },
+            `💡 Venture Research (${ideas.length})`),
+          h('button', { class: st.bottomTab === 'queue' ? 'on' : '', onclick: () => { st.bottomTab = 'queue'; paint(); } },
+            `⚡ Queue & Activity (${activityCount})`)),
+        st.bottomTab === 'ideas'
+          ? h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'New Research')
+          : h('button', { class: 'small', onclick: () => CBM.setMode('dispatch') }, 'All Chats →')),
+      st.bottomTab === 'ideas'
+        ? (ideas.length ? h('div', { class: 'of-ideas-grid' }, ideas.map((idea) => h('div', { class: 'of-card' },
+            h('div', { class: 'of-card-top' },
+              h('span', { class: 'of-pill accent', text: idea.proposed_by || 'Team' }),
+              h('span', { class: 'of-pill ' + (idea.effort === 'low' ? 'run' : idea.effort === 'high' ? 'warn' : ''), text: `${idea.effort || 'medium'} effort` }),
+              h('span', { style: 'margin-left:auto;color:var(--fresh);font-weight:600', text: idea.est_revenue || '' })),
+            h('div', { class: 'of-card-title', text: idea.title }),
+            h('div', { class: 'of-card-sub', text: idea.summary }),
+            h('div', { class: 'of-idea-meta' },
+              h('span', { text: `model: ${idea.model || 'TBD'}` }),
+              idea.votes > 1 ? h('span', { text: `· refined ×${idea.votes}` }) : null),
+            idea.next_step ? h('div', { class: 'of-idea-next', text: `next: ${idea.next_step}` }) : null,
+            (idea.sources || []).length ? h('div', { class: 'of-idea-srcs' },
+              idea.sources.map((src) => h('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: `↗ ${(src.title || src.url).slice(0, 36)}` }))) : null,
+            h('div', { class: 'of-card-acts' },
+              h('button', { class: 'small primary', onclick: () => dispatchIdea(idea) }, 'Dispatch to Build'),
+              h('button', { class: 'small', onclick: () => triggerBrainstorm({ idea_id: idea.id }) }, 'Discuss'),
+              h('button', { class: 'small', onclick: () => dismissIdea(idea.id) }, 'Dismiss')))))
+          : h('div', { class: 'of-empty', text: 'Idle agents are warming up in the lounge. Click New Research or wait a moment.' }))
+        : (activityCount ? h('div', { class: 'of-ideas-grid' },
+            ...runningSlots.map((s) => h('div', { class: 'of-card' + (st.selected === s.slot ? ' sel' : ''),
+              onclick: () => { st.selected = s.slot; paint(); } },
+              h('div', { class: 'of-card-top' },
+                h('span', { class: 'of-pill ' + (s.state === 'approval' ? 'warn' : 'run'), text: `Desk ${s.slot}` }),
+                h('span', { class: 'of-pill accent', text: s.executor || 'local' }),
+                h('span', { style: 'margin-left:auto;color:var(--muted)', text: elapsed(s.started) })),
+              h('div', { class: 'of-card-title', text: s.title }),
+              h('div', { class: 'of-card-sub', text: s.status }),
+              h('div', { class: 'of-card-acts' },
+                h('button', { class: 'small primary', onclick: (e) => { e.stopPropagation(); CBM.setMode('dispatch', { view: 'tasks', task: s.task_id }); } },
+                  s.state === 'approval' ? 'Approve' : 'Open')))),
+            ...(d.queued || []).map((q) => h('div', { class: 'of-card', onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: q.task_id }) },
+              h('div', { class: 'of-card-top' }, h('span', { class: 'of-pill warn', text: 'queued' })),
+              h('div', { class: 'of-card-title', text: q.title }))))
+          : h('div', { class: 'of-empty', text: 'No running or queued tasks right now.' })));
 
     const ctxPanel = st.showCtx ? (() => {
       const cd = st.ctxData || { active_user: 'owner', users: [{ id: 'owner', name: 'Owner' }], profile: { name: 'Owner', concepts: [], preferences: [] } };
@@ -2129,8 +2107,7 @@
       topChat,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
       stage,
-      ideasBoard,
-      h('div', { class: 'of-grid' }, runningCol, idleCol, chatsCol)));
+      bottomBoard));
 
     paintDetail();
     if (!st.raf) st.raf = requestAnimationFrame(loop);
