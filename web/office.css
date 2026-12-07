@@ -199,3 +199,21 @@
   padding: 3px 8px; background: var(--code-bg); font-family: var(--mono); font-size: 11.5px; }
 .of-thought { margin: 2px 0 2px 18px; font-size: 11px; color: #8b949e; font-style: italic;
   border-left: 2px solid rgba(163, 113, 247, .45); padding-left: 7px; }
+
+/* Dispatch 3.0 Mobile-First Well-Mapped Layouts for Buttons & Text Boxes */
+@media (max-width: 760px) {
+  .of-wrap { padding: 8px 8px 20px; gap: 8px; }
+  .of-bar { padding: 8px; gap: 6px; }
+  .of-cmd { flex: 1 1 100%; flex-wrap: wrap; padding: 6px 8px; gap: 6px; }
+  .of-cmd input { flex: 1 1 180px; min-height: 36px; font-size: 14px; }
+  .of-cmd button, .of-mission-bar button, .of-stage-acts button { min-height: 34px; padding: 5px 10px; font-size: 12px; }
+  .of-mission-bar { flex-wrap: wrap; padding: 7px 8px; }
+  .of-mission-bar input { flex: 1 1 100%; min-height: 36px; font-size: 13px; }
+  .of-stage { min-height: 380px; }
+  .of-canvas { min-height: 300px; height: 48vh; }
+  .of-stage-head { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+  .of-stage-acts { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+  .of-top-chat-log { max-height: 185px; font-size: 12.5px; }
+  .of-workshop { padding: 8px; gap: 6px; }
+  .of-workshop input { flex: 1 1 100%; min-height: 36px; font-size: 13px; }
+}

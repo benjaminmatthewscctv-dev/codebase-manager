@@ -4,11 +4,17 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.WindowManager
 import android.net.Uri
 import android.net.http.SslCertificate
 import android.net.http.SslError
@@ -143,6 +149,7 @@ class MainActivity : Activity() {
         setUpBack()
 
         wanted = savedInstanceState?.getString(STATE_HASH) ?: placeHash(intent) ?: HASH_OFFICE
+        applySavedAccent()
         selectTab(wanted)
         connect()
         if (intent?.action == Intent.ACTION_ASSIST) {
@@ -784,38 +791,114 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ menu
 
+    /** Dispatch 3.0 native Command Center bottom sheet (replaces cramped overflow PopupMenu). */
     private fun showMenu(anchor: View) {
-        val menu = PopupMenu(this, anchor)
-        menu.inflate(R.menu.main_menu)
-        menu.menu.findItem(R.id.menu_host).title = getString(R.string.menu_host, pairing.host)
-        // Which way the PC is being reached, where it can be seen without being in the way. A PC with a single
-        // address has nothing to choose between, and the line is left out.
+        val dlg = Dialog(this)
+        val view = layoutInflater.inflate(R.layout.sheet_menu, null)
+        dlg.setContentView(view)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         val shown = Link.shown()
-        menu.menu.findItem(R.id.menu_route).apply {
-            isVisible = shown != null || !Link.onlyPaired(this@MainActivity)
-            title = if (shown != null) getString(R.string.menu_route, Link.label(this@MainActivity, shown.kind), shown.address)
-            else getString(R.string.menu_route_none)
-        }
-        menu.menu.findItem(R.id.menu_watch).isChecked = PairStore.watch(this)
-        menu.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.menu_watch -> if (PairStore.watch(this)) stopWatching() else askToWatch()
-                R.id.menu_tomagyattchi -> toggleTomagyattchi()
-                R.id.menu_craft_item -> promptCraftItem()
-                R.id.menu_debrief -> showAgentDebrief()
-                R.id.menu_context_user -> showContextUsers()
-                R.id.menu_assistant -> openAssistantSettings()
-                R.id.menu_map -> navigate(HASH_MAP)
-                R.id.menu_studio -> navigate(HASH_STUDIO)
-                R.id.menu_admin_key -> startActivity(Intent(this, AdminKeyActivity::class.java))
-                R.id.menu_local_ai -> openLocalAi()
-                R.id.menu_update -> startActivity(UpdateActivity.intent(this))
-                R.id.menu_reload -> connect()
-                R.id.menu_forget -> confirmForget()
+        val routeText = if (shown != null) "${Link.label(this, shown.kind)} · ${shown.address}" else getString(R.string.menu_route_none)
+        view.findViewById<TextView>(R.id.sheet_host).text = "${pairing.host}  •  $routeText"
+        view.findViewById<TextView>(R.id.sheet_title).setTextColor(savedAccentColor())
+        val watchBtn = view.findViewById<Button>(R.id.act_watch)
+        watchBtn.text = if (PairStore.watch(this)) "Watcher: ON" else "Watcher: OFF"
+
+        fun bind(id: Int, fn: () -> Unit) {
+            view.findViewById<View>(id).setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                dlg.dismiss()
+                fn()
             }
-            true
         }
-        menu.show()
+        bind(R.id.act_mission) { promptIdleMission() }
+        bind(R.id.act_debrief) { showAgentDebrief() }
+        bind(R.id.act_craft) { promptCraftItem() }
+        bind(R.id.act_wild) { toggleTomagyattchi() }
+        bind(R.id.act_context) { showContextUsers() }
+        bind(R.id.act_theme) { promptAccentTheme() }
+        bind(R.id.act_assistant) { openAssistantSettings() }
+        bind(R.id.act_offline) { openLocalAi() }
+        bind(R.id.act_watch) { if (PairStore.watch(this)) stopWatching() else askToWatch() }
+        bind(R.id.act_map) { navigate(HASH_MAP) }
+        bind(R.id.act_key) { startActivity(Intent(this, AdminKeyActivity::class.java)) }
+        bind(R.id.act_update) { startActivity(UpdateActivity.intent(this)) }
+        bind(R.id.act_reload) { connect() }
+        bind(R.id.act_forget) { confirmForget() }
+        dlg.show()
+    }
+
+    private fun savedAccentColor(): Int {
+        val hex = getSharedPreferences("dispatch_ui", MODE_PRIVATE).getString("accent", "#D97757") ?: "#D97757"
+        return try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#D97757") }
+    }
+
+    private fun applySavedAccent() {
+        val accent = savedAccentColor()
+        val muted = getColor(R.color.muted)
+        val states = arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf())
+        val csl = ColorStateList(states, intArrayOf(accent, muted))
+        findViewById<View>(R.id.mic)?.backgroundTintList = ColorStateList.valueOf(accent)
+        for (v in tabs.values) {
+            if (v is TextView) {
+                v.setTextColor(csl)
+                v.compoundDrawableTintList = csl
+            }
+        }
+    }
+
+    /** Let the user customize the native Dispatch 3.0 accent color on the fly. */
+    private fun promptAccentTheme() {
+        val names = arrayOf("Terracotta (Default)", "Cyber Cyan", "Emerald Green", "Neon Violet", "Amber Gold")
+        val hexes = arrayOf("#D97757", "#38BDF8", "#3FB950", "#A371F7", "#E3B341")
+        AlertDialog.Builder(this)
+            .setTitle("Choose Dispatch Accent Theme")
+            .setItems(names) { _, which ->
+                getSharedPreferences("dispatch_ui", MODE_PRIVATE).edit().putString("accent", hexes[which]).apply()
+                applySavedAccent()
+                Toast.makeText(this, "Theme: ${names[which]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Prompt for a custom Idle Mission so all 4 Office agents pivot onto that focus during downtime. */
+    private fun promptIdleMission() {
+        val input = EditText(this).apply {
+            hint = "e.g. Research AI hardware enclosure & battery options…"
+            setSingleLine(false)
+            maxLines = 3
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🎯 Set Agent Idle Mission")
+            .setView(input)
+            .setPositiveButton("Set Mission") { _, _ ->
+                val mission = input.text?.toString()?.trim().orEmpty()
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/office/lounge",
+                        JSONObject().put("action", "mission").put("mission", mission))
+                    runOnUiThread {
+                        if (r.code in 200..299) {
+                            Toast.makeText(this, if (mission.isEmpty()) "Idle Mission reset to default" else "🎯 Mission updated!", Toast.LENGTH_SHORT).show()
+                            navigate(HASH_OFFICE)
+                        } else {
+                            Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            .setNeutralButton("Reset Default") { _, _ ->
+                io.execute {
+                    Link.post(applicationContext, pairing, "/api/office/lounge", JSONObject().put("action", "mission").put("mission", ""))
+                    runOnUiThread { Toast.makeText(this, "Idle Mission reset to default", Toast.LENGTH_SHORT).show(); navigate(HASH_OFFICE) }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** The "Offline" screen: a language model on the phone itself, which needs neither the PC nor a network. */
