@@ -2700,6 +2700,9 @@ class Dispatcher:
         source = self.projects().get(project) if project else None
         if project and not source:
             raise Refused(f"'{project}' is no longer a project on this PC")
+        # Never try to mirror an entire drive root (e.g. D:\) into a workroom: use a clean scratch room instead.
+        if source and os.path.dirname(os.path.abspath(source)) == os.path.abspath(source):
+            source = None
 
         def progress(files, size):
             self._event(task, "status", f"Copying {project} into the workroom: {files} files, "

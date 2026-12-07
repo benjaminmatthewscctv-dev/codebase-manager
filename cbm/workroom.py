@@ -381,8 +381,8 @@ class Rooms:
             source = os.path.abspath(str(source))
             if not os.path.isdir(source):
                 raise Refused(f"{source} is not a folder on this PC")
-            if inside(source, root(self.cfg)) or inside(root(self.cfg), source):
-                raise Refused("the workroom cannot mirror itself or a folder that contains it")
+            if inside(source, root(self.cfg)):
+                raise Refused("the workroom cannot mirror itself or a folder inside it")
         with self.lock:
             if not fresh:
                 room = self.find(source, assignment)
@@ -427,6 +427,7 @@ class Rooms:
         max_bytes = int(opt(self.cfg, "workroom_max_mb")) * 1024 * 1024
         max_file = int(opt(self.cfg, "workroom_file_mb")) * 1024 * 1024
         work, files, total, skipped, last = Path(room["work"]), manifest["files"], 0, [], time.time()
+        wr_root = os.path.normcase(os.path.abspath(str(root(self.cfg))))
         stack = [("", room["source"])]
         while stack:
             rel, path = stack.pop()
@@ -441,7 +442,7 @@ class Rooms:
                     continue
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if skip_dir(e.name, extra):
+                        if skip_dir(e.name, extra) or os.path.normcase(os.path.abspath(e.path)) == wr_root:
                             skipped.append(r + "/")
                         else:
                             (work / r).mkdir(exist_ok=True)
