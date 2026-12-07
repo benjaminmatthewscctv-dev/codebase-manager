@@ -47,16 +47,106 @@ class OfficeSnapshot(unittest.TestCase):
         self.assertTrue(any(c["task_id"] == "t-done" for c in snap["chats"]))
 
     def test_idle_desks_and_broadcast_note(self):
+        import tempfile
         fake = _FakeDispatch([])
-        with mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
-                mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
-                mock.patch.object(office.assign, "live", lambda: []):
-            r = office.note(_App, {"text": "Standup in 5"}, {"actor": "local"})
-            self.assertTrue(r["ok"])
-            snap = office.snapshot(_App, {"actor": "local"})
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []):
+                office._lounge_loaded = False
+                office._lounge.update(enabled=True, turn=0, pending_query="", pending_topic="", messages=[], ideas=[])
+                r = office.note(_App, {"text": "Standup in 5", "reply": False}, {"actor": "local"})
+                self.assertTrue(r["ok"])
+                snap = office.snapshot(_App, {"actor": "local"})
         self.assertEqual((snap["summary"]["running"], snap["summary"]["idle"]), (0, 4))
         self.assertTrue(all(s["state"] == "idle" for s in snap["slots"]))
         self.assertTrue(any(m["text"] == "Standup in 5" for m in snap["comms"]))
+
+    def test_idle_lounge_inter_agent_dialogue_web_research_and_ideas(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        replies = iter([
+            {
+                "to": "Nova",
+                "say": "Nova, I spotted strong demand for an automated invoice-reconciliation CLI for freelancers.",
+                "web_query": "freelancer invoice automation SaaS pricing",
+                "idea": {
+                    "title": "InvoicePulse CLI",
+                    "summary": "Auto-reconciles Stripe/PayPal payouts with local accounting CSVs.",
+                    "model": "$15/mo solo subscription",
+                    "est_revenue": "$800-$2,500/mo",
+                    "effort": "low",
+                    "next_step": "Build a Python prototype parsing Stripe exports and validate on Reddit r/freelance.",
+                },
+            },
+            {
+                "to": "Koda",
+                "say": "Atlas's idea is super buildable in a weekend. Koda, can we price a $29 one-time license too?",
+                "web_query": "",
+                "idea": {
+                    "title": "InvoicePulse CLI",
+                    "summary": "Auto-reconciles Stripe/PayPal payouts with local accounting CSVs + one-time license tier.",
+                    "model": "$15/mo or $29 lifetime",
+                    "est_revenue": "$1,000-$3,000/mo",
+                    "effort": "low",
+                    "next_step": "Ship MVP landing page + Gumroad checkout.",
+                },
+            },
+        ])
+        fake_web = [{"title": "Indie SaaS Report", "url": "https://example.com/saas", "snippet": "Solo B2B tools average $19/mo."}]
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", side_effect=lambda *a, **kw: next(replies)), \
+                    mock.patch.object(office.webtools, "search", return_value=fake_web):
+                office._lounge_loaded = False
+                office._lounge.update(enabled=True, turn=0, pending_query="", pending_topic="", messages=[], ideas=[])
+
+                r1 = office.step_lounge(_App)
+                self.assertTrue(r1["ok"])
+                self.assertEqual(r1["message"]["from"], "Atlas")
+                self.assertEqual(r1["message"]["to"], "Nova")
+                self.assertEqual(r1["message"]["kind"], "research")
+                self.assertEqual(r1["idea"]["title"], "InvoicePulse CLI")
+                self.assertTrue(r1["idea"]["sources"])
+
+                # Second turn should rotate speaker and refine the existing idea (votes == 2)
+                r2 = office.step_lounge(_App)
+                self.assertTrue(r2["ok"])
+                self.assertNotEqual(r2["message"]["from"], "Atlas")
+                self.assertEqual(r2["idea"]["votes"], 2)
+
+                # Snapshot exposes lounge state & ideas
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertTrue(snap["lounge"]["enabled"])
+                self.assertEqual(len(snap["lounge"]["ideas"]), 1)
+
+                # Toggle off & dismiss idea
+                t_res = office.lounge_action(_App, {"action": "toggle", "enabled": False}, {"actor": "local"})
+                self.assertFalse(t_res["enabled"])
+                d_res = office.lounge_action(_App, {"action": "dismiss", "idea_id": r1["idea"]["id"]}, {"actor": "local"})
+                self.assertTrue(d_res["removed"])
+                self.assertEqual(len(office._lounge["ideas"]), 0)
+
+    def test_lounge_pauses_when_all_four_agents_are_busy(self):
+        now = time.time()
+        busy_tasks = [
+            {"id": f"t-{i}", "text": f"Job {i}", "state": "running", "status": "Running",
+             "started": now - i, "created": now - i, "plan": {"executor": "local"}}
+            for i in range(4)
+        ]
+        fake = _FakeDispatch(busy_tasks)
+        with mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+            office._lounge_loaded = True
+            office._lounge["enabled"] = True
+            r = office.step_lounge(_App)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "agents_busy")
 
 
 if __name__ == "__main__":

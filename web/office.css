@@ -64,6 +64,20 @@
 .of-msg .who.local { color: var(--fresh); }
 .of-msg .who.gemini { color: var(--partial); }
 .of-msg .who.owner { color: var(--stale); }
+.of-msg .who.lounge { color: #a371f7; }
+.of-msg .tag { display: inline-block; padding: 0 5px; margin-right: 4px; border-radius: 4px;
+  font-size: 10px; background: rgba(88, 166, 255, .14); color: #58a6ff; border: 1px solid rgba(88, 166, 255, .3); }
 .of-comms-in { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--panel); }
 .of-comms-in input { flex: 1; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
   background: var(--code-bg); font-family: var(--mono); font-size: 12px; min-width: 0; }
+
+/* Downtime Money Research Board */
+.of-ideas { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px; }
+.of-ideas-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+.of-idea-meta { display: flex; flex-wrap: wrap; gap: 6px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.of-idea-next { font-family: var(--mono); font-size: 11px; color: #c9d1d9; background: var(--code-bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; margin-top: 2px; }
+.of-idea-srcs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.of-idea-srcs a { font-family: var(--mono); font-size: 10.5px; color: #58a6ff; text-decoration: none; }
+.of-idea-srcs a:hover { text-decoration: underline; }

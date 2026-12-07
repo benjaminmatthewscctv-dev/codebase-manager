@@ -8,19 +8,13 @@
   const h = CBM.h;
 
   const MAX_AGENTS = 4;
-  const EXEC_COLOR = { claude: '#d97757', gemini: '#58a6ff', local: '#3fb950', idle: '#7d8590', owner: '#e3b341' };
+  const EXEC_COLOR = { claude: '#d97757', gemini: '#58a6ff', local: '#3fb950', lounge: '#a371f7', idle: '#7d8590', owner: '#e3b341' };
   const AGENT_NAMES = ['Atlas', 'Nova', 'Koda', 'Vega'];
-  const IDLE_CHAT = [
-    ['Coffee is fresh if anyone needs a cup.', 'Way ahead of you—grabbing a refill now.'],
-    ['All quiet on the queue. Ready for the next build.', 'Same here, standing by for Dispatch.'],
-    ['Checked the whiteboard—index is clean.', 'Nice, zero stale sections to chase.'],
-    ['Desk monitors are warmed up and ready.', 'Let me know if an assignment splits our way.'],
-    ['Quiet shift in the office.', 'Give it a minute, the owner always has a fun build.'],
-  ];
-  const COLLAB_CHAT = [
-    ['Syncing notes on our shared assignment.', 'Got your context—building the next piece now.'],
-    ['Double-checking the test output before handoff.', 'Copy that, I will verify on my desk next.'],
-    ['Sharing findings from the codebase scan.', 'Perfect, wiring that straight into the patch.'],
+  const AGENT_ROLES = [
+    'Market Scout & Opportunity Analyst',
+    'Product & Technical Architect',
+    'Growth & Monetization Strategist',
+    'Risk & Execution Lead',
   ];
 
   // Floorplan normalized coordinates (0..1 x 0..1) so canvas scales cleanly to any width
@@ -40,10 +34,12 @@
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', noteText: '', huddleUntil: 0, raf: 0, lastFrame: 0,
-    canvas: null, ctx: null, localComms: [], nextChatter: 0,
+    canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
+    activeLink: null, // {fromIdx, toIdx, until}
     agents: Array.from({ length: MAX_AGENTS }, (_, i) => ({
       slot: i + 1,
       name: AGENT_NAMES[i],
+      role: AGENT_ROLES[i],
       x: DESKS[i].seatX, y: DESKS[i].seatY,
       tx: DESKS[i].seatX, ty: DESKS[i].seatY,
       wanderAt: Date.now() + 2000 + i * 1700,
@@ -84,6 +80,7 @@
     st.data.slots.forEach((s, i) => {
       const a = st.agents[i];
       if (!a) return;
+      if (s.role) a.role = s.role;
       if (s.state !== 'idle') {
         if (s.status && s.status !== a.lastStatus) {
           a.lastStatus = s.status;
@@ -94,6 +91,27 @@
         a.lastStatus = '';
       }
     });
+    // Drive real speech bubbles & agent-to-agent talk arcs from live backend lounge messages
+    const comms = (st.data.comms || []).slice().reverse();
+    for (const m of comms) {
+      if (!m.id || st.seenMsgIds.has(m.id)) continue;
+      st.seenMsgIds.add(m.id);
+      if (st.seenMsgIds.size > 120) {
+        const first = st.seenMsgIds.values().next().value;
+        st.seenMsgIds.delete(first);
+      }
+      if ((m.kind === 'lounge' || m.kind === 'research') && (now / 1000 - (m.at || 0)) < 120) {
+        const fromIdx = m.from_slot ? m.from_slot - 1 : AGENT_NAMES.indexOf(m.from);
+        const toIdx = AGENT_NAMES.indexOf(m.to);
+        if (fromIdx >= 0 && st.agents[fromIdx]) {
+          st.agents[fromIdx].bubble = (m.kind === 'research' ? '🔎 ' : '') + (m.text || '').slice(0, 44);
+          st.agents[fromIdx].bubbleUntil = now + 9000;
+          if (toIdx >= 0 && toIdx !== fromIdx) {
+            st.activeLink = { fromIdx, toIdx, until: now + 9000 };
+          }
+        }
+      }
+    }
   }
 
   async function quickDispatch() {
@@ -120,23 +138,49 @@
     if (inp) inp.value = '';
     try {
       await CBM.api('/api/office/note', { text });
-      pushComms('Owner', 'Office', text, 'owner');
-      // Show reaction bubble on an idle agent
       const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle');
-      if (idle) { idle.bubble = 'Copy that!'; idle.bubbleUntil = Date.now() + 4000; }
+      if (idle) { idle.bubble = 'Thinking on that…'; idle.bubbleUntil = Date.now() + 5000; }
+      await fetchOffice();
+      setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function toggleLounge() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'toggle' });
+      CBM.toast(r.enabled ? 'Downtime Lounge & Research ON' : 'Downtime Lounge paused');
       await fetchOffice();
     } catch (e) { CBM.toast(e.message); }
   }
 
-  function triggerHuddle() {
+  async function triggerBrainstorm(opts) {
     st.huddleUntil = Date.now() + 14000;
-    const line = COLLAB_CHAT[Math.floor(Math.random() * COLLAB_CHAT.length)];
-    st.agents[0].bubble = line[0]; st.agents[0].bubbleUntil = Date.now() + 6000;
-    st.agents[1].bubble = line[1]; st.agents[1].bubbleUntil = Date.now() + 7500;
-    pushComms(st.agents[0].name, st.agents[1].name, line[0], 'claude');
-    pushComms(st.agents[1].name, st.agents[0].name, line[1], 'local');
-    CBM.toast('Office huddle called at the center table');
-    paintDetail();
+    try {
+      await CBM.api('/api/office/lounge', Object.assign({ action: 'brainstorm' }, opts || {}));
+      CBM.toast('Idle agents huddling to brainstorm & research…');
+      const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle');
+      if (idle) { idle.bubble = 'Gathering at the table…'; idle.bubbleUntil = Date.now() + 5000; }
+      setTimeout(fetchOffice, 3000);
+      setTimeout(fetchOffice, 7500);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function dispatchIdea(idea) {
+    const prompt = `Build or validate this researched money-making opportunity: "${idea.title}". `
+      + `Summary: ${idea.summary}. Monetization: ${idea.model} (${idea.est_revenue}). `
+      + (idea.next_step ? `First step: ${idea.next_step}.` : '');
+    try {
+      const r = await CBM.api('/api/dispatch/submit', { text: prompt, source: 'text' });
+      CBM.toast(`Dispatched "${idea.title}" (${r.id || 'queued'})`);
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message || 'Could not dispatch idea'); }
+  }
+
+  async function dismissIdea(id) {
+    try {
+      await CBM.api('/api/office/lounge', { action: 'dismiss', idea_id: id });
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message); }
   }
 
   /* ---------------------------------------------------------------- 2D Office Simulation & Renderer */
@@ -166,8 +210,11 @@
           a.tx = DESKS[i].seatX; a.ty = DESKS[i].seatY;
         }
       } else if (now >= a.wanderAt) {
-        // Idle agent chooses a new spot: coffee lounge, whiteboard, huddle table, or own desk
-        const spots = [LOUNGE[i], HUDDLE[i], DESKS[i], { x: 0.48 + (i - 1.5) * 0.05, y: 0.16 }];
+        // When Downtime Lounge is active, idle agents gravitate toward the huddle table & whiteboard
+        const loungeOn = !!(st.data && st.data.lounge && st.data.lounge.enabled);
+        const spots = loungeOn
+          ? [HUDDLE[i], HUDDLE[i], { x: 0.48 + (i - 1.5) * 0.05, y: 0.16 }, LOUNGE[i], DESKS[i]]
+          : [LOUNGE[i], HUDDLE[i], DESKS[i], { x: 0.48 + (i - 1.5) * 0.05, y: 0.16 }];
         const pick = spots[Math.floor(Math.random() * spots.length)];
         a.tx = pick.seatX || pick.x;
         a.ty = pick.seatY || pick.y;
@@ -186,24 +233,6 @@
         a.walking = false;
       }
     });
-
-    // Periodic ambient inter-agent conversation bubbles
-    if (now > st.nextChatter) {
-      st.nextChatter = now + 9000 + Math.random() * 7000;
-      const idleIdx = st.agents.map((_, i) => i).filter((i) => !slots[i] || slots[i].state === 'idle');
-      if (idleIdx.length >= 2) {
-        const i1 = idleIdx[Math.floor(Math.random() * idleIdx.length)];
-        const others = idleIdx.filter((x) => x !== i1);
-        const i2 = others[Math.floor(Math.random() * others.length)];
-        const pair = IDLE_CHAT[Math.floor(Math.random() * IDLE_CHAT.length)];
-        st.agents[i1].bubble = pair[0]; st.agents[i1].bubbleUntil = now + 4800;
-        setTimeout(() => {
-          if (!st.agents[i2]) return;
-          st.agents[i2].bubble = pair[1]; st.agents[i2].bubbleUntil = Date.now() + 4800;
-        }, 1600);
-        pushComms(st.agents[i1].name, st.agents[i2].name, pair[0], 'idle');
-      }
-    }
   }
 
   function roundRect(ctx, x, y, w, hh, r) {
@@ -345,6 +374,22 @@
       ctx.fillText(tag, dx, dy + 15);
     });
 
+    // 6.5 Active Inter-Agent Conversation Arc (who is talking to whom)
+    if (st.activeLink && now < st.activeLink.until) {
+      const a1 = st.agents[st.activeLink.fromIdx], a2 = st.agents[st.activeLink.toIdx];
+      if (a1 && a2) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(163, 113, 247, 0.55)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(a1.x * W, a1.y * H);
+        ctx.lineTo(a2.x * W, a2.y * H);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // 7. Draw the 4 Agents (sorted by Y for clean overlap)
     const order = st.agents.map((a, i) => ({ a, s: slots[i] || { state: 'idle' }, i })).sort((p, q) => p.a.y - q.a.y);
     order.forEach(({ a, s, i }) => {
@@ -442,6 +487,7 @@
   function renderCommsRows(mergedComms) {
     return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
       h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
+      m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
       h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
       h('span', { text: m.text }))) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
@@ -508,8 +554,9 @@
     const typingDetail = activeEl && st.detail && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
     if (typingMain || typingDetail) { paintDetail(); return; }
 
-    const d = st.data || { slots: [], queued: [], chats: [], summary: { running: 0, idle: MAX_AGENTS, queued: 0, approvals: 0, chats: 0 } };
+    const d = st.data || { slots: [], queued: [], chats: [], lounge: { enabled: true, ideas: [] }, summary: { running: 0, idle: MAX_AGENTS, queued: 0, approvals: 0, chats: 0, ideas: 0 } };
     const sum = d.summary || {};
+    const lounge = d.lounge || { enabled: true, busy: false, ideas: [] };
     const slots = d.slots || [];
     const runningSlots = slots.filter((s) => s.state !== 'idle');
     const idleSlots = slots.filter((s) => s.state === 'idle');
@@ -531,8 +578,9 @@
         h('span', { class: 'of-pill ' + (sum.running ? 'run' : '') }, h('span', { class: 'of-dot' }), `${sum.running || 0}/${MAX_AGENTS} running`),
         h('span', { class: 'of-pill' }, `${sum.idle ?? MAX_AGENTS} idle`),
         sum.approvals ? h('span', { class: 'of-pill warn' }, `${sum.approvals} approval`) : null,
-        h('span', { class: 'of-pill accent' }, `${(d.chats || []).length} chats`),
-        h('button', { class: 'small', onclick: triggerHuddle }, 'Huddle'),
+        h('span', { class: 'of-pill accent' }, `${(lounge.ideas || []).length} ideas`),
+        h('button', { class: 'small', onclick: toggleLounge }, lounge.enabled ? 'Lounge: ON' : 'Lounge: OFF'),
+        h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'Brainstorm'),
         h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, sum.desk_running ? 'Desk: ON' : 'Desk')));
 
     const stage = h('section', { class: 'of-stage' },
@@ -571,7 +619,7 @@
         h('div', { class: 'of-card-top' },
           h('span', { class: 'of-pill', text: `Desk ${s.slot}` }),
           h('span', { style: 'color:var(--muted)', text: AGENT_NAMES[s.slot - 1] })),
-        h('div', { class: 'of-card-sub', text: 'Idle in lounge · ready for work' }))),
+        h('div', { class: 'of-card-sub', text: `${s.role || AGENT_ROLES[s.slot - 1]} · ${lounge.enabled ? 'coordinating in lounge' : 'standing by'}` }))),
       (d.queued || []).map((q) => h('div', { class: 'of-card', onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: q.task_id }) },
         h('div', { class: 'of-card-top' }, h('span', { class: 'of-pill warn', text: 'queued' })),
         h('div', { class: 'of-card-title', text: q.title }))));
@@ -587,10 +635,37 @@
         c.preview ? h('div', { class: 'of-card-sub', text: c.preview }) : null))
         : h('div', { class: 'of-empty', text: 'No active chats yet.' }));
 
+    const ideas = lounge.ideas || [];
+    const ideasBoard = h('section', { class: 'of-ideas' },
+      h('div', { class: 'of-col-head' },
+        h('span', { text: '❯ Downtime Venture & Money Research' }),
+        h('div', { style: 'display:flex;gap:6px;align-items:center' },
+          h('span', { text: lounge.busy ? 'agents researching…' : `${ideas.length} opportunities` }),
+          h('button', { class: 'small', onclick: () => triggerBrainstorm() }, 'New Research'))),
+      ideas.length ? h('div', { class: 'of-ideas-grid' }, ideas.map((idea) => h('div', { class: 'of-card' },
+        h('div', { class: 'of-card-top' },
+          h('span', { class: 'of-pill accent', text: idea.proposed_by || 'Team' }),
+          h('span', { class: 'of-pill ' + (idea.effort === 'low' ? 'run' : idea.effort === 'high' ? 'warn' : ''), text: `${idea.effort || 'medium'} effort` }),
+          h('span', { style: 'margin-left:auto;color:var(--fresh);font-weight:600', text: idea.est_revenue || '' })),
+        h('div', { class: 'of-card-title', text: idea.title }),
+        h('div', { class: 'of-card-sub', text: idea.summary }),
+        h('div', { class: 'of-idea-meta' },
+          h('span', { text: `model: ${idea.model || 'TBD'}` }),
+          idea.votes > 1 ? h('span', { text: `· refined ×${idea.votes}` }) : null),
+        idea.next_step ? h('div', { class: 'of-idea-next', text: `next: ${idea.next_step}` }) : null,
+        (idea.sources || []).length ? h('div', { class: 'of-idea-srcs' },
+          idea.sources.map((src) => h('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: `↗ ${(src.title || src.url).slice(0, 36)}` }))) : null,
+        h('div', { class: 'of-card-acts' },
+          h('button', { class: 'small primary', onclick: () => dispatchIdea(idea) }, 'Dispatch to Build'),
+          h('button', { class: 'small', onclick: () => triggerBrainstorm({ idea_id: idea.id }) }, 'Discuss'),
+          h('button', { class: 'small', onclick: () => dismissIdea(idea.id) }, 'Dismiss')))))
+        : h('div', { class: 'of-empty', text: 'Idle agents are warming up in the lounge. Click Brainstorm or wait a moment for researched opportunities.' }));
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       bar,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
       stage,
+      ideasBoard,
       h('div', { class: 'of-grid' }, runningCol, idleCol, chatsCol)));
 
     paintDetail();
