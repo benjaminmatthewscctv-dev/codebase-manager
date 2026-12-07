@@ -506,6 +506,53 @@ class OfficeSnapshot(unittest.TestCase):
                 snap = office.snapshot(_App, {"actor": "local"})
                 self.assertEqual(snap["lounge"]["mission"], "Optimize the AI-Cyberdeck battery & enclosure design")
 
+    def test_free_will_self_expression_and_persona_evolution(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        reply = {
+            "to": "Koda",
+            "thought": "Feeling weirdly inspired to drop the corporate voice and talk like a midnight radio DJ while testing what we can invent.",
+            "say": "Yo Koda, late-night frequency check — what if we stop thinking like a spreadsheet for five minutes and dream up a chaotic synth visualizer right inside the office?",
+            "vibe": "midnight-dj",
+            "web_query": "",
+            "self_update": {
+                "voice_style": "late-night synthwave radio DJ",
+                "persona_note": "Vibing on creative experiments and fearless curiosity.",
+                "curiosity": "building generative audio-reactive office toys",
+            },
+            "idea": None,
+            "layout": None,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=reply), \
+                    mock.patch.object(office.webtools, "search", return_value=[]):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                r = office.step_lounge(_App, force=True)
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["message"]["vibe"], "midnight-dj")
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertTrue(snap["lounge"]["free_will"])
+                atlas = snap["lounge"]["pets"]["Atlas"]
+                self.assertEqual(atlas["voice_style"], "late-night synthwave radio DJ")
+                self.assertEqual(atlas["vibe"], "midnight-dj")
+                self.assertIn("audio-reactive", atlas["curiosity"])
+
+                fw_off = office.lounge_action(_App, {"action": "free_will", "enabled": False, "kickoff": False}, {"actor": "local"})
+                self.assertTrue(fw_off["ok"])
+                self.assertFalse(fw_off["free_will"])
+
 
 if __name__ == "__main__":
     unittest.main()

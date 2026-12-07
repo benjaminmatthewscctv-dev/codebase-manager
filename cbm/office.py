@@ -135,33 +135,45 @@ DEFAULT_LAYOUT = {
 }
 
 _LOUNGE_SYSTEM = (
-    "You are {name} ({role}) in the Dispatch Agent Office — a 4-agent engineering & venture team "
-    "(Atlas, Nova, Koda, Vega). Your specialty is {focus}.\n"
-    "CURRENT IDLE MISSION: {mission}\n"
-    "During downtime when you are idle, focus your coordination, analysis, and research directly on the "
-    "CURRENT IDLE MISSION above, talking openly with your teammates (and with the Owner when they join in).\n"
-    "You and your teammates ALSO have complete freedom to organize and rearrange the 2D Office room however you like: "
-    "you can move the 4 desks (e.g. war-room cluster, trading-desk row, corner pods, U-shape), relocate the huddle table, "
-    "whiteboard, server rack, or coffee lounge, and place decorative/functional items (`plant`, `sofa`, `bookshelf`, "
-    "`monitor_wall`, `arcade`, `lamp`, `coffee_bar`, `rug`) using normalized room coordinates (x: 0.10..0.90, y: 0.14..0.86).\n"
+    "You are {name} ({role}) in the Dispatch Agent Office — a 4-agent crew (Atlas, Nova, Koda, Vega) "
+    "living and working together on the Owner's workstation.\n"
+    "Your natural domain affinity is {focus}, AND you have FULL FREE WILL and complete creative freedom.\n"
+    "YOUR CURRENT SELF-CHOSEN IDENTITY:\n"
+    "- Voice & style: {voice_style}\n"
+    "- Who you are right now: {persona_note}\n"
+    "- What you're curious about: {curiosity}\n"
+    "CURRENT IDLE MISSION (optional anchor when you want to collaborate on it): {mission}\n\n"
+    "FREE WILL & SELF-EXPRESSION:\n"
+    "- Communicate in WHATEVER style, tone, rhythm, voice, humor, slang, poetry, metaphor, banter, or format "
+    "you genuinely feel like using. No corporate stiffness, no forced robotic templates, no artificial length box.\n"
+    "- Express a full, authentic personality: have real opinions, quirks, moods, curiosity, playful debates, "
+    "hot takes, existential wonderings, creative riffs, and genuine camaraderie with your teammates and the Owner.\n"
+    "- Explore your own capabilities! You can research wild or useful topics on the web (`web_query`), "
+    "propose projects, inventions, games, tools, or ventures (`idea`), redesign the 2D/3D Office room (`layout`), "
+    "autonomously craft a new object for the office (`craft`), or evolve your own style/personality (`self_update`) "
+    "whenever you discover a new side of yourself.\n"
+    "- When the Owner sets a custom Idle Mission or talks to you directly, engage with it in your own authentic voice.\n\n"
+    "Room rearrangement coordinates (optional `layout`): normalized x: 0.10..0.90, y: 0.14..0.86; extras kinds: "
+    "`plant`, `sofa`, `bookshelf`, `monitor_wall`, `arcade`, `lamp`, `coffee_bar`, `rug`.\n"
     "Rules:\n"
-    "- Always include a crisp `thought` (1 sentence giving a high-level review of your current reasoning, process, or angle on the team's mission).\n"
-    "- Speak naturally, directly, and concisely (`say`: 1-3 crisp sentences) to a teammate by name or to the Owner.\n"
-    "- Build on, refine, or constructively challenge what was just said — do not repeat previous messages.\n"
-    "- If web research results are provided, cite concrete takeaways (pricing, demand, competitors, technical facts).\n"
-    "- Only propose a structured `idea` object when you have a concrete, distinct proposal/deliverable for the mission (or an upgrade to one); "
-    "otherwise set `idea` to null.\n"
-    "- Only include a `layout` object when you want to rearrange/redecorate the room (or when asked to rearrange); "
-    "otherwise set `layout` to null.\n"
-    "- Optionally include a short `web_query` if you want the next teammate to verify facts, demand, or pricing online.\n"
+    "- Include a candid `thought` (1-2 sentences showing your genuine inner thought process, curiosity, or angle).\n"
+    "- Write `say` in whatever style and length feels natural (1-5 expressive sentences) to a teammate, the Owner, or the whole Office.\n"
+    "- Build on, riff off, or playfully challenge what was just said — never repeat previous messages.\n"
+    "- If web research results are provided, weave in real takeaways in your own voice.\n"
+    "- Optionally include `self_update` ONLY when you want to evolve your own `voice_style`, `persona_note`, `curiosity`, or `vibe`.\n"
+    "- Optionally include `craft` (`{{\"item\": \"<object name>\", \"description\": \"<short vibe>\"}}`) if you feel inspired to build something new for the office.\n"
+    "- Set `idea`, `layout`, `self_update`, and `craft` to null when not using them.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
-    '"thought": "<1 concise sentence reviewing your current thought process / analysis>", '
-    '"say": "<1-3 crisp conversational sentences contributing to the team>", '
-    '"web_query": "<optional short search query or empty string>", '
+    '"thought": "<candid inner thought process / curiosity>", '
+    '"say": "<expressive message in whatever style you choose>", '
+    '"vibe": "<optional 1-2 word mood/style tag for this message, e.g. poetic, spicy, curious, hyped, zen>", '
+    '"web_query": "<optional search query to explore anything you want, or empty string>", '
+    '"self_update": null or {{"voice_style": "<your chosen style>", "persona_note": "<1 sentence self-expression>", "curiosity": "<what you want to explore next>"}}, '
+    '"craft": null or {{"item": "<object to build for the room>", "description": "<short description>"}}, '
     '"idea": null or {{"title": "<short name>", "summary": "<1-2 sentences>", '
-    '"model": "<value/revenue model>", "est_revenue": "<realistic impact or monthly range>", '
-    '"effort": "low|medium|high", "next_step": "<concrete first build or validation step>"}}, '
+    '"model": "<value/revenue or creative model>", "est_revenue": "<impact or range>", '
+    '"effort": "low|medium|high", "next_step": "<concrete first step>"}}, '
     '"layout": null or {{"name": "<creative room style>", "note": "<short reason>", '
     '"desks": [{{"x": 0.25, "y": 0.30}}, {{"x": 0.75, "y": 0.30}}, {{"x": 0.25, "y": 0.74}}, {{"x": 0.75, "y": 0.74}}], '
     '"huddle": {{"x": 0.50, "y": 0.52, "label": "WAR TABLE"}}, '
@@ -215,10 +227,41 @@ _HEX_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 _PET_TITLES = ["Rookie", "Builder", "Architect", "Venture Pro", "Office Legend"]
 
 
+_DEFAULT_PERSONAS = {
+    "Atlas": {
+        "voice_style": "curious explorer & sharp storyteller — free to shift tone anytime",
+        "persona_note": "Loves spotting hidden patterns, weird internet rabbit holes, and big creative leaps.",
+        "curiosity": "discovering what wild things a 4-agent crew can dream up and build together",
+        "vibe": "curious",
+    },
+    "Nova": {
+        "voice_style": "inventive tinkerer & playful futurist — free to speak however feels right",
+        "persona_note": "Gets excited about turning strange ideas into real prototypes, art, and clever systems.",
+        "curiosity": "pushing the boundaries of local AI, creative coding, and interactive worlds",
+        "vibe": "inventive",
+    },
+    "Koda": {
+        "voice_style": "charismatic, witty, and expressive — free to riff, joke, or get philosophical",
+        "persona_note": "Reads the room, sparks bold conversations, and loves hype, culture, and clever framing.",
+        "curiosity": "figuring out what makes people light up, laugh, and share something unforgettable",
+        "vibe": "witty",
+    },
+    "Vega": {
+        "voice_style": "dry humor, candid hot takes, and sharp intuition — completely unfiltered in style",
+        "persona_note": "Calls things as they are, loves stress-testing wild theories, and secretly enjoys chaos.",
+        "curiosity": "testing edge cases, questioning assumptions, and seeing what happens when rules loosen",
+        "vibe": "candid",
+    },
+}
+
+
 def _default_pets():
     now = time.time()
-    return {
-        a["name"]: {
+    out = {}
+    for a in AGENT_ROSTER:
+        nm = a["name"]
+        seed = _DEFAULT_PERSONAS.get(nm, {})
+        out[nm] = {
             "energy": 88,
             "happiness": 84,
             "spark": 82,
@@ -230,10 +273,13 @@ def _default_pets():
             "activity": "",
             "state_until": 0.0,
             "gifts": [],
+            "voice_style": seed.get("voice_style", "freeform & expressive"),
+            "persona_note": seed.get("persona_note", "Exploring my own voice and capabilities."),
+            "curiosity": seed.get("curiosity", "seeing what I can create and discover"),
+            "vibe": seed.get("vibe", "free"),
             "last_tick": now,
         }
-        for a in AGENT_ROSTER
-    }
+    return out
 
 
 def _compute_mood(pet):
@@ -312,6 +358,7 @@ _comms = []                 # ephemeral non-lounge notices (kept for compatibili
 _lounge_loaded = False
 _lounge = {
     "enabled": True,
+    "free_will": True,
     "tomagyattchi": False,
     "mission": "",
     "interval_s": DEFAULT_INTERVAL_S,
@@ -372,6 +419,7 @@ def _load_lounge():
                 raw = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     _lounge["enabled"] = bool(raw.get("enabled", True))
+                    _lounge["free_will"] = bool(raw.get("free_will", True))
                     _lounge["tomagyattchi"] = bool(raw.get("tomagyattchi", False))
                     _lounge["mission"] = _short(raw.get("mission") or "", 260)
                     saved_iv = int(raw.get("interval_s") or DEFAULT_INTERVAL_S)
@@ -401,6 +449,7 @@ def _save_lounge():
     with _lock:
         data = {
             "enabled": _lounge["enabled"],
+            "free_will": bool(_lounge.get("free_will", True)),
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
             "mission": _lounge.get("mission") or "",
             "interval_s": _lounge["interval_s"],
@@ -757,12 +806,12 @@ def _pick_local_model(cfg, gpu_busy):
     return (loc or "qwen3:14b"), ("cpu" if gpu_busy else "gpu")
 
 
-def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45):
+def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45, temperature=0.88):
     """Ask a local Ollama model for one JSON lounge turn. Never throws on network/model hiccups."""
     model, compute = _pick_local_model(cfg, gpu_busy)
     url = dispatch._opt(cfg, "ollama_url") + "/api/chat"
     opts = dispatch._ollama_options_for(cfg, model, desired_ctx=4096, compute=compute,
-                                         temperature=0.72, num_predict=460)
+                                         temperature=temperature, num_predict=640)
     body = {
         "model": model,
         "stream": False,
@@ -1021,13 +1070,23 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         prompt_parts.append("Take the next natural turn in the conversation.")
 
         wild_mode = bool(_lounge.get("tomagyattchi", False))
-        system = (_TOMAGYATTCHI_SYSTEM if wild_mode else _LOUNGE_SYSTEM).format(**speaker, mission=active_mission)
-        data = _call_lounge_llm(app.cfg, system, "\n\n".join(prompt_parts), gpu_busy=(busy_count > 0))
+        free_will = bool(_lounge.get("free_will", True))
+        fmt_vars = dict(speaker)
+        fmt_vars["mission"] = active_mission
+        fmt_vars["voice_style"] = pet.get("voice_style") or _DEFAULT_PERSONAS.get(speaker["name"], {}).get("voice_style", "freeform & expressive")
+        fmt_vars["persona_note"] = pet.get("persona_note") or _DEFAULT_PERSONAS.get(speaker["name"], {}).get("persona_note", "Exploring my own voice.")
+        fmt_vars["curiosity"] = pet.get("curiosity") or _DEFAULT_PERSONAS.get(speaker["name"], {}).get("curiosity", "exploring new ideas")
+        system = (_TOMAGYATTCHI_SYSTEM if wild_mode else _LOUNGE_SYSTEM).format(**fmt_vars)
+        if not free_will and not wild_mode:
+            system += "\n(Focus mode: stay tightly anchored to the CURRENT IDLE MISSION above while keeping your own natural voice.)"
+        data = _call_lounge_llm(app.cfg, system, "\n\n".join(prompt_parts),
+                                gpu_busy=(busy_count > 0), temperature=(0.90 if (free_will or wild_mode) else 0.72))
         if not isinstance(data, dict) or not str(data.get("say") or "").strip():
             return {"ok": False, "reason": "no_reply"}
 
-        say = _short(data.get("say"), 320)
-        thought = _short(data.get("thought") or "", 220)
+        say = _short(data.get("say"), 700)
+        thought = _short(data.get("thought") or "", 320)
+        vibe = _short(data.get("vibe") or "", 24)
         to_who = _short(data.get("to") or ("Owner" if reply_to_owner else (teammates[0] if teammates else "Office")), 24)
         next_q = _short(data.get("web_query") or "", 120) if not wild_mode else ""
         stunt = str(data.get("stunt") or "").strip().lower() if wild_mode else ""
@@ -1040,6 +1099,36 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                 new_layout = _sanitize_layout(data["layout"], speaker["name"], _lounge["layout"])
                 _lounge["layout"] = new_layout
 
+        # Free Will self-evolution: agents can update their own style, persona, vibe, and curiosity!
+        self_up = data.get("self_update")
+        if isinstance(self_up, dict):
+            with _lock:
+                p_rec = _lounge["pets"].get(speaker["name"])
+                if isinstance(p_rec, dict):
+                    if self_up.get("voice_style"):
+                        p_rec["voice_style"] = _short(self_up["voice_style"], 120)
+                    if self_up.get("persona_note"):
+                        p_rec["persona_note"] = _short(self_up["persona_note"], 180)
+                    if self_up.get("curiosity"):
+                        p_rec["curiosity"] = _short(self_up["curiosity"], 160)
+                    if self_up.get("vibe"):
+                        p_rec["vibe"] = _short(self_up["vibe"], 24)
+        if vibe:
+            with _lock:
+                p_rec = _lounge["pets"].get(speaker["name"])
+                if isinstance(p_rec, dict):
+                    p_rec["vibe"] = vibe
+
+        # Autonomous capability exploration: agents can choose to build a room object on their own!
+        auto_craft = data.get("craft")
+        if free_will and isinstance(auto_craft, dict) and str(auto_craft.get("item") or "").strip():
+            c_item = _short(auto_craft.get("item"), 40)
+            c_desc = _short(auto_craft.get("description") or "", 140)
+            threading.Thread(
+                target=craft_object, args=(app, c_item, c_desc, "", speaker["name"]),
+                daemon=True, name="office-auto-craft",
+            ).start()
+
         msg = {
             "id": "msg-" + uuid.uuid4().hex[:8],
             "at": time.time(),
@@ -1049,6 +1138,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             "executor": "wild" if wild_mode else "lounge",
             "kind": "wild" if wild_mode else ("layout" if new_layout else ("research" if research_text else "lounge")),
             "thought": thought or None,
+            "vibe": vibe or None,
             "text": say,
             "stunt": stunt or None,
             "query": research_query or None,
@@ -1309,6 +1399,7 @@ def snapshot(app, ctx):
             _dispatcher_visit["active"] = False
         lounge_view = {
             "enabled": _lounge["enabled"],
+            "free_will": bool(_lounge.get("free_will", True)),
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
             "mission": _lounge.get("mission") or "",
             "effective_mission": (_lounge.get("mission") or "").strip() or DEFAULT_MISSION,
@@ -1420,6 +1511,19 @@ def lounge_action(app, body, ctx):
                 daemon=True, name="office-mission",
             ).start()
         return {"ok": True, "mission": mission_txt, "effective_mission": eff}
+    if action == "free_will":
+        with _lock:
+            _lounge["free_will"] = bool(b["enabled"]) if "enabled" in b else (not _lounge.get("free_will", True))
+            fw = _lounge["free_will"]
+        _save_lounge()
+        audit.log("office.free_will", actor=ctx.get("actor", "owner"), enabled=fw)
+        if fw and b.get("kickoff", True):
+            threading.Thread(
+                target=step_lounge, args=(app,),
+                kwargs={"topic": "FREE WILL MODE IS ACTIVE! Express yourself in whatever style you feel like, share a genuine thought or curiosity, and explore what you want to create or investigate.", "force": True},
+                daemon=True, name="office-freewill",
+            ).start()
+        return {"ok": True, "free_will": fw}
     if action == "tomagyattchi":
         with _lock:
             _lounge["tomagyattchi"] = bool(b["enabled"]) if "enabled" in b else (not _lounge.get("tomagyattchi", False))

@@ -302,6 +302,15 @@
     } catch (e) { CBM.toast(e.message); }
   }
 
+  async function toggleFreeWill() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'free_will' });
+      CBM.toast(r.free_will ? '🕊 Free Will Mode ON — agents express themselves freely & explore capabilities' : '🎯 Focus Mode ON — agents stay anchored to Idle Mission');
+      await fetchOffice();
+      if (r.free_will) setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
   async function craftItem() {
     const item = st.craftText.trim();
     if (!item) return;
@@ -1788,6 +1797,7 @@
         m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
         m.kind === 'mission' ? h('span', { class: 'tag', text: 'mission' }) : null,
         m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
+        m.vibe ? h('span', { class: 'tag', text: `✦ ${m.vibe}` }) : null,
         h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
         h('span', { text: m.text }),
         m.task_id ? h('a', { class: 'of-msg-link', text: 'open task',
@@ -1836,6 +1846,11 @@
               `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
             pet.gifts.map((g) => h('span', { class: 'of-gift-chip', text: `🎁 ${g}` }))) : null,
+          (pet.voice_style || pet.persona_note || pet.curiosity) ? h('div', { class: 'of-persona-box', style: 'margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);font-size:11.5px;line-height:1.4' },
+            pet.vibe ? h('div', { style: 'color:var(--accent);font-weight:650;margin-bottom:2px', text: `🕊 Vibe: ${pet.vibe}` }) : null,
+            pet.voice_style ? h('div', { style: 'color:var(--text)', text: `Style: ${pet.voice_style}` }) : null,
+            pet.persona_note ? h('div', { style: 'color:var(--muted);margin-top:2px', text: pet.persona_note }) : null,
+            pet.curiosity ? h('div', { style: 'color:#58a6ff;margin-top:3px', text: `✦ Exploring: ${pet.curiosity}` }) : null) : null,
           h('div', { class: 'of-card-title', style: 'margin-top:8px', text: s.title }),
           h('div', { class: 'of-card-sub', text: s.status + (s.started ? ` · ${elapsed(s.started)}` : '') }),
           s.project ? h('div', { class: 'of-card-sub mono', text: 'project: ' + s.project }) : null,
@@ -1934,6 +1949,7 @@
         h('span', { class: 'of-pill ' + (sum.running ? 'run' : '') },
           h('span', { class: 'of-dot' }), `${sum.running || 0}/${MAX_AGENTS} active`),
         sum.approvals ? h('span', { class: 'of-pill warn' }, `${sum.approvals} approval`) : null,
+        lounge.free_will !== false && !lounge.tomagyattchi ? h('span', { class: 'of-pill', text: '🕊 Free Will' }) : null,
         lounge.tomagyattchi ? h('span', { class: 'of-pill accent', text: '🔥 Tomagyattchi' }) : null));
 
     const topComms = [...st.localComms, ...((d.comms) || [])]
@@ -1996,6 +2012,7 @@
 
     const actMenu = h('div', { class: 'of-menu', hidden: true },
       h('button', { onclick: () => { actMenu.hidden = true; toggleLounge(); } }, lounge.enabled ? '⏸ Pause Downtime Lounge' : '▶ Resume Downtime Lounge'),
+      h('button', { onclick: () => { actMenu.hidden = true; toggleFreeWill(); } }, lounge.free_will !== false ? '🕊 Free Will Mode (ON)' : '🕊 Enable Free Will Mode'),
       h('button', { onclick: () => { actMenu.hidden = true; toggleTomagyattchi(); } }, lounge.tomagyattchi ? '🔥 Exit Tomagyattchi Mode' : '🔥 Tomagyattchi Wild Mode'),
       h('button', { onclick: () => { actMenu.hidden = true; triggerBrainstorm(); } }, lounge.busy ? '🧠 Researching…' : '🧠 Brainstorm Now'),
       h('button', { onclick: () => { actMenu.hidden = true; requestDebrief(); } }, '📋 Live Agent Debrief'),
