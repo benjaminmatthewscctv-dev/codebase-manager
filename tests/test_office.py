@@ -190,6 +190,73 @@ class OfficeSnapshot(unittest.TestCase):
                 snap = office.snapshot(_App, {"actor": "local"})
                 self.assertEqual(snap["lounge"]["layout"]["name"], "Trading War Room")
 
+    def test_custom_object_workshop_gifting_drag_move_and_tamagotchi_care(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        craft_reply = {
+            "label": "Neon Fish Tank",
+            "emoji": "🐠",
+            "say": "Built a glowing neon fish tank for Nova's corner!",
+            "effect": "cozy",
+            "x": 0.32,
+            "y": 0.64,
+            "shapes": [
+                {"type": "rect", "x": -18, "y": -10, "w": 36, "h": 20, "fill": "#0f2942", "stroke": "#38bdf8", "glow": True},
+                {"type": "circle", "x": -5, "y": 0, "r": 4, "fill": "#f97316", "stroke": "", "glow": False},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=craft_reply):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                # 1. Craft a custom item & gift it to Nova
+                res = office.lounge_action(
+                    _App,
+                    {"action": "craft", "item": "neon fish tank", "gift_to": "Nova", "sync": True},
+                    {"actor": "local"},
+                )
+                self.assertTrue(res["ok"])
+                item = res["item"]
+                self.assertEqual(item["kind"], "custom")
+                self.assertEqual(item["label"], "Neon Fish Tank")
+                self.assertEqual(item["gifted_to"], "Nova")
+                self.assertEqual(len(item["shapes"]), 2)
+                self.assertIn("Neon Fish Tank", office._lounge["pets"]["Nova"]["gifts"])
+                self.assertGreater(office._lounge["pets"]["Nova"]["bond"], 35)
+
+                # 2. Drag-move the item on the canvas
+                mv = office.lounge_action(_App, {"action": "move_item", "item_id": item["id"], "x": 0.44, "y": 0.55}, {"actor": "local"})
+                self.assertTrue(mv["ok"])
+                self.assertEqual((mv["item"]["x"], mv["item"]["y"]), (0.44, 0.55))
+
+                # 3. Tamagotchi care actions boost vitals & XP
+                office._lounge["pets"]["Atlas"]["energy"] = 50
+                c = office.lounge_action(_App, {"action": "care", "agent": "Atlas", "care": "coffee", "reply": False}, {"actor": "local"})
+                self.assertTrue(c["ok"])
+                self.assertEqual(c["pet"]["energy"], 74)
+                self.assertEqual(c["pet"]["activity"], "coffee")
+
+                # 4. Direct 1-on-1 talk boosts bond & logs owner message addressed to Vega
+                t = office.lounge_action(_App, {"action": "talk", "agent": "Vega", "text": "How are you feeling?", "reply": False}, {"actor": "local"})
+                self.assertTrue(t["ok"])
+                self.assertEqual(t["item"]["to"], "Vega")
+                self.assertGreater(office._lounge["pets"]["Vega"]["bond"], 35)
+
+                # 5. Snapshot exposes pets & custom items
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertIn("Nova", snap["lounge"]["pets"])
+                self.assertTrue(any(e.get("id") == item["id"] for e in snap["lounge"]["layout"]["extras"]))
+
 
 if __name__ == "__main__":
     unittest.main()

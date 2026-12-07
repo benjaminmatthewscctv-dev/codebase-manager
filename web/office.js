@@ -49,9 +49,12 @@
 
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
-    cmdText: '', noteText: '', huddleUntil: 0, raf: 0, lastFrame: 0,
+    cmdText: '', noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
+    huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
     activeLink: null, // {fromIdx, toIdx, until}
+    particles: [],    // floating Tamagotchi particles: {x, y, vy, text, color, life, maxLife}
+    dragging: null,   // {itemId, ox, oy}
     room: cloneRoom(DEFAULT_ROOM),
     targetRoom: cloneRoom(DEFAULT_ROOM),
     agents: Array.from({ length: MAX_AGENTS }, (_, i) => ({
@@ -66,6 +69,25 @@
       lastStatus: '',
     })),
   };
+
+  function spawnParticles(nx, ny, text, color, count) {
+    const n = count || 4;
+    for (let i = 0; i < n; i++) {
+      st.particles.push({
+        x: nx + (Math.random() - 0.5) * 0.04,
+        y: ny - 0.02 + (Math.random() - 0.5) * 0.02,
+        vy: -0.055 - Math.random() * 0.035,
+        text, color: color || '#f472b6',
+        life: 0, maxLife: 1.4 + Math.random() * 0.5,
+      });
+    }
+    if (st.particles.length > 60) st.particles.splice(0, st.particles.length - 60);
+  }
+
+  function petFor(name) {
+    const pets = st.data && st.data.lounge && st.data.lounge.pets;
+    return (pets && pets[name]) || { energy: 85, happiness: 82, spark: 80, bond: 35, xp: 0, level: 1, mood: 'focused', title: 'Rookie', activity: '', gifts: [] };
+  }
 
   function fmtTime(ts) {
     const d = new Date((ts || Date.now() / 1000) * 1000);
@@ -98,7 +120,7 @@
       st.targetRoom = cloneRoom(st.data.lounge.layout);
       st.room.name = st.targetRoom.name || st.room.name;
       st.room.arranged_by = st.targetRoom.arranged_by || st.room.arranged_by;
-      st.room.extras = st.targetRoom.extras || [];
+      if (!st.dragging) st.room.extras = st.targetRoom.extras || [];
     }
     const now = Date.now();
     st.data.slots.forEach((s, i) => {
@@ -124,13 +146,14 @@
         const first = st.seenMsgIds.values().next().value;
         st.seenMsgIds.delete(first);
       }
-      if ((m.kind === 'lounge' || m.kind === 'research' || m.kind === 'layout') && (now / 1000 - (m.at || 0)) < 120) {
+      if ((m.kind === 'lounge' || m.kind === 'research' || m.kind === 'layout' || m.kind === 'craft') && (now / 1000 - (m.at || 0)) < 120) {
         const fromIdx = m.from_slot ? m.from_slot - 1 : AGENT_NAMES.indexOf(m.from);
         const toIdx = AGENT_NAMES.indexOf(m.to);
         if (fromIdx >= 0 && st.agents[fromIdx]) {
-          const ico = m.kind === 'research' ? '🔎 ' : m.kind === 'layout' ? '🛋 ' : '';
+          const ico = m.kind === 'research' ? '🔎 ' : m.kind === 'layout' ? '🛋 ' : m.kind === 'craft' ? '🔨 ' : '';
           st.agents[fromIdx].bubble = ico + (m.text || '').slice(0, 44);
           st.agents[fromIdx].bubbleUntil = now + 9000;
+          if (m.kind === 'craft') spawnParticles(st.agents[fromIdx].x, st.agents[fromIdx].y, '✦', '#e3b341', 5);
           if (toIdx >= 0 && toIdx !== fromIdx) {
             st.activeLink = { fromIdx, toIdx, until: now + 9000 };
           }
@@ -162,9 +185,82 @@
     const inp = st.detail && st.detail.querySelector('.of-comms-in input');
     if (inp) inp.value = '';
     try {
-      await CBM.api('/api/office/note', { text });
-      const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle');
-      if (idle) { idle.bubble = 'Thinking on that…'; idle.bubbleUntil = Date.now() + 5000; }
+      if (st.noteTarget && st.noteTarget !== 'Office') {
+        await CBM.api('/api/office/lounge', { action: 'talk', agent: st.noteTarget, text });
+        const idx = AGENT_NAMES.indexOf(st.noteTarget);
+        if (idx >= 0 && st.agents[idx]) {
+          st.agents[idx].bubble = 'Listening…';
+          st.agents[idx].bubbleUntil = Date.now() + 5000;
+          spawnParticles(st.agents[idx].x, st.agents[idx].y, '💬', '#58a6ff', 3);
+        }
+      } else {
+        await CBM.api('/api/office/note', { text });
+        const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle');
+        if (idle) { idle.bubble = 'Thinking on that…'; idle.bubbleUntil = Date.now() + 5000; }
+      }
+      await fetchOffice();
+      setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function craftItem() {
+    const item = st.craftText.trim();
+    if (!item) return;
+    const giftTo = st.craftGift || '';
+    st.craftText = '';
+    const inp = st.main && st.main.querySelector('.of-workshop input');
+    if (inp) inp.value = '';
+    try {
+      await CBM.api('/api/office/lounge', { action: 'craft', item, gift_to: giftTo });
+      CBM.toast(`Agents are building "${item}"` + (giftTo ? ` as a gift for ${giftTo}…` : ' for the office…'));
+      const idle = st.agents.find((_, i) => !st.data || st.data.slots[i].state === 'idle') || st.agents[0];
+      if (idle) {
+        idle.bubble = `Building ${item.slice(0, 22)}…`;
+        idle.bubbleUntil = Date.now() + 6000;
+        spawnParticles(idle.x, idle.y, '🔨', '#e3b341', 4);
+      }
+      setTimeout(fetchOffice, 3000);
+      setTimeout(fetchOffice, 7000);
+    } catch (e) { CBM.toast(e.message || 'Could not craft item'); }
+  }
+
+  async function careAgent(agentName, care) {
+    const idx = AGENT_NAMES.indexOf(agentName);
+    const a = idx >= 0 ? st.agents[idx] : null;
+    const fx = {
+      coffee: { sym: '☕', col: '#d97757', msg: 'Fresh espresso! Thanks!' },
+      praise: { sym: '♥', col: '#f472b6', msg: 'Appreciate that!' },
+      pet: { sym: '♥', col: '#f472b6', msg: 'High five!' },
+      play: { sym: '✦', col: '#a371f7', msg: 'Break time—let’s go!' },
+      nap: { sym: 'zZz', col: '#58a6ff', msg: 'Quick power nap…' },
+    }[care] || { sym: '✦', col: '#3fb950', msg: 'Nice!' };
+    if (a) {
+      a.bubble = fx.msg;
+      a.bubbleUntil = Date.now() + 4500;
+      spawnParticles(a.x, a.y, fx.sym, fx.col, 5);
+      if (care === 'nap') {
+        const lSpot = loungeSpot(st.room.lounge, idx);
+        a.tx = lSpot.x; a.ty = lSpot.y; a.wanderAt = Date.now() + 18000;
+      } else if (care === 'coffee') {
+        a.tx = st.room.lounge.x; a.ty = Math.max(0.15, st.room.lounge.y - 0.12); a.wanderAt = Date.now() + 8000;
+      }
+    }
+    try {
+      await CBM.api('/api/office/lounge', { action: 'care', agent: agentName, care, reply: care !== 'pet' });
+      await fetchOffice();
+      if (care !== 'pet') setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function giftExistingItem(itemId, agentName) {
+    try {
+      await CBM.api('/api/office/lounge', { action: 'gift', item_id: itemId, agent: agentName });
+      const idx = AGENT_NAMES.indexOf(agentName);
+      if (idx >= 0 && st.agents[idx]) {
+        spawnParticles(st.agents[idx].x, st.agents[idx].y, '🎁', '#e3b341', 5);
+        spawnParticles(st.agents[idx].x, st.agents[idx].y, '♥', '#f472b6', 4);
+      }
+      CBM.toast(`Gifted to ${agentName}!`);
       await fetchOffice();
       setTimeout(fetchOffice, 3500);
     } catch (e) { CBM.toast(e.message); }
@@ -291,6 +387,14 @@
         a.walking = false;
       }
     });
+
+    // Step floating Tamagotchi particles
+    for (let pi = st.particles.length - 1; pi >= 0; pi--) {
+      const p = st.particles[pi];
+      p.life += dt;
+      p.y += p.vy * dt;
+      if (p.life >= p.maxLife) st.particles.splice(pi, 1);
+    }
   }
 
   function roundRect(ctx, x, y, w, hh, r) {
@@ -433,9 +537,45 @@
       } else if (ex.kind === 'coffee_bar') {
         ctx.fillStyle = '#2a221d'; ctx.strokeStyle = '#d97757'; ctx.lineWidth = 1.2;
         roundRect(ctx, exX - 24, exY - 10, 48, 20, 4); ctx.fill(); ctx.stroke();
+      } else if (ex.kind === 'custom' && Array.isArray(ex.shapes)) {
+        // Agent-crafted custom 2D vector object!
+        ex.shapes.forEach((sh) => {
+          ctx.save();
+          if (sh.glow) { ctx.shadowColor = sh.stroke || sh.fill || '#38bdf8'; ctx.shadowBlur = 10; }
+          if (sh.fill) ctx.fillStyle = sh.fill;
+          if (sh.stroke) { ctx.strokeStyle = sh.stroke; ctx.lineWidth = 1.4; }
+          const sx = exX + (sh.x || 0), sy = exY + (sh.y || 0);
+          if (sh.type === 'rect') {
+            roundRect(ctx, sx, sy, sh.w || 16, sh.h || 14, 3);
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'circle') {
+            ctx.beginPath(); ctx.arc(sx, sy, sh.r || 8, 0, Math.PI * 2);
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'ellipse') {
+            ctx.beginPath(); ctx.ellipse(sx, sy, (sh.w || 18) / 2, (sh.h || 12) / 2, 0, 0, Math.PI * 2);
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'triangle') {
+            const tw = (sh.w || 18) / 2, th = (sh.h || 16) / 2;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy - th); ctx.lineTo(sx + tw, sy + th); ctx.lineTo(sx - tw, sy + th); ctx.closePath();
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'line') {
+            ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(exX + (sh.x2 || 10), exY + (sh.y2 || 0)); ctx.stroke();
+          }
+          ctx.restore();
+        });
+        if (ex.gifted_to) {
+          ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('♥', exX + 18, exY - 14);
+        }
       }
-      ctx.fillStyle = '#7d8590'; ctx.font = '8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(ex.label || ex.kind, exX, exY + 21);
+      ctx.fillStyle = ex.kind === 'custom' ? '#cfd6e0' : '#7d8590';
+      ctx.font = '8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+      ctx.fillText((ex.emoji ? ex.emoji + ' ' : '') + (ex.label || ex.kind), exX, exY + 25);
       ctx.restore();
     });
 
@@ -508,22 +648,24 @@
       }
     }
 
-    // 7. Draw the 4 Agents (sorted by Y for clean overlap)
-    const order = st.agents.map((a, i) => ({ a, s: slots[i] || { state: 'idle' }, i })).sort((p, q) => p.a.y - q.a.y);
-    order.forEach(({ a, s, i }) => {
+    // 7. Draw the 4 Agents (sorted by Y for clean overlap) with Tamagotchi moods & expressions
+    const order = st.agents.map((a, i) => ({ a, s: slots[i] || { state: 'idle' }, pet: petFor(a.name), i })).sort((p, q) => p.a.y - q.a.y);
+    order.forEach(({ a, s, pet, i }) => {
       const ax = a.x * W, ay = a.y * H;
-      const bob = a.walking ? Math.sin(a.phase * 2.5) * 2.5 : Math.sin(a.phase) * 0.8;
-      const color = s.state === 'idle' ? EXEC_COLOR.idle : (EXEC_COLOR[s.executor] || EXEC_COLOR.local);
+      const celebrating = pet.activity === 'playing' || pet.activity === 'celebrating';
+      const napping = pet.activity === 'napping' || pet.mood === 'sleepy';
+      const bob = celebrating ? -Math.abs(Math.sin(now / 120 + i)) * 6 : (a.walking ? Math.sin(a.phase * 2.5) * 2.5 : Math.sin(a.phase) * 0.8);
+      const color = s.state === 'idle' ? (pet.mood === 'in_the_zone' ? '#a371f7' : EXEC_COLOR.idle) : (EXEC_COLOR[s.executor] || EXEC_COLOR.local);
 
       // Soft floor shadow
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
       ctx.beginPath(); ctx.ellipse(ax, ay + 12, 11, 4.5, 0, 0, Math.PI * 2); ctx.fill();
 
-      // Active / Approval pulse halo
-      if (s.state !== 'idle') {
-        const pulse = 15 + Math.sin(now / 280 + i) * 2.5;
-        ctx.strokeStyle = s.state === 'approval' ? '#e3b341' : color;
-        ctx.globalAlpha = 0.45;
+      // Active / Approval / In-the-Zone pulse halo
+      if (s.state !== 'idle' || pet.mood === 'in_the_zone' || celebrating) {
+        const pulse = 15 + Math.sin(now / 260 + i) * 2.5;
+        ctx.strokeStyle = s.state === 'approval' ? '#e3b341' : (celebrating ? '#f472b6' : color);
+        ctx.globalAlpha = 0.48;
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(ax, ay + bob, pulse, 0, Math.PI * 2); ctx.stroke();
         ctx.globalAlpha = 1;
@@ -534,15 +676,49 @@
       roundRect(ctx, ax - 9, ay - 2 + bob, 18, 13, 5); ctx.fill();
       ctx.fillStyle = '#f1d7c4';
       ctx.beginPath(); ctx.arc(ax, ay - 7 + bob, 6.5, 0, Math.PI * 2); ctx.fill();
-      // Eyes
-      ctx.fillStyle = '#13161c';
-      ctx.fillRect(ax - 3, ay - 8 + bob, 1.8, 2);
-      ctx.fillRect(ax + 1.2, ay - 8 + bob, 1.8, 2);
 
-      // Name label underneath
+      // Tamagotchi facial expressions
+      ctx.strokeStyle = '#13161c'; ctx.fillStyle = '#13161c'; ctx.lineWidth = 1.3;
+      if (napping) {
+        // Closed sleepy eyes + tiny zZz
+        ctx.beginPath(); ctx.moveTo(ax - 4, ay - 7 + bob); ctx.lineTo(ax - 1.2, ay - 7 + bob);
+        ctx.moveTo(ax + 1.2, ay - 7 + bob); ctx.lineTo(ax + 4, ay - 7 + bob); ctx.stroke();
+        ctx.fillStyle = '#58a6ff'; ctx.font = '9px ui-monospace, monospace'; ctx.textAlign = 'left';
+        ctx.fillText('zZz', ax + 8, ay - 12 + bob);
+      } else if (pet.mood === 'happy' || pet.mood === 'playful' || pet.mood === 'in_the_zone') {
+        // Happy curved eyes + smile
+        ctx.beginPath();
+        ctx.arc(ax - 2.3, ay - 7.5 + bob, 1.5, Math.PI, 0);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(ax + 2.3, ay - 7.5 + bob, 1.5, Math.PI, 0);
+        ctx.stroke();
+        ctx.beginPath(); ctx.arc(ax, ay - 5.2 + bob, 2.0, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      } else {
+        ctx.fillRect(ax - 3, ay - 8 + bob, 1.8, 2);
+        ctx.fillRect(ax + 1.2, ay - 8 + bob, 1.8, 2);
+      }
+      if (pet.activity === 'coffee') {
+        ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText('☕', ax + 8, ay + 2 + bob);
+      }
+
+      // Name + Level label underneath
       ctx.fillStyle = st.selected === a.slot ? '#d97757' : '#cfd6e0';
       ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(a.name, ax, ay + 23);
+      ctx.fillText(`${a.name} · L${pet.level || 1}`, ax, ay + 23);
+    });
+
+    // 7.5 Floating Tamagotchi Particles (hearts, sparkles, coffee, zZz)
+    st.particles.forEach((p) => {
+      const alpha = Math.max(0, 1 - p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.text, p.x * W, p.y * H);
+      ctx.restore();
     });
 
     // 8. Speech Bubbles (drawn on top so they are always readable)
@@ -578,12 +754,57 @@
     st.raf = requestAnimationFrame(loop);
   }
 
+  function normCoords(e) {
+    const r = st.canvas.getBoundingClientRect();
+    return { nx: (e.clientX - r.left) / r.width, ny: (e.clientY - r.top) / r.height };
+  }
+
+  function onCanvasDown(e) {
+    if (!st.canvas) return;
+    const { nx, ny } = normCoords(e);
+    // Check if user grabbed a room extra to drag-and-drop it
+    const extras = st.room.extras || [];
+    for (let i = extras.length - 1; i >= 0; i--) {
+      const ex = extras[i];
+      if (ex.id && Math.hypot(ex.x - nx, ex.y - ny) < 0.05) {
+        st.dragging = { itemId: ex.id, idx: i };
+        st.canvas.style.cursor = 'grabbing';
+        return;
+      }
+    }
+  }
+
+  function onCanvasMove(e) {
+    if (!st.dragging || !st.canvas) return;
+    const { nx, ny } = normCoords(e);
+    const ex = (st.room.extras || []).find((x) => x.id === st.dragging.itemId);
+    if (ex) {
+      ex.x = Math.max(0.08, Math.min(0.92, nx));
+      ex.y = Math.max(0.12, Math.min(0.88, ny));
+    }
+  }
+
+  async function onCanvasUp() {
+    if (!st.dragging) return;
+    const id = st.dragging.itemId;
+    st.dragging = null;
+    if (st.canvas) st.canvas.style.cursor = 'pointer';
+    const ex = (st.room.extras || []).find((x) => x.id === id);
+    if (ex) {
+      try { await CBM.api('/api/office/lounge', { action: 'move_item', item_id: id, x: ex.x, y: ex.y }); } catch (e) {}
+    }
+  }
+
+  function onCanvasDblClick(e) {
+    if (!st.canvas) return;
+    const { nx, ny } = normCoords(e);
+    const hit = st.agents.find((a) => Math.hypot(a.x - nx, a.y - ny) < 0.08);
+    if (hit) careAgent(hit.name, 'pet');
+  }
+
   function onCanvasClick(e) {
-    const cv = st.canvas;
-    if (!cv) return;
-    const r = cv.getBoundingClientRect();
-    const nx = (e.clientX - r.left) / r.width;
-    const ny = (e.clientY - r.top) / r.height;
+    if (!st.canvas) return;
+    const { nx, ny } = normCoords(e);
     // Check agents first, then desks
     let hit = 0, best = 0.08;
     st.agents.forEach((a) => {
@@ -607,6 +828,7 @@
       h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
       m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
       m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
+      m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
       h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
       h('span', { text: m.text }))) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
@@ -628,16 +850,36 @@
       return;
     }
 
+    const pet = petFor(agent.name);
+    const vbar = (lbl, val, col) => h('div', { class: 'of-vrow' },
+      h('div', { class: 'top' }, h('span', { text: lbl }), h('span', { text: `${val}%` })),
+      h('div', { class: 'of-vbar' }, h('i', { style: `width:${Math.max(0, Math.min(100, val))}%;background:${col}` })));
+    const customItems = ((st.room && st.room.extras) || []).filter((e) => e.kind === 'custom' && e.gifted_to !== agent.name);
+
     st.detail.replaceChildren(h('div', { class: 'of-side' },
       h('div', {},
-        h('h3', { text: `❯ ${agent.name} · Desk ${s.slot}` }),
+        h('h3', { text: `❯ ${agent.name} · Lv.${pet.level || 1} ${pet.title || 'Rookie'}` }),
         h('div', { class: 'of-inspect' },
           h('div', { class: 'of-card-top' },
             h('span', { class: 'of-pill ' + (s.state === 'approval' ? 'warn' : s.state !== 'idle' ? 'run' : ''), text: s.state }),
-            s.executor ? h('span', { class: 'of-pill accent', text: s.executor + (s.model ? ' · ' + s.model : '') }) : null,
-            s.compute ? h('span', { class: 'of-pill', text: s.compute.toUpperCase() }) : null,
+            h('span', { class: 'of-pill accent', text: (pet.mood || 'focused').replace(/_/g, ' ') }),
+            s.executor ? h('span', { class: 'of-pill', text: s.executor }) : null,
             s.desk_slot ? h('span', { class: 'of-pill', text: `VM :${s.desk_slot}` }) : null),
-          h('div', { class: 'of-card-title', style: 'margin-top:6px', text: s.title }),
+          h('div', { class: 'of-vitals' },
+            vbar('Energy', pet.energy ?? 85, '#3fb950'),
+            vbar('Mood', pet.happiness ?? 82, '#f472b6'),
+            vbar('Spark', pet.spark ?? 80, '#58a6ff'),
+            vbar('Bond', pet.bond ?? 35, '#e3b341')),
+          h('div', { class: 'of-care-row' },
+            h('button', { class: 'small', onclick: () => careAgent(agent.name, 'coffee') }, '☕ Coffee'),
+            h('button', { class: 'small', onclick: () => careAgent(agent.name, 'praise') }, '🙌 Praise'),
+            h('button', { class: 'small', onclick: () => careAgent(agent.name, 'play') }, '🎮 Play'),
+            h('button', { class: 'small', onclick: () => careAgent(agent.name, 'nap') }, '💤 Nap'),
+            customItems.length ? h('button', { class: 'small', onclick: () => giftExistingItem(customItems[customItems.length - 1].id, agent.name) },
+              `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
+          (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
+            pet.gifts.map((g) => h('span', { class: 'of-gift-chip', text: `🎁 ${g}` }))) : null,
+          h('div', { class: 'of-card-title', style: 'margin-top:7px', text: s.title }),
           h('div', { class: 'of-card-sub', text: s.status + (s.started ? ` · ${elapsed(s.started)}` : '') }),
           s.project ? h('div', { class: 'of-card-sub mono', text: 'project: ' + s.project }) : null,
           h('div', { class: 'of-card-acts' },
@@ -651,15 +893,19 @@
               try { await CBM.api('/api/dispatch/cancel', { id: s.task_id }); CBM.toast('Stopped'); fetchOffice(); } catch (e) { CBM.toast(e.message); }
             } }, 'Stop') : null,
             !s.task_id ? h('button', { class: 'small', onclick: () => {
-              const inp = st.main && st.main.querySelector('.of-cmd input');
+              st.noteTarget = agent.name; paintDetail();
+              const inp = st.detail && st.detail.querySelector('.of-comms-in input');
               if (inp) inp.focus();
-            } }, 'Assign work') : null))),
+            } }, `Chat with ${agent.name}`) : null))),
       h('div', { style: 'flex:1;display:flex;flex-direction:column;min-height:0' },
         h('h3', { text: '❯ Office Comms' }),
         h('div', { class: 'of-comms' },
           h('div', { class: 'of-comms-log' }, ...renderCommsRows(mergedComms)),
           h('div', { class: 'of-comms-in' },
-            h('input', { value: st.noteText, placeholder: 'Broadcast to office…',
+            h('select', { value: st.noteTarget, onchange: (e) => { st.noteTarget = e.target.value; } },
+              h('option', { value: 'Office', selected: st.noteTarget === 'Office', text: 'All' }),
+              ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.noteTarget === nm, text: '@' + nm }))),
+            h('input', { value: st.noteText, placeholder: st.noteTarget === 'Office' ? 'Talk to office…' : `Talk to ${st.noteTarget}…`,
               oninput: (e) => { st.noteText = e.target.value; },
               onkeydown: (e) => { if (e.key === 'Enter') sendNote(); } }),
             h('button', { class: 'small', onclick: sendNote }, 'Say'))))));
@@ -681,8 +927,12 @@
     const idleSlots = slots.filter((s) => s.state === 'idle');
 
     if (!st.canvas) {
-      st.canvas = h('canvas', { class: 'of-canvas', title: 'Click any agent or desk to inspect' });
+      st.canvas = h('canvas', { class: 'of-canvas', title: 'Click agent to inspect · Double-click to pat · Drag items to move' });
       st.canvas.addEventListener('click', onCanvasClick);
+      st.canvas.addEventListener('dblclick', onCanvasDblClick);
+      st.canvas.addEventListener('mousedown', onCanvasDown);
+      window.addEventListener('mousemove', onCanvasMove);
+      window.addEventListener('mouseup', onCanvasUp);
       st.ctx = st.canvas.getContext('2d');
     }
 
@@ -713,6 +963,15 @@
           h('span', { text: sum.web ? 'web: on' : 'web: off' }),
           h('span', { text: `level ${sum.level ?? 0}` }))),
       st.canvas,
+      h('div', { class: 'of-workshop' },
+        h('span', { class: 'lbl', text: '🔨 Workshop:' }),
+        h('input', { value: st.craftText, placeholder: 'Type any object to build (e.g. neon fish tank, bonsai, lava lamp, mini hoop)…',
+          oninput: (e) => { st.craftText = e.target.value; },
+          onkeydown: (e) => { if (e.key === 'Enter') craftItem(); } }),
+        h('select', { value: st.craftGift, onchange: (e) => { st.craftGift = e.target.value; } },
+          h('option', { value: '', selected: !st.craftGift, text: 'Place in Room' }),
+          ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.craftGift === nm, text: `Gift to ${nm}` }))),
+        h('button', { class: 'small primary', onclick: craftItem }, 'Build & Give')),
       h('div', { class: 'of-legend' },
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.claude}` }), 'Claude'),
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.gemini}` }), 'Gemini'),

@@ -85,3 +85,26 @@
 .of-idea-srcs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .of-idea-srcs a { font-family: var(--mono); font-size: 10.5px; color: #58a6ff; text-decoration: none; }
 .of-idea-srcs a:hover { text-decoration: underline; }
+
+/* Object Workshop bar inside the Office stage */
+.of-workshop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px;
+  background: rgba(15, 19, 26, .96); border-top: 1px solid #232833; font-family: var(--mono); font-size: 11.5px; flex: none; }
+.of-workshop .lbl { color: var(--accent); font-weight: 650; white-space: nowrap; }
+.of-workshop input { flex: 1 1 180px; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+  background: var(--code-bg); font-family: var(--mono); font-size: 12px; min-width: 0; }
+.of-workshop select { border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px;
+  background: var(--code-bg); font-family: var(--mono); font-size: 11.5px; }
+
+/* Tamagotchi Agent Vitals & Care Controls */
+.of-vitals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; margin: 8px 0; }
+.of-vrow { display: flex; flex-direction: column; gap: 2px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.of-vrow .top { display: flex; justify-content: space-between; }
+.of-vbar { height: 5px; border-radius: 99px; background: #1e2430; overflow: hidden; }
+.of-vbar i { display: block; height: 100%; border-radius: 99px; transition: width .35s ease; }
+.of-care-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.of-care-row button { font-size: 11.5px; padding: 3px 7px; }
+.of-gifts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.of-gift-chip { font-family: var(--mono); font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  background: rgba(163, 113, 247, .14); border: 1px solid rgba(163, 113, 247, .35); color: #d2b4ff; }
+.of-comms-in select { border: 1px solid var(--border); border-radius: 6px; padding: 3px 5px;
+  background: var(--code-bg); font-family: var(--mono); font-size: 11px; max-width: 82px; }

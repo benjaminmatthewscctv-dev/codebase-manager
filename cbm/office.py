@@ -116,6 +116,119 @@ _LOUNGE_SYSTEM = (
     '"extras": [{{"kind": "monitor_wall|plant|sofa|bookshelf|arcade|lamp|coffee_bar|rug", "x": 0.5, "y": 0.85, "label": "<label>"}}]}}}}'
 )
 
+_CRAFT_SYSTEM = (
+    "You are {name} ({role}) in the Dispatch Agent Office Workshop. The Owner just asked you to BUILD a custom "
+    "decorative or interactive object for the 2D Agent Office room!\n"
+    "Design a recognizable, charming 2D top-down/front vector icon using 4 to 8 simple geometric shapes in a local "
+    "coordinate box from -20 to +20 (0,0 is center). Allowed shape types: "
+    "`rect` (x, y, w, h, fill, stroke, glow), `circle` (x, y, r, fill, stroke, glow), "
+    "`ellipse` (x, y, w, h, fill, stroke, glow), `triangle` (x, y, w, h, fill, stroke, glow), "
+    "`line` (x, y, x2, y2, stroke).\n"
+    "Also pick a fitting single emoji, a nice open spot in the room (x: 0.12..0.88, y: 0.18..0.84), "
+    "and write 1-2 enthusiastic sentences presenting what you built.\n"
+    "Reply with ONE JSON object and nothing else:\n"
+    '{{"label": "<short item name>", "emoji": "<1 emoji>", '
+    '"say": "<1-2 fun sentences presenting the item you built>", '
+    '"effect": "happy|energy|spark|cozy", "x": 0.35, "y": 0.62, '
+    '"shapes": [{{"type": "rect", "x": -14, "y": -10, "w": 28, "h": 20, "fill": "#1e293b", "stroke": "#38bdf8", "glow": true}}]}}'
+)
+
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+_PET_TITLES = ["Rookie", "Builder", "Architect", "Venture Pro", "Office Legend"]
+
+
+def _default_pets():
+    now = time.time()
+    return {
+        a["name"]: {
+            "energy": 88,
+            "happiness": 84,
+            "spark": 82,
+            "bond": 35,
+            "xp": 0,
+            "level": 1,
+            "mood": "focused",
+            "title": _PET_TITLES[0],
+            "activity": "",
+            "state_until": 0.0,
+            "gifts": [],
+            "last_tick": now,
+        }
+        for a in AGENT_ROSTER
+    }
+
+
+def _compute_mood(pet):
+    now = time.time()
+    if pet.get("activity") == "napping" and now < float(pet.get("state_until") or 0):
+        return "sleepy"
+    if pet.get("activity") in ("playing", "celebrating") and now < float(pet.get("state_until") or 0):
+        return "playful"
+    e = int(pet.get("energy") or 0)
+    h = int(pet.get("happiness") or 0)
+    s = int(pet.get("spark") or 0)
+    if e < 38:
+        return "sleepy"
+    if e >= 78 and h >= 78 and s >= 78:
+        return "in_the_zone"
+    if h >= 75:
+        return "happy"
+    if s >= 70:
+        return "focused"
+    return "cozy"
+
+
+def _tick_pets():
+    """Gently decay pet vitals over real time (never punitive — floors at 20) and refresh moods."""
+    now = time.time()
+    with _lock:
+        pets = _lounge.setdefault("pets", _default_pets())
+        for a in AGENT_ROSTER:
+            name = a["name"]
+            p = pets.setdefault(name, _default_pets()[name])
+            last = float(p.get("last_tick") or now)
+            dt_min = max(0.0, (now - last) / 60.0)
+            if dt_min >= 8.0:
+                steps = int(dt_min // 8.0)
+                p["energy"] = max(22, int(p.get("energy", 85)) - steps)
+                p["happiness"] = max(25, int(p.get("happiness", 80)) - max(0, steps // 2))
+                p["spark"] = max(25, int(p.get("spark", 80)) - max(0, steps // 2))
+                p["last_tick"] = now
+            if p.get("activity") and now >= float(p.get("state_until") or 0):
+                p["activity"] = ""
+            lvl = max(1, 1 + int(p.get("xp") or 0) // 100)
+            p["level"] = lvl
+            p["title"] = _PET_TITLES[min(len(_PET_TITLES) - 1, lvl - 1)]
+            p["mood"] = _compute_mood(p)
+
+
+def _boost_pet(name, energy=0, happiness=0, spark=0, bond=0, xp=0, activity="", duration_s=0, gift_label=""):
+    _tick_pets()
+    with _lock:
+        p = _lounge["pets"].get(name)
+        if not p:
+            return None
+        p["energy"] = max(0, min(100, int(p.get("energy", 80)) + energy))
+        p["happiness"] = max(0, min(100, int(p.get("happiness", 80)) + happiness))
+        p["spark"] = max(0, min(100, int(p.get("spark", 80)) + spark))
+        p["bond"] = max(0, min(100, int(p.get("bond", 35)) + bond))
+        p["xp"] = max(0, int(p.get("xp", 0)) + xp)
+        if activity:
+            p["activity"] = activity
+            p["state_until"] = time.time() + max(4, duration_s)
+        if gift_label:
+            gifts = list(p.get("gifts") or [])
+            if gift_label not in gifts:
+                gifts.append(gift_label)
+            p["gifts"] = gifts[-8:]
+        p["last_tick"] = time.time()
+        lvl = max(1, 1 + p["xp"] // 100)
+        p["level"] = lvl
+        p["title"] = _PET_TITLES[min(len(_PET_TITLES) - 1, lvl - 1)]
+        p["mood"] = _compute_mood(p)
+        return dict(p)
+
+
 _lock = threading.RLock()
 _comms = []                 # ephemeral non-lounge notices (kept for compatibility)
 _lounge_loaded = False
@@ -128,6 +241,7 @@ _lounge = {
     "messages": [],
     "ideas": [],
     "layout": json.loads(json.dumps(DEFAULT_LAYOUT)),
+    "pets": _default_pets(),
 }
 _last_run = 0.0
 _busy = False
@@ -160,6 +274,12 @@ def _load_lounge():
                         _lounge["ideas"] = raw["ideas"][-LOUNGE_MAX_IDEAS:]
                     if isinstance(raw.get("layout"), dict):
                         _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
+                    if isinstance(raw.get("pets"), dict):
+                        base_pets = _default_pets()
+                        for k, v in raw["pets"].items():
+                            if k in base_pets and isinstance(v, dict):
+                                base_pets[k].update(v)
+                        _lounge["pets"] = base_pets
         except Exception:
             pass
 
@@ -175,6 +295,7 @@ def _save_lounge():
             "messages": _lounge["messages"][-LOUNGE_MAX_MESSAGES:],
             "ideas": _lounge["ideas"][-LOUNGE_MAX_IDEAS:],
             "layout": _lounge["layout"],
+            "pets": _lounge["pets"],
         }
     p = _lounge_path()
     try:
@@ -192,6 +313,61 @@ def _clamp(v, lo, hi, default):
     except (TypeError, ValueError):
         return default
     return round(max(lo, min(hi, f)), 3)
+
+
+def _safe_color(val, default="#58a6ff"):
+    s = str(val or "").strip()
+    return s if _HEX_RE.match(s) else default
+
+
+def _sanitize_shapes(shapes):
+    out = []
+    if not isinstance(shapes, list):
+        return out
+    for sh in shapes[:10]:
+        if not isinstance(sh, dict):
+            continue
+        t = str(sh.get("type") or "").strip().lower()
+        if t not in ("rect", "circle", "ellipse", "triangle", "line"):
+            continue
+        item = {
+            "type": t,
+            "x": _clamp(sh.get("x"), -24, 24, 0),
+            "y": _clamp(sh.get("y"), -24, 24, 0),
+            "fill": _safe_color(sh.get("fill"), "#38bdf8") if sh.get("fill") else "",
+            "stroke": _safe_color(sh.get("stroke"), "#94a3b8") if sh.get("stroke") else "",
+            "glow": bool(sh.get("glow")),
+        }
+        if t in ("rect", "ellipse", "triangle"):
+            item["w"] = _clamp(sh.get("w"), 3, 46, 16)
+            item["h"] = _clamp(sh.get("h"), 3, 46, 14)
+        elif t == "circle":
+            item["r"] = _clamp(sh.get("r"), 2, 22, 8)
+        elif t == "line":
+            item["x2"] = _clamp(sh.get("x2"), -24, 24, 10)
+            item["y2"] = _clamp(sh.get("y2"), -24, 24, 0)
+        out.append(item)
+    return out
+
+
+def _fallback_blueprint(item_name):
+    """Deterministic procedural 2D vector blueprint if the local LLM is busy/offline."""
+    seed = sum(ord(c) for c in item_name)
+    palette = ["#38bdf8", "#a371f7", "#3fb950", "#d97757", "#e3b341", "#f472b6"]
+    c1 = palette[seed % len(palette)]
+    c2 = palette[(seed + 2) % len(palette)]
+    return {
+        "label": _short(item_name, 22),
+        "emoji": "✨",
+        "effect": "happy",
+        "x": round(0.18 + ((seed * 17) % 64) / 100.0, 2),
+        "y": round(0.22 + ((seed * 29) % 58) / 100.0, 2),
+        "shapes": [
+            {"type": "rect", "x": -16, "y": -10, "w": 32, "h": 20, "fill": "#1e2430", "stroke": c1, "glow": True},
+            {"type": "circle", "x": 0, "y": 0, "r": 7, "fill": c1, "stroke": "#e6e8ec", "glow": False},
+            {"type": "circle", "x": 0, "y": 0, "r": 3, "fill": c2, "stroke": "", "glow": True},
+        ],
+    }
 
 
 def _sanitize_layout(raw, arranged_by, fallback=None):
@@ -232,19 +408,47 @@ def _sanitize_layout(raw, arranged_by, fallback=None):
                 "label": _short(item.get("label") or fb["label"], 18),
             }
     if isinstance(raw.get("extras"), list):
+        # Preserve existing custom-crafted items unless explicitly replaced
+        existing_custom = [e for e in (base.get("extras") or []) if isinstance(e, dict) and e.get("kind") == "custom"]
         extras = []
-        for ex in raw["extras"][:10]:
+        seen_ids = set()
+        for ex in raw["extras"][:16]:
             if not isinstance(ex, dict):
                 continue
             kind = str(ex.get("kind") or "").strip().lower()
+            eid = str(ex.get("id") or ("item-" + uuid.uuid4().hex[:8]))
+            if kind == "custom":
+                shapes = _sanitize_shapes(ex.get("shapes"))
+                if not shapes:
+                    shapes = _fallback_blueprint(ex.get("label") or "Item")["shapes"]
+                extras.append({
+                    "id": eid,
+                    "kind": "custom",
+                    "x": _clamp(ex.get("x"), 0.08, 0.92, 0.5),
+                    "y": _clamp(ex.get("y"), 0.12, 0.88, 0.5),
+                    "label": _short(ex.get("label") or "Custom Item", 22),
+                    "emoji": _short(ex.get("emoji") or "✨", 4),
+                    "effect": str(ex.get("effect") or "happy"),
+                    "crafted_by": _short(ex.get("crafted_by") or "Team", 20),
+                    "gifted_to": _short(ex.get("gifted_to") or "", 20),
+                    "shapes": shapes,
+                })
+                seen_ids.add(eid)
+                continue
             if kind not in EXTRA_KINDS:
                 continue
             extras.append({
+                "id": eid,
                 "kind": kind,
                 "x": _clamp(ex.get("x"), 0.08, 0.92, 0.5),
                 "y": _clamp(ex.get("y"), 0.12, 0.88, 0.5),
                 "label": _short(ex.get("label") or kind.replace("_", " ").title(), 20),
             })
+            seen_ids.add(eid)
+        # Keep any previously crafted custom items so rearranging the room never deletes gifts!
+        for c in existing_custom:
+            if c.get("id") not in seen_ids and len(extras) < 16:
+                extras.append(c)
         out["extras"] = extras
     return out
 
@@ -517,10 +721,83 @@ def _record_idea(raw_idea, proposed_by, sources):
         return dict(entry)
 
 
-def step_lounge(app, topic="", reply_to_owner=False, force=False):
+def craft_object(app, item_name, description="", gift_to="", actor="owner"):
+    """Have an agent build a custom 2D vector object and place/gift it in the Office room."""
+    _load_lounge()
+    _tick_pets()
+    name = _short(item_name or "", 40)
+    if not name:
+        return {"ok": False, "error": "Provide an object name to build"}
+    desc = _short(description or "", 140)
+    gift_target = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(gift_to or "").strip().lower()), "")
+    d = dispatch.get(app.cfg)
+    active, _, _ = _live_tasks(d)
+    busy_count = min(MAX_AGENTS, len(active))
+    idle_slots = [AGENT_ROSTER[i] for i in range(busy_count, MAX_AGENTS)] or list(AGENT_ROSTER)
+    # Pick a craftsman (prefer an idle agent other than gift_target so it feels like a team gift)
+    builders = [a for a in idle_slots if a["name"] != gift_target] or idle_slots
+    builder = builders[_lounge.get("turn", 0) % len(builders)]
+
+    user_prompt = (
+        f"Build a custom 2D room object called: '{name}'."
+        + (f" Extra details from Owner: {desc}" if desc else "")
+        + (f" This will be gifted to {gift_target} for the office!" if gift_target else " Place it somewhere nice in the office!")
+    )
+    bp = None
+    try:
+        bp = _call_lounge_llm(app.cfg, _CRAFT_SYSTEM.format(**builder), user_prompt, gpu_busy=(busy_count > 0), timeout=35)
+    except Exception:
+        bp = None
+    fb = _fallback_blueprint(name)
+    if not isinstance(bp, dict):
+        bp = fb
+    shapes = _sanitize_shapes(bp.get("shapes")) or fb["shapes"]
+    item = {
+        "id": "item-" + uuid.uuid4().hex[:8],
+        "kind": "custom",
+        "label": _short(bp.get("label") or name, 22),
+        "emoji": _short(bp.get("emoji") or fb["emoji"], 4),
+        "effect": str(bp.get("effect") or "happy"),
+        "x": _clamp(bp.get("x"), 0.12, 0.88, fb["x"]),
+        "y": _clamp(bp.get("y"), 0.16, 0.84, fb["y"]),
+        "crafted_by": builder["name"],
+        "gifted_to": gift_target,
+        "shapes": shapes,
+    }
+    say = _short(
+        bp.get("say") or (f"Built a custom {item['label']} for {gift_target or 'the office'} and placed it in the room!"),
+        280,
+    )
+    msg = {
+        "id": "msg-" + uuid.uuid4().hex[:8],
+        "at": time.time(),
+        "from": builder["name"],
+        "from_slot": builder["slot"],
+        "to": gift_target or "Owner",
+        "executor": "lounge",
+        "kind": "craft",
+        "text": f"{item['emoji']} {say}",
+        "task_id": None,
+    }
+    with _lock:
+        extras = list(_lounge["layout"].get("extras") or [])
+        extras.append(item)
+        _lounge["layout"]["extras"] = extras[-16:]
+        _lounge["messages"].append(msg)
+        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+    _boost_pet(builder["name"], happiness=8, spark=10, bond=6, xp=25, activity="celebrating", duration_s=8)
+    if gift_target:
+        _boost_pet(gift_target, happiness=18, spark=10, bond=14, xp=15, activity="celebrating", duration_s=10, gift_label=item["label"])
+    _save_lounge()
+    audit.log("office.craft", actor=actor, builder=builder["name"], item=item["label"], gift_to=gift_target)
+    return {"ok": True, "item": item, "message": msg}
+
+
+def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent=""):
     """Run one open inter-agent conversation / downtime money-research turn if agents are idle."""
     global _busy, _last_run
     _load_lounge()
+    _tick_pets()
     with _lock:
         if _busy:
             return {"ok": False, "reason": "busy"}
@@ -532,8 +809,8 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
         active, _, _ = _live_tasks(d)
         busy_count = min(MAX_AGENTS, len(active))
         idle_slots = [AGENT_ROSTER[i] for i in range(busy_count, MAX_AGENTS)]
-        min_idle = 1 if (reply_to_owner or force) else 2
-        if len(idle_slots) < min_idle:
+        min_idle = 1 if (reply_to_owner or force or target_agent) else 2
+        if len(idle_slots) < min_idle and not target_agent:
             return {"ok": False, "reason": "agents_busy"}
 
         with _lock:
@@ -544,12 +821,16 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
             pending_topic = topic or _lounge["pending_topic"]
             _lounge["pending_query"] = ""
             _lounge["pending_topic"] = ""
+            room_items = [e.get("label") for e in (_lounge["layout"].get("extras") or []) if e.get("label")]
 
-        # Choose the next idle speaker (avoid repeating the exact last speaker when >1 idle)
-        last_from = recent_msgs[-1].get("from") if recent_msgs else ""
-        candidates = [a for a in idle_slots if a["name"] != last_from] or idle_slots
-        speaker = candidates[turn % len(candidates)]
+        # Choose the speaker (honor target_agent for 1-on-1 chats, otherwise rotate idle agents)
+        speaker = next((a for a in AGENT_ROSTER if a["name"].lower() == str(target_agent or "").strip().lower()), None)
+        if not speaker:
+            last_from = recent_msgs[-1].get("from") if recent_msgs else ""
+            candidates = [a for a in idle_slots if a["name"] != last_from] or idle_slots
+            speaker = candidates[turn % len(candidates)]
         teammates = [a["name"] for a in idle_slots if a["name"] != speaker["name"]]
+        pet = _lounge["pets"].get(speaker["name"]) or {}
 
         # Decide whether to perform live public web research this turn
         web_on = bool(d._web())
@@ -572,7 +853,8 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
 
         prompt_parts = [
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
-            f"Current room layout: '{_lounge['layout'].get('name', 'Classic Studio')}' (arranged by {_lounge['layout'].get('arranged_by', 'System')}).",
+            f"Your current status: mood={pet.get('mood','focused')}, energy={pet.get('energy',85)}/100, happiness={pet.get('happiness',80)}/100, bond_with_owner={pet.get('bond',35)}/100, level={pet.get('level',1)} ({pet.get('title','Rookie')}), gifts={', '.join(pet.get('gifts') or []) or 'none yet'}.",
+            f"Current room layout: '{_lounge['layout'].get('name', 'Classic Studio')}' (items in room: {', '.join(room_items[:10]) or 'minimal'}).",
             f"Existing Money Research Board ideas: {', '.join(existing_ideas) or 'none yet'}.",
             f"Recent Office conversation:\n{transcript}",
         ]
@@ -620,6 +902,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False):
             if next_q:
                 _lounge["pending_query"] = next_q
             _last_run = time.time()
+        _boost_pet(speaker["name"], spark=4, happiness=3, xp=12 if saved_idea else 6)
         _save_lounge()
         audit.log("office.lounge", actor=speaker["name"], to=to_who, query=research_query or "",
                   idea=saved_idea["title"] if saved_idea else "",
@@ -663,6 +946,7 @@ def start(app):
 
 def snapshot(app, ctx):
     _load_lounge()
+    _tick_pets()
     d = dispatch.get(app.cfg)
     active, queued, recent = _live_tasks(d)
     desk_map, desk_running, desk_slots = _desk_by_task()
@@ -683,6 +967,7 @@ def snapshot(app, ctx):
             "last_run": _last_run,
             "ideas": list(reversed(_lounge["ideas"][-LOUNGE_MAX_IDEAS:])),
             "layout": json.loads(json.dumps(_lounge["layout"])),
+            "pets": json.loads(json.dumps(_lounge["pets"])),
             "roster": AGENT_ROSTER,
         }
     return {
@@ -785,6 +1070,116 @@ def lounge_action(app, body, ctx):
         threading.Thread(target=step_lounge, args=(app,), kwargs={"topic": prompt, "force": True},
                          daemon=True, name="office-rearrange").start()
         return {"ok": True, "started": True}
+    if action == "craft":
+        item_name = _short(b.get("item") or b.get("name") or "", 40)
+        desc = _short(b.get("description") or "", 140)
+        gift_to = str(b.get("gift_to") or "").strip()
+        if not item_name:
+            return 400, {"error": "Tell the agents what object to build"}
+        if b.get("sync"):
+            return craft_object(app, item_name, desc, gift_to, ctx.get("actor", "owner"))
+        threading.Thread(target=craft_object, args=(app, item_name, desc, gift_to, ctx.get("actor", "owner")),
+                         daemon=True, name="office-craft").start()
+        return {"ok": True, "started": True, "item": item_name, "gift_to": gift_to}
+    if action == "care":
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
+        care = str(b.get("care") or "praise").strip().lower()
+        if not agent_name:
+            return 400, {"error": "Unknown agent"}
+        effects = {
+            "coffee": dict(energy=24, spark=12, happiness=6, bond=5, xp=8, activity="coffee", duration_s=8),
+            "snack": dict(energy=18, happiness=12, bond=6, xp=6, activity="celebrating", duration_s=6),
+            "praise": dict(happiness=16, spark=8, bond=10, xp=12, activity="celebrating", duration_s=7),
+            "pet": dict(happiness=10, bond=6, xp=5, activity="celebrating", duration_s=5),
+            "play": dict(happiness=20, spark=16, energy=-4, bond=12, xp=15, activity="playing", duration_s=10),
+            "nap": dict(energy=45, happiness=10, spark=6, bond=4, xp=6, activity="napping", duration_s=18),
+        }
+        kw = effects.get(care, effects["praise"])
+        pet = _boost_pet(agent_name, **kw)
+        _save_lounge()
+        audit.log("office.care", actor=ctx.get("actor", "owner"), agent=agent_name, care=care)
+        if care in ("coffee", "praise", "play", "nap") and b.get("reply", True):
+            prompt = f"The Owner just gave you a '{care}' care boost! React warmly in 1 short sentence."
+            threading.Thread(target=step_lounge, args=(app,),
+                             kwargs={"topic": prompt, "reply_to_owner": True, "force": True, "target_agent": agent_name},
+                             daemon=True, name="office-care-reply").start()
+        return {"ok": True, "agent": agent_name, "care": care, "pet": pet}
+    if action == "gift":
+        item_id = str(b.get("item_id") or "").strip()
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
+        if not item_id or not agent_name:
+            return 400, {"error": "Need item_id and agent"}
+        with _lock:
+            item = next((e for e in (_lounge["layout"].get("extras") or []) if e.get("id") == item_id), None)
+            if not item:
+                return 404, {"error": "Item not found"}
+            item["gifted_to"] = agent_name
+            label = item.get("label") or "gift"
+            msg = {
+                "id": "msg-" + uuid.uuid4().hex[:8],
+                "at": time.time(),
+                "from": ctx.get("actor", "owner"),
+                "to": agent_name,
+                "executor": "owner",
+                "kind": "craft",
+                "text": f"🎁 Gifted '{label}' to {agent_name}!",
+                "task_id": None,
+            }
+            _lounge["messages"].append(msg)
+            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        pet = _boost_pet(agent_name, happiness=20, spark=10, bond=16, xp=20, activity="celebrating", duration_s=10, gift_label=label)
+        _save_lounge()
+        if b.get("reply", True):
+            threading.Thread(target=step_lounge, args=(app,),
+                             kwargs={"topic": f"The Owner just gifted you '{label}' for the office! Thank them enthusiastically.",
+                                     "reply_to_owner": True, "force": True, "target_agent": agent_name},
+                             daemon=True, name="office-gift-reply").start()
+        return {"ok": True, "item": item, "pet": pet}
+    if action == "move_item":
+        item_id = str(b.get("item_id") or "").strip()
+        with _lock:
+            item = next((e for e in (_lounge["layout"].get("extras") or []) if e.get("id") == item_id), None)
+            if not item:
+                return 404, {"error": "Item not found"}
+            item["x"] = _clamp(b.get("x"), 0.08, 0.92, item["x"])
+            item["y"] = _clamp(b.get("y"), 0.12, 0.88, item["y"])
+        _save_lounge()
+        return {"ok": True, "item": item}
+    if action == "remove_item":
+        item_id = str(b.get("item_id") or "").strip()
+        with _lock:
+            before = len(_lounge["layout"].get("extras") or [])
+            _lounge["layout"]["extras"] = [e for e in (_lounge["layout"].get("extras") or []) if e.get("id") != item_id]
+            removed = len(_lounge["layout"]["extras"]) < before
+        if removed:
+            _save_lounge()
+        return {"ok": True, "removed": removed}
+    if action == "talk":
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
+        text = _short(b.get("text") or "", 240)
+        if not agent_name or not text:
+            return 400, {"error": "Need agent and text"}
+        row = {
+            "id": "msg-" + uuid.uuid4().hex[:8],
+            "at": time.time(),
+            "from": ctx.get("actor", "owner"),
+            "to": agent_name,
+            "executor": "owner",
+            "kind": "owner",
+            "text": text,
+            "task_id": None,
+        }
+        with _lock:
+            _lounge["messages"].append(row)
+            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _boost_pet(agent_name, happiness=6, bond=8, xp=8)
+        _save_lounge()
+        if b.get("reply", True):
+            threading.Thread(target=step_lounge, args=(app,),
+                             kwargs={"topic": f"The Owner is talking directly to you ({agent_name}): {text}",
+                                     "reply_to_owner": True, "force": True, "target_agent": agent_name},
+                             daemon=True, name="office-direct-talk").start()
+        return {"ok": True, "item": row}
     if action == "clear_chat":
         with _lock:
             _lounge["messages"] = []
