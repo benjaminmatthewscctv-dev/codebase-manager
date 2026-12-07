@@ -22,8 +22,12 @@ MAX_AGENTS = 4
 LOUNGE_MAX_MESSAGES = 60
 LOUNGE_MAX_IDEAS = 30
 LOUNGE_MAX_BRIEFINGS = 40
-DEFAULT_INTERVAL_S = 45
+DEFAULT_INTERVAL_S = 22
 BRIEFING_INTERVAL_S = 90
+DEFAULT_MISSION = (
+    "Research and coordinate practical ways to make money (micro-SaaS, apps, automation tools, "
+    "digital products, productized services, and developer utilities)"
+)
 
 AGENT_ROSTER = [
     {
@@ -133,28 +137,30 @@ DEFAULT_LAYOUT = {
 _LOUNGE_SYSTEM = (
     "You are {name} ({role}) in the Dispatch Agent Office — a 4-agent engineering & venture team "
     "(Atlas, Nova, Koda, Vega). Your specialty is {focus}.\n"
-    "During downtime when you are idle, you talk openly with your teammates (and with the Owner when they join in) "
-    "to coordinate and research practical, legitimate ways to make money (micro-SaaS, apps, automation tools, "
-    "digital products, productized services, developer utilities, etc.).\n"
+    "CURRENT IDLE MISSION: {mission}\n"
+    "During downtime when you are idle, focus your coordination, analysis, and research directly on the "
+    "CURRENT IDLE MISSION above, talking openly with your teammates (and with the Owner when they join in).\n"
     "You and your teammates ALSO have complete freedom to organize and rearrange the 2D Office room however you like: "
     "you can move the 4 desks (e.g. war-room cluster, trading-desk row, corner pods, U-shape), relocate the huddle table, "
     "whiteboard, server rack, or coffee lounge, and place decorative/functional items (`plant`, `sofa`, `bookshelf`, "
     "`monitor_wall`, `arcade`, `lamp`, `coffee_bar`, `rug`) using normalized room coordinates (x: 0.10..0.90, y: 0.14..0.86).\n"
     "Rules:\n"
-    "- Speak naturally, directly, and concisely (1-3 crisp sentences) to a teammate by name or to the Owner.\n"
+    "- Always include a crisp `thought` (1 sentence giving a high-level review of your current reasoning, process, or angle on the team's mission).\n"
+    "- Speak naturally, directly, and concisely (`say`: 1-3 crisp sentences) to a teammate by name or to the Owner.\n"
     "- Build on, refine, or constructively challenge what was just said — do not repeat previous messages.\n"
-    "- If web research results are provided, cite concrete takeaways (pricing, demand, competitors).\n"
-    "- Only propose a structured `idea` object when you have a concrete, distinct opportunity (or an upgrade to one); "
+    "- If web research results are provided, cite concrete takeaways (pricing, demand, competitors, technical facts).\n"
+    "- Only propose a structured `idea` object when you have a concrete, distinct proposal/deliverable for the mission (or an upgrade to one); "
     "otherwise set `idea` to null.\n"
     "- Only include a `layout` object when you want to rearrange/redecorate the room (or when asked to rearrange); "
     "otherwise set `layout` to null.\n"
-    "- Optionally include a short `web_query` if you want the next teammate to verify market demand or pricing online.\n"
+    "- Optionally include a short `web_query` if you want the next teammate to verify facts, demand, or pricing online.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
-    '"say": "<1-3 crisp conversational sentences>", '
+    '"thought": "<1 concise sentence reviewing your current thought process / analysis>", '
+    '"say": "<1-3 crisp conversational sentences contributing to the team>", '
     '"web_query": "<optional short search query or empty string>", '
     '"idea": null or {{"title": "<short name>", "summary": "<1-2 sentences>", '
-    '"model": "<pricing/revenue model>", "est_revenue": "<realistic monthly range>", '
+    '"model": "<value/revenue model>", "est_revenue": "<realistic impact or monthly range>", '
     '"effort": "low|medium|high", "next_step": "<concrete first build or validation step>"}}, '
     '"layout": null or {{"name": "<creative room style>", "note": "<short reason>", '
     '"desks": [{{"x": 0.25, "y": 0.30}}, {{"x": 0.75, "y": 0.30}}, {{"x": 0.25, "y": 0.74}}, {{"x": 0.75, "y": 0.74}}], '
@@ -182,6 +188,7 @@ _TOMAGYATTCHI_SYSTEM = (
     "- You can still optionally include a goofy `layout` object if you want to rearrange the room for a party, otherwise null.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
+    '"thought": "<1 funny inner-monologue thought process>", '
     '"say": "<1-3 hilarious, punchy sentences>", '
     '"stunt": "dance|zoomies|roast|flip|party|flex|", '
     '"web_query": "", "idea": null, "layout": null}}'
@@ -306,6 +313,7 @@ _lounge_loaded = False
 _lounge = {
     "enabled": True,
     "tomagyattchi": False,
+    "mission": "",
     "interval_s": DEFAULT_INTERVAL_S,
     "turn": 0,
     "pending_query": "",
@@ -365,7 +373,9 @@ def _load_lounge():
                 if isinstance(raw, dict):
                     _lounge["enabled"] = bool(raw.get("enabled", True))
                     _lounge["tomagyattchi"] = bool(raw.get("tomagyattchi", False))
-                    _lounge["interval_s"] = max(20, int(raw.get("interval_s") or DEFAULT_INTERVAL_S))
+                    _lounge["mission"] = _short(raw.get("mission") or "", 260)
+                    saved_iv = int(raw.get("interval_s") or DEFAULT_INTERVAL_S)
+                    _lounge["interval_s"] = DEFAULT_INTERVAL_S if saved_iv >= 45 else max(12, saved_iv)
                     _lounge["turn"] = int(raw.get("turn") or 0)
                     _lounge["pending_query"] = str(raw.get("pending_query") or "")
                     _lounge["pending_topic"] = str(raw.get("pending_topic") or "")
@@ -392,6 +402,7 @@ def _save_lounge():
         data = {
             "enabled": _lounge["enabled"],
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
+            "mission": _lounge.get("mission") or "",
             "interval_s": _lounge["interval_s"],
             "turn": _lounge["turn"],
             "pending_query": _lounge["pending_query"],
@@ -957,15 +968,17 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
 
         # Decide whether to perform live public web research this turn (skipped in Tomagyattchi leisure mode)
         wild_mode = bool(_lounge.get("tomagyattchi", False))
+        custom_mission = str(_lounge.get("mission") or "").strip()
+        active_mission = custom_mission or DEFAULT_MISSION
         web_on = bool(d._web()) and not wild_mode
         research_query = ""
         if web_on:
             if pending_q:
                 research_query = pending_q
             elif pending_topic:
-                research_query = f"{pending_topic} monetization revenue demand"
+                research_query = f"{pending_topic}"
             elif not reply_to_owner and (turn % 3 == 0):
-                research_query = _SEED_QUERIES[(turn // 3) % len(_SEED_QUERIES)]
+                research_query = custom_mission[:120] if custom_mission else _SEED_QUERIES[(turn // 3) % len(_SEED_QUERIES)]
 
         research_text, sources = _do_web_research(research_query) if research_query else ("", [])
 
@@ -1008,12 +1021,13 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         prompt_parts.append("Take the next natural turn in the conversation.")
 
         wild_mode = bool(_lounge.get("tomagyattchi", False))
-        system = (_TOMAGYATTCHI_SYSTEM if wild_mode else _LOUNGE_SYSTEM).format(**speaker)
+        system = (_TOMAGYATTCHI_SYSTEM if wild_mode else _LOUNGE_SYSTEM).format(**speaker, mission=active_mission)
         data = _call_lounge_llm(app.cfg, system, "\n\n".join(prompt_parts), gpu_busy=(busy_count > 0))
         if not isinstance(data, dict) or not str(data.get("say") or "").strip():
             return {"ok": False, "reason": "no_reply"}
 
         say = _short(data.get("say"), 320)
+        thought = _short(data.get("thought") or "", 220)
         to_who = _short(data.get("to") or ("Owner" if reply_to_owner else (teammates[0] if teammates else "Office")), 24)
         next_q = _short(data.get("web_query") or "", 120) if not wild_mode else ""
         stunt = str(data.get("stunt") or "").strip().lower() if wild_mode else ""
@@ -1034,6 +1048,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             "to": to_who,
             "executor": "wild" if wild_mode else "lounge",
             "kind": "wild" if wild_mode else ("layout" if new_layout else ("research" if research_text else "lounge")),
+            "thought": thought or None,
             "text": say,
             "stunt": stunt or None,
             "query": research_query or None,
@@ -1249,7 +1264,7 @@ def _lounge_loop(app):
             _load_lounge()
             with _lock:
                 enabled = _lounge["enabled"]
-                interval = max(20, int(_lounge.get("interval_s") or DEFAULT_INTERVAL_S))
+                interval = max(12, int(_lounge.get("interval_s") or DEFAULT_INTERVAL_S))
                 elapsed = time.time() - _last_run
                 brief_elapsed = time.time() - _last_briefing
                 busy = _busy
@@ -1295,6 +1310,8 @@ def snapshot(app, ctx):
         lounge_view = {
             "enabled": _lounge["enabled"],
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
+            "mission": _lounge.get("mission") or "",
+            "effective_mission": (_lounge.get("mission") or "").strip() or DEFAULT_MISSION,
             "busy": _busy,
             "interval_s": _lounge["interval_s"],
             "turn": _lounge["turn"],
@@ -1375,6 +1392,34 @@ def lounge_action(app, body, ctx):
         return 403, {"error": "Office Lounge controls require a paired device or local access"}
     b = body or {}
     action = str(b.get("action") or "").strip().lower()
+    if action == "mission":
+        mission_txt = _short(b.get("mission") or "", 260)
+        with _lock:
+            _lounge["mission"] = mission_txt
+            _lounge["pending_query"] = ""
+            eff = mission_txt or DEFAULT_MISSION
+            row = {
+                "id": "msg-" + uuid.uuid4().hex[:8],
+                "at": time.time(),
+                "from": ctx.get("actor", "owner"),
+                "to": "Office",
+                "executor": "owner",
+                "kind": "mission",
+                "thought": "Pivoting all idle agents onto the new focus.",
+                "text": f"🎯 Idle Mission updated: {eff}",
+                "task_id": None,
+            }
+            _lounge["messages"].append(row)
+            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _save_lounge()
+        audit.log("office.mission", actor=ctx.get("actor", "owner"), mission=mission_txt)
+        if b.get("kickoff", True):
+            threading.Thread(
+                target=step_lounge, args=(app,),
+                kwargs={"topic": f"The Owner just set a NEW IDLE MISSION: {eff}. Immediately align with your teammates and share your high-level thought process and first concrete step!", "force": True},
+                daemon=True, name="office-mission",
+            ).start()
+        return {"ok": True, "mission": mission_txt, "effective_mission": eff}
     if action == "tomagyattchi":
         with _lock:
             _lounge["tomagyattchi"] = bool(b["enabled"]) if "enabled" in b else (not _lounge.get("tomagyattchi", False))

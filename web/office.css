@@ -190,3 +190,12 @@
 .of-subtabs button { border: 1px solid var(--border); background: var(--panel2); border-radius: 999px;
   padding: 3px 10px; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 .of-subtabs button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 650; }
+
+/* Custom Idle Mission bar & Agent Thought Process trace */
+.of-mission-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px;
+  background: rgba(15, 19, 26, .92); border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; }
+.of-mission-bar .lbl { color: var(--accent); font-weight: 650; white-space: nowrap; }
+.of-mission-bar input { flex: 1 1 200px; min-width: 0; border: 1px solid var(--border); border-radius: 6px;
+  padding: 3px 8px; background: var(--code-bg); font-family: var(--mono); font-size: 11.5px; }
+.of-thought { margin: 2px 0 2px 18px; font-size: 11px; color: #8b949e; font-style: italic;
+  border-left: 2px solid rgba(163, 113, 247, .45); padding-left: 7px; }

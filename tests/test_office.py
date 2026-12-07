@@ -464,6 +464,48 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(snap["lounge"]["dispatcher_visit"]["active"])
                 self.assertEqual(snap["lounge"]["layout"]["style"]["theme"], "sunset_loft")
 
+    def test_custom_idle_mission_and_thought_process_in_comms(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        reply = {
+            "to": "Nova",
+            "thought": "Reviewing hardware BOM costs and battery runtime tradeoffs for the Cyberdeck enclosure.",
+            "say": "Nova, if we switch to a 21700 pack we save 18% weight on the Cyberdeck build.",
+            "web_query": "",
+            "idea": None,
+            "layout": None,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=reply), \
+                    mock.patch.object(office.webtools, "search", return_value=[]):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                self.assertEqual(office.DEFAULT_INTERVAL_S, 22)
+                m_res = office.lounge_action(
+                    _App,
+                    {"action": "mission", "mission": "Optimize the AI-Cyberdeck battery & enclosure design", "kickoff": False},
+                    {"actor": "local"},
+                )
+                self.assertTrue(m_res["ok"])
+                self.assertEqual(m_res["mission"], "Optimize the AI-Cyberdeck battery & enclosure design")
+
+                r = office.step_lounge(_App, force=True)
+                self.assertTrue(r["ok"])
+                self.assertIn("hardware BOM costs", r["message"]["thought"])
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertEqual(snap["lounge"]["mission"], "Optimize the AI-Cyberdeck battery & enclosure design")
+
 
 if __name__ == "__main__":
     unittest.main()

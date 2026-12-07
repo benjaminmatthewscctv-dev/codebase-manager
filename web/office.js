@@ -62,6 +62,7 @@
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', cmdTarget: 'Office', cmdMode: 'auto', showTopChat: true, listening: false,
+    missionDraft: null,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
     showStyle: false, showWorkshop: false, bottomTab: 'ideas',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
@@ -450,6 +451,17 @@
       CBM.toast('👔 Dispatcher is walking into the office for a check-in…');
       await fetchOffice();
     } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function setIdleMission(val) {
+    const mission = (val !== undefined ? val : (st.missionDraft ?? '')).trim();
+    st.missionDraft = mission;
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'mission', mission });
+      CBM.toast(mission ? `🎯 Idle Mission set: ${mission.slice(0, 48)}` : '🎯 Idle Mission reset to default');
+      await fetchOffice();
+      setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message || 'Could not update idle mission'); }
   }
 
   async function requestDebrief() {
@@ -1769,15 +1781,18 @@
   /* ---------------------------------------------------------------- UI Rendering */
   function renderCommsRows(mergedComms) {
     return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
-      h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
-      m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
-      m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
-      m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
-      m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
-      h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
-      h('span', { text: m.text }),
-      m.task_id ? h('a', { class: 'of-msg-link', text: 'open task',
-        onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: m.task_id }) }) : null)) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
+      h('div', {},
+        h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
+        m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
+        m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
+        m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
+        m.kind === 'mission' ? h('span', { class: 'tag', text: 'mission' }) : null,
+        m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
+        h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
+        h('span', { text: m.text }),
+        m.task_id ? h('a', { class: 'of-msg-link', text: 'open task',
+          onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: m.task_id }) }) : null),
+      m.thought ? h('div', { class: 'of-thought', text: `💭 ${m.thought}` }) : null)) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
 
   function paintDetail() {
@@ -1923,12 +1938,20 @@
 
     const topComms = [...st.localComms, ...((d.comms) || [])]
       .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
+    const curMission = st.missionDraft !== null ? st.missionDraft : (lounge.mission || '');
     const topChat = h('section', { class: 'of-top-chat' + (st.showTopChat ? '' : ' collapsed') },
       h('div', { class: 'of-top-chat-head' },
-        h('span', { text: lounge.tomagyattchi ? '🔥 LIVE AGENT CHAT · TOMAGYATTCHI' : '❯ LIVE AGENT CHAT · casual talk or auto-dispatch' }),
+        h('span', { text: lounge.tomagyattchi ? '🔥 LIVE AGENT CHAT · TOMAGYATTCHI' : '❯ LIVE AGENT CHAT · thought processes & coordination' }),
         h('div', { style: 'display:flex;gap:6px;align-items:center' },
           h('button', { class: 'small', title: 'Get a live Dispatcher debrief of agent activities & ideas', onclick: requestDebrief }, '📋 Debrief'),
           h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show'))),
+      h('div', { class: 'of-mission-bar' },
+        h('span', { class: 'lbl', text: '🎯 Idle Mission:' }),
+        h('input', { value: curMission, placeholder: 'Set a custom focus for idle agents (leave blank for money research)…',
+          oninput: (e) => { st.missionDraft = e.target.value; },
+          onkeydown: (e) => { if (e.key === 'Enter') setIdleMission(); } }),
+        h('button', { class: 'small primary', onclick: () => setIdleMission() }, 'Set'),
+        curMission ? h('button', { class: 'small', title: 'Reset to default money research', onclick: () => setIdleMission('') }, 'Reset') : null),
       h('div', { class: 'of-top-chat-log' }, ...renderCommsRows(topComms)));
 
     const holdBtn = (lbl, key) => h('button', {
