@@ -3740,6 +3740,34 @@ class Dispatcher:
                         calls = localagent.parse_calls(text, box.names)     # a call written out as text
                         text = "" if calls else text
                     if closing or not calls:
+                        if closing and not text:
+                            # Model exhausted its tool calls and returned empty content on the closing turn
+                            # (e.g. Qwen 4 emitted only <think> or attempted a tool call without tools enabled).
+                            # Retry once with a clean, compact plain-text synthesis prompt from gathered findings.
+                            notes_txt = "\n".join(f"- {s}" for s in sup_steps[-16:]) or "(no tool outputs recorded)"
+                            synth_msgs = [
+                                {"role": "system", "content": "Write a concise, direct plain-text final report for the owner. Do not call tools and do not output <think> tags."},
+                                {"role": "user", "content": (
+                                    f"Owner request: {_one_line(task['text'], 400)}\n\n"
+                                    f"Steps and findings gathered so far ({made} tool call(s)):\n{notes_txt}\n\n"
+                                    "Summarize clearly what was found, what worked, and any blockers or next steps."
+                                )},
+                            ]
+                            synth_body = {
+                                "model": model, "messages": synth_msgs, "stream": True, "think": False,
+                                "options": {**options, "num_predict": min(1000, options["num_predict"])},
+                                "keep_alive": OLLAMA_KEEP_ALIVE,
+                            }
+                            try:
+                                self._event(task, "status", f"{model} is synthesizing final report…", status=True, replace_status=True)
+                                text, _ = self._ollama_stream(task, synth_body, box.deadline, out, hold, lambda n: None)
+                            except Exception:
+                                text = ""
+                            if not text and sup_steps:
+                                text = (
+                                    f"Completed {made} tool call(s) before reaching the step limit. Summary of findings gathered:\n"
+                                    + "\n".join(f"- {s}" for s in sup_steps[-12:])
+                                )
                         if not text and not closing and hold.get("done_reason") == "length" and length_nudges < 2:
                             length_nudges += 1
                             messages.append({
