@@ -146,14 +146,18 @@
         const first = st.seenMsgIds.values().next().value;
         st.seenMsgIds.delete(first);
       }
-      if ((m.kind === 'lounge' || m.kind === 'research' || m.kind === 'layout' || m.kind === 'craft') && (now / 1000 - (m.at || 0)) < 120) {
+      if ((m.kind === 'lounge' || m.kind === 'research' || m.kind === 'layout' || m.kind === 'craft' || m.kind === 'wild') && (now / 1000 - (m.at || 0)) < 120) {
         const fromIdx = m.from_slot ? m.from_slot - 1 : AGENT_NAMES.indexOf(m.from);
         const toIdx = AGENT_NAMES.indexOf(m.to);
         if (fromIdx >= 0 && st.agents[fromIdx]) {
-          const ico = m.kind === 'research' ? '🔎 ' : m.kind === 'layout' ? '🛋 ' : m.kind === 'craft' ? '🔨 ' : '';
+          const ico = m.kind === 'research' ? '🔎 ' : m.kind === 'layout' ? '🛋 ' : m.kind === 'craft' ? '🔨 ' : m.kind === 'wild' ? '🔥 ' : '';
           st.agents[fromIdx].bubble = ico + (m.text || '').slice(0, 44);
           st.agents[fromIdx].bubbleUntil = now + 9000;
           if (m.kind === 'craft') spawnParticles(st.agents[fromIdx].x, st.agents[fromIdx].y, '✦', '#e3b341', 5);
+          if (m.kind === 'wild') {
+            const sym = m.stunt === 'roast' ? '💢' : m.stunt === 'dance' || m.stunt === 'party' ? '🕺' : m.stunt === 'zoomies' ? '⚡' : '💀';
+            spawnParticles(st.agents[fromIdx].x, st.agents[fromIdx].y, sym, '#f472b6', 5);
+          }
           if (toIdx >= 0 && toIdx !== fromIdx) {
             st.activeLink = { fromIdx, toIdx, until: now + 9000 };
           }
@@ -233,11 +237,16 @@
       pet: { sym: '♥', col: '#f472b6', msg: 'High five!' },
       play: { sym: '✦', col: '#a371f7', msg: 'Break time—let’s go!' },
       nap: { sym: 'zZz', col: '#58a6ff', msg: 'Quick power nap…' },
+      provoke: { sym: '💢', col: '#f472b6', msg: 'Oh, you REALLY went there?!' },
+      party: { sym: '🕺', col: '#f59e0b', msg: 'PARTY TIME!!' },
     }[care] || { sym: '✦', col: '#3fb950', msg: 'Nice!' };
     if (a) {
       a.bubble = fx.msg;
       a.bubbleUntil = Date.now() + 4500;
-      spawnParticles(a.x, a.y, fx.sym, fx.col, 5);
+      spawnParticles(a.x, a.y, fx.sym, fx.col, care === 'party' ? 8 : 5);
+      if (care === 'party') {
+        st.agents.forEach((ag) => spawnParticles(ag.x, ag.y, '🕺', '#f472b6', 4));
+      }
       if (care === 'nap') {
         const lSpot = loungeSpot(st.room.lounge, idx);
         a.tx = lSpot.x; a.ty = lSpot.y; a.wanderAt = Date.now() + 18000;
@@ -271,6 +280,22 @@
       const r = await CBM.api('/api/office/lounge', { action: 'toggle' });
       CBM.toast(r.enabled ? 'Downtime Lounge & Research ON' : 'Downtime Lounge paused');
       await fetchOffice();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function toggleTomagyattchi() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'tomagyattchi' });
+      CBM.toast(r.tomagyattchi ? '🔥 TOMAGYATTCHI MODE ON — zero work, max chaos!' : 'Tomagyattchi mode OFF — back to normal');
+      if (r.tomagyattchi) {
+        st.agents.forEach((ag) => {
+          ag.bubble = '🔥 CHAOS MODE!!';
+          ag.bubbleUntil = Date.now() + 5500;
+          spawnParticles(ag.x, ag.y, '🔥', '#f472b6', 6);
+        });
+      }
+      await fetchOffice();
+      if (r.tomagyattchi) setTimeout(fetchOffice, 3500);
     } catch (e) { CBM.toast(e.message); }
   }
 
@@ -365,18 +390,31 @@
           a.tx = deskSeat.x; a.ty = deskSeat.y;
         }
       } else if (now >= a.wanderAt) {
+        const wild = !!(st.data && st.data.lounge && st.data.lounge.tomagyattchi);
         const loungeOn = !!(st.data && st.data.lounge && st.data.lounge.enabled);
-        const spots = loungeOn
-          ? [hSpot, hSpot, wbSpot, lSpot, deskSeat]
-          : [lSpot, hSpot, deskSeat, wbSpot];
-        const pick = spots[Math.floor(Math.random() * spots.length)];
-        a.tx = pick.x;
-        a.ty = pick.y;
-        a.wanderAt = now + 5500 + Math.random() * 6500;
+        if (wild) {
+          // Wild zoomies & random party spots all across the room!
+          a.tx = 0.14 + Math.random() * 0.72;
+          a.ty = 0.18 + Math.random() * 0.66;
+          a.wanderAt = now + 1800 + Math.random() * 2600;
+          if (Math.random() < 0.35) {
+            const em = ['🔥', '💀', '🕺', '🍕', '😂', '⚡'][Math.floor(Math.random() * 6)];
+            spawnParticles(a.x, a.y, em, '#f472b6', 2);
+          }
+        } else {
+          const spots = loungeOn
+            ? [hSpot, hSpot, wbSpot, lSpot, deskSeat]
+            : [lSpot, hSpot, deskSeat, wbSpot];
+          const pick = spots[Math.floor(Math.random() * spots.length)];
+          a.tx = pick.x;
+          a.ty = pick.y;
+          a.wanderAt = now + 5500 + Math.random() * 6500;
+        }
       }
       const dx = a.tx - a.x, dy = a.ty - a.y;
       const dist = Math.hypot(dx, dy);
-      const speed = 0.22 * dt;
+      const wildSpeed = !!(st.data && st.data.lounge && st.data.lounge.tomagyattchi) && s.state === 'idle';
+      const speed = (wildSpeed ? 0.50 : 0.22) * dt;
       if (dist > 0.004) {
         const step = Math.min(dist, speed);
         a.x += (dx / dist) * step;
@@ -437,8 +475,23 @@
 
     const sum = (st.data && st.data.summary) || { running: 0, idle: MAX_AGENTS, queued: 0, desk_running: false };
     const slots = (st.data && st.data.slots) || [];
+    const wildMode = !!(st.data && st.data.lounge && st.data.lounge.tomagyattchi);
     const now = Date.now();
     const R = st.room;
+
+    // 1.2 Tomagyattchi Disco Floor Spotlights
+    if (wildMode) {
+      const hue1 = (now / 18) % 360;
+      const hue2 = (hue1 + 140) % 360;
+      const g1 = ctx.createRadialGradient(W * (0.35 + Math.sin(now / 900) * 0.2), H * 0.45, 10, W * 0.35, H * 0.45, W * 0.32);
+      g1.addColorStop(0, `hsla(${hue1}, 90%, 60%, 0.14)`);
+      g1.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H);
+      const g2 = ctx.createRadialGradient(W * (0.65 + Math.cos(now / 1100) * 0.2), H * 0.55, 10, W * 0.65, H * 0.55, W * 0.32);
+      g2.addColorStop(0, `hsla(${hue2}, 90%, 60%, 0.13)`);
+      g2.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
+    }
 
     // 1.5 Agent-placed Rugs (drawn under furniture)
     (R.extras || []).filter((ex) => ex.kind === 'rug').forEach((ex) => {
@@ -457,10 +510,10 @@
     roundRect(ctx, wbX, wbY, wbW, 28, 5);
     ctx.fill();
     ctx.strokeStyle = '#333d4f'; ctx.lineWidth = 1; ctx.stroke();
-    ctx.fillStyle = '#d97757';
+    ctx.fillStyle = wildMode ? '#f472b6' : '#d97757';
     ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(`❯ RUN ${sum.running}/4 · IDLE ${sum.idle} · Q ${sum.queued}`, wbX + wbW / 2, wbY + 18);
+    ctx.fillText(wildMode ? '🔥 TOMAGYATTCHI · ZERO WORK · MAX CHAOS' : `❯ RUN ${sum.running}/4 · IDLE ${sum.idle} · Q ${sum.queued}`, wbX + wbW / 2, wbY + 18);
 
     // 3. Dynamic Server Rack & Virtual Desk Wall
     const svX = Math.max(16, Math.min(W - 56, R.server.x * W - 18));
@@ -652,10 +705,12 @@
     const order = st.agents.map((a, i) => ({ a, s: slots[i] || { state: 'idle' }, pet: petFor(a.name), i })).sort((p, q) => p.a.y - q.a.y);
     order.forEach(({ a, s, pet, i }) => {
       const ax = a.x * W, ay = a.y * H;
-      const celebrating = pet.activity === 'playing' || pet.activity === 'celebrating';
-      const napping = pet.activity === 'napping' || pet.mood === 'sleepy';
-      const bob = celebrating ? -Math.abs(Math.sin(now / 120 + i)) * 6 : (a.walking ? Math.sin(a.phase * 2.5) * 2.5 : Math.sin(a.phase) * 0.8);
-      const color = s.state === 'idle' ? (pet.mood === 'in_the_zone' ? '#a371f7' : EXEC_COLOR.idle) : (EXEC_COLOR[s.executor] || EXEC_COLOR.local);
+      const roasting = pet.activity === 'roasting';
+      const celebrating = wildMode || pet.activity === 'playing' || pet.activity === 'celebrating' || pet.activity === 'party';
+      const napping = !wildMode && (pet.activity === 'napping' || pet.mood === 'sleepy');
+      const jitterX = roasting ? Math.sin(now / 35 + i) * 3 : 0;
+      const bob = celebrating ? -Math.abs(Math.sin(now / 110 + i)) * (wildMode ? 7 : 6) : (a.walking ? Math.sin(a.phase * 2.5) * 2.5 : Math.sin(a.phase) * 0.8);
+      const color = s.state === 'idle' ? (roasting ? '#f85149' : wildMode ? '#f472b6' : pet.mood === 'in_the_zone' ? '#a371f7' : EXEC_COLOR.idle) : (EXEC_COLOR[s.executor] || EXEC_COLOR.local);
 
       // Soft floor shadow
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
@@ -673,9 +728,13 @@
 
       // Agent body (hoodie) + head
       ctx.fillStyle = color;
-      roundRect(ctx, ax - 9, ay - 2 + bob, 18, 13, 5); ctx.fill();
+      roundRect(ctx, ax - 9 + jitterX, ay - 2 + bob, 18, 13, 5); ctx.fill();
       ctx.fillStyle = '#f1d7c4';
-      ctx.beginPath(); ctx.arc(ax, ay - 7 + bob, 6.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ax + jitterX, ay - 7 + bob, 6.5, 0, Math.PI * 2); ctx.fill();
+      if (roasting) {
+        ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText('💢', ax + 8, ay - 13 + bob);
+      }
 
       // Tamagotchi facial expressions
       ctx.strokeStyle = '#13161c'; ctx.fillStyle = '#13161c'; ctx.lineWidth = 1.3;
@@ -829,6 +888,7 @@
       m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
       m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
       m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
+      m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
       h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
       h('span', { text: m.text }))) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
@@ -875,6 +935,8 @@
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'praise') }, '🙌 Praise'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'play') }, '🎮 Play'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'nap') }, '💤 Nap'),
+            h('button', { class: 'small of-wild-btn', onclick: () => careAgent(agent.name, 'provoke') }, '🔥 Provoke'),
+            h('button', { class: 'small', onclick: () => careAgent(agent.name, 'party') }, '🕺 Party'),
             customItems.length ? h('button', { class: 'small', onclick: () => giftExistingItem(customItems[customItems.length - 1].id, agent.name) },
               `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
@@ -949,11 +1011,13 @@
         sum.approvals ? h('span', { class: 'of-pill warn' }, `${sum.approvals} approval`) : null,
         h('span', { class: 'of-pill accent' }, `${(lounge.ideas || []).length} ideas`),
         h('button', { class: 'small', onclick: toggleLounge }, lounge.enabled ? 'Lounge: ON' : 'Lounge: OFF'),
+        h('button', { class: 'small of-wild-btn' + (lounge.tomagyattchi ? ' on' : ''), onclick: toggleTomagyattchi },
+          lounge.tomagyattchi ? '🔥 Tomagyattchi: ON' : '🔥 Tomagyattchi'),
         h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'Brainstorm'),
         h('button', { class: 'small', onclick: () => CBM.setMode('crew', { view: 'desk' }) }, sum.desk_running ? 'Desk: ON' : 'Desk')));
 
     const curLayout = (lounge && lounge.layout) || st.room || DEFAULT_ROOM;
-    const stage = h('section', { class: 'of-stage' },
+    const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') },
       h('div', { class: 'of-stage-head' },
         h('span', {},
           h('b', { text: '❯ AGENT OFFICE' }),

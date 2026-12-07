@@ -108,3 +108,12 @@
   background: rgba(163, 113, 247, .14); border: 1px solid rgba(163, 113, 247, .35); color: #d2b4ff; }
 .of-comms-in select { border: 1px solid var(--border); border-radius: 6px; padding: 3px 5px;
   background: var(--code-bg); font-family: var(--mono); font-size: 11px; max-width: 82px; }
+
+/* Tomagyattchi Wild Mode */
+.of-wild-btn { border-color: rgba(244, 114, 182, .55) !important; color: #f472b6 !important;
+  background: rgba(244, 114, 182, .12) !important; font-weight: 650; }
+.of-wild-btn.on { background: linear-gradient(90deg, #f472b6, #a371f7, #f59e0b) !important;
+  color: #0d0f12 !important; border-color: transparent !important; box-shadow: 0 0 12px rgba(244, 114, 182, .45); }
+.of-stage.wild { border-color: #f472b6; box-shadow: 0 0 20px rgba(244, 114, 182, .22), inset 0 0 24px rgba(163, 113, 247, .12); }
+.of-msg .who.wild { color: #f472b6; }
+.of-msg .tag.wild { background: rgba(244, 114, 182, .18); color: #f472b6; border-color: rgba(244, 114, 182, .45); }

@@ -257,6 +257,53 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertIn("Nova", snap["lounge"]["pets"])
                 self.assertTrue(any(e.get("id") == item["id"] for e in snap["lounge"]["layout"]["extras"]))
 
+    def test_tomagyattchi_wild_mode_provoke_and_party(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        wild_reply = {
+            "to": "Owner",
+            "say": "Bro really poked me during my break? Bold talk from someone with 47 open browser tabs.",
+            "stunt": "roast",
+            "web_query": "",
+            "idea": None,
+            "layout": None,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=wild_reply):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, tomagyattchi=False, turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                t = office.lounge_action(_App, {"action": "tomagyattchi", "enabled": True, "kickoff": False}, {"actor": "local"})
+                self.assertTrue(t["ok"])
+                self.assertTrue(t["tomagyattchi"])
+
+                # Provoke sets roasting activity
+                pr = office.lounge_action(_App, {"action": "care", "agent": "Koda", "care": "provoke", "reply": False}, {"actor": "local"})
+                self.assertTrue(pr["ok"])
+                self.assertEqual(pr["pet"]["activity"], "roasting")
+
+                # Party hypes the whole office
+                pt = office.lounge_action(_App, {"action": "care", "agent": "Atlas", "care": "party", "reply": False}, {"actor": "local"})
+                self.assertTrue(pt["ok"])
+                self.assertEqual(office._lounge["pets"]["Vega"]["activity"], "party")
+
+                # Wild lounge step emits kind='wild' and stunt='roast'
+                r = office.step_lounge(_App, force=True, target_agent="Koda")
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["message"]["kind"], "wild")
+                self.assertEqual(r["stunt"], "roast")
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertTrue(snap["lounge"]["tomagyattchi"])
+
 
 if __name__ == "__main__":
     unittest.main()
