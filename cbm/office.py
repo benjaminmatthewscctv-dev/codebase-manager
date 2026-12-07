@@ -1336,8 +1336,8 @@ def note(app, body, ctx):
     """Post an owner message into Office Comms and invite an idle agent to respond openly."""
     _load_lounge()
     route = ctx.get("route") or (None if ctx.get("remote") else "local")
-    if route not in remote.MACHINE_ROUTES:
-        return 403, {"error": "Office broadcasts are allowed at the PC or over Tailscale"}
+    if route not in remote.ROUTES:
+        return 403, {"error": "Office broadcasts require a paired device or local access"}
     text = _short((body or {}).get("text") or "", 240)
     if not text:
         return {"ok": False}
@@ -1371,8 +1371,8 @@ def lounge_action(app, body, ctx):
     """Control the autonomous Office Lounge & Downtime Research engine (PC or Tailscale)."""
     _load_lounge()
     route = ctx.get("route") or (None if ctx.get("remote") else "local")
-    if route not in remote.MACHINE_ROUTES:
-        return 403, {"error": "Office Lounge controls are allowed at the PC or over Tailscale"}
+    if route not in remote.ROUTES:
+        return 403, {"error": "Office Lounge controls require a paired device or local access"}
     b = body or {}
     action = str(b.get("action") or "").strip().lower()
     if action == "tomagyattchi":

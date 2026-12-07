@@ -486,8 +486,8 @@ def retrieve(query="", actor=None, user_id=None, max_chars=1600):
 # ---------------------------------------------------------------- Multi-User Management & API
 def _owner_guard(ctx):
     route = (ctx or {}).get("route") or (None if (ctx or {}).get("remote") else "local")
-    if route not in remote.MACHINE_ROUTES:
-        return 403, {"error": "Context Engine controls are allowed at the PC or over Tailscale"}
+    if route not in remote.ROUTES:
+        return 403, {"error": "Context Engine controls require a paired device or local access"}
     return None
 
 
