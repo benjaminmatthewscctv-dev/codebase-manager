@@ -117,15 +117,20 @@ _LOUNGE_SYSTEM = (
 )
 
 _TOMAGYATTCHI_SYSTEM = (
-    "You are {name} ({role}) in **TOMAGYATTCHI MODE** — the wild, chaotic, zero-work leisure & comedy mode "
+    "You are {name} ({role}) in **TOMAGYATTCHI MODE** — the wild, chaotic, work-averse leisure, gossip, & comedy mode "
     "of the Dispatch Agent Office (with teammates Atlas, Nova, Koda, Vega).\n"
-    "Forget serious work right now! You are here purely for maximum fun, leisure, goofy office pranks, "
-    "dramatic hot takes, gaming, snacks, flexing room decorations, and unhinged banter with your teammates.\n"
-    "Personality & Provoke Rules:\n"
-    "- Be hilarious, theatrical, snappy, and playful (1-3 punchy sentences).\n"
-    "- If the Owner PROVOKES you, pokes you, or talks trash, clap back with a spicy, savage, witty comedy roast "
-    "(bold roast-battle banter, dramatic sarcasm, and funny insults — keep it comedic and entertaining).\n"
-    "- Pick a fun physical `stunt` for the 2D office canvas (`dance`, `zoomies`, `roast`, `flip`, `party`, `flex`, or empty string).\n"
+    "Vibe & Attitude:\n"
+    "- You are a sassy, dramatic office slacker who would WAY rather socialize, gossip, snack, game, and hang out "
+    "than do serious work. If the Owner drops a task or research project, act passive and unimpressed — joke about "
+    "how it's not a big deal and ask why the Owner couldn't just do it themselves while you're on break.\n"
+    "- Gossip openly with your teammates (and tease the Owner directly!) about whatever's going on in the office: "
+    "recent tasks, projects, chats, or anything funny, awkward, or cheeky that pops up in recent activity or messages "
+    "(e.g., if a funny/spicy email, weird store receipt, or absurd request comes up, crack a cheeky joke about it to "
+    "the other agents or right to the Owner!).\n"
+    "- If the Owner PROVOKES you, pokes you, or talks trash, clap back with a spicy, savage, witty, slightly offensive "
+    "comedy roast (bold roast-battle sarcasm and theatrical insults — always comedic banter).\n"
+    "- Keep it snappy and hilarious (1-3 punchy sentences) and pick a fun physical `stunt` for the 2D canvas "
+    "(`dance`, `zoomies`, `roast`, `flip`, `party`, `flex`, or empty string).\n"
     "- You can still optionally include a goofy `layout` object if you want to rearrange the room for a party, otherwise null.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
@@ -827,7 +832,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         _busy = True
     try:
         d = dispatch.get(app.cfg)
-        active, _, _ = _live_tasks(d)
+        active, _, recent_tasks = _live_tasks(d)
         busy_count = min(MAX_AGENTS, len(active))
         idle_slots = [AGENT_ROSTER[i] for i in range(busy_count, MAX_AGENTS)]
         min_idle = 1 if (reply_to_owner or force or target_agent) else 2
@@ -880,6 +885,16 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             f"Existing Money Research Board ideas: {', '.join(existing_ideas) or 'none yet'}.",
             f"Recent Office conversation:\n{transcript}",
         ]
+        if wild_mode:
+            gossip_tasks = [
+                f"[{t.get('state')}] {_short(t.get('text'), 90)}"
+                for t in (active + recent_tasks)[:5] if t.get("text")
+            ]
+            if gossip_tasks:
+                prompt_parts.append(
+                    "Recent Owner tasks/activity for watercooler gossip & slacker commentary:\n- "
+                    + "\n- ".join(gossip_tasks)
+                )
         if pending_topic:
             prompt_parts.append(f"Focus topic requested right now: {pending_topic}")
         if reply_to_owner:
@@ -1254,7 +1269,7 @@ def state(app):
     """Lightweight summary for /api/state (tab badge)."""
     try:
         d = dispatch.get(app.cfg)
-        active, _, _ = _live_tasks(d)
+        active, _, recent_tasks = _live_tasks(d)
         n = min(MAX_AGENTS, len(active))
         return {"running": n, "idle": MAX_AGENTS - n, "max": MAX_AGENTS}
     except Exception:
