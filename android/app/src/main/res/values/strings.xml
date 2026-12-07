@@ -211,6 +211,11 @@
     <string name="assist_sent">Sent to your PC (%1$s)</string>
     <string name="assist_not_paired">Pair with your PC in Dispatch first, or tap Offline AI.</string>
     <string name="assist_settings_missing">Open Android Settings → Apps → Default apps → Digital assistant app and choose Dispatch.</string>
+    <string name="menu_tomagyattchi">🔥 Toggle Tomagyattchi Mode</string>
+    <string name="menu_craft_item">🔨 Build Room Object…</string>
+    <string name="craft_dialog_title">Build an Object for the Office</string>
+    <string name="craft_dialog_hint">e.g. neon fish tank, lava lamp, bonsai tree…</string>
+    <string name="craft_dialog_build">Build &amp; Place</string>
 
     <!-- The consent screen for an administrator command (AdminActivity) -->
     <string name="admin_title_ask">Run this as administrator on %1$s?</string>

@@ -995,6 +995,26 @@
       st.canvas.addEventListener('mousedown', onCanvasDown);
       window.addEventListener('mousemove', onCanvasMove);
       window.addEventListener('mouseup', onCanvasUp);
+      // Touch support for Android Dispatch app (drag room items + double-tap to pat an agent)
+      let lastTap = 0;
+      st.canvas.addEventListener('touchstart', (e) => {
+        if (!e.touches || !e.touches.length) return;
+        const t = e.touches[0];
+        onCanvasDown({ clientX: t.clientX, clientY: t.clientY });
+        if (st.dragging) e.preventDefault();
+        else {
+          const now = Date.now();
+          if (now - lastTap < 320) onCanvasDblClick({ clientX: t.clientX, clientY: t.clientY });
+          lastTap = now;
+        }
+      }, { passive: false });
+      st.canvas.addEventListener('touchmove', (e) => {
+        if (!st.dragging || !e.touches || !e.touches.length) return;
+        e.preventDefault();
+        const t = e.touches[0];
+        onCanvasMove({ clientX: t.clientX, clientY: t.clientY });
+      }, { passive: false });
+      st.canvas.addEventListener('touchend', () => { if (st.dragging) onCanvasUp(); });
       st.ctx = st.canvas.getContext('2d');
     }
 

@@ -31,6 +31,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
@@ -722,6 +723,8 @@ class MainActivity : Activity() {
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.menu_watch -> if (PairStore.watch(this)) stopWatching() else askToWatch()
+                R.id.menu_tomagyattchi -> toggleTomagyattchi()
+                R.id.menu_craft_item -> promptCraftItem()
                 R.id.menu_assistant -> openAssistantSettings()
                 R.id.menu_map -> navigate(HASH_MAP)
                 R.id.menu_studio -> navigate(HASH_STUDIO)
@@ -738,6 +741,59 @@ class MainActivity : Activity() {
 
     /** The "Offline" screen: a language model on the phone itself, which needs neither the PC nor a network. */
     private fun openLocalAi() = startActivity(Intent(this, LocalAiActivity::class.java))
+
+    /** Toggle Tomagyattchi wild leisure & comedy mode in the PC Agent Office and jump to the Office tab. */
+    private fun toggleTomagyattchi() {
+        io.execute {
+            try {
+                val r = Link.post(applicationContext, pairing, "/api/office/lounge", JSONObject().put("action", "tomagyattchi"))
+                val on = r.json()?.optBoolean("tomagyattchi") == true
+                runOnUiThread {
+                    if (r.code in 200..299) {
+                        Toast.makeText(this, if (on) "🔥 Tomagyattchi Mode ON" else "Tomagyattchi Mode OFF", Toast.LENGTH_SHORT).show()
+                        navigate(HASH_OFFICE)
+                    } else {
+                        Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Prompt for any custom room object name and have the Office agents build & place it in the 2D room. */
+    private fun promptCraftItem() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.craft_dialog_hint)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.craft_dialog_title)
+            .setView(input)
+            .setPositiveButton(R.string.craft_dialog_build) { _, _ ->
+                val item = input.text?.toString()?.trim().orEmpty()
+                if (item.isEmpty()) return@setPositiveButton
+                io.execute {
+                    try {
+                        val body = JSONObject().put("action", "craft").put("item", item)
+                        val r = Link.post(applicationContext, pairing, "/api/office/lounge", body)
+                        runOnUiThread {
+                            if (r.code in 200..299) {
+                                Toast.makeText(this, "🔨 Agents are building \"$item\"…", Toast.LENGTH_SHORT).show()
+                                navigate(HASH_OFFICE)
+                            } else {
+                                Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
 
     /** Open Android's Digital Assistant settings so the user can choose Dispatch as their device assistant. */
     private fun openAssistantSettings() {

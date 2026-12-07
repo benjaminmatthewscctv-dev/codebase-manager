@@ -4,6 +4,8 @@
     <!-- Which of the PC's routes is in use: "Route: Home Wi-Fi (192.168.1.32:8768)". Left out for a PC with one address. -->
     <item android:id="@+id/menu_route" android:enabled="false" android:title="@string/menu_route_none" />
     <item android:id="@+id/menu_watch" android:checkable="true" android:title="@string/menu_watch" />
+    <item android:id="@+id/menu_tomagyattchi" android:title="@string/menu_tomagyattchi" />
+    <item android:id="@+id/menu_craft_item" android:title="@string/menu_craft_item" />
     <item android:id="@+id/menu_assistant" android:title="@string/menu_assistant" />
     <item android:id="@+id/menu_map" android:title="@string/tab_map" />
     <item android:id="@+id/menu_studio" android:title="@string/tab_studio" />
