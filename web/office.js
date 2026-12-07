@@ -173,7 +173,7 @@
     const inp = st.main && st.main.querySelector('.of-cmd input');
     if (inp) inp.value = '';
     try {
-      const r = await CBM.api('/api/dispatch/submit', { text, source: 'text' });
+      const r = await CBM.api('/api/dispatch', { text, source: 'text' });
       CBM.toast('Dispatched: ' + (r.id || 'queued'));
       pushComms('Owner', 'Office', `❯ ${text}`, 'owner');
       await fetchOffice();
@@ -316,7 +316,7 @@
       + `Summary: ${idea.summary}. Monetization: ${idea.model} (${idea.est_revenue}). `
       + (idea.next_step ? `First step: ${idea.next_step}.` : '');
     try {
-      const r = await CBM.api('/api/dispatch/submit', { text: prompt, source: 'text' });
+      const r = await CBM.api('/api/dispatch', { text: prompt, source: 'text' });
       CBM.toast(`Dispatched "${idea.title}" (${r.id || 'queued'})`);
       await fetchOffice();
     } catch (e) { CBM.toast(e.message || 'Could not dispatch idea'); }
