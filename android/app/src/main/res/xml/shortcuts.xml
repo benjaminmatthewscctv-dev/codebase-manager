@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="office"
+        android:enabled="true"
+        android:icon="@drawable/ic_office"
+        android:shortcutShortLabel="@string/shortcut_office"
+        android:shortcutLongLabel="@string/shortcut_office_long">
+        <intent
+            android:action="com.cyberdeck.dispatch.OPEN_OFFICE"
+            android:targetPackage="com.cyberdeck.dispatch"
+            android:targetClass="com.cyberdeck.dispatch.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_dispatch"
+        android:shortcutShortLabel="@string/shortcut_chat"
+        android:shortcutLongLabel="@string/shortcut_chat_long">
+        <intent
+            android:action="com.cyberdeck.dispatch.OPEN_CHAT"
+            android:targetPackage="com.cyberdeck.dispatch"
+            android:targetClass="com.cyberdeck.dispatch.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="debrief"
+        android:enabled="true"
+        android:icon="@drawable/ic_agents"
+        android:shortcutShortLabel="@string/shortcut_debrief"
+        android:shortcutLongLabel="@string/shortcut_debrief_long">
+        <intent
+            android:action="com.cyberdeck.dispatch.OPEN_DEBRIEF"
+            android:targetPackage="com.cyberdeck.dispatch"
+            android:targetClass="com.cyberdeck.dispatch.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="offline"
+        android:enabled="true"
+        android:icon="@drawable/ic_toolbox"
+        android:shortcutShortLabel="@string/shortcut_offline"
+        android:shortcutLongLabel="@string/shortcut_offline_long">
+        <intent
+            android:action="com.cyberdeck.dispatch.OPEN_OFFLINE"
+            android:targetPackage="com.cyberdeck.dispatch"
+            android:targetClass="com.cyberdeck.dispatch.MainActivity" />
+    </shortcut>
+</shortcuts>

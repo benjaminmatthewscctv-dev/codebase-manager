@@ -220,6 +220,15 @@
     <string name="menu_context_user">🧠 Personal Context &amp; Users…</string>
     <string name="debrief_title">Agent Activity Debrief</string>
     <string name="context_title">Personal Context Engine</string>
+    <string name="shortcut_office">Office</string>
+    <string name="shortcut_office_long">Open Agent Office</string>
+    <string name="shortcut_chat">New Chat</string>
+    <string name="shortcut_chat_long">Chat with Dispatcher</string>
+    <string name="shortcut_debrief">Debrief</string>
+    <string name="shortcut_debrief_long">Live Agent Debrief</string>
+    <string name="shortcut_offline">Offline AI</string>
+    <string name="shortcut_offline_long">On-device Offline AI</string>
+    <string name="share_title">Send to Dispatch</string>
 
     <!-- The consent screen for an administrator command (AdminActivity) -->
     <string name="admin_title_ask">Run this as administrator on %1$s?</string>

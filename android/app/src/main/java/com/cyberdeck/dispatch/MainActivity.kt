@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
@@ -111,7 +112,10 @@ class MainActivity : Activity() {
             HASH_TOOLBOX to findViewById(R.id.tab_toolbox),
             HASH_AGENTS to findViewById(R.id.tab_agents),
         )
-        for ((hash, tab) in tabs) tab.setOnClickListener { navigate(hash) }
+        for ((hash, tab) in tabs) tab.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            navigate(hash)
+        }
 
         // The keyboard takes the bar's place while the user types into the page. This runs once per opening or
         // closing (see fitSystemBars). The page must keep the focus through it, or the keyboard would close again:
@@ -127,7 +131,10 @@ class MainActivity : Activity() {
         // is only the fallback, so the button is there whenever the phone has a microphone.
         findViewById<View>(R.id.mic).apply {
             visibility = if (packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) View.VISIBLE else View.GONE
-            setOnClickListener { micPressed() }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                micPressed()
+            }
         }
         namePersona()
         findViewById<View>(R.id.more).setOnClickListener { showMenu(it) }
@@ -140,6 +147,8 @@ class MainActivity : Activity() {
         connect()
         if (intent?.action == Intent.ACTION_ASSIST) {
             window.decorView.postDelayed({ micPressed() }, 450)
+        } else {
+            handleSpecialIntent(intent)
         }
 
         // The watcher does not survive a reboot or a force stop; opening the app brings it back if it is turned on.
@@ -150,6 +159,74 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         placeHash(intent)?.let { navigate(it) }
+        handleSpecialIntent(intent)
+    }
+
+    private fun handleSpecialIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            ACTION_OPEN_DEBRIEF -> window.decorView.postDelayed({ showAgentDebrief() }, 300)
+            ACTION_OPEN_OFFLINE -> openLocalAi()
+            Intent.ACTION_SEND -> {
+                val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                if (shared.isEmpty()) return
+                if (shared.contains("codemap://", ignoreCase = true) || shared.contains("/pair?t=", ignoreCase = true)) {
+                    startActivity(Intent(this, PairActivity::class.java).apply {
+                        action = Intent.ACTION_SEND
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, shared)
+                    })
+                    return
+                }
+                showShareDialog(shared)
+            }
+        }
+    }
+
+    /** Native Share-to-Dispatch sheet: dispatch a task, share with Office agents, or teach Personal Context. */
+    private fun showShareDialog(shared: String) {
+        val input = EditText(this).apply {
+            setText(shared)
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.share_title)
+            .setView(input)
+            .setPositiveButton("🚀 Dispatch") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setPositiveButton
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/dispatch", JSONObject().put("text", txt).put("source", "text"))
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.code in 200..299) "Dispatched to Qwen 4" else getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        navigate(HASH_DISPATCH)
+                    }
+                }
+            }
+            .setNeutralButton("💬 Office") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setNeutralButton
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/office/note", JSONObject().put("text", txt))
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.code in 200..299) "Shared with Office agents" else getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        navigate(HASH_OFFICE)
+                    }
+                }
+            }
+            .setNegativeButton("🧠 Save Context") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setNegativeButton
+                val label = txt.take(28).replace(Regex("\\s+"), " ")
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/context/teach",
+                        JSONObject().put("label", label).put("meaning", txt).put("kind", "topic"))
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.code in 200..299) "Saved to Personal Context" else getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1134,6 +1211,10 @@ class MainActivity : Activity() {
 
         /** Open the page on Agents, Desk: where a program an agent asks for is answered. */
         const val ACTION_OPEN_DESK = "com.cyberdeck.dispatch.OPEN_DESK"
+        const val ACTION_OPEN_OFFICE = "com.cyberdeck.dispatch.OPEN_OFFICE"
+        const val ACTION_OPEN_CHAT = "com.cyberdeck.dispatch.OPEN_CHAT"
+        const val ACTION_OPEN_DEBRIEF = "com.cyberdeck.dispatch.OPEN_DEBRIEF"
+        const val ACTION_OPEN_OFFLINE = "com.cyberdeck.dispatch.OPEN_OFFLINE"
 
         /** Open the Toolbox permission queue where Severity Index tool approvals wait. */
         const val ACTION_OPEN_TOOLBOX = "com.cyberdeck.dispatch.OPEN_TOOLBOX"
@@ -1174,6 +1255,8 @@ class MainActivity : Activity() {
 
         /** The place in the page an intent asks for: a fixed one of this app's own, never a hash from outside. */
         private fun placeHash(intent: Intent?): String? = when (intent?.action) {
+            ACTION_OPEN_OFFICE -> HASH_OFFICE
+            ACTION_OPEN_CHAT -> HASH_DISPATCH
             ACTION_OPEN_DESK -> HASH_DESK
             ACTION_OPEN_TOOLBOX -> HASH_TOOLBOX
             Intent.ACTION_ASSIST -> HASH_DISPATCH
