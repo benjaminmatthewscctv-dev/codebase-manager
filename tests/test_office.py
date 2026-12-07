@@ -401,6 +401,37 @@ class OfficeSnapshot(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertNotIn("tools", calls[1])
 
+    def test_fpv_move_furniture_persists_desks_and_huddle(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                r1 = office.lounge_action(
+                    _App,
+                    {"action": "move_furniture", "target": "desk:1", "x": 0.61, "y": 0.42, "by": "Nova"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(r1["ok"])
+                self.assertEqual((r1["moved"]["x"], r1["moved"]["y"]), (0.61, 0.42))
+                self.assertEqual(office._lounge["layout"]["arranged_by"], "Nova")
+
+                r2 = office.lounge_action(
+                    _App,
+                    {"action": "move_furniture", "target": "huddle", "x": 0.99, "y": 0.50, "by": "Atlas"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(r2["ok"])
+                self.assertEqual(r2["moved"]["x"], 0.82)  # safely clamped inside room bounds
+
 
 if __name__ == "__main__":
     unittest.main()

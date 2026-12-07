@@ -51,6 +51,7 @@
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', cmdTarget: 'Office', showTopChat: true, listening: false,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
+    fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
     huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
@@ -118,7 +119,7 @@
 
   function syncAgentsFromData() {
     if (!st.data || !st.data.slots) return;
-    if (st.data.lounge && st.data.lounge.layout) {
+    if (st.data.lounge && st.data.lounge.layout && !st.fpvGrab) {
       st.targetRoom = cloneRoom(st.data.lounge.layout);
       st.room.name = st.targetRoom.name || st.room.name;
       st.room.arranged_by = st.targetRoom.arranged_by || st.room.arranged_by;
@@ -498,6 +499,7 @@
     slots.forEach((s) => { if (s.assignment_id) assignCounts[s.assignment_id] = (assignCounts[s.assignment_id] || 0) + 1; });
 
     st.agents.forEach((a, i) => {
+      if (st.fpv && a.slot === st.fpvSlot) return;
       const s = slots[i] || { state: 'idle' };
       const deskSeat = seatFor(R.desks[i] || DEFAULT_ROOM.desks[i]);
       const hSpot = huddleSpot(R.huddle, i);
@@ -929,6 +931,471 @@
     ctx.restore();
   }
 
+  function toggleFpv(slotOpt) {
+    if (slotOpt) st.fpvSlot = slotOpt;
+    st.fpv = !st.fpv;
+    st.fpvGrab = null;
+    st.fpvTarget = null;
+    st.fpvKeys = {};
+    if (st.fpv) {
+      st.selected = st.fpvSlot;
+      const a = st.agents[st.fpvSlot - 1] || st.agents[0];
+      // Face toward center of room on entry
+      st.fpvYaw = Math.atan2(0.5 - a.x, 0.5 - a.y);
+      st.fpvPitch = -0.04;
+      CBM.toast(`FPV: Controlling ${a.name} (WASD/D-pad walk · Drag look · G grab/drop)`);
+    }
+    paint();
+  }
+
+  function setFpvAgent(slotNum) {
+    st.fpvSlot = Math.max(1, Math.min(MAX_AGENTS, Number(slotNum) || 1));
+    st.selected = st.fpvSlot;
+    st.fpvGrab = null;
+    if (st.fpv) {
+      const a = st.agents[st.fpvSlot - 1] || st.agents[0];
+      st.fpvYaw = Math.atan2(0.5 - a.x, 0.5 - a.y);
+      CBM.toast(`Switched FPV to ${a.name}`);
+    }
+    paint();
+  }
+
+  function fpvFurnitureList() {
+    const R = st.room;
+    const list = [];
+    (R.desks || []).forEach((d, i) => list.push({ id: `desk:${i}`, label: d.label || `Desk ${i + 1}`, obj: d, kind: 'desk', idx: i }));
+    if (R.huddle) list.push({ id: 'huddle', label: R.huddle.label || 'Huddle Table', obj: R.huddle, kind: 'huddle' });
+    if (R.whiteboard) list.push({ id: 'whiteboard', label: R.whiteboard.label || 'Whiteboard', obj: R.whiteboard, kind: 'whiteboard' });
+    if (R.lounge) list.push({ id: 'lounge', label: R.lounge.label || 'Coffee Lounge', obj: R.lounge, kind: 'lounge' });
+    if (R.server) list.push({ id: 'server', label: R.server.label || 'Server Rack', obj: R.server, kind: 'server' });
+    (R.extras || []).forEach((ex) => {
+      if (ex.id) list.push({ id: `extra:${ex.id}`, label: ex.label || ex.kind, obj: ex, kind: ex.kind, ex });
+    });
+    return list;
+  }
+
+  async function fpvToggleGrab() {
+    if (!st.fpv) return;
+    if (st.fpvGrab) {
+      const g = st.fpvGrab;
+      st.fpvGrab = null;
+      const actorName = (st.agents[st.fpvSlot - 1] || {}).name || 'Owner';
+      // Sync targetRoom so lerp doesn't pull it back
+      if (g.id.startsWith('desk:')) {
+        const idx = Number(g.id.split(':')[1]);
+        if (st.targetRoom.desks[idx]) { st.targetRoom.desks[idx].x = g.obj.x; st.targetRoom.desks[idx].y = g.obj.y; }
+      } else if (st.targetRoom[g.id]) {
+        st.targetRoom[g.id].x = g.obj.x; st.targetRoom[g.id].y = g.obj.y;
+      }
+      CBM.toast(`Placed ${g.label}`);
+      try {
+        await CBM.api('/api/office/lounge', { action: 'move_furniture', target: g.id, x: g.obj.x, y: g.obj.y, by: actorName });
+      } catch (e) { CBM.toast(e.message || 'Could not save position'); }
+      return;
+    }
+    if (st.fpvTarget && st.fpvTarget.type === 'furniture') {
+      st.fpvGrab = st.fpvTarget.ref;
+      CBM.toast(`Grabbed ${st.fpvGrab.label} — walk to move, then Drop`);
+    } else {
+      CBM.toast('Look at a desk, table, or item within reach to grab it');
+    }
+  }
+
+  function fpvInteractAgent(mode) {
+    if (!st.fpvTarget || st.fpvTarget.type !== 'agent') {
+      CBM.toast('Look directly at a teammate to interact');
+      return;
+    }
+    const ag = st.fpvTarget.ref;
+    if (mode === 'talk') {
+      st.cmdTarget = ag.name;
+      st.showTopChat = true;
+      paint();
+      const inp = st.main && st.main.querySelector('.of-cmd input');
+      if (inp) inp.focus();
+    } else if (mode === 'pat') {
+      careAgent(ag.name, 'pet');
+    } else if (mode === 'provoke') {
+      careAgent(ag.name, 'provoke');
+    }
+  }
+
+  // Keyboard controls for 3D FPV (ignored when typing in an input)
+  window.addEventListener('keydown', (e) => {
+    if (!st.fpv || CBM.S.route.m !== 'office') return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    const k = e.key.toLowerCase();
+    if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      st.fpvKeys[k] = true;
+      e.preventDefault();
+    } else if (k === 'g') {
+      e.preventDefault(); fpvToggleGrab();
+    } else if (k === 'f') {
+      e.preventDefault(); fpvInteractAgent('talk');
+    } else if (k === 'p') {
+      e.preventDefault(); fpvInteractAgent('pat');
+    } else if (k === 'r') {
+      e.preventDefault(); fpvInteractAgent('provoke');
+    } else if (k === 'escape') {
+      toggleFpv();
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    if (st.fpvKeys[k]) delete st.fpvKeys[k];
+  });
+
+  function stepFpv(dt) {
+    const a = st.agents[st.fpvSlot - 1];
+    if (!a) return;
+    const K = st.fpvKeys;
+    const turnSpd = 2.0 * dt;
+    if (K.q || K.arrowleft) st.fpvYaw -= turnSpd;
+    if (K.e || K.arrowright) st.fpvYaw += turnSpd;
+    const fwd = (K.w || K.arrowup ? 1 : 0) - (K.s || K.arrowdown ? 1 : 0);
+    const strafe = (K.d ? 1 : 0) - (K.a ? 1 : 0);
+    if (fwd || strafe) {
+      const spd = 0.24 * dt;
+      const sx = Math.sin(st.fpvYaw), sz = Math.cos(st.fpvYaw);
+      const rx = Math.cos(st.fpvYaw), rz = -Math.sin(st.fpvYaw);
+      const nx = a.x + (sx * fwd + rx * strafe) * spd;
+      const ny = a.y + (sz * fwd + rz * strafe) * spd;
+      a.x = Math.max(0.06, Math.min(0.94, nx));
+      a.y = Math.max(0.08, Math.min(0.92, ny));
+      a.tx = a.x; a.ty = a.y;
+      a.walking = true;
+    } else {
+      a.walking = false;
+    }
+    // Carry grabbed furnishing ~1.4m in front of camera
+    if (st.fpvGrab) {
+      const gx = a.x + Math.sin(st.fpvYaw) * 0.14;
+      const gy = a.y + Math.cos(st.fpvYaw) * 0.14;
+      st.fpvGrab.obj.x = Math.max(0.08, Math.min(0.92, gx));
+      st.fpvGrab.obj.y = Math.max(0.10, Math.min(0.88, gy));
+    }
+  }
+
+  function drawOffice3D() {
+    const cv = st.canvas, ctx = st.ctx;
+    if (!cv || !ctx || !cv.isConnected) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = cv.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    if (cv.width !== Math.round(rect.width * dpr) || cv.height !== Math.round(rect.height * dpr)) {
+      cv.width = Math.round(rect.width * dpr);
+      cv.height = Math.round(rect.height * dpr);
+    }
+    const W = rect.width, H = rect.height;
+    const me = st.agents[st.fpvSlot - 1] || st.agents[0];
+    const camX = me.x * 10, camY = 1.55, camZ = me.y * 10;
+    const cy = Math.cos(st.fpvYaw), sy = Math.sin(st.fpvYaw);
+    const cp = Math.cos(st.fpvPitch), sp = Math.sin(st.fpvPitch);
+    const fov = Math.min(W, H) * 0.88;
+    const cx0 = W * 0.5, cy0 = H * 0.5;
+    const NEAR = 0.25;
+
+    function toCam(wx, wy, wz) {
+      const dx = wx - camX, dy = wy - camY, dz = wz - camZ;
+      const rx = dx * cy - dz * sy;
+      const rz = dx * sy + dz * cy;
+      const ry = dy * cp - rz * sp;
+      const fz = dy * sp + rz * cp;
+      return { x: rx, y: ry, z: fz };
+    }
+    function projCam(c) {
+      return { x: cx0 + (c.x / c.z) * fov, y: cy0 - (c.y / c.z) * fov, z: c.z };
+    }
+    function projWorld(wx, wy, wz) {
+      const c = toCam(wx, wy, wz);
+      if (c.z < NEAR) return null;
+      return projCam(c);
+    }
+    function clipNear(pts) {
+      const out = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        const aIn = a.z >= NEAR, bIn = b.z >= NEAR;
+        if (aIn) out.push(a);
+        if (aIn !== bIn) {
+          const t = (NEAR - a.z) / (b.z - a.z);
+          out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: NEAR });
+        }
+      }
+      return out;
+    }
+    function drawPoly3D(worldPts, fill, stroke, lw) {
+      const cPts = clipNear(worldPts.map((p) => toCam(p[0], p[1], p[2])));
+      if (cPts.length < 3) return;
+      ctx.beginPath();
+      cPts.forEach((c, idx) => {
+        const s = projCam(c);
+        if (idx === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+      });
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.stroke(); }
+    }
+    function drawLine3D(p1, p2, stroke, lw) {
+      const cPts = clipNear([toCam(p1[0], p1[1], p1[2]), toCam(p2[0], p2[1], p2[2])]);
+      if (cPts.length < 2) return;
+      const a = projCam(cPts[0]), b = projCam(cPts[1]);
+      ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    function drawBox3D(bx, by, bz, sx, syH, sz, topCol, sideCol, strokeCol) {
+      const hx = sx / 2, hz = sz / 2, y0 = by, y1 = by + syH;
+      const faces = [
+        { pts: [[bx - hx, y1, bz - hz], [bx + hx, y1, bz - hz], [bx + hx, y1, bz + hz], [bx - hx, y1, bz + hz]], col: topCol },
+        { pts: [[bx - hx, y0, bz - hz], [bx + hx, y0, bz - hz], [bx + hx, y1, bz - hz], [bx - hx, y1, bz - hz]], col: sideCol },
+        { pts: [[bx + hx, y0, bz + hz], [bx - hx, y0, bz + hz], [bx - hx, y1, bz + hz], [bx + hx, y1, bz + hz]], col: sideCol },
+        { pts: [[bx - hx, y0, bz + hz], [bx - hx, y0, bz - hz], [bx - hx, y1, bz - hz], [bx - hx, y1, bz + hz]], col: sideCol },
+        { pts: [[bx + hx, y0, bz - hz], [bx + hx, y0, bz + hz], [bx + hx, y1, bz + hz], [bx + hx, y1, bz - hz]], col: sideCol },
+      ];
+      faces.forEach((f) => {
+        let cx = 0, cyy = 0, cz = 0;
+        f.pts.forEach((p) => { cx += p[0]; cyy += p[1]; cz += p[2]; });
+        f.d = Math.hypot(cx / 4 - camX, cyy / 4 - camY, cz / 4 - camZ);
+      });
+      faces.sort((a, b) => b.d - a.d);
+      faces.forEach((f) => drawPoly3D(f.pts, f.col, strokeCol, 1));
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const sum = (st.data && st.data.summary) || { running: 0, idle: MAX_AGENTS, queued: 0, desk_running: false };
+    const slots = (st.data && st.data.slots) || [];
+    const wildMode = !!(st.data && st.data.lounge && st.data.lounge.tomagyattchi);
+    const now = Date.now();
+    const R = st.room;
+
+    // 1. Sky / Ceiling & Floor backdrop
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, wildMode ? '#1b0f26' : '#0b0e14');
+    grad.addColorStop(0.5, '#111620');
+    grad.addColorStop(1, '#090c11');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 2. Room Shell (Floor, Ceiling, 4 Walls)
+    const RM = 10, CH = 3.2;
+    drawPoly3D([[0, 0, 0], [RM, 0, 0], [RM, 0, RM], [0, 0, RM]], wildMode ? '#141020' : '#0f131b', '#262d3a', 1.2);
+    drawPoly3D([[0, CH, 0], [RM, CH, 0], [RM, CH, RM], [0, CH, RM]], '#0c0f15', '#1d2430', 1);
+    const walls = [
+      [[0, 0, 0], [RM, 0, 0], [RM, CH, 0], [0, CH, 0]],
+      [[RM, 0, 0], [RM, 0, RM], [RM, CH, RM], [RM, CH, 0]],
+      [[RM, 0, RM], [0, 0, RM], [0, CH, RM], [RM, CH, RM]],
+      [[0, 0, RM], [0, 0, 0], [0, CH, 0], [0, CH, RM]],
+    ];
+    walls.forEach((w) => drawPoly3D(w, '#131822', '#242c3b', 1.2));
+
+    // Floor perspective grid + ceiling light strips
+    const gridCol = wildMode ? 'rgba(244, 114, 182, 0.14)' : 'rgba(255,255,255,0.06)';
+    for (let g = 1; g < RM; g++) {
+      drawLine3D([g, 0.01, 0], [g, 0.01, RM], gridCol, 1);
+      drawLine3D([0, 0.01, g], [RM, 0.01, g], gridCol, 1);
+    }
+    for (const lx of [2.5, 5.0, 7.5]) {
+      drawPoly3D([[lx - 0.15, CH - 0.02, 2.0], [lx + 0.15, CH - 0.02, 2.0], [lx + 0.15, CH - 0.02, 8.0], [lx - 0.15, CH - 0.02, 8.0]],
+        wildMode ? 'rgba(244,114,182,0.35)' : 'rgba(217,119,87,0.22)', null);
+    }
+
+    // 3. Collect all 3D drawables (furnishings + other agents) & sort back-to-front
+    const items = [];
+    const furnList = fpvFurnitureList();
+    let bestTarget = null, bestScore = 999;
+
+    function considerTarget(type, ref, wx, wy, wz, label) {
+      const dist = Math.hypot(wx - camX, wz - camZ);
+      if (dist > 4.6 || dist < 0.3) return;
+      const p = projWorld(wx, wy, wz);
+      if (!p) return;
+      const off = Math.hypot(p.x - cx0, p.y - cy0);
+      if (off < 95 && off + dist * 12 < bestScore) {
+        bestScore = off + dist * 12;
+        bestTarget = { type, ref, label, dist, sx: p.x, sy: p.y };
+      }
+    }
+
+    furnList.forEach((f) => {
+      const fx = f.obj.x * 10, fz = f.obj.y * 10;
+      const dist = Math.hypot(fx - camX, fz - camZ);
+      const grabbed = st.fpvGrab && st.fpvGrab.id === f.id;
+      if (!grabbed) considerTarget('furniture', f, fx, 0.85, fz, f.label);
+      items.push({
+        d: dist,
+        draw: () => {
+          const hl = grabbed ? '#e3b341' : (st.fpvTarget && st.fpvTarget.type === 'furniture' && st.fpvTarget.ref.id === f.id ? '#d97757' : null);
+          if (f.kind === 'desk') {
+            const s = slots[f.idx] || { state: 'idle' };
+            const busy = s.state !== 'idle';
+            const col = hl || (busy ? (EXEC_COLOR[s.executor] || '#3fb950') : '#384357');
+            drawBox3D(fx, 0, fz, 1.45, 0.76, 0.72, '#222836', '#171c26', col);
+            // Dual glowing monitors
+            drawBox3D(fx - 0.34, 0.78, fz - 0.14, 0.52, 0.36, 0.08, '#101826', busy ? col : '#151c28', col);
+            drawBox3D(fx + 0.34, 0.78, fz - 0.14, 0.52, 0.36, 0.08, '#101826', busy ? col : '#151c28', col);
+          } else if (f.kind === 'huddle') {
+            drawBox3D(fx, 0, fz, 1.75, 0.74, 1.15, now < st.huddleUntil ? '#32221c' : '#202634', '#161b24', hl || '#455166');
+          } else if (f.kind === 'whiteboard') {
+            drawBox3D(fx, 1.15, fz, 2.3, 1.1, 0.12, '#1e2634', '#18202c', hl || (wildMode ? '#f472b6' : '#d97757'));
+            const wp = projWorld(fx, 1.72, fz);
+            if (wp && dist < 8.5) {
+              ctx.fillStyle = wildMode ? '#f472b6' : '#d97757';
+              ctx.font = `600 ${Math.max(9, Math.min(14, Math.round(62 / dist)))}px ui-monospace, monospace`;
+              ctx.textAlign = 'center';
+              ctx.fillText(wildMode ? '🔥 TOMAGYATTCHI' : `RUN ${sum.running}/4 · IDLE ${sum.idle}`, wp.x, wp.y);
+            }
+          } else if (f.kind === 'server') {
+            drawBox3D(fx, 0, fz, 0.72, 2.1, 0.72, '#1c2330', '#121721', hl || (sum.desk_running ? '#3fb950' : '#333d4f'));
+          } else if (f.kind === 'lounge') {
+            drawBox3D(fx, 0, fz - 0.55, 1.15, 0.92, 0.55, '#352720', '#261d18', hl || '#d97757');
+            drawBox3D(fx, 0, fz + 0.55, 1.35, 0.65, 0.75, '#252d3d', '#1b212e', hl || '#455166');
+          } else if (f.kind === 'plant') {
+            drawBox3D(fx, 0, fz, 0.45, 0.48, 0.45, '#5c412d', '#473222', hl || '#6e4f38');
+            drawBox3D(fx, 0.48, fz, 0.68, 0.65, 0.68, '#3fb950', '#2ea043', hl || '#238636');
+          } else if (f.kind === 'monitor_wall') {
+            drawBox3D(fx, 0.9, fz, 1.9, 1.0, 0.14, '#101826', '#122238', hl || '#58a6ff');
+          } else if (f.kind === 'arcade') {
+            drawBox3D(fx, 0, fz, 0.68, 1.65, 0.65, '#2b1d45', '#1e1530', hl || '#a371f7');
+          } else if (f.kind === 'bookshelf') {
+            drawBox3D(fx, 0, fz, 1.2, 1.75, 0.42, '#3d2d22', '#2b2019', hl || '#6b513e');
+          } else if (f.kind === 'sofa') {
+            drawBox3D(fx, 0, fz, 1.5, 0.68, 0.75, '#2a3345', '#1e2432', hl || '#4d5b75');
+          } else if (f.kind === 'lamp') {
+            drawBox3D(fx, 0, fz, 0.25, 1.65, 0.25, '#e3b341', '#384050', hl || '#e3b341');
+          } else if (f.kind === 'rug') {
+            drawPoly3D([[fx - 1.1, 0.02, fz - 0.75], [fx + 1.1, 0.02, fz - 0.75], [fx + 1.1, 0.02, fz + 0.75], [fx - 1.1, 0.02, fz + 0.75]],
+              'rgba(163, 113, 247, 0.18)', hl || 'rgba(163, 113, 247, 0.45)', 1.2);
+          } else {
+            // Custom Workshop item on a glowing 3D display pedestal!
+            drawBox3D(fx, 0, fz, 0.72, 0.62, 0.72, '#1f2838', '#151b26', hl || '#38bdf8');
+            const hp = projWorld(fx, 1.15 + Math.sin(now / 420) * 0.08, fz);
+            if (hp && dist < 8) {
+              const sz = Math.max(12, Math.min(34, Math.round(78 / dist)));
+              ctx.font = `${sz}px sans-serif`; ctx.textAlign = 'center';
+              ctx.fillText((f.ex && f.ex.emoji) || '✨', hp.x, hp.y);
+            }
+          }
+          const lp = projWorld(fx, f.kind === 'whiteboard' ? 2.45 : 1.35, fz);
+          if (lp && dist < 6.5) {
+            ctx.fillStyle = hl || '#9aa4b2';
+            ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
+            ctx.fillText(f.label, lp.x, lp.y);
+          }
+        },
+      });
+    });
+
+    // Other 3 agents in 3D space
+    st.agents.forEach((a, i) => {
+      if (a.slot === st.fpvSlot) return;
+      const ax = a.x * 10, az = a.y * 10;
+      const dist = Math.hypot(ax - camX, az - camZ);
+      const s = slots[i] || { state: 'idle' };
+      const pet = petFor(a.name);
+      considerTarget('agent', a, ax, 1.35, az, a.name);
+      items.push({
+        d: dist,
+        draw: () => {
+          const roasting = pet.activity === 'roasting';
+          const celebrating = wildMode || pet.activity === 'playing' || pet.activity === 'celebrating' || pet.activity === 'party';
+          const hop = celebrating ? Math.abs(Math.sin(now / 120 + i)) * 0.25 : 0;
+          const col = s.state === 'idle' ? (roasting ? '#f85149' : wildMode ? '#f472b6' : '#58a6ff') : (EXEC_COLOR[s.executor] || '#3fb950');
+          const aimed = st.fpvTarget && st.fpvTarget.type === 'agent' && st.fpvTarget.ref.slot === a.slot;
+          // 3D Hoodie body
+          drawBox3D(ax, hop, az, 0.56, 1.15, 0.42, col, col, aimed ? '#e3b341' : '#13161c');
+          // 3D Head billboard
+          const headP = projWorld(ax, 1.42 + hop, az);
+          if (headP && dist > 0.3) {
+            const rad = Math.max(8, Math.min(38, (0.24 / dist) * fov));
+            ctx.fillStyle = '#f1d7c4';
+            ctx.beginPath(); ctx.arc(headP.x, headP.y, rad, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = aimed ? '#e3b341' : '#1b202b'; ctx.lineWidth = aimed ? 2.2 : 1.2; ctx.stroke();
+            // Eyes
+            ctx.fillStyle = '#13161c';
+            ctx.beginPath(); ctx.arc(headP.x - rad * 0.32, headP.y - rad * 0.08, Math.max(1.5, rad * 0.13), 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(headP.x + rad * 0.32, headP.y - rad * 0.08, Math.max(1.5, rad * 0.13), 0, Math.PI * 2); ctx.fill();
+            // Nameplate
+            ctx.fillStyle = aimed ? '#e3b341' : '#e6e8ec';
+            ctx.font = '600 11px ui-monospace, monospace'; ctx.textAlign = 'center';
+            ctx.fillText(`${a.name} · L${pet.level || 1}`, headP.x, headP.y - rad - 8);
+            // Speech bubble in 3D!
+            if (a.bubble && now < a.bubbleUntil) {
+              const txt = a.bubble.length > 36 ? a.bubble.slice(0, 35) + '…' : a.bubble;
+              ctx.font = '11px ui-monospace, monospace';
+              const tw = ctx.measureText(txt).width + 14;
+              const bx = Math.max(12, Math.min(W - tw - 12, headP.x - tw / 2));
+              const by = Math.max(12, headP.y - rad - 44);
+              ctx.fillStyle = 'rgba(18, 22, 30, 0.94)'; ctx.strokeStyle = '#d97757'; ctx.lineWidth = 1.2;
+              roundRect(ctx, bx, by, tw, 22, 6); ctx.fill(); ctx.stroke();
+              ctx.fillStyle = '#e6e8ec'; ctx.textAlign = 'left';
+              ctx.fillText(txt, bx + 7, by + 14.5);
+            }
+          }
+        },
+      });
+    });
+
+    st.fpvTarget = bestTarget;
+    items.sort((a, b) => b.d - a.d);
+    items.forEach((it) => it.draw());
+
+    // 4. 3D Floating Particles
+    st.particles.forEach((p) => {
+      const pp = projWorld(p.x * 10, 1.5 + (p.life / p.maxLife) * 0.9, p.y * 10);
+      if (!pp) return;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - p.life / p.maxLife);
+      ctx.fillStyle = p.color; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(p.text, pp.x, pp.y);
+      ctx.restore();
+    });
+
+    // 5. Center Crosshair Reticle + Contextual Target Prompt
+    ctx.strokeStyle = st.fpvGrab ? '#e3b341' : (st.fpvTarget ? '#d97757' : 'rgba(230,232,236,0.6)');
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx0 - 8, cy0); ctx.lineTo(cx0 + 8, cy0);
+    ctx.moveTo(cx0, cy0 - 8); ctx.lineTo(cx0, cy0 + 8);
+    ctx.stroke();
+
+    const promptText = st.fpvGrab
+      ? `Holding "${st.fpvGrab.label}" · Walk to rearrange · [G] Drop`
+      : st.fpvTarget && st.fpvTarget.type === 'furniture'
+        ? `[G] Grab "${st.fpvTarget.label}"`
+        : st.fpvTarget && st.fpvTarget.type === 'agent'
+          ? `${st.fpvTarget.label} · [F] Talk · [P] Pat · [R] Provoke`
+          : `FPV: ${me.name} · WASD walk · Drag to look`;
+    ctx.font = '600 11.5px ui-monospace, monospace';
+    const ptw = ctx.measureText(promptText).width + 20;
+    ctx.fillStyle = 'rgba(13, 16, 22, 0.85)'; ctx.strokeStyle = '#333d4f'; ctx.lineWidth = 1;
+    roundRect(ctx, cx0 - ptw / 2, 14, ptw, 24, 12); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = st.fpvGrab ? '#e3b341' : '#e6e8ec'; ctx.textAlign = 'center';
+    ctx.fillText(promptText, cx0, 30);
+
+    // 6. Top-Right 2D Mini-Map Radar
+    const mm = 96, mx = W - mm - 12, my = 12;
+    ctx.fillStyle = 'rgba(13, 16, 22, 0.82)'; ctx.strokeStyle = '#333d4f'; ctx.lineWidth = 1;
+    roundRect(ctx, mx, my, mm, mm, 8); ctx.fill(); ctx.stroke();
+    (R.desks || []).forEach((d) => {
+      ctx.fillStyle = '#3a465c'; ctx.fillRect(mx + d.x * mm - 4, my + d.y * mm - 3, 8, 6);
+    });
+    st.agents.forEach((a) => {
+      ctx.fillStyle = a.slot === st.fpvSlot ? '#d97757' : '#58a6ff';
+      ctx.beginPath(); ctx.arc(mx + a.x * mm, my + a.y * mm, a.slot === st.fpvSlot ? 4 : 3, 0, Math.PI * 2); ctx.fill();
+    });
+    // Viewing direction line on radar
+    ctx.strokeStyle = '#d97757'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(mx + me.x * mm, my + me.y * mm);
+    ctx.lineTo(mx + (me.x + Math.sin(st.fpvYaw) * 0.18) * mm, my + (me.y + Math.cos(st.fpvYaw) * 0.18) * mm);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   function loop(ts) {
     if (!st.canvas || !st.canvas.isConnected || CBM.S.route.m !== 'office') {
       st.raf = 0; return;
@@ -936,7 +1403,12 @@
     const dt = Math.min(0.08, st.lastFrame ? (ts - st.lastFrame) / 1000 : 0.016);
     st.lastFrame = ts;
     stepSim(dt);
-    drawOffice();
+    if (st.fpv) {
+      stepFpv(dt);
+      drawOffice3D();
+    } else {
+      drawOffice();
+    }
     st.raf = requestAnimationFrame(loop);
   }
 
@@ -947,6 +1419,11 @@
 
   function onCanvasDown(e) {
     if (!st.canvas) return;
+    if (st.fpv) {
+      st.fpvLook = { x: e.clientX, y: e.clientY };
+      st.canvas.style.cursor = 'grabbing';
+      return;
+    }
     const { nx, ny } = normCoords(e);
     // Check if user grabbed a room extra to drag-and-drop it
     const extras = st.room.extras || [];
@@ -961,6 +1438,13 @@
   }
 
   function onCanvasMove(e) {
+    if (st.fpv && st.fpvLook) {
+      const dx = e.clientX - st.fpvLook.x, dy = e.clientY - st.fpvLook.y;
+      st.fpvLook = { x: e.clientX, y: e.clientY };
+      st.fpvYaw += dx * 0.006;
+      st.fpvPitch = Math.max(-0.45, Math.min(0.42, st.fpvPitch - dy * 0.004));
+      return;
+    }
     if (!st.dragging || !st.canvas) return;
     const { nx, ny } = normCoords(e);
     const ex = (st.room.extras || []).find((x) => x.id === st.dragging.itemId);
@@ -971,6 +1455,11 @@
   }
 
   async function onCanvasUp() {
+    if (st.fpvLook) {
+      st.fpvLook = null;
+      if (st.canvas) st.canvas.style.cursor = 'crosshair';
+      return;
+    }
     if (!st.dragging) return;
     const id = st.dragging.itemId;
     st.dragging = null;
@@ -982,14 +1471,14 @@
   }
 
   function onCanvasDblClick(e) {
-    if (!st.canvas) return;
+    if (!st.canvas || st.fpv) return;
     const { nx, ny } = normCoords(e);
     const hit = st.agents.find((a) => Math.hypot(a.x - nx, a.y - ny) < 0.08);
     if (hit) careAgent(hit.name, 'pet');
   }
 
   function onCanvasClick(e) {
-    if (!st.canvas) return;
+    if (!st.canvas || st.fpv) return;
     const { nx, ny } = normCoords(e);
     // Check agents first, then desks
     let hit = 0, best = 0.08;
@@ -1139,7 +1628,7 @@
         if (!e.touches || !e.touches.length) return;
         const t = e.touches[0];
         onCanvasDown({ clientX: t.clientX, clientY: t.clientY });
-        if (st.dragging) e.preventDefault();
+        if (st.dragging || st.fpvLook) e.preventDefault();
         else {
           const now = Date.now();
           if (now - lastTap < 320) onCanvasDblClick({ clientX: t.clientX, clientY: t.clientY });
@@ -1147,12 +1636,12 @@
         }
       }, { passive: false });
       st.canvas.addEventListener('touchmove', (e) => {
-        if (!st.dragging || !e.touches || !e.touches.length) return;
+        if ((!st.dragging && !st.fpvLook) || !e.touches || !e.touches.length) return;
         e.preventDefault();
         const t = e.touches[0];
         onCanvasMove({ clientX: t.clientX, clientY: t.clientY });
       }, { passive: false });
-      st.canvas.addEventListener('touchend', () => { if (st.dragging) onCanvasUp(); });
+      st.canvas.addEventListener('touchend', () => { if (st.dragging || st.fpvLook) onCanvasUp(); });
       st.ctx = st.canvas.getContext('2d');
     }
 
@@ -1194,17 +1683,41 @@
           h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show'))),
       h('div', { class: 'of-top-chat-log' }, ...renderCommsRows(topComms)));
 
+    const holdBtn = (lbl, key) => h('button', {
+      onmousedown: (e) => { e.preventDefault(); st.fpvKeys[key] = true; },
+      onmouseup: () => { delete st.fpvKeys[key]; },
+      onmouseleave: () => { delete st.fpvKeys[key]; },
+      ontouchstart: (e) => { e.preventDefault(); st.fpvKeys[key] = true; },
+      ontouchend: () => { delete st.fpvKeys[key]; },
+    }, lbl);
+
+    const fpvHud = st.fpv ? h('div', { class: 'of-fpv-hud' },
+      h('div', { class: 'of-fpv-bar' },
+        h('div', { class: 'of-dpad' },
+          h('span'), holdBtn('▲', 'w'), h('span'),
+          holdBtn('◀', 'a'), holdBtn('▼', 's'), holdBtn('▶', 'd')),
+        h('div', { class: 'of-fpv-acts' },
+          h('button', { class: 'primary', onclick: fpvToggleGrab }, st.fpvGrab ? 'Drop Here' : 'Grab / Move'),
+          h('button', { onclick: () => fpvInteractAgent('talk') }, '💬 Talk'),
+          h('button', { onclick: () => fpvInteractAgent('pat') }, '♥ Pat'),
+          h('button', { onclick: () => fpvInteractAgent('provoke') }, '🔥 Provoke'),
+          h('button', { onclick: () => toggleFpv() }, 'Exit FPV')))) : null;
+
     const curLayout = (lounge && lounge.layout) || st.room || DEFAULT_ROOM;
     const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') },
       h('div', { class: 'of-stage-head' },
         h('span', {},
-          h('b', { text: '❯ AGENT OFFICE' }),
+          h('b', { text: st.fpv ? `❯ 3D FPV · ${AGENT_NAMES[st.fpvSlot - 1]}` : '❯ AGENT OFFICE' }),
           ` · ${curLayout.name || 'Classic Studio'}` + (curLayout.arranged_by && curLayout.arranged_by !== 'System' ? ` (arranged by ${curLayout.arranged_by})` : '')),
         h('div', { class: 'of-stage-acts' },
+          h('select', { class: 'of-fpv-sel', title: 'Choose which agent to FPV', value: String(st.fpvSlot),
+            onchange: (e) => setFpvAgent(e.target.value) },
+            ...AGENT_NAMES.map((nm, idx) => h('option', { value: String(idx + 1), selected: st.fpvSlot === idx + 1, text: nm }))),
+          h('button', { class: 'small' + (st.fpv ? ' primary' : ''), title: 'Toggle 3D First-Person View', onclick: () => toggleFpv() }, 'FPV'),
           h('button', { class: 'small', onclick: triggerRearrange }, 'Rearrange'),
           h('span', { text: sum.web ? 'web: on' : 'web: off' }),
           h('span', { text: `level ${sum.level ?? 0}` }))),
-      st.canvas,
+      h('div', { class: 'of-stage-body' }, st.canvas, fpvHud),
       h('div', { class: 'of-workshop' },
         h('span', { class: 'lbl', text: '🔨 Workshop:' }),
         h('input', { value: st.craftText, placeholder: 'Type any object to build (e.g. neon fish tank, bonsai, lava lamp, mini hoop)…',

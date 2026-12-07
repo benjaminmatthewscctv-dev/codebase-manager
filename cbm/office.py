@@ -1415,6 +1415,43 @@ def lounge_action(app, body, ctx):
             item["y"] = _clamp(b.get("y"), 0.12, 0.88, item["y"])
         _save_lounge()
         return {"ok": True, "item": item}
+    if action == "move_furniture":
+        target = str(b.get("target") or "").strip()
+        by = _short(b.get("by") or ctx.get("actor", "owner"), 24)
+        with _lock:
+            lay = _lounge["layout"]
+            moved = None
+            if target.startswith("desk:"):
+                try:
+                    idx = int(target.split(":", 1)[1])
+                except ValueError:
+                    idx = -1
+                if 0 <= idx < len(lay.get("desks") or []):
+                    d0 = lay["desks"][idx]
+                    d0["x"] = _clamp(b.get("x"), 0.13, 0.87, d0["x"])
+                    d0["y"] = _clamp(b.get("y"), 0.18, 0.84, d0["y"])
+                    moved = dict(d0)
+            elif target in ("huddle", "whiteboard", "lounge", "server") and isinstance(lay.get(target), dict):
+                bounds = {"huddle": (0.18, 0.82, 0.20, 0.82), "whiteboard": (0.18, 0.82, 0.06, 0.22),
+                          "lounge": (0.12, 0.92, 0.20, 0.82), "server": (0.04, 0.94, 0.20, 0.82)}[target]
+                obj = lay[target]
+                obj["x"] = _clamp(b.get("x"), bounds[0], bounds[1], obj["x"])
+                obj["y"] = _clamp(b.get("y"), bounds[2], bounds[3], obj["y"])
+                moved = dict(obj)
+            elif target.startswith("extra:"):
+                eid = target.split(":", 1)[1]
+                item = next((e for e in (lay.get("extras") or []) if e.get("id") == eid), None)
+                if item:
+                    item["x"] = _clamp(b.get("x"), 0.08, 0.92, item["x"])
+                    item["y"] = _clamp(b.get("y"), 0.12, 0.88, item["y"])
+                    moved = dict(item)
+            if not moved:
+                return 404, {"error": f"Unknown furnishing '{target}'"}
+            lay["arranged_by"] = by
+            lay["updated"] = time.time()
+        _save_lounge()
+        audit.log("office.fpv.move", actor=by, target=target, x=moved["x"], y=moved["y"])
+        return {"ok": True, "target": target, "moved": moved}
     if action == "remove_item":
         item_id = str(b.get("item_id") or "").strip()
         with _lock:
