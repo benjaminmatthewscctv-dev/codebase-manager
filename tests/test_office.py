@@ -616,17 +616,41 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertEqual(len(snap2["lounge"]["pets"]["Atlas"]["trophies"]), 1)
                 self.assertEqual(snap2["lounge"]["pets"]["Atlas"]["trophies"][0]["shelf_row"], 1)
 
-                # Dispatcher auto-reward handler for a hard task credits XP & Trophy automatically
-                auto_res = office.evaluate_and_credit_task(
-                    _App.cfg,
-                    {"id": "t-hard1", "text": "Build full production REST API and test suite"},
-                    {"lane": "code", "scope": "machine"},
-                    turns=11, seconds=120.0, files_changed=4,
-                )
+                # Dispatcher auto-reward judge: APPROVE a genuine hard build
+                with mock.patch.object(office, "_call_lounge_llm", return_value={
+                    "approved": True, "trophy_id": "crown_medal", "xp": 210,
+                    "verdict": "Shipped a complete REST API with 4 files and passing tests.",
+                }):
+                    auto_res = office.evaluate_and_credit_task(
+                        _App.cfg,
+                        {"id": "t-hard1", "text": "Build full production REST API and test suite"},
+                        {"lane": "code", "scope": "machine"},
+                        result="Built 4 files and verified all unit tests pass.",
+                        turns=11, seconds=120.0, files_changed=4,
+                    )
                 self.assertTrue(auto_res and len(auto_res) == 1)
-                self.assertGreaterEqual(auto_res[0]["trophy"]["xp"], 180)
+                self.assertTrue(auto_res[0]["approved"])
+                self.assertEqual(auto_res[0]["trophy"]["xp"], 210)
                 self.assertEqual(auto_res[0]["trophy"]["credited_by"], "Dispatcher")
                 self.assertIn(auto_res[0]["shelf_row"], (1, 2, 3, 4))
+
+                # Dispatcher auto-reward judge: DENY a shallow/no-change output
+                with mock.patch.object(office, "_call_lounge_llm", return_value={
+                    "approved": False, "trophy_id": "star_plaque", "xp": 0,
+                    "verdict": "Only read a README and changed 0 files; does not merit a trophy.",
+                }):
+                    den_res = office.evaluate_and_credit_task(
+                        _App.cfg,
+                        {"id": "t-weak1", "text": "Build a SaaS backend"},
+                        {"lane": "code", "scope": "workroom"},
+                        result="I read README.md lines 1-50. No file was changed.",
+                        turns=6, seconds=45.0, files_changed=0,
+                    )
+                self.assertTrue(den_res and len(den_res) == 1)
+                self.assertFalse(den_res[0]["approved"])
+                self.assertIn("changed 0 files", den_res[0]["verdict"])
+                snap3 = office.snapshot(_App, {"actor": "local"})
+                self.assertTrue(any(r.get("decision") == "denied" for r in snap3["lounge"]["reward_log"]))
 
     def test_agent_custom_object_skin_and_regenerate_action(self):
         import tempfile

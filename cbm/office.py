@@ -704,8 +704,126 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
     return {"ok": True, "agent": target["name"], "trophy": t_rec, "shelf_row": shelf_row, "pet": pet, "leveled_up": leveled_up}
 
 
+_JUDGE_SYSTEM = (
+    "You are the Dispatcher — the fair, high-standards Chief Judge of the Dispatch Agent Office. "
+    "Review the agent's completed action/output below and decide whether it TRULY deserves a Trophy & XP on the "
+    "4-Row Trophy Bookcase, or should be DENIED.\n"
+    "Standards:\n"
+    "- APPROVE only when the agent delivered genuine, concrete value (real code written/fixed, thorough research/analysis, "
+    "solid multi-step problem solving, creative build, or actionable strategy).\n"
+    "- DENY if the output was shallow, vague, failed to change any files on a coding task, stalled with excuses, "
+    "or was trivial filler that didn't merit a trophy.\n"
+    "- Allowed trophy_id values: `crown_medal` (epic/hard), `rocket_statue` (shipped code/MVP), `golden_cup` (great idea/research), "
+    "`spark_crystal` (clever fix/craft), `star_plaque` (solid effort), `coffee_chalice` (hustle).\n"
+    "- Deem fair XP between 60 and 260 if approved (0 if denied).\n"
+    "Reply with ONE JSON object and nothing else:\n"
+    '{{"approved": true or false, "trophy_id": "golden_cup", "xp": 120, '
+    '"verdict": "<1-2 crisp sentences explaining why you approved or denied this trophy>"}}'
+)
+
+
+def _judge_reward_with_dispatcher(cfg, agent_name, action_summary, result_snippet="", turns=0, files_changed=0, lane="code", suggested_trophy="golden_cup", suggested_xp=120):
+    """Have the Dispatcher judge whether a completed action truly merits a trophy or should be denied."""
+    res_clean = _short(result_snippet or "", 700)
+    prompt = (
+        f"Agent: {agent_name}\n"
+        f"Lane: {lane} | Turns: {turns} | Files changed: {files_changed}\n"
+        f"Completed Action / Task: {_short(action_summary, 240)}\n"
+        f"Output / Deliverable Preview:\n{res_clean or '(no output preview)'}\n\n"
+        f"Suggested Trophy: {suggested_trophy} (+{suggested_xp} XP)\n"
+        "Judge strictly and fairly: approve or deny?"
+    )
+    verdict_obj = None
+    try:
+        verdict_obj = _call_lounge_llm(cfg, _JUDGE_SYSTEM, prompt, gpu_busy=False, timeout=25, temperature=0.25)
+    except Exception:
+        verdict_obj = None
+
+    if isinstance(verdict_obj, dict) and "approved" in verdict_obj:
+        approved = bool(verdict_obj.get("approved"))
+        t_id = str(verdict_obj.get("trophy_id") or suggested_trophy).strip().lower()
+        if t_id not in TROPHY_CATALOG:
+            t_id = suggested_trophy if suggested_trophy in TROPHY_CATALOG else "golden_cup"
+        try:
+            xp = int(verdict_obj.get("xp") or (suggested_xp if approved else 0))
+        except (TypeError, ValueError):
+            xp = suggested_xp if approved else 0
+        xp = max(60, min(260, xp)) if approved else 0
+        verdict = _short(verdict_obj.get("verdict") or ("Approved for solid execution." if approved else "Denied: output did not meet trophy bar."), 200)
+        return {"approved": approved, "trophy_id": t_id, "xp": xp, "verdict": verdict, "judged_by": "Dispatcher"}
+
+    # Deterministic fallback judge if local LLM is busy/unreachable
+    low = res_clean.lower()
+    weak_excuse = (
+        (lane == "code" and files_changed == 0 and turns <= 3)
+        or "no file was changed" in low
+        or "cannot make changes" in low
+        or "returned no report" in low
+        or (res_clean and len(res_clean) < 65 and files_changed == 0)
+    )
+    if weak_excuse:
+        return {
+            "approved": False, "trophy_id": suggested_trophy, "xp": 0,
+            "verdict": "Denied: work lacked concrete deliverables or changed 0 files; finish the build to earn a trophy.",
+            "judged_by": "Dispatcher",
+        }
+    return {
+        "approved": True, "trophy_id": suggested_trophy, "xp": suggested_xp,
+        "verdict": f"Approved: solid {lane} completion ({turns} turns" + (f", {files_changed} files" if files_changed else "") + ").",
+        "judged_by": "Dispatcher",
+    }
+
+
+def _record_denial(agent_name, reason, verdict, reward_id="", actor="Dispatcher"):
+    """Log a Dispatcher trophy denial in reward_log, Office Comms, and Reinforcement coaching."""
+    now = time.time()
+    with _lock:
+        if reward_id:
+            _lounge["pending_rewards"] = [r for r in (_lounge.get("pending_rewards") or []) if r.get("id") != reward_id]
+        entry = {
+            "id": "den-" + uuid.uuid4().hex[:8],
+            "decision": "denied",
+            "agent": agent_name,
+            "emoji": "⚖️",
+            "label": "Trophy Denied",
+            "xp": 0,
+            "shelf_row": next((a["slot"] for a in AGENT_ROSTER if a["name"] == agent_name), 0),
+            "credited_by": actor,
+            "reason": _short(reason, 140),
+            "verdict": _short(verdict, 200),
+            "at": now,
+        }
+        rlog = _lounge.setdefault("reward_log", [])
+        rlog.append(entry)
+        del rlog[:-30]
+        msg = {
+            "id": "msg-" + uuid.uuid4().hex[:8],
+            "at": now,
+            "from": actor,
+            "to": agent_name,
+            "executor": "lounge",
+            "kind": "trophy",
+            "text": f"⚖️ {actor} denied trophy for {agent_name} — {verdict}",
+            "task_id": None,
+        }
+        _lounge["messages"].append(msg)
+        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+    _save_lounge()
+    audit.log("office.trophy.denied", actor=actor, agent=agent_name, verdict=verdict)
+    try:
+        from . import reinforce
+        reinforce.record_reward(
+            level="office", actor=agent_name, reward=-0.35,
+            lesson=f"Dispatcher trophy review for {agent_name}: {verdict}",
+            scope="office", context=reason,
+        )
+    except Exception:
+        pass
+    return {"ok": True, "approved": False, "agent": agent_name, "verdict": verdict, "entry": entry}
+
+
 def evaluate_and_credit_task(cfg, task, plan, result="", turns=0, seconds=0.0, files_changed=0):
-    """Automatic Dispatcher reward handler: deems XP earned & awards a Trophy onto the 4-row Bookcase when agents finish hard tasks."""
+    """Automatic Dispatcher Judge & Reward Handler: reviews completed actions and approves or denies trophies + XP."""
     _load_lounge()
     lane = str((plan or {}).get("lane") or "code").lower()
     scope = str((plan or {}).get("scope") or "read").lower()
@@ -743,39 +861,56 @@ def evaluate_and_credit_task(cfg, task, plan, result="", turns=0, seconds=0.0, f
         trophy_id = "spark_crystal" if lane == "code" else "star_plaque"
         base_xp, tier = 95, "Solid"
 
-    deemed_xp = min(260, base_xp + min(60, files_changed * 10 + turns * 3))
+    suggested_xp = min(260, base_xp + min(60, files_changed * 10 + turns * 3))
     reason = f"{tier} {lane} task ({turns} turns" + (f", {files_changed} files" if files_changed else "") + f"): {summary}"
 
     if lane == "crew":
         targets = [a["name"] for a in AGENT_ROSTER]
-        deemed_xp = max(85, deemed_xp // 2)
+        suggested_xp = max(85, suggested_xp // 2)
     else:
         idx = int(abs(hash(str((task or {}).get("id") or summary))) % len(AGENT_ROSTER))
         targets = [AGENT_ROSTER[idx]["name"]]
 
+    # Dispatcher reviews the completed action and judges if it truly earned a trophy!
+    judgment = _judge_reward_with_dispatcher(
+        cfg, targets[0], reason, result_snippet=result, turns=turns, files_changed=files_changed,
+        lane=lane, suggested_trophy=trophy_id, suggested_xp=suggested_xp,
+    )
+
     fake_app = type("_App", (), {"cfg": cfg})()
     auto_on = bool(_lounge.get("auto_reward", True))
-    awarded = []
+    outcomes = []
+
+    if not judgment["approved"]:
+        for agent_name in targets:
+            outcomes.append(_record_denial(agent_name, reason, judgment["verdict"], actor="Dispatcher"))
+        return outcomes
+
+    final_trophy = judgment["trophy_id"]
+    final_xp = judgment["xp"]
+    final_reason = f"{judgment['verdict']} ({reason})"
     for agent_name in targets:
         if auto_on:
             res = award_trophy(
-                fake_app, agent_name=agent_name, trophy_id=trophy_id,
-                note=reason, actor="Dispatcher", reply=False, xp_override=deemed_xp,
+                fake_app, agent_name=agent_name, trophy_id=final_trophy,
+                note=final_reason, actor="Dispatcher", reply=False, xp_override=final_xp,
             )
             if isinstance(res, dict) and res.get("ok"):
-                awarded.append(res)
+                res["approved"] = True
+                res["verdict"] = judgment["verdict"]
+                outcomes.append(res)
         else:
-            nom = _nominate_reward(agent_name, reason, trigger="task", suggested_trophy=trophy_id)
+            nom = _nominate_reward(agent_name, final_reason, trigger="task", suggested_trophy=final_trophy)
             if nom:
-                nom["suggested_xp"] = deemed_xp
-                awarded.append(nom)
-    if auto_on and awarded:
+                nom["suggested_xp"] = final_xp
+                outcomes.append(nom)
+    if auto_on and outcomes:
         trigger_dispatcher_visit(
-            reason=f"Credited {TROPHY_CATALOG[trophy_id]['emoji']} +{deemed_xp} XP for {tier} task!",
-            say=f"Credited {TROPHY_CATALOG[trophy_id]['emoji']} +{deemed_xp} XP onto the Trophy Bookcase!",
+            reason=f"Approved {TROPHY_CATALOG[final_trophy]['emoji']} +{final_xp} XP!",
+            say=f"Reviewed & approved {TROPHY_CATALOG[final_trophy]['emoji']} +{final_xp} XP onto the Trophy Bookcase!",
             duration_s=18,
         )
-    return awarded
+    return outcomes
 
 
 _lock = threading.RLock()
@@ -2316,19 +2451,32 @@ def lounge_action(app, body, ctx):
         _save_lounge()
         audit.log("office.auto_reward", actor=ctx.get("actor", "owner"), enabled=ar)
         return {"ok": True, "auto_reward": ar}
-    if action == "credit_all_rewards":
+    if action in ("credit_all_rewards", "judge_all_rewards"):
         with _lock:
             pending = list(_lounge.get("pending_rewards") or [])
-        credited = []
+        approved_n, denied_n, items = 0, 0, []
         for rew in pending:
-            res = award_trophy(
-                app, agent_name=rew.get("agent"), trophy_id=rew.get("suggested_trophy") or "golden_cup",
-                reward_id=rew.get("id") or "", note=rew.get("reason") or "",
-                actor="Dispatcher", reply=False, xp_override=rew.get("suggested_xp"),
+            j = _judge_reward_with_dispatcher(
+                app.cfg, rew.get("agent") or "Atlas", rew.get("reason") or "",
+                result_snippet=rew.get("reason") or "", turns=3, files_changed=1,
+                lane=rew.get("trigger") or "office",
+                suggested_trophy=rew.get("suggested_trophy") or "golden_cup",
+                suggested_xp=int(rew.get("suggested_xp") or 100),
             )
-            if isinstance(res, dict) and res.get("ok"):
-                credited.append(res)
-        return {"ok": True, "credited": len(credited), "items": credited}
+            if j["approved"]:
+                res = award_trophy(
+                    app, agent_name=rew.get("agent"), trophy_id=j["trophy_id"],
+                    reward_id=rew.get("id") or "", note=f"{j['verdict']} ({rew.get('reason') or ''})",
+                    actor="Dispatcher", reply=False, xp_override=j["xp"],
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    approved_n += 1
+                    items.append({"approved": True, "verdict": j["verdict"], **res})
+            else:
+                den = _record_denial(rew.get("agent") or "Atlas", rew.get("reason") or "", j["verdict"], reward_id=rew.get("id") or "", actor="Dispatcher")
+                denied_n += 1
+                items.append(den)
+        return {"ok": True, "credited": approved_n, "approved": approved_n, "denied": denied_n, "items": items}
     if action == "award_trophy":
         agent_name = str(b.get("agent") or "").strip()
         trophy_id = str(b.get("trophy_id") or b.get("trophy") or "golden_cup").strip()

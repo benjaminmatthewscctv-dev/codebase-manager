@@ -344,8 +344,11 @@
 
   async function creditAllRewards() {
     try {
-      const r = await CBM.api('/api/office/lounge', { action: 'credit_all_rewards' });
-      CBM.toast(r.credited ? `🤖 Dispatcher credited ${r.credited} earned award(s) onto the Trophy Bookcase!` : 'No pending awards to credit.');
+      const r = await CBM.api('/api/office/lounge', { action: 'judge_all_rewards' });
+      const msg = (r.approved || r.denied)
+        ? `⚖️ Dispatcher judged queue: ${r.approved || 0} approved, ${r.denied || 0} denied.`
+        : 'No pending awards to judge.';
+      CBM.toast(msg);
       await fetchOffice();
     } catch (e) { CBM.toast(e.message); }
   }
@@ -2320,8 +2323,8 @@
       style: 'display:flex;flex-direction:column;gap:6px;padding:9px 12px;border-radius:10px;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.38);',
     },
       h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px' },
-        h('span', { style: 'color:#fde68a;font-weight:700', text: `🤖 Dispatcher Reward Queue (${pendingRewards.length})` }),
-        h('button', { class: 'small primary', onclick: creditAllRewards }, '🤖 Credit All to Bookcase')),
+        h('span', { style: 'color:#fde68a;font-weight:700', text: `⚖️ Dispatcher Trophy Review Queue (${pendingRewards.length})` }),
+        h('button', { class: 'small primary', onclick: creditAllRewards }, '⚖️ Dispatcher Judge All')),
       ...pendingRewards.slice(0, 3).map((rew) => {
         const chosen = st.rewardChoice[rew.id] || rew.suggested_trophy || 'golden_cup';
         const chosenObj = trophyCatalog.find((t) => t.id === chosen) || trophyCatalog[0];
@@ -2373,10 +2376,16 @@
               h('button', { class: 'small', onclick: () => awardTrophy(nm, 'golden_cup', '', 'Credited via Dispatcher Reward Menu') }, '+ Credit 🏆'));
           })),
         rlog.length ? h('div', { style: 'margin-top:8px;font-size:11.5px;color:var(--muted)' },
-          h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:3px', text: 'Recent Dispatcher Credits:' }),
-          ...rlog.slice(0, 5).map((r) => h('div', {
-            text: `• ${r.emoji || '🏆'} ${r.agent} (Row ${r.shelf_row || '?'}): +${r.xp} XP — ${r.reason || r.label}`,
-          }))) : null);
+          h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:3px', text: '⚖️ Dispatcher Judgments (Approved & Denied):' }),
+          ...rlog.slice(0, 6).map((r) => {
+            const denied = r.decision === 'denied';
+            return h('div', {
+              style: `margin-top:2px;color:${denied ? '#f87171' : '#cbd5e1'}`,
+              text: denied
+                ? `✗ DENIED · ${r.agent}: ${r.verdict || r.reason || 'Did not meet trophy bar'}`
+                : `✓ APPROVED · ${r.emoji || '🏆'} ${r.agent} (Row ${r.shelf_row || '?'}): +${r.xp} XP — ${r.verdict || r.reason || r.label}`,
+            });
+          })) : null);
     })() : null;
 
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
