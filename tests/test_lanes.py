@@ -70,6 +70,42 @@ class LanesTests(unittest.TestCase):
             for agent_name in ("Atlas", "Nova", "Koda", "Vega"):
                 self.assertIn(f"## {agent_name} —", master)
 
+    def test_context_engine_fuzzy_and_phonetic_misspelling_matching(self):
+        from cbm import context_engine
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            with mock.patch.object(context_engine, "_base_dir", lambda: td_path):
+                context_engine._registry = None
+                context_engine._profiles.clear()
+                context_engine.teach(
+                    None,
+                    {"label": "Cyberdeck", "kind": "project", "aliases": ["the deck"],
+                     "meaning": "Local Cyberdeck hardware device [lane: code]"},
+                    {"actor": "local", "route": "local"},
+                )
+                context_engine.teach(
+                    None,
+                    {"label": "ScrapWired", "kind": "project", "aliases": [],
+                     "meaning": "Electronics reverse-engineering YouTube channel"},
+                    {"actor": "local", "route": "local"},
+                )
+                context_engine.teach(
+                    None,
+                    {"label": "Qwen 4", "kind": "workflow", "aliases": [],
+                     "meaning": "Local Qwen 4 reasoning model"},
+                    {"actor": "local", "route": "local"},
+                )
+                # Misspelling: "cyberdack" -> Cyberdeck
+                h1 = context_engine.resolve_mentions("connect to the cyberdack over ssh")
+                self.assertTrue(h1 and h1[0]["label"] == "Cyberdeck")
+                self.assertEqual(h1[0]["preferred_lane"], "code")
+                # Spoken spacing / misspelling: "scrap wire" -> ScrapWired
+                h2 = context_engine.resolve_mentions("give me a scrap wire short idea")
+                self.assertTrue(h2 and h2[0]["label"] == "ScrapWired")
+                # Spoken phonetic homophone: "quinn four" -> Qwen 4
+                h3 = context_engine.resolve_mentions("ask quinn four to brainstorm")
+                self.assertTrue(h3 and h3[0]["label"] == "Qwen 4")
+
 
 if __name__ == "__main__":
     unittest.main()

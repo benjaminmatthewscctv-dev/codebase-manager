@@ -14,6 +14,7 @@ Multi-user by design:
 
 Standard library only.
 """
+import difflib
 import json
 import math
 import os
@@ -97,6 +98,111 @@ def _short(text, limit=180):
 
 def _slug(text):
     return re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")[:48]
+
+
+_SPOKEN_NUMS = {
+    "zero": "0", "one": "1", "two": "2", "to": "2", "three": "3", "four": "4", "for": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+}
+
+
+def _normalize_spoken(text):
+    """Normalize common voice-dictation & spacing quirks for fuzzy matching."""
+    s = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+    words = s.split()
+    out = []
+    for i, w in enumerate(words):
+        # Only convert 'for'/'to' when adjacent to a short tech token like 'r1'/'qwen'/'giga'
+        if w in ("to", "for") and not (i > 0 and len(words[i - 1]) <= 6):
+            out.append(w)
+        else:
+            out.append(_SPOKEN_NUMS.get(w, w))
+    return " ".join(out)
+
+
+def _phonetic_key(word):
+    """Lightweight English phonetic key to catch voice-to-text & spelling variants (cyberdack==cyberdeck, quinn==qwen)."""
+    w = re.sub(r"[^a-z0-9]", "", str(word or "").lower())
+    if len(w) < 3:
+        return w
+    w = w.replace("ph", "f").replace("ck", "k").replace("qu", "kw").replace("qw", "kw")
+    w = w.replace("gh", "").replace("wh", "w").replace("kn", "n").replace("wr", "r")
+    w = w.replace("x", "ks").replace("z", "s").replace("c", "k")
+    # Collapse repeated chars
+    w = re.sub(r"(.)\1+", r"\1", w)
+    # Keep first char + strip internal vowels so vowel typos (cyberdack/cyberdeck, quinn/qwen) collide cleanly
+    head, tail = w[0], re.sub(r"[aeiouy]", "", w[1:])
+    return (head + tail)[:10]
+
+
+def _query_ngrams(text):
+    norm = _normalize_spoken(text)
+    words = norm.split()
+    bigrams = [f"{words[i]} {words[i + 1]}" for i in range(len(words) - 1)]
+    joined = [f"{words[i]}{words[i + 1]}" for i in range(len(words) - 1)]
+    trigrams = [f"{words[i]} {words[i + 1]} {words[i + 2]}" for i in range(len(words) - 2)]
+    return norm, words, bigrams, joined, trigrams
+
+
+def _fuzzy_term_match(term, norm_q, q_words, q_bigrams, q_joined, q_trigrams):
+    """Return match score (0.0 .. 1.0) accounting for exact, spacing, misspelling, and spoken phonetic forms."""
+    t_norm = _normalize_spoken(term)
+    if not t_norm or len(t_norm) < 3:
+        return 0.0
+    t_compact = t_norm.replace(" ", "")
+    if t_norm in norm_q or (len(t_compact) >= 5 and t_compact in norm_q.replace(" ", "")):
+        return 1.0
+
+    t_words = t_norm.split()
+    t_phon = _phonetic_key(t_compact)
+    candidates = q_words + q_joined if len(t_words) == 1 else (q_bigrams + q_trigrams + q_joined)
+    best = 0.0
+    for cand in candidates:
+        c_compact = cand.replace(" ", "")
+        if len(c_compact) < 3:
+            continue
+        if len(t_phon) >= 4 and _phonetic_key(c_compact) == t_phon:
+            best = max(best, 0.90)
+            continue
+        if abs(len(c_compact) - len(t_compact)) <= max(2, len(t_compact) // 3):
+            ratio = difflib.SequenceMatcher(None, t_compact, c_compact).ratio()
+            if ratio >= 0.78:
+                best = max(best, ratio)
+    return best
+
+
+def resolve_mentions(text, actor=None, user_id=None):
+    """Fuzzy + phonetic lookup of Personal Context concepts mentioned/spoken in `text`.
+    Returns list of {label, key, meaning, kind, score, preferred_lane} sorted by score.
+    """
+    uid = resolve_user(actor=actor, user_id=user_id)
+    with _lock:
+        prof = _load_profile(uid)
+        concepts = dict(prof.get("concepts") or {})
+    if not concepts or not text:
+        return []
+    norm_q, q_words, q_bigrams, q_joined, q_trigrams = _query_ngrams(text)
+    hits = []
+    for key, c in concepts.items():
+        terms = [c.get("label", "")] + list(c.get("aliases") or [])
+        best = 0.0
+        for t in terms:
+            sc = _fuzzy_term_match(t, norm_q, q_words, q_bigrams, q_joined, q_trigrams)
+            if sc > best:
+                best = sc
+        if best >= 0.78:
+            meaning = str(c.get("meaning") or "")
+            lm = re.search(r"\[lane:\s*(code|research|chat|crew)\]", meaning, re.I)
+            hits.append({
+                "key": key,
+                "label": c.get("label") or key,
+                "meaning": meaning,
+                "kind": c.get("kind") or "topic",
+                "score": round(best, 3),
+                "preferred_lane": lm.group(1).lower() if lm else "",
+            })
+    hits.sort(key=lambda x: -x["score"])
+    return hits
 
 
 def _tokens(text):
@@ -387,11 +493,12 @@ def observe(cfg, text, outcome="", source="dispatch", actor=None, user_id=None, 
                                 aliases=[project], confidence=0.8)
             if c:
                 matched_keys.append(c["key"])
-        # 3. Reinforce any existing concepts mentioned or alluded to in this message
+        # 3. Reinforce any existing concepts mentioned or alluded to (including misspellings & spoken forms)
         toks = set(_tokens(clean))
+        norm_q, q_words, q_bigrams, q_joined, q_trigrams = _query_ngrams(clean)
         for key, c in list((prof.get("concepts") or {}).items()):
-            terms = [c.get("label", "").lower()] + [a.lower() for a in (c.get("aliases") or [])]
-            if any(t and len(t) >= 3 and t in low for t in terms):
+            terms = [c.get("label", "")] + list(c.get("aliases") or [])
+            if any(_fuzzy_term_match(t, norm_q, q_words, q_bigrams, q_joined, q_trigrams) >= 0.78 for t in terms if t):
                 c["mentions"] = int(c.get("mentions") or 1) + 1
                 c["last_seen"] = now
                 matched_keys.append(key)
@@ -446,13 +553,15 @@ def retrieve(query="", actor=None, user_id=None, max_chars=1600):
     q_toks = set(_tokens(query))
     now = time.time()
 
-    # Score concepts by alias/label match, token overlap, recency, and mention frequency
+    # Score concepts by exact, fuzzy misspelling, & spoken phonetic match + token overlap + recency
+    norm_q, q_words, q_bigrams, q_joined, q_trigrams = _query_ngrams(query)
     scores = {}
     for key, c in concepts.items():
         s = 0.0
-        terms = [c.get("label", "").lower()] + [a.lower() for a in (c.get("aliases") or [])]
-        if any(t and len(t) >= 3 and t in q_low for t in terms):
-            s += 8.0
+        terms = [c.get("label", "")] + list(c.get("aliases") or [])
+        best_match = max((_fuzzy_term_match(t, norm_q, q_words, q_bigrams, q_joined, q_trigrams) for t in terms if t), default=0.0)
+        if best_match >= 0.78:
+            s += 8.0 * best_match
         c_toks = set(_tokens(f"{c.get('label','')} {c.get('meaning','')} {' '.join(c.get('aliases') or [])}"))
         overlap = len(q_toks & c_toks)
         if overlap:

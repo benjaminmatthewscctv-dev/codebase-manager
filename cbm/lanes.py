@@ -289,10 +289,25 @@ def classify(text, req=None, session_id="default", projects=None):
                 named_proj = pname
                 break
 
+    # Fuzzy/phonetic Context Engine lookup: catches misspellings & spoken forms (e.g. cyberdack -> Cyberdeck)
+    ctx_hits = []
+    ctx_lane = ""
+    try:
+        from . import context_engine
+        ctx_hits = context_engine.resolve_mentions(txt)
+        for h in ctx_hits:
+            if h.get("preferred_lane"):
+                ctx_lane = h["preferred_lane"]
+                break
+    except Exception:
+        ctx_hits = []
+
     if explicit:
         lane = explicit
     elif _CREW_RE.search(txt):
         lane = "crew"
+    elif ctx_lane and not _RESEARCH_RE.search(txt):
+        lane = ctx_lane
     elif named_proj or (has_local_file and _CODE_RE.search(txt)) or is_greenfield or _CODE_RE.search(txt):
         # If it mentions research/interview prep/study WITHOUT asking to write code, prefer research!
         if _RESEARCH_RE.search(txt) and not named_proj and not is_greenfield and not re.search(r"\b(code|script|app|file|patch|fix|refactor|build)\b", txt, re.I):
