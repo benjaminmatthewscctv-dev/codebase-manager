@@ -224,7 +224,119 @@ _CRAFT_SYSTEM = (
 )
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
-_PET_TITLES = ["Rookie", "Builder", "Architect", "Venture Pro", "Office Legend"]
+_PET_TITLES = [
+    "Rookie", "Builder", "Architect", "Venture Pro", "Office Legend",
+    "Trailblazer", "Spark Savant", "Mastermind", "Quantum Creator", "Ascended AI",
+]
+MAX_PENDING_REWARDS = 12
+
+TROPHY_CATALOG = {
+    "golden_cup": {
+        "id": "golden_cup",
+        "label": "Golden Idea Cup",
+        "emoji": "🏆",
+        "xp": 120,
+        "happiness": 24,
+        "spark": 20,
+        "energy": 8,
+        "bond": 18,
+        "effect": "spark",
+        "description": "Awarded for a standout idea or breakthrough insight.",
+        "shapes": [
+            {"type": "rect", "x": -9, "y": 8, "w": 18, "h": 6, "fill": "#92400e", "stroke": "#fbbf24", "glow": False},
+            {"type": "rect", "x": -3, "y": 2, "w": 6, "h": 7, "fill": "#f59e0b", "stroke": "#fde68a", "glow": False},
+            {"type": "ellipse", "x": 0, "y": -5, "w": 20, "h": 16, "fill": "#fbbf24", "stroke": "#fef08a", "glow": True},
+        ],
+    },
+    "spark_crystal": {
+        "id": "spark_crystal",
+        "label": "Innovation Crystal",
+        "emoji": "💎",
+        "xp": 95,
+        "happiness": 20,
+        "spark": 26,
+        "energy": 6,
+        "bond": 14,
+        "effect": "spark",
+        "description": "Awarded for creative exploration, building, or clever engineering.",
+        "shapes": [
+            {"type": "triangle", "x": 0, "y": -6, "w": 22, "h": 16, "fill": "#38bdf8", "stroke": "#bae6fd", "glow": True},
+            {"type": "triangle", "x": 0, "y": 8, "w": 18, "h": 12, "fill": "#0284c7", "stroke": "#7dd3fc", "glow": False},
+        ],
+    },
+    "crown_medal": {
+        "id": "crown_medal",
+        "label": "MVP Crown",
+        "emoji": "👑",
+        "xp": 150,
+        "happiness": 30,
+        "spark": 24,
+        "energy": 12,
+        "bond": 24,
+        "effect": "happy",
+        "description": "Top honor for exceptional teamwork, grit, or execution.",
+        "shapes": [
+            {"type": "rect", "x": -12, "y": 2, "w": 24, "h": 8, "fill": "#eab308", "stroke": "#fef08a", "glow": True},
+            {"type": "triangle", "x": -7, "y": -5, "w": 10, "h": 10, "fill": "#facc15", "stroke": "#fef08a", "glow": False},
+            {"type": "triangle", "x": 0, "y": -7, "w": 10, "h": 12, "fill": "#fde047", "stroke": "#ffffff", "glow": True},
+            {"type": "triangle", "x": 7, "y": -5, "w": 10, "h": 10, "fill": "#facc15", "stroke": "#fef08a", "glow": False},
+        ],
+    },
+    "rocket_statue": {
+        "id": "rocket_statue",
+        "label": "Launch Trophy",
+        "emoji": "🚀",
+        "xp": 110,
+        "happiness": 22,
+        "spark": 22,
+        "energy": 10,
+        "bond": 16,
+        "effect": "spark",
+        "description": "Awarded for shipping, pitching an MVP, or pushing a project forward.",
+        "shapes": [
+            {"type": "ellipse", "x": 0, "y": -2, "w": 14, "h": 24, "fill": "#e2e8f0", "stroke": "#f97316", "glow": True},
+            {"type": "circle", "x": 0, "y": -4, "r": 4, "fill": "#38bdf8", "stroke": "#ffffff", "glow": False},
+            {"type": "triangle", "x": 0, "y": 12, "w": 10, "h": 8, "fill": "#f97316", "stroke": "#fde047", "glow": True},
+        ],
+    },
+    "star_plaque": {
+        "id": "star_plaque",
+        "label": "Engagement Star",
+        "emoji": "🌟",
+        "xp": 80,
+        "happiness": 20,
+        "spark": 16,
+        "energy": 10,
+        "bond": 14,
+        "effect": "happy",
+        "description": "Awarded for keeping the office lively, engaged, and thoughtful.",
+        "shapes": [
+            {"type": "rect", "x": -13, "y": -10, "w": 26, "h": 20, "fill": "#1e293b", "stroke": "#f59e0b", "glow": False},
+            {"type": "circle", "x": 0, "y": 0, "r": 7, "fill": "#fde047", "stroke": "#ffffff", "glow": True},
+        ],
+    },
+    "coffee_chalice": {
+        "id": "coffee_chalice",
+        "label": "Espresso Chalice",
+        "emoji": "☕",
+        "xp": 65,
+        "happiness": 18,
+        "spark": 14,
+        "energy": 28,
+        "bond": 12,
+        "effect": "energy",
+        "description": "Recharges an agent with golden-tier caffeine and bonus XP.",
+        "shapes": [
+            {"type": "rect", "x": -10, "y": -7, "w": 20, "h": 16, "fill": "#78350f", "stroke": "#fbbf24", "glow": True},
+            {"type": "ellipse", "x": 0, "y": -7, "w": 18, "h": 5, "fill": "#d97706", "stroke": "#fef3c7", "glow": False},
+        ],
+    },
+}
+
+
+def _title_for_level(lvl):
+    idx = min(len(_PET_TITLES) - 1, max(0, (int(lvl) - 1) // 2))
+    return _PET_TITLES[idx]
 
 
 _DEFAULT_PERSONAS = {
@@ -273,6 +385,8 @@ def _default_pets():
             "activity": "",
             "state_until": 0.0,
             "gifts": [],
+            "trophies": [],
+            "streak": 0,
             "voice_style": seed.get("voice_style", "freeform & expressive"),
             "persona_note": seed.get("persona_note", "Exploring my own voice and capabilities."),
             "curiosity": seed.get("curiosity", "seeing what I can create and discover"),
@@ -322,7 +436,7 @@ def _tick_pets():
                 p["activity"] = ""
             lvl = max(1, 1 + int(p.get("xp") or 0) // 100)
             p["level"] = lvl
-            p["title"] = _PET_TITLES[min(len(_PET_TITLES) - 1, lvl - 1)]
+            p["title"] = _title_for_level(lvl)
             p["mood"] = _compute_mood(p)
 
 
@@ -348,9 +462,146 @@ def _boost_pet(name, energy=0, happiness=0, spark=0, bond=0, xp=0, activity="", 
         p["last_tick"] = time.time()
         lvl = max(1, 1 + p["xp"] // 100)
         p["level"] = lvl
-        p["title"] = _PET_TITLES[min(len(_PET_TITLES) - 1, lvl - 1)]
+        p["title"] = _title_for_level(lvl)
         p["mood"] = _compute_mood(p)
         return dict(p)
+
+
+def _nominate_reward(agent_name, reason, trigger="idea", suggested_trophy="golden_cup"):
+    """Queue a user-facing gamification reward notification when an agent does something standout."""
+    if not agent_name or not reason:
+        return None
+    trophy_id = suggested_trophy if suggested_trophy in TROPHY_CATALOG else "golden_cup"
+    trophy = TROPHY_CATALOG[trophy_id]
+    now = time.time()
+    entry = {
+        "id": "rew-" + uuid.uuid4().hex[:8],
+        "at": now,
+        "agent": agent_name,
+        "reason": _short(reason, 180),
+        "trigger": trigger,
+        "suggested_trophy": trophy_id,
+        "suggested_label": trophy["label"],
+        "suggested_emoji": trophy["emoji"],
+        "suggested_xp": trophy["xp"],
+    }
+    with _lock:
+        pending = _lounge.setdefault("pending_rewards", [])
+        # Avoid back-to-back duplicate nominations for the exact same agent+trigger within 60s
+        for existing in pending[-3:]:
+            if existing.get("agent") == agent_name and existing.get("trigger") == trigger and (now - float(existing.get("at") or 0)) < 60:
+                return None
+        pending.append(entry)
+        del pending[:-MAX_PENDING_REWARDS]
+    return entry
+
+
+def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="", actor="owner", reply=True):
+    """Reward an agent with a collectible 2D trophy object + XP boost + level-up celebration."""
+    _load_lounge()
+    target = next((a for a in AGENT_ROSTER if a["name"].lower() == str(agent_name or "").strip().lower()), None)
+    if not target:
+        return 400, {"error": "Unknown agent"}
+    t_key = str(trophy_id or "golden_cup").strip().lower()
+    trophy = TROPHY_CATALOG.get(t_key) or TROPHY_CATALOG["golden_cup"]
+
+    with _lock:
+        prev_level = int((_lounge["pets"].get(target["name"]) or {}).get("level") or 1)
+        reason_txt = _short(note, 140)
+        if reward_id:
+            kept = []
+            for r in (_lounge.get("pending_rewards") or []):
+                if r.get("id") == reward_id:
+                    if not reason_txt:
+                        reason_txt = r.get("reason") or ""
+                else:
+                    kept.append(r)
+            _lounge["pending_rewards"] = kept
+
+    pet = _boost_pet(
+        target["name"],
+        energy=trophy.get("energy", 0),
+        happiness=trophy.get("happiness", 20),
+        spark=trophy.get("spark", 18),
+        bond=trophy.get("bond", 15),
+        xp=trophy["xp"],
+        activity="celebrating",
+        duration_s=12,
+        gift_label=trophy["label"],
+    )
+    leveled_up = bool(pet and int(pet.get("level") or 1) > prev_level)
+
+    # Place the physical 2D vector trophy object near the agent's desk in the room!
+    slot_idx = max(0, min(MAX_AGENTS - 1, target["slot"] - 1))
+    with _lock:
+        desks = _lounge["layout"].get("desks") or DEFAULT_LAYOUT["desks"]
+        desk_pt = desks[slot_idx] if slot_idx < len(desks) else {"x": 0.5, "y": 0.5}
+        existing_trophies = list((_lounge["pets"].get(target["name"]) or {}).get("trophies") or [])
+        t_rec = {
+            "id": "tr-" + uuid.uuid4().hex[:8],
+            "trophy_id": trophy["id"],
+            "label": trophy["label"],
+            "emoji": trophy["emoji"],
+            "xp": trophy["xp"],
+            "reason": reason_txt or trophy["description"],
+            "at": time.time(),
+        }
+        existing_trophies.append(t_rec)
+        if target["name"] in _lounge["pets"]:
+            _lounge["pets"][target["name"]]["trophies"] = existing_trophies[-20:]
+
+        off_idx = len(existing_trophies) % 4
+        dx = (-0.09 if off_idx % 2 == 0 else 0.09) + (off_idx * 0.015)
+        dy = -0.07 if off_idx < 2 else 0.07
+        item = {
+            "id": "trophy-" + uuid.uuid4().hex[:8],
+            "kind": "custom",
+            "x": _clamp(float(desk_pt.get("x", 0.5)) + dx, 0.09, 0.91, 0.5),
+            "y": _clamp(float(desk_pt.get("y", 0.5)) + dy, 0.16, 0.86, 0.5),
+            "label": trophy["label"],
+            "emoji": trophy["emoji"],
+            "effect": trophy.get("effect", "spark"),
+            "crafted_by": actor,
+            "gifted_to": target["name"],
+            "shapes": _sanitize_shapes(trophy["shapes"]),
+        }
+        extras = list(_lounge["layout"].get("extras") or [])
+        extras.append(item)
+        _lounge["layout"]["extras"] = extras[-18:]
+
+        lvl_note = f" · LEVEL UP to L{pet['level']} ({pet['title']})!" if leveled_up else f" (L{pet['level']})"
+        msg = {
+            "id": "msg-" + uuid.uuid4().hex[:8],
+            "at": time.time(),
+            "from": actor,
+            "to": target["name"],
+            "executor": "owner",
+            "kind": "trophy",
+            "text": f"{trophy['emoji']} Awarded {trophy['label']} (+{trophy['xp']} XP) to {target['name']}{lvl_note}" + (f" — {reason_txt}" if reason_txt else ""),
+            "task_id": None,
+        }
+        _lounge["messages"].append(msg)
+        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+
+    _save_lounge()
+    audit.log("office.trophy", actor=actor, agent=target["name"], trophy=trophy["id"], xp=trophy["xp"], leveled_up=leveled_up)
+
+    if reply:
+        threading.Thread(
+            target=step_lounge, args=(app,),
+            kwargs={
+                "topic": (
+                    f"The Owner just rewarded you with the {trophy['emoji']} {trophy['label']} (+{trophy['xp']} XP)"
+                    + (f" and you LEVELED UP to Level {pet['level']} ({pet['title']})!" if leveled_up else "!")
+                    + (f" Reason: {reason_txt}." if reason_txt else "")
+                    + " Celebrate in your own authentic voice!"
+                ),
+                "reply_to_owner": True, "force": True, "target_agent": target["name"],
+            },
+            daemon=True, name="office-trophy-reply",
+        ).start()
+
+    return {"ok": True, "agent": target["name"], "trophy": t_rec, "item": item, "pet": pet, "leveled_up": leveled_up}
 
 
 _lock = threading.RLock()
@@ -368,6 +619,7 @@ _lounge = {
     "messages": [],
     "ideas": [],
     "briefings": [],
+    "pending_rewards": [],
     "layout": json.loads(json.dumps(DEFAULT_LAYOUT)),
     "pets": _default_pets(),
 }
@@ -433,6 +685,8 @@ def _load_lounge():
                         _lounge["ideas"] = raw["ideas"][-LOUNGE_MAX_IDEAS:]
                     if isinstance(raw.get("briefings"), list):
                         _lounge["briefings"] = raw["briefings"][-LOUNGE_MAX_BRIEFINGS:]
+                    if isinstance(raw.get("pending_rewards"), list):
+                        _lounge["pending_rewards"] = raw["pending_rewards"][-MAX_PENDING_REWARDS:]
                     if isinstance(raw.get("layout"), dict):
                         _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
                     if isinstance(raw.get("pets"), dict):
@@ -459,6 +713,7 @@ def _save_lounge():
             "messages": _lounge["messages"][-LOUNGE_MAX_MESSAGES:],
             "ideas": _lounge["ideas"][-LOUNGE_MAX_IDEAS:],
             "briefings": _lounge["briefings"][-LOUNGE_MAX_BRIEFINGS:],
+            "pending_rewards": _lounge.get("pending_rewards", [])[-MAX_PENDING_REWARDS:],
             "layout": _lounge["layout"],
             "pets": _lounge["pets"],
         }
@@ -971,6 +1226,7 @@ def craft_object(app, item_name, description="", gift_to="", actor="owner"):
     _boost_pet(builder["name"], happiness=8, spark=10, bond=6, xp=25, activity="celebrating", duration_s=8)
     if gift_target:
         _boost_pet(gift_target, happiness=18, spark=10, bond=14, xp=15, activity="celebrating", duration_s=10, gift_label=item["label"])
+    _nominate_reward(builder["name"], f"Crafted custom room object '{item['label']}'", trigger="craft", suggested_trophy="spark_crystal")
     _save_lounge()
     audit.log("office.craft", actor=actor, builder=builder["name"], item=item["label"], gift_to=gift_target)
     return {"ok": True, "item": item, "message": msg}
@@ -1157,14 +1413,34 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                    xp=12 if saved_idea else 8,
                    activity=("roasting" if stunt == "roast" else "party" if stunt in ("dance", "party", "zoomies", "flip") else ""),
                    duration_s=10 if stunt else 0)
+        with _lock:
+            p_streak = _lounge["pets"].get(speaker["name"])
+            streak_now = 0
+            if isinstance(p_streak, dict):
+                streak_now = int(p_streak.get("streak") or 0) + 1
+                p_streak["streak"] = streak_now
+        reward_nom = None
         if saved_idea:
             record_briefing(app, kind="research", agent=speaker["name"],
                             note=f"{speaker['name']} updated opportunity '{saved_idea['title']}' ({saved_idea.get('model','')}, {saved_idea.get('est_revenue','')})")
+            reward_nom = _nominate_reward(
+                speaker["name"],
+                f"Proposed a great idea: '{saved_idea['title']}' — {_short(saved_idea.get('summary') or '', 90)}",
+                trigger="idea",
+                suggested_trophy="golden_cup",
+            )
+        elif streak_now > 0 and streak_now % 5 == 0:
+            reward_nom = _nominate_reward(
+                speaker["name"],
+                f"Hit a {streak_now}-turn engagement streak in the Office!",
+                trigger="engagement",
+                suggested_trophy="star_plaque",
+            )
         _save_lounge()
         audit.log("office.lounge", actor=speaker["name"], to=to_who, query=research_query or "",
                   idea=saved_idea["title"] if saved_idea else "",
                   layout=new_layout["name"] if new_layout else "", wild=wild_mode)
-        return {"ok": True, "message": msg, "idea": saved_idea, "layout": new_layout, "stunt": stunt}
+        return {"ok": True, "message": msg, "idea": saved_idea, "layout": new_layout, "stunt": stunt, "reward_nomination": reward_nom}
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:
@@ -1409,6 +1685,11 @@ def snapshot(app, ctx):
             "last_run": _last_run,
             "ideas": list(reversed(_lounge["ideas"][-LOUNGE_MAX_IDEAS:])),
             "briefings": list(reversed(_lounge["briefings"][-8:])),
+            "pending_rewards": list(reversed(_lounge.get("pending_rewards", [])[-MAX_PENDING_REWARDS:])),
+            "trophy_catalog": [
+                {k: v for k, v in t.items() if k != "shapes"}
+                for t in TROPHY_CATALOG.values()
+            ],
             "layout": json.loads(json.dumps(_lounge["layout"])),
             "themes": ROOM_THEMES,
             "dispatcher_visit": dv,
@@ -1773,6 +2054,27 @@ def lounge_action(app, body, ctx):
         slot = b.get("target_slot")
         dv = trigger_dispatcher_visit(reason=reason, target_slot=slot, say=reason, duration_s=24)
         return {"ok": True, "dispatcher_visit": dv}
+    if action == "award_trophy":
+        agent_name = str(b.get("agent") or "").strip()
+        trophy_id = str(b.get("trophy_id") or b.get("trophy") or "golden_cup").strip()
+        reward_id = str(b.get("reward_id") or "").strip()
+        note = str(b.get("note") or b.get("reason") or "").strip()
+        return award_trophy(
+            app, agent_name=agent_name, trophy_id=trophy_id, reward_id=reward_id,
+            note=note, actor=ctx.get("actor", "owner"), reply=bool(b.get("reply", True)),
+        )
+    if action == "dismiss_reward":
+        reward_id = str(b.get("reward_id") or "").strip()
+        with _lock:
+            before = len(_lounge.get("pending_rewards") or [])
+            _lounge["pending_rewards"] = [
+                r for r in (_lounge.get("pending_rewards") or [])
+                if r.get("id") != reward_id
+            ]
+            removed = len(_lounge["pending_rewards"]) < before
+        if removed:
+            _save_lounge()
+        return {"ok": True, "removed": removed}
     if action == "clear_chat":
         with _lock:
             _lounge["messages"] = []
@@ -1787,7 +2089,9 @@ def state(app):
         d = dispatch.get(app.cfg)
         active, _, recent_tasks = _live_tasks(d)
         n = min(MAX_AGENTS, len(active))
-        return {"running": n, "idle": MAX_AGENTS - n, "max": MAX_AGENTS}
+        with _lock:
+            rew_n = len(_lounge.get("pending_rewards") or [])
+        return {"running": n, "idle": MAX_AGENTS - n, "max": MAX_AGENTS, "pending_rewards": rew_n}
     except Exception:
         return {"running": 0, "idle": MAX_AGENTS, "max": MAX_AGENTS}
 

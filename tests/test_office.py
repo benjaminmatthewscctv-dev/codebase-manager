@@ -553,6 +553,68 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(fw_off["ok"])
                 self.assertFalse(fw_off["free_will"])
 
+    def test_gamification_reward_nomination_and_trophy_award(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        reply = {
+            "to": "Nova",
+            "thought": "Spotted a killer niche tool we can ship this weekend.",
+            "say": "Nova, let's build SynthDeck — a local-first soundboard & macro deck for streamers!",
+            "vibe": "hyped",
+            "web_query": "",
+            "idea": {
+                "title": "SynthDeck",
+                "summary": "Local-first macro & audio deck for creators.",
+                "model": "$19 one-time",
+                "est_revenue": "$2k-$6k/mo",
+                "effort": "low",
+                "next_step": "Build WebSocket trigger bridge",
+            },
+            "layout": None,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=reply), \
+                    mock.patch.object(office.webtools, "search", return_value=[]):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                r = office.step_lounge(_App, force=True)
+                self.assertTrue(r["ok"])
+                nom = r.get("reward_nomination")
+                self.assertIsNotNone(nom)
+                self.assertEqual(nom["agent"], "Atlas")
+                self.assertEqual(nom["suggested_trophy"], "golden_cup")
+
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertEqual(len(snap["lounge"]["pending_rewards"]), 1)
+                self.assertGreaterEqual(len(snap["lounge"]["trophy_catalog"]), 6)
+
+                aw = office.lounge_action(
+                    _App,
+                    {"action": "award_trophy", "agent": "Atlas", "trophy_id": "golden_cup", "reward_id": nom["id"], "reply": False},
+                    {"actor": "local"},
+                )
+                self.assertTrue(aw["ok"])
+                self.assertTrue(aw["leveled_up"])
+                self.assertGreaterEqual(aw["pet"]["xp"], 120)
+                self.assertEqual(aw["pet"]["level"], 2)
+                self.assertEqual(aw["item"]["gifted_to"], "Atlas")
+                self.assertEqual(aw["item"]["emoji"], "🏆")
+
+                snap2 = office.snapshot(_App, {"actor": "local"})
+                self.assertEqual(len(snap2["lounge"]["pending_rewards"]), 0)
+                self.assertEqual(len(snap2["lounge"]["pets"]["Atlas"]["trophies"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

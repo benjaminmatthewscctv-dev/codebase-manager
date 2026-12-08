@@ -69,7 +69,7 @@
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
     huddleUntil: 0, raf: 0, lastFrame: 0,
-    canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(),
+    canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(), seenRewardIds: new Set(), rewardChoice: {},
     activeLink: null, // {fromIdx, toIdx, until}
     particles: [],    // floating Tamagotchi particles: {x, y, vy, text, color, life, maxLife}
     dragging: null,   // {itemId, ox, oy}
@@ -175,6 +175,16 @@
         a.lastStatus = '';
       }
     });
+    // Notify user immediately when a new gamification reward nomination arrives
+    const prews = (st.data.lounge && st.data.lounge.pending_rewards) || [];
+    for (const r of prews) {
+      if (r && r.id && !st.seenRewardIds.has(r.id)) {
+        st.seenRewardIds.add(r.id);
+        if (st.seenRewardIds.size > 1 || (Date.now() / 1000 - (r.at || 0)) < 45) {
+          CBM.toast(`🏆 ${r.agent} earned a trophy nomination! (${r.suggested_emoji || '🏆'} +${r.suggested_xp || 100} XP)`);
+        }
+      }
+    }
     // Drive real speech bubbles & agent-to-agent talk arcs from live backend lounge messages
     const comms = (st.data.comms || []).slice().reverse();
     for (const m of comms) {
@@ -299,6 +309,38 @@
       }
       await fetchOffice();
       setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function awardTrophy(agentName, trophyId, rewardId, reason) {
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'award_trophy',
+        agent: agentName,
+        trophy_id: trophyId || 'golden_cup',
+        reward_id: rewardId || '',
+        reason: reason || '',
+      });
+      const idx = AGENT_NAMES.indexOf(agentName);
+      if (idx >= 0 && st.agents[idx]) {
+        const a = st.agents[idx];
+        a.bubble = r.leveled_up ? `🎉 LEVEL UP L${r.pet.level}!!` : `${r.trophy.emoji} +${r.trophy.xp} XP!`;
+        a.bubbleUntil = Date.now() + 6000;
+        spawnParticles(a.x, a.y, r.trophy.emoji || '🏆', '#fbbf24', r.leveled_up ? 12 : 7);
+      }
+      CBM.toast(
+        `${r.trophy.emoji} Awarded ${r.trophy.label} (+${r.trophy.xp} XP) to ${agentName}` +
+        (r.leveled_up ? ` · LEVEL UP to L${r.pet.level}!` : '')
+      );
+      await fetchOffice();
+      setTimeout(fetchOffice, 3500);
+    } catch (e) { CBM.toast(e.message || 'Could not award trophy'); }
+  }
+
+  async function dismissReward(rewardId) {
+    try {
+      await CBM.api('/api/office/lounge', { action: 'dismiss_reward', reward_id: rewardId });
+      await fetchOffice();
     } catch (e) { CBM.toast(e.message); }
   }
 
@@ -1795,6 +1837,7 @@
         m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
         m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
         m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
+        m.kind === 'trophy' ? h('span', { class: 'tag', style: 'background:rgba(251,191,36,.2);color:#fbbf24', text: '🏆 trophy' }) : null,
         m.kind === 'mission' ? h('span', { class: 'tag', text: 'mission' }) : null,
         m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
         m.vibe ? h('span', { class: 'tag', text: `✦ ${m.vibe}` }) : null,
@@ -1834,8 +1877,10 @@
             vbar('Energy', pet.energy ?? 85, '#3fb950'),
             vbar('Mood', pet.happiness ?? 82, '#f472b6'),
             vbar('Spark', pet.spark ?? 80, '#58a6ff'),
-            vbar('Bond', pet.bond ?? 35, '#e3b341')),
+            vbar('Bond', pet.bond ?? 35, '#e3b341'),
+            vbar(`XP (${pet.xp || 0} · ${100 - ((pet.xp || 0) % 100)} to L${(pet.level || 1) + 1})`, (pet.xp || 0) % 100, '#fbbf24')),
           h('div', { class: 'of-care-row' },
+            h('button', { class: 'small primary', title: 'Reward with Golden Idea Cup (+120 XP)', onclick: () => awardTrophy(agent.name, 'golden_cup', '', 'Manual owner reward') }, '🏆 Award Trophy'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'coffee') }, '☕ Coffee'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'praise') }, '🙌 Praise'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'play') }, '🎮 Play'),
@@ -1844,6 +1889,8 @@
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'party') }, '🕺 Party'),
             customItems.length ? h('button', { class: 'small', onclick: () => giftExistingItem(customItems[customItems.length - 1].id, agent.name) },
               `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
+          (pet.trophies || []).length ? h('div', { class: 'of-gifts', style: 'margin-top:6px' },
+            pet.trophies.slice(-6).reverse().map((tr) => h('span', { class: 'of-gift-chip', style: 'border-color:rgba(251,191,36,.45);color:#fde68a', title: tr.reason || '', text: `${tr.emoji || '🏆'} ${tr.label} (+${tr.xp} XP)` }))) : null,
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
             pet.gifts.map((g) => h('span', { class: 'of-gift-chip', text: `🎁 ${g}` }))) : null,
           (pet.voice_style || pet.persona_note || pet.curiosity) ? h('div', { class: 'of-persona-box', style: 'margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);font-size:11.5px;line-height:1.4' },
@@ -2141,8 +2188,38 @@
           : h('div', { class: 'of-empty', text: 'No concepts learned yet — just talk normally or teach a shorthand above.' }));
     })() : null;
 
+    const pendingRewards = lounge.pending_rewards || [];
+    const trophyCatalog = lounge.trophy_catalog || [
+      { id: 'golden_cup', emoji: '🏆', label: 'Golden Idea Cup', xp: 120 },
+      { id: 'spark_crystal', emoji: '💎', label: 'Innovation Crystal', xp: 95 },
+      { id: 'crown_medal', emoji: '👑', label: 'MVP Crown', xp: 150 },
+      { id: 'rocket_statue', emoji: '🚀', label: 'Launch Trophy', xp: 110 },
+      { id: 'star_plaque', emoji: '🌟', label: 'Engagement Star', xp: 80 },
+      { id: 'coffee_chalice', emoji: '☕', label: 'Espresso Chalice', xp: 65 },
+    ];
+    const rewardBanner = pendingRewards.length ? h('section', {
+      class: 'of-reward-banner',
+      style: 'display:flex;flex-direction:column;gap:6px;padding:9px 12px;border-radius:10px;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.38);',
+    },
+      ...pendingRewards.slice(0, 3).map((rew) => {
+        const chosen = st.rewardChoice[rew.id] || rew.suggested_trophy || 'golden_cup';
+        const chosenObj = trophyCatalog.find((t) => t.id === chosen) || trophyCatalog[0];
+        return h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px' },
+          h('span', { style: 'color:#fde68a;font-weight:700', text: `🏆 Reward ${rew.agent}:` }),
+          h('span', { style: 'color:var(--text);flex:1 1 200px', text: rew.reason }),
+          h('select', {
+            value: chosen,
+            style: 'font-size:11.5px;padding:3px 6px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid rgba(251,191,36,.35)',
+            onchange: (e) => { st.rewardChoice[rew.id] = e.target.value; paint(); },
+          }, ...trophyCatalog.map((t) => h('option', { value: t.id, selected: t.id === chosen, text: `${t.emoji} ${t.label} (+${t.xp} XP)` }))),
+          h('button', { class: 'small primary', onclick: () => awardTrophy(rew.agent, chosen, rew.id, rew.reason) },
+            `Award ${chosenObj.emoji} +${chosenObj.xp} XP`),
+          h('button', { class: 'small', onclick: () => dismissReward(rew.id) }, 'Dismiss'));
+      })) : null;
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       bar,
+      rewardBanner,
       ctxPanel,
       topChat,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
