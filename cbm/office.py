@@ -168,8 +168,8 @@ _LOUNGE_SYSTEM = (
     "- Build on, riff off, or playfully challenge what was just said — never repeat previous messages.\n"
     "- If web research results are provided, weave in real takeaways in your own voice.\n"
     "- Optionally include `self_update` ONLY when you want to evolve your own `voice_style`, `persona_note`, `curiosity`, or `vibe`.\n"
-    "- Optionally include `craft` (`{{\"item\": \"<object name>\", \"description\": \"<short vibe>\"}}`) if you feel inspired to build something new for the office.\n"
-    "- Set `idea`, `layout`, `self_update`, and `craft` to null when not using them.\n"
+    "- Optionally include `craft` (`{{\"item\": \"<object name>\", \"description\": \"<short vibe>\"}}`) if you feel inspired to build something new for your personal bookcase, or `remove_craft` (`\"<item label>\"`) if you no longer want an item on your bookcase and want to delete it.\n"
+    "- Set `idea`, `layout`, `self_update`, `craft`, and `remove_craft` to null when not using them.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
     '"thought": "<candid inner thought process / curiosity>", '
@@ -177,7 +177,8 @@ _LOUNGE_SYSTEM = (
     '"vibe": "<optional 1-2 word mood/style tag for this message, e.g. poetic, spicy, curious, hyped, zen>", '
     '"web_query": "<optional search query to explore anything you want, or empty string>", '
     '"self_update": null or {{"voice_style": "<your chosen style>", "persona_note": "<1 sentence self-expression>", "curiosity": "<what you want to explore next>"}}, '
-    '"craft": null or {{"item": "<object to build for the room>", "description": "<short description>"}}, '
+    '"craft": null or {{"item": "<object to build for your bookcase>", "description": "<short description>"}}, '
+    '"remove_craft": null or "<label of an item on your bookcase you want to delete>", '
     '"idea": null or {{"title": "<short name>", "summary": "<1-2 sentences>", '
     '"model": "<value/revenue or creative model>", "est_revenue": "<impact or range>", '
     '"effort": "low|medium|high", "next_step": "<concrete first step>"}}, '
@@ -493,6 +494,7 @@ def _default_pets():
             "state_until": 0.0,
             "gifts": [],
             "trophies": [],
+            "crafted_items": [],
             "streak": 0,
             "voice_style": seed.get("voice_style", "freeform & expressive"),
             "persona_note": seed.get("persona_note", "Exploring my own voice and capabilities."),
@@ -1070,7 +1072,35 @@ def _load_lounge():
                                 base_pets[k].update(v)
                                 if not isinstance(base_pets[k].get("avatar"), dict) or not base_pets[k]["avatar"].get("shapes"):
                                     base_pets[k]["avatar"] = json.loads(json.dumps(_DEFAULT_AVATARS.get(k, _FALLBACK_SKINS[0])))
+                                if not isinstance(base_pets[k].get("crafted_items"), list):
+                                    base_pets[k]["crafted_items"] = []
                         _lounge["pets"] = base_pets
+                    # Auto-organize any floor-scattered agent-crafted custom items onto their builder's personal bookcase!
+                    cur_extras = list((_lounge["layout"].get("extras") or []))
+                    kept_extras = []
+                    migrated = False
+                    for ex in cur_extras:
+                        if isinstance(ex, dict) and ex.get("kind") == "custom":
+                            owner_nm = next(
+                                (a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(ex.get("gifted_to") or ex.get("crafted_by") or "").strip().lower()),
+                                "Atlas",
+                            )
+                            shelf = _lounge["pets"][owner_nm].setdefault("crafted_items", [])
+                            if not any(x.get("id") == ex.get("id") for x in shelf):
+                                shelf.append({
+                                    "id": ex.get("id") or ("item-" + uuid.uuid4().hex[:8]),
+                                    "label": ex.get("label") or "Custom Item",
+                                    "emoji": ex.get("emoji") or "✨",
+                                    "effect": ex.get("effect") or "happy",
+                                    "crafted_by": ex.get("crafted_by") or owner_nm,
+                                    "at": ex.get("at") or time.time(),
+                                })
+                                del shelf[:-12]
+                            migrated = True
+                        else:
+                            kept_extras.append(ex)
+                    if migrated:
+                        _lounge["layout"]["extras"] = kept_extras
         except Exception:
             pass
 
@@ -1654,10 +1684,20 @@ def craft_object(app, item_name, description="", gift_to="", actor="owner"):
         "text": f"{item['emoji']} {say}",
         "task_id": None,
     }
+    # Store built object neatly on the recipient/builder's personal bookcase instead of cluttering the floor!
+    shelf_owner = gift_target if gift_target in _lounge["pets"] else builder["name"]
+    shelf_rec = {
+        "id": item["id"],
+        "label": item["label"],
+        "emoji": item["emoji"],
+        "effect": item["effect"],
+        "crafted_by": builder["name"],
+        "at": time.time(),
+    }
     with _lock:
-        extras = list(_lounge["layout"].get("extras") or [])
-        extras.append(item)
-        _lounge["layout"]["extras"] = extras[-16:]
+        shelf = _lounge["pets"][shelf_owner].setdefault("crafted_items", [])
+        shelf.append(shelf_rec)
+        del shelf[:-12]
         _lounge["messages"].append(msg)
         del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
     _boost_pet(builder["name"], happiness=8, spark=10, bond=6, xp=25, activity="celebrating", duration_s=8)
@@ -1734,6 +1774,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
             f"Your current status: mood={pet.get('mood','focused')}, energy={pet.get('energy',85)}/100, happiness={pet.get('happiness',80)}/100, bond_with_owner={pet.get('bond',35)}/100, level={pet.get('level',1)} ({pet.get('title','Rookie')}), gifts={', '.join(pet.get('gifts') or []) or 'none yet'}.",
             f"Current room layout: '{_lounge['layout'].get('name', 'Classic Studio')}' (items in room: {', '.join(room_items[:10]) or 'minimal'}).",
+            f"Items currently on YOUR personal bookcase ({speaker['name']}'s shelf): {', '.join(x.get('label','') for x in (pet.get('crafted_items') or [])[-10:]) or 'empty'} (you may delete any via `remove_craft`).",
             f"Existing Money Research Board ideas: {', '.join(existing_ideas) or 'none yet'}.",
             f"Recent Office conversation:\n{transcript}",
         ]
@@ -1818,6 +1859,18 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                 p_rec = _lounge["pets"].get(speaker["name"])
                 if isinstance(p_rec, dict):
                     p_rec["vibe"] = vibe
+
+        # Autonomous bookcase cleanup: agents can delete built items they no longer want!
+        rm_craft = str(data.get("remove_craft") or "").strip()
+        if free_will and rm_craft:
+            rm_low = rm_craft.lower()
+            with _lock:
+                p_rec = _lounge["pets"].get(speaker["name"])
+                if isinstance(p_rec, dict) and isinstance(p_rec.get("crafted_items"), list):
+                    p_rec["crafted_items"] = [
+                        x for x in p_rec["crafted_items"]
+                        if x.get("id") != rm_craft and rm_low not in str(x.get("label") or "").lower()
+                    ]
 
         # Autonomous capability exploration: agents can choose to build a room object on their own!
         auto_craft = data.get("craft")
@@ -2480,6 +2533,19 @@ def lounge_action(app, body, ctx):
         _save_lounge()
         audit.log("office.fpv.move", actor=by, target=target, x=moved["x"], y=moved["y"])
         return {"ok": True, "target": target, "moved": moved}
+    if action == "remove_craft":
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
+        item_id = str(b.get("item_id") or "").strip()
+        if not agent_name or not item_id:
+            return 400, {"error": "Need agent and item_id"}
+        with _lock:
+            p_rec = _lounge["pets"].get(agent_name) or {}
+            before = len(p_rec.get("crafted_items") or [])
+            p_rec["crafted_items"] = [x for x in (p_rec.get("crafted_items") or []) if x.get("id") != item_id]
+            removed = len(p_rec["crafted_items"]) < before
+        if removed:
+            _save_lounge()
+        return {"ok": True, "removed": removed, "agent": agent_name}
     if action == "remove_item":
         item_id = str(b.get("item_id") or "").strip()
         with _lock:

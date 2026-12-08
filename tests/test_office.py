@@ -234,8 +234,9 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertIn("Neon Fish Tank", office._lounge["pets"]["Nova"]["gifts"])
                 self.assertGreater(office._lounge["pets"]["Nova"]["bond"], 35)
 
-                # 2. Drag-move the item on the canvas
-                mv = office.lounge_action(_App, {"action": "move_item", "item_id": item["id"], "x": 0.44, "y": 0.55}, {"actor": "local"})
+                # 2. Built object is organized on Nova's personal bookcase, and can be deleted via remove_craft
+                self.assertTrue(any(e.get("id") == item["id"] for e in office._lounge["pets"]["Nova"]["crafted_items"]))
+                mv = office.lounge_action(_App, {"action": "move_item", "item_id": "item-plant1", "x": 0.44, "y": 0.55}, {"actor": "local"})
                 self.assertTrue(mv["ok"])
                 self.assertEqual((mv["item"]["x"], mv["item"]["y"]), (0.44, 0.55))
 
@@ -252,10 +253,13 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertEqual(t["item"]["to"], "Vega")
                 self.assertGreater(office._lounge["pets"]["Vega"]["bond"], 35)
 
-                # 5. Snapshot exposes pets & custom items
+                # 5. Snapshot exposes pets & per-agent bookcase items, and remove_craft deletes them cleanly
                 snap = office.snapshot(_App, {"actor": "local"})
                 self.assertIn("Nova", snap["lounge"]["pets"])
-                self.assertTrue(any(e.get("id") == item["id"] for e in snap["lounge"]["layout"]["extras"]))
+                self.assertTrue(any(e.get("id") == item["id"] for e in snap["lounge"]["pets"]["Nova"]["crafted_items"]))
+                rm = office.lounge_action(_App, {"action": "remove_craft", "agent": "Nova", "item_id": item["id"]}, {"actor": "local"})
+                self.assertTrue(rm["ok"] and rm["removed"])
+                self.assertFalse(any(e.get("id") == item["id"] for e in office._lounge["pets"]["Nova"]["crafted_items"]))
 
     def test_tomagyattchi_wild_mode_provoke_and_party(self):
         import tempfile

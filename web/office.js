@@ -362,6 +362,14 @@
     } catch (e) { CBM.toast(e.message || 'Feedback failed'); }
   }
 
+  async function removeCraftedItem(agentName, itemId) {
+    try {
+      await CBM.api('/api/office/lounge', { action: 'remove_craft', agent: agentName, item_id: itemId });
+      CBM.toast(`Removed item from ${agentName}'s bookcase`);
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message || 'Could not remove item'); }
+  }
+
   async function toggleAutoReward() {
     try {
       const r = await CBM.api('/api/office/lounge', { action: 'auto_reward' });
@@ -1136,6 +1144,30 @@
       ctx.font = '600 9px ui-monospace, monospace'; ctx.textAlign = 'center';
       const tag = busy ? `${d.label} · ${s.executor || 'local'}` : d.label;
       ctx.fillText(tag, dx, dy + dh / 2 - 2);
+
+      // Personal Agent Bookcase right beside each agent's desk (holds their built objects!)
+      const pDesk = petFor(AGENT_NAMES[i]);
+      const shelfItems = (pDesk && pDesk.crafted_items) || [];
+      const sx = dx + (d.x < 0.5 ? -dw / 2 - 24 : dw / 2 + 24);
+      const sy = dy;
+      ctx.save();
+      ctx.fillStyle = '#2a1f18';
+      ctx.strokeStyle = 'rgba(255,255,255,0.20)';
+      ctx.lineWidth = 1.1;
+      roundRect(ctx, sx - 16, sy - 20, 32, 40, 4);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(13,17,23,0.65)';
+      ctx.fillRect(sx - 13, sy - 16, 26, 14);
+      ctx.fillRect(sx - 13, sy + 2, 26, 14);
+      ctx.font = '9.5px sans-serif'; ctx.textAlign = 'center';
+      shelfItems.slice(-6).forEach((it, si) => {
+        const col = si % 3, row = Math.floor(si / 3);
+        ctx.fillText(it.emoji || '✨', sx - 8 + col * 8, sy - 6 + row * 18);
+      });
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.font = '600 7.5px ui-monospace, monospace';
+      ctx.fillText(`${AGENT_NAMES[i][0]}·${shelfItems.length}`, sx, sy + 29);
+      ctx.restore();
     });
 
     // 6.5 Active Inter-Agent Conversation Arc (who is talking to whom)
@@ -2045,6 +2077,16 @@
               disabled: st.skinBusy === agent.name,
               onclick: () => regenAgentSkin(agent.name),
             }, st.skinBusy === agent.name ? 'Generating…' : '🎭 Regenerate Skin')),
+          (pet.crafted_items || []).length ? h('div', { style: 'margin-top:6px' },
+            h('div', { style: 'font-size:11px;color:var(--muted);margin-bottom:4px;font-weight:600', text: `📚 ${agent.name}'s Bookcase (${pet.crafted_items.length} built objects):` }),
+            h('div', { class: 'of-gifts' },
+              pet.crafted_items.slice().reverse().map((ci) => h('span', { class: 'of-gift-chip', style: 'display:inline-flex;align-items:center;gap:4px' },
+                h('span', { text: `${ci.emoji || '✨'} ${ci.label}` }),
+                h('button', {
+                  style: 'border:none;background:transparent;color:var(--muted);cursor:pointer;padding:0 2px;font-size:12px',
+                  title: 'Delete from bookcase',
+                  onclick: () => removeCraftedItem(agent.name, ci.id),
+                }, '×'))))) : null,
           (pet.trophies || []).length ? h('div', { class: 'of-gifts', style: 'margin-top:6px' },
             pet.trophies.slice(-6).reverse().map((tr) => h('span', { class: 'of-gift-chip', style: 'border-color:rgba(251,191,36,.45);color:#fde68a', title: tr.reason || '', text: `${tr.emoji || '🏆'} ${tr.label} (+${tr.xp} XP)` }))) : null,
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
