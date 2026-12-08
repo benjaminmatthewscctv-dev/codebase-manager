@@ -4,18 +4,22 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Renders a crisp 2D top-down visual representation of the Agent Office room onto a Bitmap
- * for the Android home-screen AppWidget: themed studio floor/walls, panoramic sky windows,
- * 4 desks, huddle table, whiteboard, lounge, custom items, and the 4 agents moving around
- * with live status halos and speech bubbles.
+ * Renders a crisp 2D top-down live visual representation of the Agent Office room onto a Bitmap
+ * for the Android home-screen AppWidget:
+ * - Live themed studio floor/walls, panoramic Day/Sunset/Night windows, desks, huddle, lounge & custom items
+ * - Each agent rendered as their self-chosen 2D vector Object Skin (with fallback avatar)
+ * - Smooth per-second roaming motion between desks, huddle table, whiteboard, and lounge
+ * - Live speech bubbles, Dispatcher visit cameo, and 🏆 pending reward indicator
  */
 object OfficeWidgetRenderer {
     private const val W = 720
@@ -23,10 +27,10 @@ object OfficeWidgetRenderer {
 
     private val AGENT_NAMES = arrayOf("Atlas", "Nova", "Koda", "Vega")
     private val AGENT_COLORS = intArrayOf(
-        0xFF58A6FF.toInt(), // Atlas - cyan/blue
-        0xFFA371F7.toInt(), // Nova  - purple
-        0xFF3FB950.toInt(), // Koda  - emerald
-        0xFFD97757.toInt(), // Vega  - warm coral
+        0xFF58A6FF.toInt(), // Atlas
+        0xFFA371F7.toInt(), // Nova
+        0xFF3FB950.toInt(), // Koda
+        0xFFD97757.toInt(), // Vega
     )
     private val DEFAULT_DESKS = arrayOf(
         floatArrayOf(0.24f, 0.29f),
@@ -43,6 +47,7 @@ object OfficeWidgetRenderer {
         val lounge = office?.optJSONObject("lounge")
         val layout = lounge?.optJSONObject("layout")
         val style = layout?.optJSONObject("style")
+        val pets = lounge?.optJSONObject("pets")
 
         val floorCol = parseHex(style?.optString("floor_color"), 0xFF2B231D.toInt())
         val wallCol = parseHex(style?.optString("wall_color"), 0xFF1C222E.toInt())
@@ -52,8 +57,9 @@ object OfficeWidgetRenderer {
         val winCount = (style?.optInt("window_count", 3) ?: 3).coerceIn(1, 4)
 
         val wallH = H * 0.14f
+        val tSec = nowMs / 1000.0
 
-        // 1. Floor + subtle wood plank lines
+        // 1. Floor + wood plank lines
         p.style = Paint.Style.FILL
         p.color = floorCol
         c.drawRect(0f, wallH, W.toFloat(), H.toFloat(), p)
@@ -66,7 +72,7 @@ object OfficeWidgetRenderer {
             py += 24f
         }
 
-        // Subtle studio rug under huddle area
+        // Studio rug under huddle area
         val huddleObj = layout?.optJSONObject("huddle")
         val hx = ((huddleObj?.optDouble("x", 0.50) ?: 0.50).toFloat()).coerceIn(0.18f, 0.82f) * W
         val hy = ((huddleObj?.optDouble("y", 0.52) ?: 0.52).toFloat()).coerceIn(0.22f, 0.82f) * H
@@ -99,14 +105,13 @@ object OfficeWidgetRenderer {
             p.style = Paint.Style.FILL
         }
 
-        // 3. Whiteboard, Huddle Table, Lounge Sofa
+        // 3. Whiteboard, Huddle Table, Coffee Lounge
         val wbObj = layout?.optJSONObject("whiteboard")
         val wbx = ((wbObj?.optDouble("x", 0.50) ?: 0.50).toFloat()).coerceIn(0.18f, 0.82f) * W
         val wby = wallH + 4f
         p.color = 0xFFE6EDF3.toInt()
         c.drawRoundRect(RectF(wbx - 54f, wby - 4f, wbx + 54f, wby + 10f), 4f, 4f, p)
 
-        // Huddle table
         p.color = woodCol
         c.drawRoundRect(RectF(hx - 46f, hy - 24f, hx + 46f, hy + 24f), 12f, 12f, p)
         p.style = Paint.Style.STROKE
@@ -115,22 +120,21 @@ object OfficeWidgetRenderer {
         c.drawRoundRect(RectF(hx - 46f, hy - 24f, hx + 46f, hy + 24f), 12f, 12f, p)
         p.style = Paint.Style.FILL
 
-        // Coffee Lounge zone
         val lgObj = layout?.optJSONObject("lounge")
         val lx = ((lgObj?.optDouble("x", 0.90) ?: 0.90).toFloat()).coerceIn(0.12f, 0.92f) * W
         val ly = ((lgObj?.optDouble("y", 0.50) ?: 0.50).toFloat()).coerceIn(0.22f, 0.82f) * H
         p.color = 0xFF3A2D4F.toInt()
         c.drawRoundRect(RectF(lx - 26f, ly - 38f, lx + 26f, ly + 38f), 10f, 10f, p)
         p.color = 0xFF94A3B8.toInt()
-        p.textSize = 11f
+        p.textSize = 13f
         p.textAlign = Paint.Align.CENTER
         p.typeface = Typeface.MONOSPACE
-        c.drawText("☕", lx, ly + 4f, p)
+        c.drawText("☕", lx, ly + 5f, p)
 
-        // 4. Extras (plants, lamps, bookshelves, custom crafted items)
+        // 4. Extras (plants, lamps, bookshelves, custom items & trophies)
         val extras = layout?.optJSONArray("extras")
         if (extras != null) {
-            for (i in 0 until extras.length().coerceAtMost(14)) {
+            for (i in 0 until extras.length().coerceAtMost(18)) {
                 val ex = extras.optJSONObject(i) ?: continue
                 val exX = (ex.optDouble("x", 0.5).toFloat()).coerceIn(0.06f, 0.94f) * W
                 val exY = (ex.optDouble("y", 0.5).toFloat()).coerceIn(0.18f, 0.90f) * H
@@ -153,13 +157,18 @@ object OfficeWidgetRenderer {
                         c.drawRoundRect(RectF(exX - 18f, exY - 8f, exX + 18f, exY + 8f), 3f, 3f, p)
                     }
                     "custom" -> {
-                        p.color = 0x33A371F7
-                        c.drawCircle(exX, exY, 15f, p)
-                        val emoji = ex.optString("emoji").ifBlank { "✨" }
-                        p.color = Color.WHITE
-                        p.textSize = 15f
-                        p.textAlign = Paint.Align.CENTER
-                        c.drawText(emoji, exX, exY + 5f, p)
+                        val shapes = ex.optJSONArray("shapes")
+                        if (shapes != null && shapes.length() > 0) {
+                            drawVectorShapes(c, exX, exY, shapes, 0.85f)
+                        } else {
+                            p.color = 0x33A371F7
+                            c.drawCircle(exX, exY, 15f, p)
+                            val emoji = ex.optString("emoji").ifBlank { "✨" }
+                            p.color = Color.WHITE
+                            p.textSize = 15f
+                            p.textAlign = Paint.Align.CENTER
+                            c.drawText(emoji, exX, exY + 5f, p)
+                        }
                     }
                     else -> {
                         p.color = 0xFF334155.toInt()
@@ -186,7 +195,6 @@ object OfficeWidgetRenderer {
             val state = slot?.optString("state")?.lowercase().orEmpty()
             val busy = state == "running" || state == "working" || state == "planning" || state == "approval"
 
-            // Desk wood surface
             p.color = woodCol
             c.drawRoundRect(RectF(dx - 44f, dy - 18f, dx + 44f, dy + 18f), 7f, 7f, p)
             p.style = Paint.Style.STROKE
@@ -195,7 +203,6 @@ object OfficeWidgetRenderer {
             c.drawRoundRect(RectF(dx - 44f, dy - 18f, dx + 44f, dy + 18f), 7f, 7f, p)
             p.style = Paint.Style.FILL
 
-            // Monitor glow
             p.color = if (busy) 0xFF3FB950.toInt() else 0xFF334155.toInt()
             c.drawRoundRect(RectF(dx - 16f, dy - 10f, dx + 16f, dy + 2f), 3f, 3f, p)
             if (busy) {
@@ -204,7 +211,7 @@ object OfficeWidgetRenderer {
             }
         }
 
-        // Identify the most recent speaker from comms/messages so we can draw a live speech bubble over them
+        // Most recent speaker for speech bubble
         val comms = office?.optJSONArray("comms") ?: lounge?.optJSONArray("messages")
         var lastSpeaker = ""
         var lastSnippet = ""
@@ -220,87 +227,89 @@ object OfficeWidgetRenderer {
             }
         }
 
-        // 6. Draw the 4 Agents moving around the Office
-        // Time bucket advances every 12 seconds so idle agents visibly roam between desk, huddle, and lounge
-        val phaseTick = (nowMs / 12000L).toInt()
+        // 6. Draw the 4 Agents smoothly moving around the Office with their Custom Object Skins!
         val bubbleQueue = ArrayList<Triple<Float, Float, String>>()
-
         for (i in 0 until 4) {
             val slot = if (i < slots.length()) slots.optJSONObject(i) else null
             val name = slot?.optString("name")?.ifBlank { AGENT_NAMES[i] } ?: AGENT_NAMES[i]
+            val pet = pets?.optJSONObject(name)
+            val level = pet?.optInt("level", 1) ?: 1
+            val avatar = pet?.optJSONObject("avatar")
+            val avatarShapes = avatar?.optJSONArray("shapes")
+            val avatarEmoji = avatar?.optString("emoji")?.ifBlank { "" } ?: ""
             val state = slot?.optString("state")?.lowercase().orEmpty()
             val busy = state == "running" || state == "working" || state == "planning" || state == "approval"
 
             val ax: Float
             val ay: Float
             if (busy) {
-                // Seated at their desk
                 ax = deskPos[i][0]
                 ay = deskPos[i][1] + (if (deskPos[i][1] > H * 0.60f) -32f else 32f)
             } else {
-                // Roaming naturally between huddle table, lounge, desk, and whiteboard
-                val spot = (phaseTick + i * 2) % 4
-                val jitterX = (cos((phaseTick + i * 1.7).toDouble()) * 16.0).toFloat()
-                val jitterY = (sin((phaseTick + i * 1.3).toDouble()) * 12.0).toFloat()
-                when (spot) {
-                    0 -> { // Huddle table mingling
-                        val ox = if (i % 2 == 0) -34f else 34f
-                        val oy = if (i < 2) -30f else 30f
-                        ax = (hx + ox + jitterX * 0.4f).coerceIn(36f, W - 36f)
-                        ay = (hy + oy + jitterY * 0.4f).coerceIn(wallH + 24f, H - 28f)
-                    }
-                    1 -> { // Near coffee lounge
-                        ax = (lx - 34f + jitterX * 0.5f).coerceIn(36f, W - 36f)
-                        ay = (ly + (i - 1.5f) * 20f + jitterY * 0.4f).coerceIn(wallH + 24f, H - 28f)
-                    }
-                    2 -> { // At their desk checking notes
-                        ax = deskPos[i][0] + jitterX * 0.5f
-                        ay = (deskPos[i][1] + (if (deskPos[i][1] > H * 0.60f) -32f else 32f)).coerceIn(wallH + 24f, H - 28f)
-                    }
-                    else -> { // Near whiteboard / studio floor
-                        ax = (wbx + (i - 1.5f) * 44f + jitterX * 0.4f).coerceIn(36f, W - 36f)
-                        ay = (wallH + 44f + jitterY * 0.4f).coerceIn(wallH + 24f, H - 28f)
-                    }
-                }
+                // Smooth continuous gliding between 4 room waypoints (desk, huddle, lounge, whiteboard)
+                val waypoints = arrayOf(
+                    floatArrayOf(deskPos[i][0], (deskPos[i][1] + (if (deskPos[i][1] > H * 0.60f) -32f else 32f)).coerceIn(wallH + 24f, H - 30f)),
+                    floatArrayOf((hx + (if (i % 2 == 0) -36f else 36f)).coerceIn(38f, W - 38f), (hy + (if (i < 2) -30f else 30f)).coerceIn(wallH + 24f, H - 30f)),
+                    floatArrayOf((lx - 38f).coerceIn(38f, W - 38f), (ly + (i - 1.5f) * 22f).coerceIn(wallH + 24f, H - 30f)),
+                    floatArrayOf((wbx + (i - 1.5f) * 48f).coerceIn(38f, W - 38f), (wallH + 46f).coerceIn(wallH + 24f, H - 30f)),
+                )
+                // Each agent glides along a 16-second leg with smooth ease-in-out
+                val legSec = 16.0
+                val shifted = (tSec + i * 5.3) / legSec
+                val idx0 = (shifted.toInt()) % waypoints.size
+                val idx1 = (idx0 + 1) % waypoints.size
+                val frac = (shifted - shifted.toInt()).toFloat()
+                // Smoothstep easing so they pause briefly at spots then walk smoothly
+                val ease = ((1.0 - cos(frac * PI)) * 0.5).toFloat()
+                ax = waypoints[idx0][0] + (waypoints[idx1][0] - waypoints[idx0][0]) * ease
+                ay = waypoints[idx0][1] + (waypoints[idx1][1] - waypoints[idx0][1]) * ease
             }
 
-            val col = AGENT_COLORS[i % AGENT_COLORS.size]
+            val bob = (sin(tSec * 3.5 + i * 1.4) * 2.4).toFloat()
+            val col = parseHex(avatar?.optString("accent"), AGENT_COLORS[i % AGENT_COLORS.size])
 
-            // Soft active halo
-            p.color = if (busy) 0x553FB950 else (col and 0x00FFFFFF) or 0x33000000
-            c.drawCircle(ax, ay, if (busy) 23f else 19f, p)
+            // Floor shadow
+            p.color = 0x55000000
+            c.drawOval(RectF(ax - 14f, ay + 10f, ax + 14f, ay + 17f), p)
 
-            // Agent body/avatar circle
-            p.color = col
-            c.drawCircle(ax, ay, 14f, p)
-            p.style = Paint.Style.STROKE
-            p.color = if (busy) 0xFF3FB950.toInt() else Color.WHITE
-            p.strokeWidth = 2.5f
-            c.drawCircle(ax, ay, 14f, p)
-            p.style = Paint.Style.FILL
+            // Active / Signature pulse ring
+            p.color = if (busy) 0x553FB950 else (col and 0x00FFFFFF) or 0x38000000
+            c.drawCircle(ax, ay + bob, if (busy) 24f else 20f, p)
 
-            // Initial letter inside avatar
-            p.color = 0xFF0D1117.toInt()
-            p.textSize = 14f
+            // Draw Custom Vector Object Skin if available, else signature avatar
+            if (avatarShapes != null && avatarShapes.length() > 0) {
+                drawVectorShapes(c, ax, ay + bob, avatarShapes, 1.05f)
+            } else {
+                p.color = col
+                c.drawCircle(ax, ay + bob, 14f, p)
+                p.style = Paint.Style.STROKE
+                p.color = if (busy) 0xFF3FB950.toInt() else Color.WHITE
+                p.strokeWidth = 2.5f
+                c.drawCircle(ax, ay + bob, 14f, p)
+                p.style = Paint.Style.FILL
+                p.color = 0xFF0D1117.toInt()
+                p.textSize = 14f
+                p.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                p.textAlign = Paint.Align.CENTER
+                c.drawText(name.take(1).uppercase(), ax, ay + 5f + bob, p)
+            }
+
+            // Always-identifiable Name + Level pill beneath agent
+            val idText = (if (avatarEmoji.isNotEmpty()) "$avatarEmoji " else "") + "$name·L$level"
+            p.textSize = 11f
             p.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             p.textAlign = Paint.Align.CENTER
-            c.drawText(name.take(1).uppercase(), ax, ay + 5f, p)
-
-            // Name tag pill beneath agent
-            p.textSize = 11.5f
-            p.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            val tw = p.measureText(name)
-            p.color = 0xCC0D1117.toInt()
+            val tw = p.measureText(idText)
+            p.color = 0xD80D1117.toInt()
             c.drawRoundRect(RectF(ax - tw / 2f - 6f, ay + 16f, ax + tw / 2f + 6f, ay + 32f), 6f, 6f, p)
             p.color = if (busy) 0xFF4ADE80.toInt() else 0xFFE6EDF3.toInt()
-            c.drawText(name, ax, ay + 28f, p)
+            c.drawText(idText, ax, ay + 28f, p)
 
-            // Queue speech bubble for active task or latest speaker
             if (busy) {
                 val stTxt = slot?.optString("status")?.ifBlank { slot.optString("title") }.orEmpty().trim()
-                if (stTxt.isNotEmpty()) bubbleQueue.add(Triple(ax, ay - 22f, "⚡ " + trimBubble(stTxt, 24)))
+                if (stTxt.isNotEmpty()) bubbleQueue.add(Triple(ax, ay - 22f + bob, "⚡ " + trimBubble(stTxt, 24)))
             } else if (lastSpeaker.equals(name, ignoreCase = true) && lastSnippet.isNotEmpty()) {
-                bubbleQueue.add(Triple(ax, ay - 22f, trimBubble(lastSnippet, 28)))
+                bubbleQueue.add(Triple(ax, ay - 22f + bob, trimBubble(lastSnippet, 28)))
             }
         }
 
@@ -319,7 +328,7 @@ object OfficeWidgetRenderer {
             bubbleQueue.add(Triple(dx, dy - 22f, trimBubble(dsay, 26)))
         }
 
-        // 8. Draw speech bubbles on top so they're always legible
+        // 8. Speech bubbles on top
         p.textSize = 12f
         p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         for ((bx, by, txt) in bubbleQueue.take(2)) {
@@ -339,7 +348,27 @@ object OfficeWidgetRenderer {
             c.drawText(txt, clampedX, clampedY - 6f, p)
         }
 
-        // Offline overlay badge if PC wasn't reachable
+        // 9. Pending Trophy Reward pill in top-right of stage
+        val pendingRew = lounge?.optJSONArray("pending_rewards")
+        if (pendingRew != null && pendingRew.length() > 0) {
+            val badge = "🏆 ${pendingRew.length()} Reward!"
+            p.textSize = 11.5f
+            p.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            val rw = p.measureText(badge) + 16f
+            val rx = W - rw - 10f
+            val ry = wallH + 8f
+            p.color = 0xE678350F.toInt()
+            c.drawRoundRect(RectF(rx, ry, rx + rw, ry + 22f), 11f, 11f, p)
+            p.style = Paint.Style.STROKE
+            p.color = 0xFFFBBF24.toInt()
+            p.strokeWidth = 1.5f
+            c.drawRoundRect(RectF(rx, ry, rx + rw, ry + 22f), 11f, 11f, p)
+            p.style = Paint.Style.FILL
+            p.color = 0xFFFEF08A.toInt()
+            p.textAlign = Paint.Align.CENTER
+            c.drawText(badge, rx + rw / 2f, ry + 15f, p)
+        }
+
         if (office == null) {
             p.color = 0xAA0D1117.toInt()
             c.drawRoundRect(RectF(W / 2f - 110f, H / 2f - 18f, W / 2f + 110f, H / 2f + 18f), 12f, 12f, p)
@@ -351,6 +380,70 @@ object OfficeWidgetRenderer {
         }
 
         return bmp
+    }
+
+    private fun drawVectorShapes(c: Canvas, cx: Float, cy: Float, shapes: JSONArray, scale: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (i in 0 until shapes.length().coerceAtMost(10)) {
+            val sh = shapes.optJSONObject(i) ?: continue
+            val type = sh.optString("type").lowercase()
+            val fillHex = sh.optString("fill").trim()
+            val strokeHex = sh.optString("stroke").trim()
+            val sx = cx + sh.optDouble("x", 0.0).toFloat() * scale
+            val sy = cy + sh.optDouble("y", 0.0).toFloat() * scale
+
+            fun applyFillAndStroke(drawFn: (Paint) -> Unit) {
+                if (fillHex.isNotEmpty()) {
+                    p.style = Paint.Style.FILL
+                    p.color = parseHex(fillHex, 0xFF38BDF8.toInt())
+                    drawFn(p)
+                }
+                if (strokeHex.isNotEmpty()) {
+                    p.style = Paint.Style.STROKE
+                    p.strokeWidth = 1.8f
+                    p.color = parseHex(strokeHex, 0xFFE2E8F0.toInt())
+                    drawFn(p)
+                }
+            }
+
+            when (type) {
+                "rect" -> {
+                    val rw = sh.optDouble("w", 14.0).toFloat() * scale
+                    val rh = sh.optDouble("h", 12.0).toFloat() * scale
+                    val r = RectF(sx, sy, sx + rw, sy + rh)
+                    applyFillAndStroke { c.drawRoundRect(r, 3.5f, 3.5f, it) }
+                }
+                "circle" -> {
+                    val rad = (sh.optDouble("r", 6.0).toFloat() * scale).coerceAtLeast(2f)
+                    applyFillAndStroke { c.drawCircle(sx, sy, rad, it) }
+                }
+                "ellipse" -> {
+                    val rw = (sh.optDouble("w", 14.0).toFloat() * scale).coerceAtLeast(4f)
+                    val rh = (sh.optDouble("h", 10.0).toFloat() * scale).coerceAtLeast(4f)
+                    val r = RectF(sx - rw / 2f, sy - rh / 2f, sx + rw / 2f, sy + rh / 2f)
+                    applyFillAndStroke { c.drawOval(r, it) }
+                }
+                "triangle" -> {
+                    val tw = (sh.optDouble("w", 14.0).toFloat() * scale).coerceAtLeast(4f)
+                    val th = (sh.optDouble("h", 12.0).toFloat() * scale).coerceAtLeast(4f)
+                    val path = Path().apply {
+                        moveTo(sx, sy - th / 2f)
+                        lineTo(sx + tw / 2f, sy + th / 2f)
+                        lineTo(sx - tw / 2f, sy + th / 2f)
+                        close()
+                    }
+                    applyFillAndStroke { c.drawPath(path, it) }
+                }
+                "line" -> {
+                    val x2 = cx + sh.optDouble("x2", 8.0).toFloat() * scale
+                    val y2 = cy + sh.optDouble("y2", 0.0).toFloat() * scale
+                    p.style = Paint.Style.STROKE
+                    p.strokeWidth = 2f
+                    p.color = parseHex(strokeHex.ifEmpty { fillHex }, 0xFF94A3B8.toInt())
+                    c.drawLine(sx, sy, x2, y2, p)
+                }
+            }
+        }
     }
 
     private fun trimBubble(s: String, max: Int): String {

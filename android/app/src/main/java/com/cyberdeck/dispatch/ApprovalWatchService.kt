@@ -103,10 +103,12 @@ class ApprovalWatchService : Service() {
                 it.scheduleWithFixedDelay({ pollSafely() }, 0, POLL_SECONDS, TimeUnit.SECONDS)
             }
         }
+        DispatchOfficeWidget.startLiveTicker(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
+        DispatchOfficeWidget.stopLiveTicker()
         poller?.shutdownNow()
         poller = null
         running = false

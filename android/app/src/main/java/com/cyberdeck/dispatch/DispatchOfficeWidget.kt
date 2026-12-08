@@ -6,11 +6,18 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Live Visual Home-Screen Agent Office Widget.
@@ -69,6 +76,92 @@ class DispatchOfficeWidget : AppWidgetProvider() {
         private val io = Executors.newSingleThreadExecutor { r ->
             Thread(r, "dispatch-widget").apply { isDaemon = true }
         }
+        private val tickerPool: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "dispatch-widget-live").apply { isDaemon = true }
+        }
+        @Volatile private var liveTask: ScheduledFuture<*>? = null
+        @Volatile private var cachedOffice: JSONObject? = null
+        @Volatile private var cachedNote: String? = null
+        @Volatile private var lastFetchMs: Long = 0L
+        @Volatile private var fetchInFlight: Boolean = false
+        private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+        /** Start a down-to-the-second (1.5s) live widget ticker while the phone screen is awake. */
+        fun startLiveTicker(context: Context) {
+            val app = context.applicationContext
+            synchronized(this) {
+                if (liveTask != null && !liveTask!!.isCancelled) return
+                liveTask = tickerPool.scheduleWithFixedDelay({
+                    try {
+                        liveTick(app)
+                    } catch (_: Exception) {
+                    }
+                }, 0L, 1500L, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        fun stopLiveTicker() {
+            synchronized(this) {
+                liveTask?.cancel(false)
+                liveTask = null
+            }
+        }
+
+        private fun isScreenOn(context: Context): Boolean {
+            val pm = context.getSystemService(PowerManager::class.java) ?: return true
+            return pm.isInteractive
+        }
+
+        private fun liveTick(app: Context) {
+            if (!isScreenOn(app)) return
+            val mgr = AppWidgetManager.getInstance(app)
+            val ids = mgr.getAppWidgetIds(ComponentName(app, DispatchOfficeWidget::class.java))
+            if (ids.isEmpty()) return
+
+            val nowMs = System.currentTimeMillis()
+            // Refresh live JSON from PC every ~3 seconds in background
+            if (!fetchInFlight && (nowMs - lastFetchMs >= 3000L || cachedOffice == null)) {
+                fetchInFlight = true
+                io.execute {
+                    try {
+                        fetchOfficeToCache(app)
+                    } finally {
+                        fetchInFlight = false
+                    }
+                }
+            }
+            // Push smooth per-second visual frame immediately using latest cached office state
+            val office = cachedOffice
+            val note = cachedNote
+            val bmp = OfficeWidgetRenderer.render(office, nowMs)
+            for (id in ids) {
+                mgr.updateAppWidget(id, buildViews(app, id, office, note, bmp, nowMs))
+            }
+        }
+
+        private fun fetchOfficeToCache(context: Context) {
+            val pairing = PairStore.load(context)
+            if (pairing == null) {
+                cachedOffice = null
+                cachedNote = "Pair Dispatch with your PC to see the live Agent Office."
+                lastFetchMs = System.currentTimeMillis()
+                return
+            }
+            try {
+                val reply = Link.get(context, pairing, "/api/office", timeoutMs = 4500)
+                if (reply.code in 200..299) {
+                    cachedOffice = reply.json()
+                    cachedNote = null
+                } else if (reply.code == 0) {
+                    cachedNote = "PC offline · tap ↻ to sync live office."
+                } else {
+                    cachedNote = "PC replied ${reply.code} · tap to open."
+                }
+            } catch (_: Exception) {
+                cachedNote = "PC offline · tap ↻ to sync live office."
+            }
+            lastFetchMs = System.currentTimeMillis()
+        }
 
         fun saveConfig(context: Context, appWidgetId: Int, mode: String, pos: String) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -113,29 +206,13 @@ class DispatchOfficeWidget : AppWidgetProvider() {
         }
 
         private fun updateWidgetsSync(context: Context, mgr: AppWidgetManager, ids: IntArray) {
-            val pairing = PairStore.load(context)
-            var officeJson: JSONObject? = null
-            var statusNote: String? = null
-            if (pairing == null) {
-                statusNote = "Pair Dispatch with your PC to see the live Agent Office."
-            } else {
-                try {
-                    val reply = Link.get(context, pairing, "/api/office", timeoutMs = 6000)
-                    if (reply.code in 200..299) {
-                        officeJson = reply.json()
-                    } else if (reply.code == 0) {
-                        statusNote = "PC offline · tap ↻ to sync live office."
-                    } else {
-                        statusNote = "PC replied ${reply.code} · tap to open."
-                    }
-                } catch (_: Exception) {
-                    statusNote = "PC offline · tap ↻ to sync live office."
-                }
-            }
+            fetchOfficeToCache(context)
             val nowMs = System.currentTimeMillis()
+            val officeJson = cachedOffice
+            val statusNote = cachedNote
             val roomBitmap = OfficeWidgetRenderer.render(officeJson, nowMs)
             for (id in ids) {
-                val views = buildViews(context, id, officeJson, statusNote, roomBitmap)
+                val views = buildViews(context, id, officeJson, statusNote, roomBitmap, nowMs)
                 mgr.updateAppWidget(id, views)
             }
         }
@@ -146,6 +223,7 @@ class DispatchOfficeWidget : AppWidgetProvider() {
             office: JSONObject?,
             fallbackNote: String?,
             preRenderedBmp: android.graphics.Bitmap? = null,
+            nowMs: Long = System.currentTimeMillis(),
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_office)
             val mode = loadMode(context, appWidgetId)
@@ -184,10 +262,11 @@ class DispatchOfficeWidget : AppWidgetProvider() {
                     if (st == "running" || st == "working" || st == "planning" || st == "approval") activeCount++
                 }
                 val wild = office.optJSONObject("lounge")?.optBoolean("tomagyattchi", false) == true
+                val clock = synchronized(timeFmt) { timeFmt.format(Date(nowMs)) }
                 val badge = when {
-                    activeCount > 0 -> "🟢 $activeCount/4 working"
-                    wild -> "🔥 Wild"
-                    else -> "● Live"
+                    activeCount > 0 -> "🟢 $activeCount/4 · $clock"
+                    wild -> "🔥 Wild · $clock"
+                    else -> "● LIVE $clock"
                 }
                 views.setTextViewText(R.id.w_badge, badge)
             } else {
