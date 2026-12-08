@@ -176,6 +176,7 @@
         a.lastStatus = '';
       }
     });
+    if (window.CBMWorld && st.data) window.CBMWorld.syncFromOfficeData(st.data);
     // Notify user immediately when a new gamification reward nomination arrives
     const prews = (st.data.lounge && st.data.lounge.pending_rewards) || [];
     for (const r of prews) {
@@ -2479,9 +2480,10 @@
     });
     const officeTabsBar = h('div', { class: 'of-tabs-bar' },
       h('button', { class: st.officeTab === 'stage' ? 'on' : '', onclick: () => { st.officeTab = 'stage'; paint(); } }, '🏢 Office Stage'),
+      h('button', { class: st.officeTab === 'world' ? 'on' : '', onclick: () => { st.officeTab = 'world'; paint(); } }, '🌍 3D World'),
       h('button', { class: st.officeTab === 'chat' ? 'on' : '', onclick: () => { st.officeTab = 'chat'; paint(); } }, `💬 Agent Chat (${allComms.length})`),
       h('button', { class: st.officeTab === 'ideas' ? 'on' : '', onclick: () => { st.officeTab = 'ideas'; paint(); } }, `💡 Ideas & Queue (${ideas.length + activityCount})`),
-      h('button', { class: 'of-fs-pill' + (st.fullscreen ? ' on' : ''), onclick: () => { st.officeTab = 'stage'; setFullscreen(!st.fullscreen); } }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
+      h('button', { class: 'of-fs-pill' + (st.fullscreen ? ' on' : ''), onclick: () => { if (st.officeTab === 'world' && window.CBMWorld) { window.CBMWorld.toggleFullscreen(); } else { st.officeTab = 'stage'; setFullscreen(!st.fullscreen); } } }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
 
     const auditChatTab = h('section', { class: 'of-audit-chat' },
       h('div', { class: 'of-top-chat-head' },
@@ -2508,6 +2510,7 @@
       ctxPanel,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
       st.officeTab === 'chat' ? auditChatTab : null,
+      st.officeTab === 'world' && window.CBMWorld ? window.CBMWorld.mount(st.data) : null,
       st.officeTab === 'stage' ? stage : null,
       st.officeTab === 'ideas' ? bottomBoard : null));
 

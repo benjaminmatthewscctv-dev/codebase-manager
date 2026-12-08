@@ -447,6 +447,31 @@ _FALLBACK_SKINS = [
     ]},
 ]
 
+WORLD_ZONES = {
+    "office": {"id": "office", "label": "Dispatch Office HQ", "emoji": "🏢", "x": 0.0, "z": 0.0, "boost": {"spark": 6, "xp": 5}},
+    "home": {"id": "home", "label": "Agent Homes", "emoji": "🏡", "x": -32.0, "z": 4.0, "boost": {"energy": 28, "happiness": 12, "xp": 6}},
+    "store": {"id": "store", "label": "CyberMart Tech Store", "emoji": "🛒", "x": 34.0, "z": -14.0, "boost": {"happiness": 18, "spark": 10, "bond": 8, "xp": 8}},
+    "gym": {"id": "gym", "label": "IronWorks Gym", "emoji": "🏋️", "x": 34.0, "z": 22.0, "boost": {"energy": 14, "spark": 20, "happiness": 12, "xp": 14}},
+    "pool": {"id": "pool", "label": "SunDeck Pool", "emoji": "🏊", "x": 0.0, "z": 34.0, "boost": {"happiness": 24, "energy": 16, "xp": 10}},
+}
+
+
+def _default_world():
+    return {
+        "agents": {
+            "Atlas": {"location": "office", "x": -3.0, "z": -2.0, "tx": -3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ"},
+            "Nova": {"location": "office", "x": 3.0, "z": -2.0, "tx": 3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ"},
+            "Koda": {"location": "office", "x": -3.0, "z": 3.0, "tx": -3.0, "tz": 3.0, "in_car": False, "activity": "At Office HQ"},
+            "Vega": {"location": "office", "x": 3.0, "z": 3.0, "tx": 3.0, "tz": 3.0, "in_car": False, "activity": "At Office HQ"},
+        },
+        "cars": [
+            {"id": "car-1", "label": "CyberCoupe", "color": "#d97757", "x": -12.0, "z": 16.0, "yaw": 0.0},
+            {"id": "car-2", "label": "NeonGT", "color": "#38bdf8", "x": 14.0, "z": -16.0, "yaw": 1.57},
+            {"id": "car-3", "label": "EmeraldEV", "color": "#3fb950", "x": -16.0, "z": -14.0, "yaw": 3.14},
+        ],
+    }
+
+
 _DEFAULT_PERSONAS = {
     "Atlas": {
         "voice_style": "curious explorer & sharp storyteller — free to shift tone anytime",
@@ -992,6 +1017,7 @@ _lounge = {
     "briefings": [],
     "pending_rewards": [],
     "reward_log": [],
+    "world": _default_world(),
     "layout": json.loads(json.dumps(DEFAULT_LAYOUT)),
     "pets": _default_pets(),
 }
@@ -1063,6 +1089,15 @@ def _load_lounge():
                         _lounge["pending_rewards"] = raw["pending_rewards"][-MAX_PENDING_REWARDS:]
                     if isinstance(raw.get("reward_log"), list):
                         _lounge["reward_log"] = raw["reward_log"][-30:]
+                    if isinstance(raw.get("world"), dict):
+                        base_w = _default_world()
+                        if isinstance(raw["world"].get("agents"), dict):
+                            for nm in base_w["agents"]:
+                                if isinstance(raw["world"]["agents"].get(nm), dict):
+                                    base_w["agents"][nm].update(raw["world"]["agents"][nm])
+                        if isinstance(raw["world"].get("cars"), list) and raw["world"]["cars"]:
+                            base_w["cars"] = raw["world"]["cars"][:6]
+                        _lounge["world"] = base_w
                     if isinstance(raw.get("layout"), dict):
                         _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
                     if isinstance(raw.get("pets"), dict):
@@ -1122,6 +1157,7 @@ def _save_lounge():
             "briefings": _lounge["briefings"][-LOUNGE_MAX_BRIEFINGS:],
             "pending_rewards": _lounge.get("pending_rewards", [])[-MAX_PENDING_REWARDS:],
             "reward_log": _lounge.get("reward_log", [])[-30:],
+            "world": _lounge.get("world") or _default_world(),
             "layout": _lounge["layout"],
             "pets": _lounge["pets"],
         }
@@ -2219,6 +2255,16 @@ def snapshot(app, ctx):
         if dv.get("active") and time.time() > float(dv.get("until") or 0):
             dv["active"] = False
             _dispatcher_visit["active"] = False
+        w_snap = json.loads(json.dumps(_lounge.get("world") or _default_world()))
+        # Enforce automatic return to Office HQ whenever an agent has an active Dispatch job!
+        for idx, s in enumerate(slots):
+            nm = s.get("name")
+            if nm in w_snap["agents"] and s.get("state") != "idle":
+                w_snap["agents"][nm]["location"] = "office"
+                w_snap["agents"][nm]["tx"] = (-3.0 if idx % 2 == 0 else 3.0)
+                w_snap["agents"][nm]["tz"] = (-2.0 if idx < 2 else 3.0)
+                w_snap["agents"][nm]["in_car"] = False
+                w_snap["agents"][nm]["activity"] = f"Working: {_short(s.get('title') or 'Job', 40)}"
         lounge_view = {
             "enabled": _lounge["enabled"],
             "free_will": bool(_lounge.get("free_will", True)),
@@ -2238,6 +2284,8 @@ def snapshot(app, ctx):
                 {k: v for k, v in t.items() if k != "shapes"}
                 for t in TROPHY_CATALOG.values()
             ],
+            "world": w_snap,
+            "world_zones": WORLD_ZONES,
             "layout": json.loads(json.dumps(_lounge["layout"])),
             "themes": ROOM_THEMES,
             "dispatcher_visit": dv,
@@ -2533,6 +2581,52 @@ def lounge_action(app, body, ctx):
         _save_lounge()
         audit.log("office.fpv.move", actor=by, target=target, x=moved["x"], y=moved["y"])
         return {"ok": True, "target": target, "moved": moved}
+    if action == "world_move":
+        who = str(b.get("agent") or "").strip()
+        loc = str(b.get("location") or "office").strip().lower()
+        targets = [a["name"] for a in AGENT_ROSTER] if who.lower() == "all" else [
+            a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()
+        ]
+        if not targets:
+            return 400, {"error": "Unknown agent"}
+        zone = WORLD_ZONES.get(loc)
+        d = dispatch.get(app.cfg)
+        active, _, _ = _live_tasks(d)
+        busy_names = {AGENT_ROSTER[i]["name"] for i in range(min(MAX_AGENTS, len(active)))}
+        moved = []
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            for idx, nm in enumerate(targets):
+                if nm in busy_names and loc != "office":
+                    continue
+                rec = w["agents"].setdefault(nm, {"location": "office", "x": 0.0, "z": 0.0, "tx": 0.0, "tz": 0.0, "in_car": False, "activity": ""})
+                tx = float(b["x"]) if "x" in b and b["x"] is not None else (zone["x"] + ((idx - 1.5) * 2.2) if zone else 0.0)
+                tz = float(b["z"]) if "z" in b and b["z"] is not None else (zone["z"] + ((idx % 2) * 2.2) if zone else 0.0)
+                tx = round(max(-56.0, min(56.0, tx)), 2)
+                tz = round(max(-56.0, min(56.0, tz)), 2)
+                rec["location"] = loc if zone else "roaming"
+                rec["x"], rec["z"] = tx, tz
+                rec["tx"], rec["tz"] = tx, tz
+                rec["in_car"] = bool(b.get("in_car", False))
+                rec["activity"] = f"{zone['emoji']} {zone['label']}" if zone else "Exploring Town"
+                moved.append(nm)
+            if moved and zone:
+                _lounge["messages"].append({
+                    "id": "msg-" + uuid.uuid4().hex[:8],
+                    "at": time.time(),
+                    "from": ctx.get("actor", "owner"),
+                    "to": ", ".join(moved),
+                    "executor": "owner",
+                    "kind": "lounge",
+                    "text": f"🌍 Sent {', '.join(moved)} to {zone['emoji']} {zone['label']}!",
+                    "task_id": None,
+                })
+                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        if zone and zone.get("boost"):
+            for nm in moved:
+                _boost_pet(nm, **zone["boost"])
+        _save_lounge()
+        return {"ok": True, "moved": moved, "location": loc, "world": _lounge["world"]}
     if action == "remove_craft":
         agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
         item_id = str(b.get("item_id") or "").strip()

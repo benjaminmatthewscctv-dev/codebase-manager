@@ -1,0 +1,751 @@
+'use strict';
+/* Dispatch 3D World (web/world.js): Realistic First-Person WebGL Sims-style open world.
+   Zero external libraries — runs at 60 FPS on desktop browsers & Android WebView.
+   Includes Office HQ, Agent Homes, CyberMart Store, IronWorks Gym, SunDeck Pool,
+   drivable 3D cars, living agents that roam/visit locations and auto-return to Office HQ on jobs. */
+(function () {
+  const CBM = window.CBM;
+  if (!CBM) return;
+  const h = CBM.h;
+
+  const AGENT_NAMES = ['Atlas', 'Nova', 'Koda', 'Vega'];
+  const AGENT_RGB = [
+    [0.35, 0.65, 1.0],
+    [0.64, 0.44, 0.97],
+    [0.25, 0.73, 0.31],
+    [0.85, 0.47, 0.34],
+  ];
+  const AGENT_HEX = ['#58a6ff', '#a371f7', '#3fb950', '#d97757'];
+
+  const ZONES = [
+    { id: 'office', label: '🏢 Dispatch Office HQ', short: '🏢 Office', x: 0, z: 0, col: '#d97757' },
+    { id: 'home', label: '🏡 Agent Homes', short: '🏡 Home', x: -32, z: 4, col: '#f59e0b' },
+    { id: 'store', label: '🛒 CyberMart Store', short: '🛒 Store', x: 34, z: -14, col: '#38bdf8' },
+    { id: 'gym', label: '🏋️ IronWorks Gym', short: '🏋️ Gym', x: 34, z: 22, col: '#3fb950' },
+    { id: 'pool', label: '🏊 SunDeck Pool', short: '🏊 Pool', x: 0, z: 34, col: '#22d3ee' },
+  ];
+
+  // Minimal 4x4 matrix math (column-major for WebGL)
+  function mat4Persp(fovRad, aspect, near, far) {
+    const f = 1 / Math.tan(fovRad / 2), nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0,
+    ]);
+  }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+      }
+    }
+    return o;
+  }
+  function mat4View(px, py, pz, yaw, pitch) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const rx = cy, ry = 0, rz = -sy;
+    const ux = sy * sp, uy = cp, uz = cy * sp;
+    const fx = sy * cp, fy = -sp, fz = cy * cp;
+    return new Float32Array([
+      rx, ux, -fx, 0,
+      ry, uy, -fy, 0,
+      rz, uz, -fz, 0,
+      -(rx * px + ry * py + rz * pz),
+      -(ux * px + uy * py + uz * pz),
+      (fx * px + fy * py + fz * pz),
+      1,
+    ]);
+  }
+  function mat4Model(x, y, z, sx, sy, sz, yaw) {
+    const cy = Math.cos(yaw || 0), syw = Math.sin(yaw || 0);
+    return new Float32Array([
+      cy * sx, 0, -syw * sx, 0,
+      0, sy, 0, 0,
+      syw * sz, 0, cy * sz, 0,
+      x, y, z, 1,
+    ]);
+  }
+
+  // Unit cube geometry (position + normal + uv)
+  function buildCubeGeo() {
+    const p = [], n = [], u = [];
+    const faces = [
+      { n: [0, 0, 1], v: [[-.5, -.5, .5], [.5, -.5, .5], [.5, .5, .5], [-.5, .5, .5]] },
+      { n: [0, 0, -1], v: [[.5, -.5, -.5], [-.5, -.5, -.5], [-.5, .5, -.5], [.5, .5, -.5]] },
+      { n: [0, 1, 0], v: [[-.5, .5, .5], [.5, .5, .5], [.5, .5, -.5], [-.5, .5, -.5]] },
+      { n: [0, -1, 0], v: [[-.5, -.5, -.5], [.5, -.5, -.5], [.5, -.5, .5], [-.5, -.5, .5]] },
+      { n: [1, 0, 0], v: [[.5, -.5, .5], [.5, -.5, -.5], [.5, .5, -.5], [.5, .5, .5]] },
+      { n: [-1, 0, 0], v: [[-.5, -.5, -.5], [-.5, -.5, .5], [-.5, .5, .5], [-.5, .5, -.5]] },
+    ];
+    const tri = [0, 1, 2, 0, 2, 3];
+    const uvs = [[0, 1], [1, 1], [1, 0], [0, 0]];
+    faces.forEach((f) => {
+      tri.forEach((idx) => {
+        p.push(...f.v[idx]);
+        n.push(...f.n);
+        u.push(...uvs[idx]);
+      });
+    });
+    return { pos: new Float32Array(p), norm: new Float32Array(n), uv: new Float32Array(u), count: 36 };
+  }
+
+  // Procedural realistic canvas texture generator
+  function makeTexture(gl, kind) {
+    const cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 128;
+    const ctx = cv.getContext('2d');
+    if (kind === 'grass') {
+      ctx.fillStyle = '#3d6b35'; ctx.fillRect(0, 0, 128, 128);
+      for (let i = 0; i < 420; i++) {
+        ctx.fillStyle = i % 2 ? 'rgba(92,152,72,0.35)' : 'rgba(34,62,28,0.32)';
+        ctx.fillRect((i * 37) % 128, (i * 61) % 128, 3, 6);
+      }
+    } else if (kind === 'road') {
+      ctx.fillStyle = '#252932'; ctx.fillRect(0, 0, 128, 128);
+      for (let i = 0; i < 260; i++) {
+        ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.14)';
+        ctx.fillRect((i * 53) % 128, (i * 29) % 128, 2, 2);
+      }
+      ctx.fillStyle = 'rgba(250,204,21,0.75)';
+      ctx.fillRect(61, 16, 6, 38);
+      ctx.fillRect(61, 78, 6, 38);
+    } else if (kind === 'brick') {
+      ctx.fillStyle = '#7c4333'; ctx.fillRect(0, 0, 128, 128);
+      ctx.fillStyle = '#382520';
+      for (let y = 0; y < 128; y += 16) {
+        ctx.fillRect(0, y, 128, 2);
+        const off = (y / 16) % 2 ? 16 : 0;
+        for (let x = off; x < 128; x += 32) ctx.fillRect(x, y, 2, 16);
+      }
+    } else if (kind === 'glass') {
+      const g = ctx.createLinearGradient(0, 0, 128, 128);
+      g.addColorStop(0, '#5ea8dc'); g.addColorStop(0.5, '#2b547e'); g.addColorStop(1, '#7ec8f2');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 124, 124);
+      ctx.beginPath(); ctx.moveTo(0, 64); ctx.lineTo(128, 64); ctx.moveTo(64, 0); ctx.lineTo(64, 128); ctx.stroke();
+    } else if (kind === 'water') {
+      ctx.fillStyle = '#0ea5e9'; ctx.fillRect(0, 0, 128, 128);
+      ctx.strokeStyle = 'rgba(186,230,253,0.45)'; ctx.lineWidth = 2;
+      for (let y = 8; y < 128; y += 16) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.bezierCurveTo(42, y - 6, 86, y + 6, 128, y); ctx.stroke();
+      }
+    } else if (kind === 'wood') {
+      ctx.fillStyle = '#7c5538'; ctx.fillRect(0, 0, 128, 128);
+      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      for (let y = 0; y < 128; y += 16) ctx.fillRect(0, y, 128, 2);
+    } else {
+      ctx.fillStyle = '#e2e8f0'; ctx.fillRect(0, 0, 128, 128);
+    }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    return tex;
+  }
+
+  const VS = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    attribute vec2 aUv;
+    uniform mat4 uVP;
+    uniform mat4 uM;
+    uniform vec2 uUvScale;
+    varying vec3 vNorm;
+    varying vec3 vWorld;
+    varying vec2 vUv;
+    void main() {
+      vec4 w = uM * vec4(aPos, 1.0);
+      vWorld = w.xyz;
+      vNorm = normalize(mat3(uM) * aNorm);
+      vUv = aUv * uUvScale;
+      gl_Position = uVP * w;
+    }
+  `;
+  const FS = `
+    precision mediump float;
+    varying vec3 vNorm;
+    varying vec3 vWorld;
+    varying vec2 vUv;
+    uniform sampler2D uTex;
+    uniform vec3 uTint;
+    uniform vec3 uSunDir;
+    uniform vec3 uFogCol;
+    uniform vec3 uCamPos;
+    uniform float uEmit;
+    uniform float uTime;
+    uniform float uWave;
+    void main() {
+      vec2 uv = vUv;
+      if (uWave > 0.5) {
+        uv.x += sin(vWorld.z * 0.5 + uTime * 2.2) * 0.08;
+        uv.y += cos(vWorld.x * 0.5 + uTime * 1.8) * 0.08;
+      }
+      vec3 texCol = texture2D(uTex, uv).rgb * uTint;
+      vec3 N = normalize(vNorm);
+      float diff = max(dot(N, normalize(uSunDir)), 0.0);
+      float hemi = N.y * 0.25 + 0.75;
+      vec3 lit = texCol * (0.34 * hemi + 0.78 * diff) + texCol * uEmit;
+      float dist = length(uCamPos - vWorld);
+      float fog = clamp(1.0 - exp(-dist * 0.0105), 0.0, 0.88);
+      gl_FragColor = vec4(mix(lit, uFogCol, fog), 1.0);
+    }
+  `;
+
+  function createProgram(gl) {
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    };
+    const pr = gl.createProgram();
+    gl.attachShader(pr, compile(gl.VERTEX_SHADER, VS));
+    gl.attachShader(pr, compile(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(pr);
+    return pr;
+  }
+
+  // Build static town geometry list: {x,y,z,sx,sy,sz,yaw,tex,tint,uv:[u,v],emit,wave}
+  function buildTownObjects() {
+    const objs = [];
+    const box = (x, y, z, sx, sy, sz, tex, tint, uv, emit, yaw, wave) =>
+      objs.push({ x, y, z, sx, sy, sz, tex: tex || 'plain', tint: tint || [1, 1, 1], uv: uv || [1, 1], emit: emit || 0, yaw: yaw || 0, wave: wave || 0 });
+
+    // Ground grass expanse (140 x 140)
+    box(0, -0.25, 0, 140, 0.5, 140, 'grass', [0.95, 1.0, 0.92], [28, 28]);
+
+    // Asphalt Road Loop + Cross Streets
+    box(0, 0.02, 16, 86, 0.05, 7, 'road', [1, 1, 1], [12, 1]);
+    box(0, 0.02, -16, 86, 0.05, 7, 'road', [1, 1, 1], [12, 1]);
+    box(-18, 0.02, 0, 7, 0.05, 68, 'road', [1, 1, 1], [1, 10]);
+    box(18, 0.02, 0, 7, 0.05, 68, 'road', [1, 1, 1], [1, 10]);
+
+    // 1. 🏢 DISPATCH OFFICE HQ (center: 0, 0)
+    box(0, 0.1, 0, 16, 0.2, 14, 'plain', [0.22, 0.24, 0.28], [4, 4]); // plaza slab
+    box(0, 3.2, -5.5, 14, 6.4, 1.0, 'brick', [0.92, 0.86, 0.82], [4, 2]);
+    box(-6.5, 3.2, 0, 1.0, 6.4, 12, 'glass', [0.85, 0.92, 1.0], [3, 2]);
+    box(6.5, 3.2, 0, 1.0, 6.4, 12, 'glass', [0.85, 0.92, 1.0], [3, 2]);
+    box(0, 6.6, 0, 15.2, 0.6, 13.2, 'plain', [0.16, 0.19, 0.25]); // flat roof
+    box(0, 7.3, 5.8, 7.0, 0.9, 0.4, 'plain', [0.88, 0.48, 0.34], [1, 1], 0.45); // HQ glowing sign
+    // 4 Interior desks inside Office HQ
+    for (const [dx, dz] of [[-3.2, -2.0], [3.2, -2.0], [-3.2, 2.6], [3.2, 2.6]]) {
+      box(dx, 0.6, dz, 2.4, 0.9, 1.2, 'wood', [0.88, 0.72, 0.56]);
+      box(dx, 1.35, dz - 0.2, 0.9, 0.55, 0.12, 'glass', [0.4, 0.95, 0.6], [1, 1], 0.35);
+    }
+
+    // 2. 🏡 AGENT HOMES (west residential lane: -32, -8 & -32, 16)
+    for (const [hx, hz, wallTint, roofTint] of [
+      [-34, -8, [0.92, 0.87, 0.78], [0.55, 0.28, 0.22]],
+      [-34, 16, [0.82, 0.88, 0.94], [0.24, 0.32, 0.45]],
+    ]) {
+      box(hx, 2.4, hz, 11, 4.8, 9, 'wood', wallTint, [3, 2]);
+      box(hx, 5.4, hz, 12.2, 1.3, 10.2, 'brick', roofTint, [4, 2]);
+      box(hx + 5.6, 2.6, hz - 2.4, 0.2, 1.6, 2.2, 'glass', [1.0, 0.88, 0.55], [1, 1], 0.5);
+      box(hx + 5.6, 2.6, hz + 2.4, 0.2, 1.6, 2.2, 'glass', [1.0, 0.88, 0.55], [1, 1], 0.5);
+      box(hx + 6.4, 0.25, hz, 2.4, 0.4, 5.0, 'wood', [0.7, 0.55, 0.4]); // front porch
+    }
+
+    // 3. 🛒 CYBERMART TECH STORE (east: 34, -14)
+    box(34, 2.8, -14, 13, 5.6, 11, 'plain', [0.20, 0.25, 0.34]);
+    box(27.4, 2.5, -14, 0.3, 4.0, 8.6, 'glass', [0.55, 0.90, 1.0], [3, 1], 0.35);
+    box(27.2, 5.0, -14, 1.4, 0.7, 11.4, 'plain', [0.22, 0.75, 0.98], [1, 1], 0.55); // cyan awning
+
+    // 4. 🏋️ IRONWORKS GYM (southeast: 34, 22)
+    box(34, 3.0, 22, 13, 6.0, 12, 'brick', [0.45, 0.48, 0.54], [4, 2]);
+    box(27.4, 2.8, 22, 0.3, 4.4, 9.5, 'glass', [0.55, 0.95, 0.65], [3, 1], 0.30);
+    box(27.2, 5.4, 22, 1.2, 0.6, 10.0, 'plain', [0.25, 0.78, 0.38], [1, 1], 0.5);
+
+    // 5. 🏊 SUNDECK POOL & CABANA (south park: 0, 34)
+    box(0, 0.12, 34, 22, 0.24, 15, 'plain', [0.84, 0.80, 0.72]); // stone deck
+    box(0, 0.22, 34, 16, 0.12, 9.5, 'water', [0.45, 0.92, 1.0], [4, 3], 0.25, 0, 1); // shimmering animated pool
+    box(0, 2.2, 42.5, 9, 3.6, 3.6, 'wood', [0.85, 0.72, 0.56]); // cabana
+    box(0, 4.2, 42.5, 10.4, 0.45, 4.8, 'plain', [0.18, 0.65, 0.85]);
+
+    // Trees & Streetlights lining the town
+    const trees = [
+      [-12, -26], [12, -26], [-24, -22], [24, -26], [-24, 32], [24, 36],
+      [-13, 34], [13, 34], [-44, 4], [44, 4], [-10, -8], [10, 8],
+    ];
+    trees.forEach(([tx, tz]) => {
+      box(tx, 1.5, tz, 0.7, 3.0, 0.7, 'wood', [0.52, 0.36, 0.24]);
+      box(tx, 3.8, tz, 3.2, 2.6, 3.2, 'grass', [0.35, 0.72, 0.38], [2, 2]);
+      box(tx, 5.4, tz, 2.1, 1.5, 2.1, 'grass', [0.42, 0.82, 0.42], [2, 2]);
+    });
+    const lamps = [[-14, 12], [14, 12], [-14, -12], [14, -12], [-14, 22], [14, 22]];
+    lamps.forEach(([lx, lz]) => {
+      box(lx, 2.5, lz, 0.22, 5.0, 0.22, 'plain', [0.22, 0.26, 0.32]);
+      box(lx, 5.1, lz, 0.7, 0.35, 0.7, 'plain', [1.0, 0.92, 0.62], [1, 1], 0.85);
+    });
+    return objs;
+  }
+
+  const world = {
+    mountEl: null,
+    canvas: null,
+    hudCanvas: null,
+    gl: null,
+    prog: null,
+    geo: null,
+    texs: {},
+    town: buildTownObjects(),
+    raf: 0,
+    lastTs: 0,
+    keys: {},
+    lookDrag: null,
+    sky: 'day', // day | sunset | night
+    controlWho: 'Owner', // Owner | Atlas | Nova | Koda | Vega
+    inCarId: null,
+    fullscreen: false,
+    cam: { x: 0, y: 1.75, z: 12, vy: 0, yaw: Math.PI, pitch: -0.05 },
+    agents: AGENT_NAMES.map((name, i) => ({
+      name, slot: i + 1,
+      x: i % 2 === 0 ? -3 : 3, z: i < 2 ? -2 : 3,
+      tx: i % 2 === 0 ? -3 : 3, tz: i < 2 ? -2 : 3,
+      location: 'office', activity: 'At Office HQ', busy: false, level: 1, emoji: '✨',
+    })),
+    cars: [
+      { id: 'car-1', label: 'CyberCoupe', col: [0.85, 0.47, 0.34], x: -10, z: 16, yaw: 0 },
+      { id: 'car-2', label: 'NeonGT', col: [0.22, 0.74, 0.97], x: 12, z: -16, yaw: Math.PI / 2 },
+      { id: 'car-3', label: 'EmeraldEV', col: [0.25, 0.73, 0.31], x: -18, z: -12, yaw: Math.PI },
+    ],
+    syncTimer: 0,
+  };
+
+  function syncFromOfficeData(officeData) {
+    if (!officeData) return;
+    const slots = officeData.slots || [];
+    const pets = (officeData.lounge && officeData.lounge.pets) || {};
+    const wData = officeData.lounge && officeData.lounge.world;
+    AGENT_NAMES.forEach((nm, i) => {
+      const a = world.agents[i];
+      const s = slots[i] || { state: 'idle' };
+      const p = pets[nm] || {};
+      a.busy = s.state !== 'idle';
+      a.level = p.level || 1;
+      a.emoji = (p.avatar && p.avatar.emoji) || '✨';
+      if (a.busy) {
+        a.location = 'office';
+        a.tx = i % 2 === 0 ? -3.2 : 3.2;
+        a.tz = i < 2 ? -2.0 : 2.6;
+        a.activity = '⚡ Working at Office HQ';
+      } else if (wData && wData.agents && wData.agents[nm] && world.controlWho !== nm) {
+        const wa = wData.agents[nm];
+        a.location = wa.location || 'office';
+        a.tx = typeof wa.tx === 'number' ? wa.tx : (typeof wa.x === 'number' ? wa.x : a.tx);
+        a.tz = typeof wa.tz === 'number' ? wa.tz : (typeof wa.z === 'number' ? wa.z : a.tz);
+        a.activity = wa.activity || 'Exploring';
+      }
+    });
+  }
+
+  async function sendAgentTo(agentName, zoneId) {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'world_move', agent: agentName, location: zoneId });
+      if (r && r.ok) {
+        const z = ZONES.find((x) => x.id === zoneId);
+        if (r.moved && r.moved.length) {
+          CBM.toast(`🌍 Sent ${r.moved.join(', ')} to ${z ? z.label : zoneId}!`);
+        } else {
+          CBM.toast(`⚡ Agent is working on an active job and must stay at the Office!`);
+        }
+        if (r.world && r.world.agents) {
+          syncFromOfficeData({ slots: [], lounge: { world: r.world, pets: {} } });
+        }
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not move agent'); }
+  }
+
+  function teleportPlayer(zoneId) {
+    const z = ZONES.find((x) => x.id === zoneId);
+    if (!z) return;
+    world.inCarId = null;
+    world.cam.x = z.x;
+    world.cam.z = z.z + 9.5;
+    world.cam.y = 1.75;
+    world.cam.yaw = Math.PI;
+    world.cam.pitch = -0.04;
+    CBM.toast(`Teleported to ${z.label}`);
+  }
+
+  function toggleCar() {
+    if (world.inCarId) {
+      world.inCarId = null;
+      world.cam.y = 1.75;
+      CBM.toast('Exited car');
+      return;
+    }
+    let best = null, bestD = 9.0;
+    world.cars.forEach((c) => {
+      const d = Math.hypot(c.x - world.cam.x, c.z - world.cam.z);
+      if (d < bestD) { bestD = d; best = c; }
+    });
+    if (!best) best = world.cars[0]; // convenience: hop into nearest car from HUD button
+    world.inCarId = best.id;
+    world.cam.x = best.x;
+    world.cam.z = best.z;
+    world.cam.y = 1.45;
+    CBM.toast(`🚗 Driving ${best.label}! Use WASD / D-Pad to cruise`);
+  }
+
+  function toggleFullscreen(on) {
+    world.fullscreen = on !== undefined ? !!on : !world.fullscreen;
+    if (world.mountEl) world.mountEl.classList.toggle('of-fullscreen', world.fullscreen);
+    try {
+      if (window.CBMNative && typeof window.CBMNative.setFullscreen === 'function') {
+        window.CBMNative.setFullscreen(world.fullscreen);
+      }
+    } catch (e) {}
+  }
+
+  function initWebGL(cv) {
+    const gl = cv.getContext('webgl', { antialias: true });
+    if (!gl) return null;
+    gl.enable(gl.DEPTH_TEST);
+    const prog = createProgram(gl);
+    gl.useProgram(prog);
+    const geo = buildCubeGeo();
+    const mkBuf = (arr, loc, size) => {
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      return b;
+    };
+    mkBuf(geo.pos, gl.getAttribLocation(prog, 'aPos'), 3);
+    mkBuf(geo.norm, gl.getAttribLocation(prog, 'aNorm'), 3);
+    mkBuf(geo.uv, gl.getAttribLocation(prog, 'aUv'), 2);
+    world.texs = {
+      grass: makeTexture(gl, 'grass'),
+      road: makeTexture(gl, 'road'),
+      brick: makeTexture(gl, 'brick'),
+      glass: makeTexture(gl, 'glass'),
+      water: makeTexture(gl, 'water'),
+      wood: makeTexture(gl, 'wood'),
+      plain: makeTexture(gl, 'plain'),
+    };
+    world.gl = gl;
+    world.prog = prog;
+    world.geo = geo;
+    return gl;
+  }
+
+  function drawBox(gl, u, vp, x, y, z, sx, sy, sz, texName, tint, uv, emit, yaw, wave) {
+    gl.uniformMatrix4fv(u.uM, false, mat4Model(x, y, z, sx, sy, sz, yaw || 0));
+    gl.uniform2f(u.uUvScale, (uv && uv[0]) || 1, (uv && uv[1]) || 1);
+    gl.uniform3f(u.uTint, tint[0], tint[1], tint[2]);
+    gl.uniform1f(u.uEmit, emit || 0);
+    gl.uniform1f(u.uWave, wave || 0);
+    gl.bindTexture(gl.TEXTURE_2D, world.texs[texName] || world.texs.plain);
+    gl.drawArrays(gl.TRIANGLES, 0, world.geo.count);
+  }
+
+  function stepWorld(dt, nowSec) {
+    const cam = world.cam;
+    const speed = world.inCarId ? 24.0 : (world.keys['shift'] ? 13.5 : 8.2);
+    const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
+    const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw);
+    let mx = 0, mz = 0;
+    if (world.keys['w'] || world.keys['arrowup']) { mx += fx; mz += fz; }
+    if (world.keys['s'] || world.keys['arrowdown']) { mx -= fx; mz -= fz; }
+    if (world.keys['a'] || world.keys['arrowleft']) { mx -= rx; mz -= rz; }
+    if (world.keys['d'] || world.keys['arrowright']) { mx += rx; mz += rz; }
+    const len = Math.hypot(mx, mz);
+    if (len > 0.01) {
+      cam.x = Math.max(-64, Math.min(64, cam.x + (mx / len) * speed * dt));
+      cam.z = Math.max(-64, Math.min(64, cam.z + (mz / len) * speed * dt));
+    }
+    if (world.inCarId) {
+      const car = world.cars.find((c) => c.id === world.inCarId);
+      if (car) { car.x = cam.x; car.z = cam.z; car.yaw = cam.yaw; }
+      cam.y = 1.45;
+    } else {
+      if (world.keys[' '] && cam.y <= 1.76) cam.vy = 6.2;
+      cam.vy -= 17.0 * dt;
+      cam.y += cam.vy * dt;
+      if (cam.y < 1.75) { cam.y = 1.75; cam.vy = 0; }
+    }
+
+    // If user is controlling an agent directly, move that agent with the player & sync periodically!
+    if (world.controlWho !== 'Owner') {
+      const ag = world.agents.find((a) => a.name === world.controlWho);
+      if (ag && !ag.busy) {
+        ag.x = cam.x; ag.z = cam.z; ag.tx = cam.x; ag.tz = cam.z;
+        world.syncTimer += dt;
+        if (world.syncTimer > 3.5) {
+          world.syncTimer = 0;
+          CBM.api('/api/office/lounge', { action: 'world_move', agent: ag.name, location: 'roaming', x: ag.x, z: ag.z, in_car: !!world.inCarId }).catch(() => {});
+        }
+      }
+    }
+
+    // Smoothly walk all agents toward their target locations (auto-sprinting back to Office HQ if busy!)
+    world.agents.forEach((a) => {
+      if (world.controlWho === a.name && !a.busy) return;
+      const dx = a.tx - a.x, dz = a.tz - a.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.35) {
+        const sp = a.busy ? 14.0 : 5.2;
+        a.x += (dx / dist) * Math.min(dist, sp * dt);
+        a.z += (dz / dist) * Math.min(dist, sp * dt);
+      }
+    });
+  }
+
+  function renderFrame(ts) {
+    if (!world.canvas || !world.canvas.isConnected) { world.raf = 0; return; }
+    const dt = Math.min(0.06, world.lastTs ? (ts - world.lastTs) / 1000 : 0.016);
+    world.lastTs = ts;
+    const nowSec = ts / 1000;
+    stepWorld(dt, nowSec);
+
+    const cv = world.canvas, hcv = world.hudCanvas;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = Math.max(300, Math.floor(cv.clientWidth * dpr));
+    const H = Math.max(220, Math.floor(cv.clientHeight * dpr));
+    if (cv.width !== W || cv.height !== H) {
+      cv.width = W; cv.height = H;
+      if (hcv) { hcv.width = W; hcv.height = H; }
+    }
+
+    const gl = world.gl || initWebGL(cv);
+    if (!gl) return;
+    gl.viewport(0, 0, W, H);
+
+    const skyPal = world.sky === 'night'
+      ? { bg: [0.05, 0.08, 0.16], sun: [-0.3, 0.6, -0.5] }
+      : world.sky === 'sunset'
+        ? { bg: [0.76, 0.42, 0.32], sun: [0.8, 0.28, -0.4] }
+        : { bg: [0.46, 0.72, 0.94], sun: [0.55, 0.85, 0.35] };
+
+    gl.clearColor(skyPal.bg[0], skyPal.bg[1], skyPal.bg[2], 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const proj = mat4Persp(68 * Math.PI / 180, W / H, 0.2, 220);
+    const view = mat4View(world.cam.x, world.cam.y, world.cam.z, world.cam.yaw, world.cam.pitch);
+    const vp = mat4Mul(proj, view);
+
+    const pr = world.prog;
+    const u = {
+      uVP: gl.getUniformLocation(pr, 'uVP'),
+      uM: gl.getUniformLocation(pr, 'uM'),
+      uUvScale: gl.getUniformLocation(pr, 'uUvScale'),
+      uTint: gl.getUniformLocation(pr, 'uTint'),
+      uSunDir: gl.getUniformLocation(pr, 'uSunDir'),
+      uFogCol: gl.getUniformLocation(pr, 'uFogCol'),
+      uCamPos: gl.getUniformLocation(pr, 'uCamPos'),
+      uEmit: gl.getUniformLocation(pr, 'uEmit'),
+      uTime: gl.getUniformLocation(pr, 'uTime'),
+      uWave: gl.getUniformLocation(pr, 'uWave'),
+    };
+    gl.uniformMatrix4fv(u.uVP, false, vp);
+    gl.uniform3f(u.uSunDir, skyPal.sun[0], skyPal.sun[1], skyPal.sun[2]);
+    gl.uniform3f(u.uFogCol, skyPal.bg[0], skyPal.bg[1], skyPal.bg[2]);
+    gl.uniform3f(u.uCamPos, world.cam.x, world.cam.y, world.cam.z);
+    gl.uniform1f(u.uTime, nowSec);
+
+    // 1. Draw Town Buildings, Pool, Roads, Trees & Lamps
+    world.town.forEach((o) => drawBox(gl, u, vp, o.x, o.y, o.z, o.sx, o.sy, o.sz, o.tex, o.tint, o.uv, o.emit, o.yaw, o.wave));
+
+    // 2. Draw 3 Drivable 3D Cars
+    world.cars.forEach((car) => {
+      if (world.inCarId === car.id) return; // hide own car exterior while inside cockpit
+      drawBox(gl, u, vp, car.x, 0.55, car.z, 2.2, 0.75, 4.4, 'plain', car.col, [1, 1], 0.08, car.yaw);
+      drawBox(gl, u, vp, car.x, 1.18, car.z, 1.85, 0.62, 2.3, 'glass', [0.75, 0.9, 1.0], [1, 1], 0.12, car.yaw);
+    });
+
+    // 3. Draw the 4 Living Agents in 3D World Space
+    world.agents.forEach((a, i) => {
+      if (world.controlWho === a.name) return;
+      const bob = Math.sin(nowSec * 4.2 + i) * 0.08;
+      const rgb = a.busy ? [0.25, 0.85, 0.42] : AGENT_RGB[i];
+      drawBox(gl, u, vp, a.x, 0.95 + bob, a.z, 0.72, 1.15, 0.55, 'plain', rgb, [1, 1], a.busy ? 0.35 : 0.12);
+      drawBox(gl, u, vp, a.x, 1.85 + bob, a.z, 0.58, 0.58, 0.58, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08);
+    });
+
+    // 4. Draw Crisp 2D HUD Overlay (Labels, Crosshair, Mini-Map Radar)
+    if (hcv) {
+      const ctx = hcv.getContext('2d');
+      ctx.clearRect(0, 0, W, H);
+      const proj2d = (wx, wy, wz) => {
+        const cx = vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12];
+        const cy = vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13];
+        const cw = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+        if (cw <= 0.2) return null;
+        return { x: (cx / cw * 0.5 + 0.5) * W, y: (-cy / cw * 0.5 + 0.5) * H, d: cw };
+      };
+      // Building Labels
+      ctx.font = `700 ${Math.round(12 * dpr)}px ui-monospace, monospace`;
+      ctx.textAlign = 'center';
+      ZONES.forEach((z) => {
+        const pt = proj2d(z.x, 7.2, z.z);
+        if (!pt || pt.d > 95) return;
+        const tw = ctx.measureText(z.label).width + 16 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.78)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 11 * dpr, tw, 20 * dpr);
+        ctx.fillStyle = z.col;
+        ctx.fillText(z.label, pt.x, pt.y + 3 * dpr);
+      });
+      // Agent Nametags
+      world.agents.forEach((a, i) => {
+        if (world.controlWho === a.name) return;
+        const pt = proj2d(a.x, 2.75, a.z);
+        if (!pt || pt.d > 60) return;
+        const lbl = `${a.emoji} ${a.name}·L${a.level} ${a.busy ? '⚡' : ''}`;
+        const tw = ctx.measureText(lbl).width + 14 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.84)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 10 * dpr, tw, 18 * dpr);
+        ctx.fillStyle = a.busy ? '#4ade80' : AGENT_HEX[i];
+        ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+      });
+      // Center Crosshair
+      ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.6 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 - 7 * dpr, H / 2); ctx.lineTo(W / 2 + 7 * dpr, H / 2);
+      ctx.moveTo(W / 2, H / 2 - 7 * dpr); ctx.lineTo(W / 2, H / 2 + 7 * dpr);
+      ctx.stroke();
+      // Top-Right Town Radar Mini-Map
+      const mm = Math.round(104 * dpr), mx = W - mm - 12 * dpr, my = 12 * dpr;
+      ctx.fillStyle = 'rgba(13,17,23,0.82)';
+      ctx.fillRect(mx, my, mm, mm);
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.2 * dpr;
+      ctx.strokeRect(mx, my, mm, mm);
+      const mapPt = (wx, wz) => [mx + (wx / 120 + 0.5) * mm, my + (wz / 120 + 0.5) * mm];
+      ZONES.forEach((z) => {
+        const [rx, ry] = mapPt(z.x, z.z);
+        ctx.fillStyle = z.col;
+        ctx.fillRect(rx - 3.5 * dpr, ry - 3.5 * dpr, 7 * dpr, 7 * dpr);
+      });
+      world.agents.forEach((a, i) => {
+        const [ax, ay] = mapPt(a.x, a.z);
+        ctx.fillStyle = AGENT_HEX[i];
+        ctx.beginPath(); ctx.arc(ax, ay, 3 * dpr, 0, Math.PI * 2); ctx.fill();
+      });
+      const [px, py] = mapPt(world.cam.x, world.cam.z);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(px, py, 3.8 * dpr, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.8 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + Math.sin(world.cam.yaw) * 14 * dpr, py + Math.cos(world.cam.yaw) * 14 * dpr);
+      ctx.stroke();
+    }
+
+    world.raf = requestAnimationFrame(renderFrame);
+  }
+
+  function mount(officeData) {
+    syncFromOfficeData(officeData);
+    if (!world.canvas) {
+      world.canvas = h('canvas', { style: 'width:100%;height:100%;display:block;touch-action:none;cursor:grab' });
+      world.hudCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none' });
+      const startLook = (x, y) => { world.lookDrag = { x, y }; };
+      const moveLook = (x, y) => {
+        if (!world.lookDrag) return;
+        world.cam.yaw += (x - world.lookDrag.x) * 0.0055;
+        world.cam.pitch = Math.max(-0.9, Math.min(0.8, world.cam.pitch - (y - world.lookDrag.y) * 0.0045));
+        world.lookDrag = { x, y };
+      };
+      const endLook = () => { world.lookDrag = null; };
+      world.canvas.addEventListener('mousedown', (e) => startLook(e.clientX, e.clientY));
+      window.addEventListener('mousemove', (e) => moveLook(e.clientX, e.clientY));
+      window.addEventListener('mouseup', endLook);
+      world.canvas.addEventListener('touchstart', (e) => { if (e.touches[0]) { e.preventDefault(); startLook(e.touches[0].clientX, e.touches[0].clientY); } }, { passive: false });
+      world.canvas.addEventListener('touchmove', (e) => { if (e.touches[0]) { e.preventDefault(); moveLook(e.touches[0].clientX, e.touches[0].clientY); } }, { passive: false });
+      world.canvas.addEventListener('touchend', endLook);
+      window.addEventListener('keydown', (e) => {
+        if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) return;
+        const k = e.key.toLowerCase();
+        world.keys[k] = true;
+        if (k === 'e' && world.canvas && world.canvas.isConnected) toggleCar();
+      });
+      window.addEventListener('keyup', (e) => { delete world.keys[e.key.toLowerCase()]; });
+    }
+
+    const holdBtn = (lbl, key) => h('button', {
+      style: 'width:38px;height:38px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(13,17,23,.78);color:#fff;font-weight:700',
+      onmousedown: (e) => { e.preventDefault(); world.keys[key] = true; },
+      onmouseup: () => { delete world.keys[key]; },
+      onmouseleave: () => { delete world.keys[key]; },
+      ontouchstart: (e) => { e.preventDefault(); world.keys[key] = true; },
+      ontouchend: () => { delete world.keys[key]; },
+    }, lbl);
+
+    const selAgent = h('select', {
+      style: 'font-size:11.5px;padding:4px 7px;border-radius:7px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,.18)',
+      onchange: (e) => {
+        world.controlWho = e.target.value;
+        if (world.controlWho !== 'Owner') {
+          const ag = world.agents.find((a) => a.name === world.controlWho);
+          if (ag) { world.cam.x = ag.x; world.cam.z = ag.z + 1.5; }
+        }
+        CBM.toast(`Controlling: ${world.controlWho}`);
+      },
+    },
+      h('option', { value: 'Owner', selected: world.controlWho === 'Owner', text: '👤 Play as Owner' }),
+      ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: world.controlWho === nm, text: `🕹 Move ${nm}` })));
+
+    const sendTarget = h('select', {
+      style: 'font-size:11.5px;padding:4px 7px;border-radius:7px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,.18)',
+    },
+      h('option', { value: 'all', text: 'Send: All Idle' }),
+      ...AGENT_NAMES.map((nm) => h('option', { value: nm, text: `Send: ${nm}` })));
+
+    const topControls = h('div', {
+      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 10px;background:rgba(13,17,23,.92);border-bottom:1px solid rgba(255,255,255,.09)',
+    },
+      selAgent,
+      sendTarget,
+      ...ZONES.map((z) => h('button', {
+        class: 'small',
+        title: `Send agent to ${z.label}`,
+        onclick: () => sendAgentTo(sendTarget.value, z.id),
+      }, z.short)),
+      h('button', { class: 'small', onclick: toggleCar }, '🚗 Drive Car'),
+      h('button', { class: 'small', onclick: () => { world.sky = world.sky === 'day' ? 'sunset' : world.sky === 'sunset' ? 'night' : 'day'; } }, '☀️/🌅/🌙'),
+      h('button', { class: 'small primary', style: 'margin-left:auto', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
+
+    const bottomHud = h('div', {
+      style: 'position:absolute;left:12px;right:12px;bottom:12px;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none;z-index:5',
+    },
+      h('div', { style: 'display:grid;grid-template-columns:repeat(3,38px);gap:4px;pointer-events:auto' },
+        h('span'), holdBtn('▲', 'w'), h('span'),
+        holdBtn('◀', 'a'), holdBtn('▼', 's'), holdBtn('▶', 'd')),
+      h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;pointer-events:auto' },
+        ...ZONES.map((z) => h('button', {
+          class: 'small',
+          style: 'background:rgba(13,17,23,.82);color:#f8fafc;border:1px solid rgba(255,255,255,.22)',
+          onclick: () => teleportPlayer(z.id),
+        }, `Go ${z.short}`)),
+        h('button', {
+          class: 'small primary',
+          onclick: toggleCar,
+        }, '🚗 Car [E]')));
+
+    const wrap = h('section', {
+      class: 'of-stage' + (world.fullscreen ? ' of-fullscreen' : ''),
+      style: 'display:flex;flex-direction:column;min-height:68vh;overflow:hidden',
+    },
+      topControls,
+      h('div', { style: 'position:relative;flex:1 1 auto;min-height:460px;background:#0b101b' },
+        world.canvas,
+        world.hudCanvas,
+        bottomHud,
+        world.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => toggleFullscreen(false) }, '✕ Exit Full Screen') : null));
+
+    world.mountEl = wrap;
+    if (!world.raf) world.raf = requestAnimationFrame(renderFrame);
+    return wrap;
+  }
+
+  window.CBMWorld = { mount, syncFromOfficeData, sendAgentTo, toggleFullscreen };
+})();

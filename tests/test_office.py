@@ -713,6 +713,38 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertEqual(len(res["avatar"]["shapes"]), 2)
                 self.assertEqual(office._lounge["pets"]["Atlas"]["avatar"]["label"], "Floating Vinyl")
 
+    def test_sims_3d_world_move_and_automatic_return_to_office_on_job(self):
+        import tempfile
+        fake_idle = _FakeDispatch([])
+        fake_busy = _FakeDispatch([{"id": "t-job1", "text": "Build feature", "state": "running", "status": "Coding", "plan": {"executor": "local"}}])
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake_idle), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                r = office.lounge_action(_App, {"action": "world_move", "agent": "Atlas", "location": "gym"}, {"actor": "local"})
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["moved"], ["Atlas"])
+                self.assertEqual(r["world"]["agents"]["Atlas"]["location"], "gym")
+
+            # When a real job starts for slot 1 (Atlas), snapshot auto-recalls Atlas to Office HQ!
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake_busy), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []):
+                snap = office.snapshot(_App, {"actor": "local"})
+                self.assertEqual(snap["lounge"]["world"]["agents"]["Atlas"]["location"], "office")
+
 
 if __name__ == "__main__":
     unittest.main()
