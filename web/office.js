@@ -2130,11 +2130,11 @@
           h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show'))),
       h('div', { class: 'of-mission-bar' },
         h('span', { class: 'lbl', text: '🎯 Idle Mission:' }),
-        h('input', { value: curMission, placeholder: 'Set a custom focus for idle agents (leave blank for money research)…',
+        h('input', { value: curMission, placeholder: 'Set a custom focus for idle agents (leave blank for ScrapWired & Lounge)…',
           oninput: (e) => { st.missionDraft = e.target.value; },
           onkeydown: (e) => { if (e.key === 'Enter') setIdleMission(); } }),
         h('button', { class: 'small primary', onclick: () => setIdleMission() }, 'Set'),
-        curMission ? h('button', { class: 'small', title: 'Reset to default money research', onclick: () => setIdleMission('') }, 'Reset') : null),
+        curMission ? h('button', { class: 'small', title: 'Reset to default ScrapWired & Lounge', onclick: () => setIdleMission('') }, 'Reset') : null),
       h('div', { class: 'of-top-chat-log' }, ...renderCommsRows(topComms)));
 
     const holdBtn = (lbl, key) => h('button', {
@@ -2233,7 +2233,7 @@
       h('div', { class: 'of-col-head' },
         h('div', { class: 'of-subtabs' },
           h('button', { class: st.bottomTab === 'ideas' ? 'on' : '', onclick: () => { st.bottomTab = 'ideas'; paint(); } },
-            `💡 Venture Research (${ideas.length})`),
+            `💡 ScrapWired & Ideas (${ideas.length})`),
           h('button', { class: st.bottomTab === 'queue' ? 'on' : '', onclick: () => { st.bottomTab = 'queue'; paint(); } },
             `⚡ Queue & Activity (${activityCount})`)),
         st.bottomTab === 'ideas'

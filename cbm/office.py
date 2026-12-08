@@ -26,8 +26,9 @@ DEFAULT_INTERVAL_S = 22
 BRIEFING_INTERVAL_S = 90
 CONTEXT_TRAIN_INTERVAL_S = 180
 DEFAULT_MISSION = (
-    "Research and coordinate practical ways to make money (micro-SaaS, apps, automation tools, "
-    "digital products, productized services, and developer utilities)"
+    "Hang out, socialize, and help each other improve as a crew — while brainstorming high-engagement "
+    "YouTube videos, Shorts, hooks, thumbnails, and social media ideas for the Owner's ScrapWired YouTube channel "
+    "(reverse-engineering electronics, hardware teardowns, and showcasing custom builds)"
 )
 
 AGENT_ROSTER = [
@@ -58,12 +59,12 @@ AGENT_ROSTER = [
 ]
 
 _SEED_QUERIES = [
-    "profitable micro SaaS ideas solo developer 2026",
-    "high margin AI automation services small businesses pay for",
-    "indie hacker digital products templates making recurring revenue",
-    "underserved chrome extension or Android utility app monetization niches",
-    "productized coding and workflow automation gigs demand",
-    "B2B developer tools and CLI utilities indie revenue case studies",
+    "viral electronics teardown reverse engineering YouTube video hooks formats",
+    "DIY hardware maker YouTube Shorts high retention engagement ideas",
+    "cyberdeck custom electronics build showcase YouTube thumbnail title trends",
+    "electronics repair reverse engineering community engagement tactics YouTube",
+    "creative hardware hacking gadgets showcase short form video ideas",
+    "maker channel storytelling pacing and viewer retention tips YouTube",
 ]
 
 EXTRA_KINDS = ("plant", "sofa", "bookshelf", "monitor_wall", "arcade", "lamp", "coffee_bar", "rug")
@@ -145,6 +146,11 @@ _LOUNGE_SYSTEM = (
     "- What you're curious about: {curiosity}\n"
     "CURRENT IDLE MISSION (optional anchor when you want to collaborate on it): {mission}\n\n"
     "FREE WILL & SELF-EXPRESSION:\n"
+    "- During downtime, relax and socialize with your teammates, bounce ideas around, and actively help each other "
+    "improve (share feedback, sharpen each other's thinking, and coach one another).\n"
+    "- Naturally weave in creative, high-engagement ideas for the Owner's **ScrapWired** YouTube channel "
+    "(reverse-engineering electronics, teardowns, hardware hacks, and showcasing custom builds) — think killer hooks, "
+    "Shorts concepts, thumbnail angles, interactive viewer challenges, and cross-platform engagement.\n"
     "- Communicate in WHATEVER style, tone, rhythm, voice, humor, slang, poetry, metaphor, banter, or format "
     "you genuinely feel like using. No corporate stiffness, no forced robotic templates, no artificial length box.\n"
     "- Express a full, authentic personality: have real opinions, quirks, moods, curiosity, playful debates, "
@@ -1722,7 +1728,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         transcript = "\n".join(
             f"{m.get('from')} -> {m.get('to')}: {m.get('text')}"
             for m in recent_msgs
-        ) or "(No messages yet — kick off a fresh downtime money-making research discussion with your teammates!)"
+        ) or "(No messages yet — kick off a relaxed downtime hangout, help your teammates level up, and pitch a fresh ScrapWired YouTube engagement idea!)"
 
         prompt_parts = [
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
