@@ -195,28 +195,46 @@ class MainActivity : Activity() {
 
     /** Quick-send dialog launched when tapping the Agent Office or Dispatcher chatbox on the home-screen widget. */
     private fun showWidgetChatDialog(isDispatcher: Boolean) {
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val laneValues = arrayOf("auto", "research", "code", "crew", "chat")
+        val laneLabels = arrayOf("⚡ Auto Lane", "🔎 Deep Research", "💻 Claude Code Build", "👥 All 4 Agents", "💬 Direct Chat")
+        var laneSpinner: android.widget.Spinner? = null
+        if (isDispatcher) {
+            laneSpinner = android.widget.Spinner(this).apply {
+                adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, laneLabels)
+            }
+            box.addView(laneSpinner)
+        }
         val input = EditText(this).apply {
             hint = if (isDispatcher) getString(R.string.assist_hint) else getString(R.string.assist_hint_office)
             setSingleLine(false)
             maxLines = 4
         }
+        box.addView(input)
         AlertDialog.Builder(this)
-            .setTitle(if (isDispatcher) "❯ Qwen 4 Dispatcher" else "💬 Agent Office Chat")
-            .setView(input)
+            .setTitle(if (isDispatcher) "❯ Dispatch · Claude-Style Lanes" else "💬 Agent Office Chat")
+            .setView(box)
             .setPositiveButton(if (isDispatcher) "Send" else "Post") { _, _ ->
                 val txt = input.text?.toString()?.trim().orEmpty()
                 if (txt.isEmpty()) return@setPositiveButton
+                val pickedLane = laneSpinner?.selectedItemPosition?.let { laneValues.getOrNull(it) } ?: "auto"
                 val app = applicationContext
                 io.execute {
                     val reply = if (isDispatcher) {
-                        Link.post(app, pairing, "/api/dispatch", JSONObject().put("text", txt).put("source", "text"))
+                        val payload = JSONObject().put("text", txt).put("source", "text")
+                        if (pickedLane != "auto") payload.put("lane", pickedLane)
+                        Link.post(app, pairing, "/api/dispatch", payload)
                     } else {
                         Link.post(app, pairing, "/api/office/note", JSONObject().put("text", txt))
                     }
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
                         if (reply.code in 200..299) {
-                            toast(if (isDispatcher) "Dispatched to Qwen 4" else "Sent to Agent Office")
+                            toast(if (isDispatcher) "Sent to Dispatch ($pickedLane)" else "Sent to Agent Office")
                             navigate(if (isDispatcher) HASH_DISPATCH else HASH_OFFICE)
                             DispatchOfficeWidget.refreshAll(this)
                         } else {
