@@ -2576,6 +2576,11 @@ class Dispatcher:
                 lanes.record_turn(task["text"], master, lane="crew", project=plan.get("project"),
                                   workspace=plan.get("workspace") or "", task_id=task["id"])
                 self._update(task, "done", f"Done in {took} (all 4 agents)", "done", **fields)
+                try:
+                    from . import office
+                    office.evaluate_and_credit_task(self.cfg, task, plan, result=master, turns=4, seconds=round(time.time() - t0, 1))
+                except Exception:
+                    pass
             except Exception as e:
                 self._fail(task, f"{e.__class__.__name__}: {e}")
             return
@@ -2683,6 +2688,18 @@ class Dispatcher:
                     task["text"], result, lane=plan.get("lane") or "code",
                     project=plan.get("project"), workspace=plan.get("workspace") or plan.get("cwd") or "",
                     task_id=task["id"],
+                )
+            except Exception:
+                pass
+            try:
+                from . import office
+                rc = (room_fields.get("room") or {}).get("counts") or {}
+                n_files = int(rc.get("added") or 0) + int(rc.get("modified") or 0) + int(rc.get("deleted") or 0)
+                office.evaluate_and_credit_task(
+                    self.cfg, task, plan, result=result,
+                    turns=int(res.get("turns") or 0),
+                    seconds=round(time.time() - t0, 1),
+                    files_changed=n_files,
                 )
             except Exception:
                 pass

@@ -36,6 +36,7 @@
     whiteboard: { x: 0.50, y: 0.09, label: 'BOARD' },
     lounge: { x: 0.90, y: 0.50, label: 'LOUNGE' },
     server: { x: 0.05, y: 0.50, label: 'DESK' },
+    trophy_case: { x: 0.10, y: 0.84, label: 'TROPHIES' },
     extras: [
       { id: 'item-plant1', kind: 'plant', x: 0.11, y: 0.14, label: 'Ficus' },
       { id: 'item-plant2', kind: 'plant', x: 0.89, y: 0.86, label: 'Monstera' },
@@ -64,7 +65,7 @@
     cmdText: '', cmdTarget: 'Office', cmdMode: 'auto', showTopChat: true, listening: false,
     missionDraft: null,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
-    showStyle: false, showWorkshop: false, bottomTab: 'ideas',
+    showStyle: false, showWorkshop: false, showRewards: false, bottomTab: 'ideas',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '', skinHint: '', skinBusy: '',
@@ -331,6 +332,22 @@
       await fetchOffice();
     } catch (e) { CBM.toast(e.message || 'Could not regenerate skin'); }
     finally { st.skinBusy = ''; paintDetail(); }
+  }
+
+  async function toggleAutoReward() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'auto_reward' });
+      CBM.toast(r.auto_reward ? '🤖 Dispatcher Auto-Reward ON — hard tasks automatically earn XP & Trophies!' : '🏆 Manual Reward Mode — Dispatcher will queue nominations for your review');
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function creditAllRewards() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'credit_all_rewards' });
+      CBM.toast(r.credited ? `🤖 Dispatcher credited ${r.credited} earned award(s) onto the Trophy Bookcase!` : 'No pending awards to credit.');
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message); }
   }
 
   async function awardTrophy(agentName, trophyId, rewardId, reason) {
@@ -948,6 +965,48 @@
       ctx.fillText((ex.emoji ? ex.emoji + ' ' : '') + (ex.label || ex.kind), exX, exY + 25);
       ctx.restore();
     });
+
+    // 4.8 Dedicated 4-Row Trophy Bookcase (Row 1: Atlas, Row 2: Nova, Row 3: Koda, Row 4: Vega)
+    const tc = R.trophy_case || { x: 0.10, y: 0.84, label: 'TROPHIES' };
+    const tcx = tc.x * W, tcy = tc.y * H;
+    const bcW = 78, bcH = 66;
+    ctx.save();
+    ctx.fillStyle = '#2d1f16';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.6;
+    roundRect(ctx, tcx - bcW / 2, tcy - bcH / 2, bcW, bcH, 6);
+    ctx.fill(); ctx.stroke();
+    const rowCols = ['#58a6ff', '#a371f7', '#3fb950', '#d97757'];
+    const rowH = (bcH - 10) / 4;
+    AGENT_NAMES.forEach((nm, idx) => {
+      const ry = tcy - bcH / 2 + 5 + idx * rowH;
+      // Shelf background & divider
+      ctx.fillStyle = 'rgba(13,17,23,0.72)';
+      ctx.fillRect(tcx - bcW / 2 + 5, ry + 1, bcW - 10, rowH - 2);
+      // Agent color tag on left edge of row
+      ctx.fillStyle = rowCols[idx];
+      ctx.fillRect(tcx - bcW / 2 + 5, ry + 1, 3, rowH - 2);
+      ctx.fillStyle = rowCols[idx];
+      ctx.font = '700 8px ui-monospace, monospace'; ctx.textAlign = 'left';
+      ctx.fillText(nm[0], tcx - bcW / 2 + 10, ry + rowH - 3.5);
+      // Draw that agent's trophies sitting on their shelf row!
+      const pRow = petFor(nm);
+      const trs = (pRow && pRow.trophies) || [];
+      if (trs.length) {
+        ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
+        trs.slice(-5).forEach((tr, ti) => {
+          ctx.fillText(tr.emoji || '🏆', tcx - bcW / 2 + 19 + ti * 11, ry + rowH - 2.5);
+        });
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.18)';
+        ctx.font = '8px ui-monospace, monospace'; ctx.textAlign = 'left';
+        ctx.fillText('—', tcx - bcW / 2 + 22, ry + rowH - 3.5);
+      }
+    });
+    ctx.fillStyle = '#fde68a';
+    ctx.font = '700 8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('🏆 TROPHY CASE', tcx, tcy + bcH / 2 + 10);
+    ctx.restore();
 
     // 5. Woven Area Rug + Lifelike Walnut Conference / Huddle Table + Chairs + Mugs & Tablet
     const hx = R.huddle.x * W, hy = R.huddle.y * H;
@@ -2152,6 +2211,7 @@
             onchange: (e) => setFpvAgent(e.target.value) },
             ...AGENT_NAMES.map((nm, idx) => h('option', { value: String(idx + 1), selected: st.fpvSlot === idx + 1, text: nm }))),
           actWrap,
+          h('button', { class: 'small' + (st.showRewards ? ' primary' : ''), title: 'Dispatcher Reward Handler & 4-Row Trophy Bookcase', onclick: () => { st.showRewards = !st.showRewards; paint(); } }, '🏆 Rewards'),
           h('button', { class: 'small' + (st.showWorkshop ? ' primary' : ''), title: 'Build & gift custom room items', onclick: () => { st.showWorkshop = !st.showWorkshop; paint(); } }, '🔨 Build'),
           h('button', { class: 'small' + (st.showStyle ? ' primary' : ''), title: 'Customize room theme, colors & windows', onclick: () => { st.showStyle = !st.showStyle; paint(); } }, '🎨 Style'),
           h('button', { class: 'small' + (st.showCtx ? ' primary' : ''), title: 'Personal Context & Users', onclick: toggleContextPanel }, '🧠 Context'))),
@@ -2259,6 +2319,9 @@
       class: 'of-reward-banner',
       style: 'display:flex;flex-direction:column;gap:6px;padding:9px 12px;border-radius:10px;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.38);',
     },
+      h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px' },
+        h('span', { style: 'color:#fde68a;font-weight:700', text: `🤖 Dispatcher Reward Queue (${pendingRewards.length})` }),
+        h('button', { class: 'small primary', onclick: creditAllRewards }, '🤖 Credit All to Bookcase')),
       ...pendingRewards.slice(0, 3).map((rew) => {
         const chosen = st.rewardChoice[rew.id] || rew.suggested_trophy || 'golden_cup';
         const chosenObj = trophyCatalog.find((t) => t.id === chosen) || trophyCatalog[0];
@@ -2275,9 +2338,51 @@
           h('button', { class: 'small', onclick: () => dismissReward(rew.id) }, 'Dismiss'));
       })) : null;
 
+    const rewardsPanel = st.showRewards ? (() => {
+      const rlog = lounge.reward_log || [];
+      const rowColors = ['#58a6ff', '#a371f7', '#3fb950', '#d97757'];
+      return h('section', {
+        class: 'of-ctx-panel',
+        style: 'border-color:rgba(251,191,36,.42);background:rgba(251,191,36,.05)',
+      },
+        h('div', { class: 'of-col-head' },
+          h('span', { style: 'color:#fde68a', text: '🏆 Dispatcher Reward System & 4-Row Trophy Bookcase' }),
+          h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
+            h('button', { class: 'small' + (lounge.auto_reward !== false ? ' primary' : ''), onclick: toggleAutoReward },
+              lounge.auto_reward !== false ? '🤖 Auto-Reward: ON' : '🤖 Auto-Reward: OFF'),
+            pendingRewards.length ? h('button', { class: 'small primary', onclick: creditAllRewards }, `Credit All (${pendingRewards.length})`) : null,
+            h('button', { class: 'small', onclick: () => { st.showRewards = false; paint(); } }, 'Close'))),
+        h('div', { style: 'display:flex;flex-direction:column;gap:5px;margin-top:8px' },
+          ...AGENT_NAMES.map((nm, idx) => {
+            const p = petFor(nm);
+            const trs = p.trophies || [];
+            return h('div', {
+              style: `display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;background:rgba(13,17,23,.65);border-left:3px solid ${rowColors[idx]};font-size:12px`,
+            },
+              h('span', { style: `min-width:96px;font-weight:700;color:${rowColors[idx]};font-family:var(--mono,monospace)`, text: `Row ${idx + 1} · ${nm}` }),
+              h('span', { style: 'min-width:74px;color:var(--muted);font-family:var(--mono,monospace);font-size:11px', text: `L${p.level || 1} (${p.xp || 0} XP)` }),
+              h('div', { style: 'flex:1;display:flex;flex-wrap:wrap;gap:5px' },
+                ...(trs.length
+                  ? trs.slice(-8).reverse().map((tr) => h('span', {
+                      class: 'of-gift-chip',
+                      style: 'border-color:rgba(251,191,36,.4);color:#fde68a',
+                      title: `${tr.reason || ''} (by ${tr.credited_by || 'Dispatcher'})`,
+                      text: `${tr.emoji || '🏆'} ${tr.label} (+${tr.xp} XP)`,
+                    }))
+                  : [h('span', { style: 'color:var(--muted);font-size:11px', text: 'Empty shelf — complete hard tasks to earn trophies!' })])),
+              h('button', { class: 'small', onclick: () => awardTrophy(nm, 'golden_cup', '', 'Credited via Dispatcher Reward Menu') }, '+ Credit 🏆'));
+          })),
+        rlog.length ? h('div', { style: 'margin-top:8px;font-size:11.5px;color:var(--muted)' },
+          h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:3px', text: 'Recent Dispatcher Credits:' }),
+          ...rlog.slice(0, 5).map((r) => h('div', {
+            text: `• ${r.emoji || '🏆'} ${r.agent} (Row ${r.shelf_row || '?'}): +${r.xp} XP — ${r.reason || r.label}`,
+          }))) : null);
+    })() : null;
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       bar,
       rewardBanner,
+      rewardsPanel,
       ctxPanel,
       topChat,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,

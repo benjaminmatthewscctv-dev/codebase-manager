@@ -608,12 +608,25 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(aw["leveled_up"])
                 self.assertGreaterEqual(aw["pet"]["xp"], 120)
                 self.assertEqual(aw["pet"]["level"], 2)
-                self.assertEqual(aw["item"]["gifted_to"], "Atlas")
-                self.assertEqual(aw["item"]["emoji"], "🏆")
+                self.assertEqual(aw["shelf_row"], 1)
+                self.assertEqual(aw["trophy"]["emoji"], "🏆")
 
                 snap2 = office.snapshot(_App, {"actor": "local"})
                 self.assertEqual(len(snap2["lounge"]["pending_rewards"]), 0)
                 self.assertEqual(len(snap2["lounge"]["pets"]["Atlas"]["trophies"]), 1)
+                self.assertEqual(snap2["lounge"]["pets"]["Atlas"]["trophies"][0]["shelf_row"], 1)
+
+                # Dispatcher auto-reward handler for a hard task credits XP & Trophy automatically
+                auto_res = office.evaluate_and_credit_task(
+                    _App.cfg,
+                    {"id": "t-hard1", "text": "Build full production REST API and test suite"},
+                    {"lane": "code", "scope": "machine"},
+                    turns=11, seconds=120.0, files_changed=4,
+                )
+                self.assertTrue(auto_res and len(auto_res) == 1)
+                self.assertGreaterEqual(auto_res[0]["trophy"]["xp"], 180)
+                self.assertEqual(auto_res[0]["trophy"]["credited_by"], "Dispatcher")
+                self.assertIn(auto_res[0]["shelf_row"], (1, 2, 3, 4))
 
     def test_agent_custom_object_skin_and_regenerate_action(self):
         import tempfile

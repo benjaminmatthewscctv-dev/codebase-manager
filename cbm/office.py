@@ -126,11 +126,11 @@ DEFAULT_LAYOUT = {
     "whiteboard": {"x": 0.50, "y": 0.09, "label": "BOARD"},
     "lounge": {"x": 0.90, "y": 0.50, "label": "LOUNGE"},
     "server": {"x": 0.05, "y": 0.50, "label": "DESK"},
+    "trophy_case": {"x": 0.10, "y": 0.84, "label": "TROPHIES"},
     "extras": [
         {"id": "item-plant1", "kind": "plant", "x": 0.11, "y": 0.14, "label": "Ficus"},
         {"id": "item-plant2", "kind": "plant", "x": 0.89, "y": 0.86, "label": "Monstera"},
         {"id": "item-lamp1", "kind": "lamp", "x": 0.84, "y": 0.20, "label": "Floor Lamp"},
-        {"id": "item-book1", "kind": "bookshelf", "x": 0.12, "y": 0.86, "label": "Bookshelf"},
     ],
 }
 
@@ -596,18 +596,19 @@ def _nominate_reward(agent_name, reason, trigger="idea", suggested_trophy="golde
     return entry
 
 
-def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="", actor="owner", reply=True):
-    """Reward an agent with a collectible 2D trophy object + XP boost + level-up celebration."""
+def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="", actor="Dispatcher", reply=True, xp_override=None):
+    """Credit a collectible trophy + XP boost onto the agent's dedicated row of the 4-row Trophy Bookcase."""
     _load_lounge()
     target = next((a for a in AGENT_ROSTER if a["name"].lower() == str(agent_name or "").strip().lower()), None)
     if not target:
         return 400, {"error": "Unknown agent"}
     t_key = str(trophy_id or "golden_cup").strip().lower()
     trophy = TROPHY_CATALOG.get(t_key) or TROPHY_CATALOG["golden_cup"]
+    xp_val = max(20, min(400, int(xp_override))) if xp_override is not None else int(trophy["xp"])
 
     with _lock:
         prev_level = int((_lounge["pets"].get(target["name"]) or {}).get("level") or 1)
-        reason_txt = _short(note, 140)
+        reason_txt = _short(note, 160)
         if reward_id:
             kept = []
             for r in (_lounge.get("pending_rewards") or []):
@@ -624,72 +625,62 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
         happiness=trophy.get("happiness", 20),
         spark=trophy.get("spark", 18),
         bond=trophy.get("bond", 15),
-        xp=trophy["xp"],
+        xp=xp_val,
         activity="celebrating",
         duration_s=12,
         gift_label=trophy["label"],
     )
     leveled_up = bool(pet and int(pet.get("level") or 1) > prev_level)
 
-    # Place the physical 2D vector trophy object near the agent's desk in the room!
-    slot_idx = max(0, min(MAX_AGENTS - 1, target["slot"] - 1))
+    # Place the earned trophy neatly onto that agent's row (1..4) of the 4-row Trophy Bookcase!
+    shelf_row = int(target["slot"])
     with _lock:
-        desks = _lounge["layout"].get("desks") or DEFAULT_LAYOUT["desks"]
-        desk_pt = desks[slot_idx] if slot_idx < len(desks) else {"x": 0.5, "y": 0.5}
         existing_trophies = list((_lounge["pets"].get(target["name"]) or {}).get("trophies") or [])
         t_rec = {
             "id": "tr-" + uuid.uuid4().hex[:8],
             "trophy_id": trophy["id"],
             "label": trophy["label"],
             "emoji": trophy["emoji"],
-            "xp": trophy["xp"],
+            "xp": xp_val,
+            "shelf_row": shelf_row,
+            "credited_by": _short(actor or "Dispatcher", 24),
             "reason": reason_txt or trophy["description"],
             "at": time.time(),
         }
         existing_trophies.append(t_rec)
         if target["name"] in _lounge["pets"]:
-            _lounge["pets"][target["name"]]["trophies"] = existing_trophies[-20:]
+            _lounge["pets"][target["name"]]["trophies"] = existing_trophies[-24:]
 
-        off_idx = len(existing_trophies) % 4
-        dx = (-0.09 if off_idx % 2 == 0 else 0.09) + (off_idx * 0.015)
-        dy = -0.07 if off_idx < 2 else 0.07
-        item = {
-            "id": "trophy-" + uuid.uuid4().hex[:8],
-            "kind": "custom",
-            "x": _clamp(float(desk_pt.get("x", 0.5)) + dx, 0.09, 0.91, 0.5),
-            "y": _clamp(float(desk_pt.get("y", 0.5)) + dy, 0.16, 0.86, 0.5),
-            "label": trophy["label"],
-            "emoji": trophy["emoji"],
-            "effect": trophy.get("effect", "spark"),
-            "crafted_by": actor,
-            "gifted_to": target["name"],
-            "shapes": _sanitize_shapes(trophy["shapes"]),
-        }
-        extras = list(_lounge["layout"].get("extras") or [])
-        extras.append(item)
-        _lounge["layout"]["extras"] = extras[-18:]
+        rlog = _lounge.setdefault("reward_log", [])
+        rlog.append({
+            **t_rec,
+            "agent": target["name"],
+            "level": pet["level"],
+            "leveled_up": leveled_up,
+        })
+        del rlog[:-30]
 
         lvl_note = f" · LEVEL UP to L{pet['level']} ({pet['title']})!" if leveled_up else f" (L{pet['level']})"
         msg = {
             "id": "msg-" + uuid.uuid4().hex[:8],
             "at": time.time(),
-            "from": actor,
+            "from": actor or "Dispatcher",
             "to": target["name"],
-            "executor": "owner",
+            "executor": "owner" if str(actor).lower() != "dispatcher" else "lounge",
             "kind": "trophy",
-            "text": f"{trophy['emoji']} Awarded {trophy['label']} (+{trophy['xp']} XP) to {target['name']}{lvl_note}" + (f" — {reason_txt}" if reason_txt else ""),
+            "text": f"{trophy['emoji']} {actor} credited {trophy['label']} (+{xp_val} XP) onto Row {shelf_row} for {target['name']}{lvl_note}" + (f" — {reason_txt}" if reason_txt else ""),
             "task_id": None,
         }
         _lounge["messages"].append(msg)
         del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
 
     _save_lounge()
-    audit.log("office.trophy", actor=actor, agent=target["name"], trophy=trophy["id"], xp=trophy["xp"], leveled_up=leveled_up)
+    audit.log("office.trophy", actor=actor, agent=target["name"], trophy=trophy["id"], xp=xp_val, shelf_row=shelf_row, leveled_up=leveled_up)
     try:
         from . import reinforce
         reinforce.record_reward(
             level="office", actor=target["name"], reward=1.2,
-            lesson=f"{target['name']} earned {trophy['label']} for: {reason_txt or trophy['description']}",
+            lesson=f"{target['name']} earned {trophy['label']} (+{xp_val} XP) for: {reason_txt or trophy['description']}",
             scope="office", context=reason_txt or trophy["label"],
         )
     except Exception:
@@ -700,7 +691,7 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
             target=step_lounge, args=(app,),
             kwargs={
                 "topic": (
-                    f"The Owner just rewarded you with the {trophy['emoji']} {trophy['label']} (+{trophy['xp']} XP)"
+                    f"{actor} just credited you the {trophy['emoji']} {trophy['label']} (+{xp_val} XP) on Row {shelf_row} of the Trophy Bookcase"
                     + (f" and you LEVELED UP to Level {pet['level']} ({pet['title']})!" if leveled_up else "!")
                     + (f" Reason: {reason_txt}." if reason_txt else "")
                     + " Celebrate in your own authentic voice!"
@@ -710,7 +701,81 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
             daemon=True, name="office-trophy-reply",
         ).start()
 
-    return {"ok": True, "agent": target["name"], "trophy": t_rec, "item": item, "pet": pet, "leveled_up": leveled_up}
+    return {"ok": True, "agent": target["name"], "trophy": t_rec, "shelf_row": shelf_row, "pet": pet, "leveled_up": leveled_up}
+
+
+def evaluate_and_credit_task(cfg, task, plan, result="", turns=0, seconds=0.0, files_changed=0):
+    """Automatic Dispatcher reward handler: deems XP earned & awards a Trophy onto the 4-row Bookcase when agents finish hard tasks."""
+    _load_lounge()
+    lane = str((plan or {}).get("lane") or "code").lower()
+    scope = str((plan or {}).get("scope") or "read").lower()
+    summary = _short((task or {}).get("text") or (plan or {}).get("summary") or "Completed task", 110)
+
+    difficulty = 0
+    if files_changed >= 3:
+        difficulty += 3
+    elif files_changed >= 1:
+        difficulty += 2
+    if turns >= 10:
+        difficulty += 3
+    elif turns >= 5:
+        difficulty += 2
+    elif turns >= 2:
+        difficulty += 1
+    if seconds >= 90:
+        difficulty += 2
+    elif seconds >= 30:
+        difficulty += 1
+    if scope in ("machine", "workroom"):
+        difficulty += 1
+    if lane == "crew":
+        difficulty += 3
+
+    if difficulty < 2:
+        return None
+
+    if difficulty >= 6:
+        trophy_id, base_xp, tier = "crown_medal", 180, "Hard/Epic"
+    elif difficulty >= 4:
+        trophy_id = "rocket_statue" if lane == "code" else "golden_cup"
+        base_xp, tier = 135, "Hard"
+    else:
+        trophy_id = "spark_crystal" if lane == "code" else "star_plaque"
+        base_xp, tier = 95, "Solid"
+
+    deemed_xp = min(260, base_xp + min(60, files_changed * 10 + turns * 3))
+    reason = f"{tier} {lane} task ({turns} turns" + (f", {files_changed} files" if files_changed else "") + f"): {summary}"
+
+    if lane == "crew":
+        targets = [a["name"] for a in AGENT_ROSTER]
+        deemed_xp = max(85, deemed_xp // 2)
+    else:
+        idx = int(abs(hash(str((task or {}).get("id") or summary))) % len(AGENT_ROSTER))
+        targets = [AGENT_ROSTER[idx]["name"]]
+
+    fake_app = type("_App", (), {"cfg": cfg})()
+    auto_on = bool(_lounge.get("auto_reward", True))
+    awarded = []
+    for agent_name in targets:
+        if auto_on:
+            res = award_trophy(
+                fake_app, agent_name=agent_name, trophy_id=trophy_id,
+                note=reason, actor="Dispatcher", reply=False, xp_override=deemed_xp,
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                awarded.append(res)
+        else:
+            nom = _nominate_reward(agent_name, reason, trigger="task", suggested_trophy=trophy_id)
+            if nom:
+                nom["suggested_xp"] = deemed_xp
+                awarded.append(nom)
+    if auto_on and awarded:
+        trigger_dispatcher_visit(
+            reason=f"Credited {TROPHY_CATALOG[trophy_id]['emoji']} +{deemed_xp} XP for {tier} task!",
+            say=f"Credited {TROPHY_CATALOG[trophy_id]['emoji']} +{deemed_xp} XP onto the Trophy Bookcase!",
+            duration_s=18,
+        )
+    return awarded
 
 
 _lock = threading.RLock()
@@ -719,6 +784,7 @@ _lounge_loaded = False
 _lounge = {
     "enabled": True,
     "free_will": True,
+    "auto_reward": True,
     "tomagyattchi": False,
     "mission": "",
     "interval_s": DEFAULT_INTERVAL_S,
@@ -729,6 +795,7 @@ _lounge = {
     "ideas": [],
     "briefings": [],
     "pending_rewards": [],
+    "reward_log": [],
     "layout": json.loads(json.dumps(DEFAULT_LAYOUT)),
     "pets": _default_pets(),
 }
@@ -781,6 +848,7 @@ def _load_lounge():
                 if isinstance(raw, dict):
                     _lounge["enabled"] = bool(raw.get("enabled", True))
                     _lounge["free_will"] = bool(raw.get("free_will", True))
+                    _lounge["auto_reward"] = bool(raw.get("auto_reward", True))
                     _lounge["tomagyattchi"] = bool(raw.get("tomagyattchi", False))
                     _lounge["mission"] = _short(raw.get("mission") or "", 260)
                     saved_iv = int(raw.get("interval_s") or DEFAULT_INTERVAL_S)
@@ -796,6 +864,8 @@ def _load_lounge():
                         _lounge["briefings"] = raw["briefings"][-LOUNGE_MAX_BRIEFINGS:]
                     if isinstance(raw.get("pending_rewards"), list):
                         _lounge["pending_rewards"] = raw["pending_rewards"][-MAX_PENDING_REWARDS:]
+                    if isinstance(raw.get("reward_log"), list):
+                        _lounge["reward_log"] = raw["reward_log"][-30:]
                     if isinstance(raw.get("layout"), dict):
                         _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
                     if isinstance(raw.get("pets"), dict):
@@ -815,6 +885,7 @@ def _save_lounge():
         data = {
             "enabled": _lounge["enabled"],
             "free_will": bool(_lounge.get("free_will", True)),
+            "auto_reward": bool(_lounge.get("auto_reward", True)),
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
             "mission": _lounge.get("mission") or "",
             "interval_s": _lounge["interval_s"],
@@ -825,6 +896,7 @@ def _save_lounge():
             "ideas": _lounge["ideas"][-LOUNGE_MAX_IDEAS:],
             "briefings": _lounge["briefings"][-LOUNGE_MAX_BRIEFINGS:],
             "pending_rewards": _lounge.get("pending_rewards", [])[-MAX_PENDING_REWARDS:],
+            "reward_log": _lounge.get("reward_log", [])[-30:],
             "layout": _lounge["layout"],
             "pets": _lounge["pets"],
         }
@@ -947,6 +1019,7 @@ def _sanitize_layout(raw, arranged_by, fallback=None):
         ("whiteboard", (0.18, 0.82, 0.06, 0.22)),
         ("lounge", (0.12, 0.92, 0.20, 0.82)),
         ("server", (0.04, 0.94, 0.20, 0.82)),
+        ("trophy_case", (0.06, 0.94, 0.18, 0.88)),
     ):
         if isinstance(raw.get(key), dict):
             item = raw[key]
@@ -1852,6 +1925,7 @@ def snapshot(app, ctx):
         lounge_view = {
             "enabled": _lounge["enabled"],
             "free_will": bool(_lounge.get("free_will", True)),
+            "auto_reward": bool(_lounge.get("auto_reward", True)),
             "tomagyattchi": bool(_lounge.get("tomagyattchi", False)),
             "mission": _lounge.get("mission") or "",
             "effective_mission": (_lounge.get("mission") or "").strip() or DEFAULT_MISSION,
@@ -1862,6 +1936,7 @@ def snapshot(app, ctx):
             "ideas": list(reversed(_lounge["ideas"][-LOUNGE_MAX_IDEAS:])),
             "briefings": list(reversed(_lounge["briefings"][-8:])),
             "pending_rewards": list(reversed(_lounge.get("pending_rewards", [])[-MAX_PENDING_REWARDS:])),
+            "reward_log": list(reversed(_lounge.get("reward_log", [])[-16:])),
             "trophy_catalog": [
                 {k: v for k, v in t.items() if k != "shapes"}
                 for t in TROPHY_CATALOG.values()
@@ -2234,14 +2309,36 @@ def lounge_action(app, body, ctx):
         agent_name = str(b.get("agent") or "").strip()
         hint = str(b.get("hint") or "").strip()
         return regenerate_skin(app, agent_name=agent_name, hint=hint, actor=ctx.get("actor", "owner"))
+    if action == "auto_reward":
+        with _lock:
+            _lounge["auto_reward"] = bool(b["enabled"]) if "enabled" in b else (not _lounge.get("auto_reward", True))
+            ar = _lounge["auto_reward"]
+        _save_lounge()
+        audit.log("office.auto_reward", actor=ctx.get("actor", "owner"), enabled=ar)
+        return {"ok": True, "auto_reward": ar}
+    if action == "credit_all_rewards":
+        with _lock:
+            pending = list(_lounge.get("pending_rewards") or [])
+        credited = []
+        for rew in pending:
+            res = award_trophy(
+                app, agent_name=rew.get("agent"), trophy_id=rew.get("suggested_trophy") or "golden_cup",
+                reward_id=rew.get("id") or "", note=rew.get("reason") or "",
+                actor="Dispatcher", reply=False, xp_override=rew.get("suggested_xp"),
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                credited.append(res)
+        return {"ok": True, "credited": len(credited), "items": credited}
     if action == "award_trophy":
         agent_name = str(b.get("agent") or "").strip()
         trophy_id = str(b.get("trophy_id") or b.get("trophy") or "golden_cup").strip()
         reward_id = str(b.get("reward_id") or "").strip()
         note = str(b.get("note") or b.get("reason") or "").strip()
+        xp_ov = b.get("xp")
         return award_trophy(
             app, agent_name=agent_name, trophy_id=trophy_id, reward_id=reward_id,
-            note=note, actor=ctx.get("actor", "owner"), reply=bool(b.get("reply", True)),
+            note=note, actor=str(b.get("actor") or "Dispatcher"), reply=bool(b.get("reply", True)),
+            xp_override=xp_ov,
         )
     if action == "dismiss_reward":
         reward_id = str(b.get("reward_id") or "").strip()
