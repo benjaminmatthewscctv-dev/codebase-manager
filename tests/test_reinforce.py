@@ -1,0 +1,69 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from cbm import reinforce
+
+
+class ReinforceTests(unittest.TestCase):
+    def _reset(self, tmp_file):
+        reinforce._loaded = False
+        reinforce._dirty = False
+        reinforce._last_save = 0.0
+        reinforce._state["episodes"] = []
+        reinforce._state["lessons"] = []
+        reinforce._state["scores"] = {"executors": {}, "tools": {}}
+        reinforce._state["stats"] = {"total_episodes": 0, "total_ok": 0, "total_fail": 0, "total_rewards": 0}
+        return mock.patch.object(reinforce, "_path", lambda: tmp_file)
+
+    def test_tool_and_task_errors_distill_guardrails_and_inject_lessons(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "reinforcement.json"
+            with self._reset(p):
+                reinforce.record_tool_outcome("read_file", "workroom", ok=False, error="FileNotFoundError: no such file 'foo.py'")
+                reinforce.record_tool_outcome("read_file", "workroom", ok=True)
+                reinforce.record_task_outcome(
+                    "t-1", "Refactor parser", executor="local", model="qwen4", scope="workroom",
+                    ok=False, error="returned no report after 17 tool call(s)", turns=17, seconds=42.0,
+                )
+                reinforce.record_task_outcome(
+                    "t-2", "Add unit tests", executor="local", model="qwen4", scope="workroom",
+                    ok=True, turns=5, seconds=12.0,
+                )
+
+                block = reinforce.lessons_for(query="read foo.py and refactor parser", scope="workroom", tool_names=["read_file"])
+                self.assertIn("LEARNED FROM PAST EXPERIENCE", block)
+                self.assertIn("list_files or glob_files", block)
+                self.assertIn("plain-text final report", block)
+
+                rel = reinforce.reliability_hint("local", "qwen4")
+                self.assertIsNotNone(rel)
+                self.assertEqual(rel["ok"], 1)
+                self.assertEqual(rel["fail"], 1)
+                self.assertTrue(p.exists())
+
+    def test_positive_reward_and_feedback_api(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "reinforcement.json"
+            with self._reset(p):
+                res = reinforce.feedback(
+                    None,
+                    {"reward": 1.2, "lesson": "Always verify Android Gradle builds with JBR JAVA_HOME", "scope": "machine", "actor": "Atlas"},
+                    {"actor": "local", "route": "local"},
+                )
+                self.assertTrue(res["ok"])
+                self.assertIsNotNone(res["lesson"])
+                lid = res["lesson"]["id"]
+
+                snap = reinforce.snapshot()
+                self.assertEqual(snap["stats"]["total_rewards"], 1)
+                self.assertEqual(len(snap["lessons"]), 1)
+
+                del_res = reinforce.feedback(None, {"action": "delete_lesson", "id": lid}, {"actor": "local", "route": "local"})
+                self.assertTrue(del_res["removed"])
+                self.assertEqual(len(reinforce.snapshot()["lessons"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

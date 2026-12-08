@@ -2534,6 +2534,16 @@ class Dispatcher:
                   error=res["error"], seconds=round(time.time() - t0, 1), transcript=str(transcript),
                   transcript_sha256=_file_sha(transcript), result_sha256=_sha(res["result"]) if res["result"] else None,
                   result_chars=len(res["result"] or ""))
+        try:
+            from . import reinforce
+            reinforce.record_task_outcome(
+                task["id"], task.get("text") or plan.get("prompt") or "",
+                executor=executor, model=model or "", scope=scope or "read",
+                ok=ok, cancelled=cancelled, error=res["error"] or "",
+                turns=int(res.get("turns") or 0), seconds=round(time.time() - t0, 1),
+            )
+        except Exception:
+            pass
         result = res["result"]
         if result and plan.get("_local_note"):
             result = plan["_local_note"] + "\n\n" + result
@@ -3679,6 +3689,13 @@ class Dispatcher:
                 job += self._accounts_hint(task, box, secrets, for_owner)
             except Exception as e:      # the hint is a help, never a reason for a job to fail
                 print(f"dispatch: could not look for earlier accounts ({e.__class__.__name__}: {_one_line(e, 120)})")
+        try:
+            from . import reinforce
+            rl_block = reinforce.lessons_for(query=prompt, scope=scope, executor="local", tool_names=box.names)
+            if rl_block:
+                rules.append(rl_block)
+        except Exception:
+            pass
         messages = [{"role": "system", "content": "\n".join(rules)}, {"role": "user", "content": job}]
         audit.log("agent.started", task["id"], executor="local", model=model, scope=scope, target=target, cwd=cwd,
                   flags={"url": _opt(self.cfg, "ollama_url") + "/api/chat", "think": False, "options": options,

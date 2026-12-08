@@ -585,6 +585,15 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
 
     _save_lounge()
     audit.log("office.trophy", actor=actor, agent=target["name"], trophy=trophy["id"], xp=trophy["xp"], leveled_up=leveled_up)
+    try:
+        from . import reinforce
+        reinforce.record_reward(
+            level="office", actor=target["name"], reward=1.2,
+            lesson=f"{target['name']} earned {trophy['label']} for: {reason_txt or trophy['description']}",
+            scope="office", context=reason_txt or trophy["label"],
+        )
+    except Exception:
+        pass
 
     if reply:
         threading.Thread(
@@ -1317,6 +1326,13 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             pctx = context_engine.retrieve(pending_topic or transcript, max_chars=700)
             if pctx:
                 prompt_parts.append(pctx)
+        except Exception:
+            pass
+        try:
+            from . import reinforce
+            rl_office = reinforce.lessons_for(query=pending_topic or active_mission, scope="office", max_items=3, max_chars=420)
+            if rl_office:
+                prompt_parts.append(rl_office)
         except Exception:
             pass
         if reply_to_owner:

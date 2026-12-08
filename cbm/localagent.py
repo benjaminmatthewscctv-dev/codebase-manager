@@ -504,13 +504,35 @@ class Toolbox:
                 if w_dec != "allow":
                     return w_why, True
         try:
-            return getattr(self, "_" + name)(args), False
+            res_text = getattr(self, "_" + name)(args)
+            try:
+                from . import reinforce
+                reinforce.record_tool_outcome(name, self.scope, ok=True)
+            except Exception:
+                pass
+            return res_text, False
         except _Denied as e:
+            try:
+                from . import reinforce
+                reinforce.record_tool_outcome(name, self.scope, ok=False, error=str(e), refused=True)
+            except Exception:
+                pass
             return str(e), True
         except _Bad as e:
+            try:
+                from . import reinforce
+                reinforce.record_tool_outcome(name, self.scope, ok=False, error=str(e), refused=False)
+            except Exception:
+                pass
             return str(e), False
         except OSError as e:
-            return f"That did not work: {e.__class__.__name__}: {e.strerror or e}", False
+            err_msg = f"That did not work: {e.__class__.__name__}: {e.strerror or e}"
+            try:
+                from . import reinforce
+                reinforce.record_tool_outcome(name, self.scope, ok=False, error=err_msg, refused=False)
+            except Exception:
+                pass
+            return err_msg, False
 
     def stop(self):
         """The job was cancelled or ran out of time: end a command that is still running."""
