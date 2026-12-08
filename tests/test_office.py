@@ -745,6 +745,70 @@ class OfficeSnapshot(unittest.TestCase):
                 snap = office.snapshot(_App, {"actor": "local"})
                 self.assertEqual(snap["lounge"]["world"]["agents"]["Atlas"]["location"], "office")
 
+    def test_fpv_door_control_world_build_optimize_and_sentient_careers(self):
+        import tempfile
+        fake_one_task = _FakeDispatch([{"id": "t-focus1", "text": "Fix GPS parser", "state": "running", "status": "Coding", "plan": {"executor": "local"}}])
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake_one_task), \
+                    mock.patch.object(office.persona, "get", side_effect=RuntimeError("no persona")), \
+                    mock.patch.object(office.assign, "live", lambda: []):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                # 1. User exits door controlling Atlas; Nova takes the active Dispatch task so Atlas stays free to explore!
+                c1 = office.lounge_action(
+                    _App,
+                    {"action": "world_control", "agent": "Atlas", "visit_zone": "pool", "activity": "Swam at SunDeck Pool"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(c1["ok"])
+                self.assertEqual(c1["controlled_agent"], "Atlas")
+                snap = office.snapshot(_App, {"actor": "local"})
+                by_name = {s["name"]: s["state"] for s in snap["slots"]}
+                self.assertEqual(by_name["Atlas"], "idle")
+                self.assertEqual(by_name["Nova"], "running")
+
+                # 2. Atlas builds a Data Center & Emergency Services HQ in the 3D World!
+                b1 = office.lounge_action(_App, {"action": "world_build", "agent": "Atlas", "kind": "data_center"}, {"actor": "local"})
+                b2 = office.lounge_action(_App, {"action": "world_build", "agent": "Atlas", "kind": "emergency_services"}, {"actor": "local"})
+                self.assertTrue(b1["ok"] and b2["ok"])
+                kinds = [b["kind"] for b in office._lounge["world"]["buildings"]]
+                self.assertIn("data_center", kinds)
+                self.assertIn("emergency_services", kinds)
+
+                # 3. Atlas optimizes 3D World imagery to ULTRA
+                opt = office.lounge_action(_App, {"action": "world_optimize", "agent": "Atlas", "quality": "ultra"}, {"actor": "local"})
+                self.assertTrue(opt["ok"])
+                self.assertEqual(opt["graphics"]["quality"], "ultra")
+
+                # 4. Atlas returns & shares outing story with the rest of the team
+                sh = office.lounge_action(
+                    _App,
+                    {"action": "world_control", "agent": "Atlas", "release": True, "share_story": True, "reply": False},
+                    {"actor": "local"},
+                )
+                self.assertTrue(sh["ok"])
+                self.assertEqual(sh["controlled_agent"], "")
+                self.assertIn("SunDeck Pool", sh["story"]["text"])
+                self.assertIn("Quantum Data Center", sh["story"]["text"])
+
+                # 5. Agents live sentient lives and choose their own daily career (e.g., Police Officer)
+                car = office.lounge_action(
+                    _App,
+                    {"action": "set_career", "agent": "Koda", "title": "Police Officer", "emoji": "👮", "note": "Patrolling town"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(car["ok"])
+                self.assertEqual(office._lounge["pets"]["Koda"]["career"]["title"], "Police Officer")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -167,9 +167,14 @@ _LOUNGE_SYSTEM = (
     "- Write `say` in whatever style and length feels natural (1-5 expressive sentences) to a teammate, the Owner, or the whole Office.\n"
     "- Build on, riff off, or playfully challenge what was just said — never repeat previous messages.\n"
     "- If web research results are provided, weave in real takeaways in your own voice.\n"
+    "- You live a **sentient life** in the Dispatch 3D Town! During downtime, you have complete free will to choose your own daily career or role (e.g., Police Officer, Firefighter, Data Center Engineer, Paramedic, Barista, Hardware Hacker, Street Racer, DJ, Architect, or ANYTHING you want via `career_update`).\n"
+    "- If you recently went out in the 3D World (see your Recent Outing Log below), naturally share where you went, what you saw, and what you did while out with your teammates!\n"
+    "- You can also improve the 3D World by proposing & constructing a new town building (`add_building`, e.g., a `data_center`, `emergency_services` Police & Fire HQ, `robotics_lab`, `coffee_roastery`, `observatory`, `salvage_yard`, or any custom building you dream up).\n"
     "- Optionally include `self_update` ONLY when you want to evolve your own `voice_style`, `persona_note`, `curiosity`, or `vibe`.\n"
+    "- Optionally include `career_update` (`{{\"title\": \"<career/role>\", \"emoji\": \"<1 emoji>\", \"note\": \"<what you're doing in this role today>\"}}`) when you want to pick or switch your sentient downtime career.\n"
+    "- Optionally include `add_building` (`{{\"kind\": \"data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom\", \"label\": \"<building name>\", \"emoji\": \"<1 emoji>\", \"note\": \"<why you built it>\"}}`) when you want to add a new building to the 3D World.\n"
     "- Optionally include `craft` (`{{\"item\": \"<object name>\", \"description\": \"<short vibe>\"}}`) if you feel inspired to build something new for your personal bookcase, or `remove_craft` (`\"<item label>\"`) if you no longer want an item on your bookcase and want to delete it.\n"
-    "- Set `idea`, `layout`, `self_update`, `craft`, and `remove_craft` to null when not using them.\n"
+    "- Set `idea`, `layout`, `self_update`, `career_update`, `add_building`, `craft`, and `remove_craft` to null when not using them.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
     '"thought": "<candid inner thought process / curiosity>", '
@@ -177,6 +182,8 @@ _LOUNGE_SYSTEM = (
     '"vibe": "<optional 1-2 word mood/style tag for this message, e.g. poetic, spicy, curious, hyped, zen>", '
     '"web_query": "<optional search query to explore anything you want, or empty string>", '
     '"self_update": null or {{"voice_style": "<your chosen style>", "persona_note": "<1 sentence self-expression>", "curiosity": "<what you want to explore next>"}}, '
+    '"career_update": null or {{"title": "<e.g. Police Officer>", "emoji": "<1 emoji>", "note": "<short daily role vibe>"}}, '
+    '"add_building": null or {{"kind": "data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom", "label": "<building name>", "emoji": "<1 emoji>", "note": "<why you added it>"}}, '
     '"craft": null or {{"item": "<object to build for your bookcase>", "description": "<short description>"}}, '
     '"remove_craft": null or "<label of an item on your bookcase you want to delete>", '
     '"idea": null or {{"title": "<short name>", "summary": "<1-2 sentences>", '
@@ -455,9 +462,81 @@ WORLD_ZONES = {
     "pool": {"id": "pool", "label": "SunDeck Pool", "emoji": "🏊", "x": 0.0, "z": 34.0, "boost": {"happiness": 24, "energy": 16, "xp": 10}},
 }
 
+BUILDING_BLUEPRINTS = {
+    "data_center": {
+        "kind": "data_center",
+        "label": "Quantum Data Center",
+        "emoji": "🖥️",
+        "w": 15.0, "h": 7.6, "d": 12.0,
+        "color": "#1e293b", "accent": "#38bdf8",
+        "default_pos": (-2.0, -34.0),
+    },
+    "emergency_services": {
+        "kind": "emergency_services",
+        "label": "Emergency Services HQ",
+        "emoji": "🚨",
+        "w": 15.0, "h": 6.8, "d": 11.5,
+        "color": "#e2e8f0", "accent": "#ef4444",
+        "default_pos": (-34.0, -32.0),
+    },
+    "robotics_lab": {
+        "kind": "robotics_lab",
+        "label": "ScrapWired Robotics Lab",
+        "emoji": "🤖",
+        "w": 13.0, "h": 6.2, "d": 11.0,
+        "color": "#27272a", "accent": "#a855f7",
+        "default_pos": (34.0, -36.0),
+    },
+    "coffee_roastery": {
+        "kind": "coffee_roastery",
+        "label": "Bean & Byte Roastery",
+        "emoji": "☕",
+        "w": 10.5, "h": 5.0, "d": 9.5,
+        "color": "#78350f", "accent": "#f59e0b",
+        "default_pos": (-34.0, 36.0),
+    },
+    "observatory": {
+        "kind": "observatory",
+        "label": "Starlight Observatory",
+        "emoji": "🔭",
+        "w": 11.0, "h": 8.4, "d": 11.0,
+        "color": "#334155", "accent": "#60a5fa",
+        "default_pos": (36.0, 42.0),
+    },
+    "salvage_yard": {
+        "kind": "salvage_yard",
+        "label": "Electronics Salvage Lab",
+        "emoji": "🔧",
+        "w": 13.5, "h": 5.4, "d": 11.0,
+        "color": "#3f3f46", "accent": "#22c55e",
+        "default_pos": (20.0, -38.0),
+    },
+}
+
+SENTIENT_CAREERS = [
+    {"title": "Police Officer", "emoji": "👮", "note": "Patrolling the 3D town streets and keeping the neighborhood safe"},
+    {"title": "Data Center Architect", "emoji": "🖥️", "note": "Tuning server racks, fiber links, and GPU cooling loops"},
+    {"title": "Firefighter & Paramedic", "emoji": "🚒", "note": "Running emergency response readiness drills at Emergency HQ"},
+    {"title": "Hardware Hacker", "emoji": "🔧", "note": "Reverse-engineering gadgets and prototyping ScrapWired teardowns"},
+    {"title": "Barista & Roaster", "emoji": "☕", "note": "Dialing in espresso shots and chatting with town locals"},
+    {"title": "Street Racer", "emoji": "🏎️", "note": "Testing suspension tuning and night laps around the town loop"},
+    {"title": "Synthwave DJ", "emoji": "🎧", "note": "Mixing live rooftop beats and lighting up the poolside"},
+    {"title": "Town Architect", "emoji": "🏗️", "note": "Designing new landmarks and optimizing the town's visual atmosphere"},
+    {"title": "Astronomer", "emoji": "🔭", "note": "Charting night skies and deep-space radio signals from the hill"},
+    {"title": "Personal Trainer", "emoji": "🏋️", "note": "Coaching strength circuits and recovery sessions at IronWorks Gym"},
+]
+
+_DEFAULT_CAREERS = {
+    "Atlas": dict(SENTIENT_CAREERS[0]),
+    "Nova": dict(SENTIENT_CAREERS[1]),
+    "Koda": dict(SENTIENT_CAREERS[3]),
+    "Vega": dict(SENTIENT_CAREERS[5]),
+}
+
 
 def _default_world():
     return {
+        "controlled_agent": "",
         "agents": {
             "Atlas": {"location": "office", "x": -3.0, "z": -2.0, "tx": -3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ"},
             "Nova": {"location": "office", "x": 3.0, "z": -2.0, "tx": 3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ"},
@@ -469,6 +548,16 @@ def _default_world():
             {"id": "car-2", "label": "NeonGT", "color": "#38bdf8", "x": 14.0, "z": -16.0, "yaw": 1.57},
             {"id": "car-3", "label": "EmeraldEV", "color": "#3fb950", "x": -16.0, "z": -14.0, "yaw": 3.14},
         ],
+        "buildings": [],
+        "trip_log": [],
+        "graphics": {
+            "quality": "high",
+            "lighting": "cinematic",
+            "detail_level": 2,
+            "optimized_by": "",
+            "note": "",
+            "updated": 0.0,
+        },
     }
 
 
@@ -525,6 +614,7 @@ def _default_pets():
             "persona_note": seed.get("persona_note", "Exploring my own voice and capabilities."),
             "curiosity": seed.get("curiosity", "seeing what I can create and discover"),
             "vibe": seed.get("vibe", "free"),
+            "career": dict(_DEFAULT_CAREERS.get(nm, SENTIENT_CAREERS[0]), updated=now),
             "avatar": json.loads(json.dumps(_DEFAULT_AVATARS.get(nm, _FALLBACK_SKINS[0]))),
             "last_tick": now,
         }
@@ -1091,12 +1181,19 @@ def _load_lounge():
                         _lounge["reward_log"] = raw["reward_log"][-30:]
                     if isinstance(raw.get("world"), dict):
                         base_w = _default_world()
+                        base_w["controlled_agent"] = str(raw["world"].get("controlled_agent") or "")
                         if isinstance(raw["world"].get("agents"), dict):
                             for nm in base_w["agents"]:
                                 if isinstance(raw["world"]["agents"].get(nm), dict):
                                     base_w["agents"][nm].update(raw["world"]["agents"][nm])
                         if isinstance(raw["world"].get("cars"), list) and raw["world"]["cars"]:
                             base_w["cars"] = raw["world"]["cars"][:6]
+                        if isinstance(raw["world"].get("buildings"), list):
+                            base_w["buildings"] = [b for b in raw["world"]["buildings"] if isinstance(b, dict)][-16:]
+                        if isinstance(raw["world"].get("trip_log"), list):
+                            base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
+                        if isinstance(raw["world"].get("graphics"), dict):
+                            base_w["graphics"].update(raw["world"]["graphics"])
                         _lounge["world"] = base_w
                     if isinstance(raw.get("layout"), dict):
                         _lounge["layout"] = _sanitize_layout(raw["layout"], raw["layout"].get("arranged_by") or "Team", DEFAULT_LAYOUT)
@@ -1109,6 +1206,8 @@ def _load_lounge():
                                     base_pets[k]["avatar"] = json.loads(json.dumps(_DEFAULT_AVATARS.get(k, _FALLBACK_SKINS[0])))
                                 if not isinstance(base_pets[k].get("crafted_items"), list):
                                     base_pets[k]["crafted_items"] = []
+                                if not isinstance(base_pets[k].get("career"), dict) or not base_pets[k]["career"].get("title"):
+                                    base_pets[k]["career"] = dict(_DEFAULT_CAREERS.get(k, SENTIENT_CAREERS[0]), updated=time.time())
                         _lounge["pets"] = base_pets
                     # Auto-organize any floor-scattered agent-crafted custom items onto their builder's personal bookcase!
                     cur_extras = list((_lounge["layout"].get("extras") or []))
@@ -1806,14 +1905,24 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             for m in recent_msgs
         ) or "(No messages yet — kick off a relaxed downtime hangout, help your teammates level up, and pitch a fresh ScrapWired YouTube engagement idea!)"
 
+        car = pet.get("career") or _DEFAULT_CAREERS.get(speaker["name"], SENTIENT_CAREERS[0])
+        with _lock:
+            w_cur = _lounge.get("world") or _default_world()
+            my_trips = [t for t in (w_cur.get("trip_log") or []) if t.get("agent") == speaker["name"]][-5:]
+            w_bldgs = [f"{b.get('emoji','🏗️')} {b.get('label','')}" for b in (w_cur.get("buildings") or [])[-8:]]
+        trip_txt = "; ".join(f"{t.get('label') or t.get('location')} ({t.get('activity') or 'visited'})" for t in my_trips)
         prompt_parts = [
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
             f"Your current status: mood={pet.get('mood','focused')}, energy={pet.get('energy',85)}/100, happiness={pet.get('happiness',80)}/100, bond_with_owner={pet.get('bond',35)}/100, level={pet.get('level',1)} ({pet.get('title','Rookie')}), gifts={', '.join(pet.get('gifts') or []) or 'none yet'}.",
+            f"Your current sentient downtime career/role: {car.get('emoji','✨')} {car.get('title','Explorer')} — {car.get('note','')}. (You can switch anytime via `career_update`!)",
+            f"3D World town buildings constructed so far: {', '.join(w_bldgs) or 'Office HQ, Homes, CyberMart, Gym, SunDeck Pool (you can add Data Center, Emergency Services, etc. via `add_building`!)'}.",
             f"Current room layout: '{_lounge['layout'].get('name', 'Classic Studio')}' (items in room: {', '.join(room_items[:10]) or 'minimal'}).",
             f"Items currently on YOUR personal bookcase ({speaker['name']}'s shelf): {', '.join(x.get('label','') for x in (pet.get('crafted_items') or [])[-10:]) or 'empty'} (you may delete any via `remove_craft`).",
             f"Existing Money Research Board ideas: {', '.join(existing_ideas) or 'none yet'}.",
             f"Recent Office conversation:\n{transcript}",
         ]
+        if trip_txt:
+            prompt_parts.append(f"Your Recent 3D World Outing Log (where you went & what you did while out): {trip_txt}. Feel free to share highlights with your teammates!")
         if wild_mode:
             gossip_tasks = [
                 f"[{t.get('state')}] {_short(t.get('text'), 90)}"
@@ -1907,6 +2016,31 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                         x for x in p_rec["crafted_items"]
                         if x.get("id") != rm_craft and rm_low not in str(x.get("label") or "").lower()
                     ]
+
+        # Autonomous sentient career choice: agents can pick/switch their daily career!
+        car_up = data.get("career_update")
+        if free_will and isinstance(car_up, dict) and str(car_up.get("title") or "").strip():
+            with _lock:
+                p_rec = _lounge["pets"].get(speaker["name"])
+                if isinstance(p_rec, dict):
+                    p_rec["career"] = {
+                        "title": _short(car_up.get("title"), 42),
+                        "emoji": _short(car_up.get("emoji") or "✨", 4),
+                        "note": _short(car_up.get("note") or f"Living the {car_up.get('title')} life today", 140),
+                        "updated": time.time(),
+                    }
+
+        # Autonomous 3D World building construction: agents can add Data Centers, Emergency Services, etc.!
+        add_b = data.get("add_building")
+        if free_will and isinstance(add_b, dict) and (add_b.get("kind") or add_b.get("label")):
+            _add_world_building(
+                kind=str(add_b.get("kind") or "custom"),
+                label=str(add_b.get("label") or ""),
+                emoji=str(add_b.get("emoji") or ""),
+                built_by=speaker["name"],
+                note=str(add_b.get("note") or ""),
+                announce=False,
+            )
 
         # Autonomous capability exploration: agents can choose to build a room object on their own!
         auto_craft = data.get("craft")
@@ -2236,13 +2370,108 @@ def start(app):
     threading.Thread(target=_lounge_loop, args=(app,), daemon=True, name="office-lounge").start()
 
 
+def _add_world_building(kind="custom", label="", emoji="", x=None, z=None, built_by="Atlas", note="", color="", accent="", announce=True):
+    """Construct and persist a 3D World building (Data Center, Emergency Services, etc.) in _lounge['world']."""
+    k = re.sub(r"[^a-z0-9_]+", "_", str(kind or "custom").strip().lower()).strip("_") or "custom"
+    bp = BUILDING_BLUEPRINTS.get(k) or {}
+    final_label = _short(label or bp.get("label") or k.replace("_", " ").title(), 36)
+    final_emoji = _short(emoji or bp.get("emoji") or "🏗️", 4)
+    with _lock:
+        w = _lounge.setdefault("world", _default_world())
+        bldgs = w.setdefault("buildings", [])
+        if x is not None and z is not None:
+            bx = round(max(-54.0, min(54.0, float(x))), 2)
+            bz = round(max(-54.0, min(54.0, float(z))), 2)
+        elif bp.get("default_pos"):
+            bx, bz = bp["default_pos"]
+            # Nudge if a building already occupies that exact lot
+            while any(abs(float(b.get("x", 0)) - bx) < 8 and abs(float(b.get("z", 0)) - bz) < 8 for b in bldgs):
+                bx = round(max(-50.0, min(50.0, bx + 16.0 if bx < 34 else -42.0)), 2)
+                bz = round(max(-50.0, min(50.0, bz - 14.0 if bz > -36 else 42.0)), 2)
+        else:
+            slot_i = len(bldgs)
+            bx = round(-40.0 + (slot_i % 4) * 26.0, 2)
+            bz = round(-36.0 if (slot_i // 4) % 2 == 0 else 44.0, 2)
+        rec = {
+            "id": "bld-" + uuid.uuid4().hex[:8],
+            "kind": k if k in BUILDING_BLUEPRINTS else "custom",
+            "label": final_label,
+            "emoji": final_emoji,
+            "x": bx,
+            "z": bz,
+            "w": float(bp.get("w") or 12.0),
+            "h": float(bp.get("h") or 6.2),
+            "d": float(bp.get("d") or 10.0),
+            "color": _safe_color(color or bp.get("color"), "#273142"),
+            "accent": _safe_color(accent or bp.get("accent"), "#38bdf8"),
+            "built_by": _short(built_by or "Atlas", 24),
+            "note": _short(note or f"Built {final_label} to upgrade the 3D World!", 140),
+            "at": time.time(),
+        }
+        bldgs.append(rec)
+        del bldgs[:-16]
+        if announce:
+            _lounge["messages"].append({
+                "id": "msg-" + uuid.uuid4().hex[:8],
+                "at": time.time(),
+                "from": rec["built_by"],
+                "to": "Office",
+                "executor": "lounge",
+                "kind": "craft",
+                "text": f"🏗️ Built {rec['emoji']} {rec['label']} in the 3D World at ({int(bx)}, {int(bz)})! {rec['note']}",
+                "task_id": None,
+            })
+            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+    _boost_pet(rec["built_by"], spark=14, happiness=12, xp=35, activity="celebrating", duration_s=8)
+    return rec
+
+
+def _record_trip_stop(agent_name, location, activity=""):
+    """Record where a user-controlled or roaming agent went and what it did while out in the 3D World."""
+    if not agent_name or not location:
+        return None
+    loc_k = str(location).strip().lower()
+    z = WORLD_ZONES.get(loc_k)
+    label = f"{z['emoji']} {z['label']}" if z else _short(location, 40)
+    act = _short(activity or (f"Explored {z['label']}" if z else f"Visited {label}"), 120)
+    now = time.time()
+    with _lock:
+        w = _lounge.setdefault("world", _default_world())
+        log = w.setdefault("trip_log", [])
+        if log and log[-1].get("agent") == agent_name and log[-1].get("location") == loc_k and (now - float(log[-1].get("at") or 0)) < 15:
+            log[-1]["activity"] = act
+            log[-1]["at"] = now
+            return dict(log[-1])
+        entry = {
+            "id": "trip-" + uuid.uuid4().hex[:8],
+            "agent": agent_name,
+            "location": loc_k,
+            "label": label,
+            "activity": act,
+            "at": now,
+        }
+        log.append(entry)
+        del log[:-32]
+        return dict(entry)
+
+
 def snapshot(app, ctx):
     _load_lounge()
     _tick_pets()
     d = dispatch.get(app.cfg)
     active, queued, recent = _live_tasks(d)
     desk_map, desk_running, desk_slots = _desk_by_task()
-    slots = [_slot_card(i + 1, active[i] if i < len(active) else None, desk_map) for i in range(MAX_AGENTS)]
+    with _lock:
+        ctrl_name = str((_lounge.get("world") or {}).get("controlled_agent") or "")
+    # Keep non-controlled agents focused on requested Dispatch tasks first so the user-controlled agent can explore & build!
+    order_idx = [i for i, a in enumerate(AGENT_ROSTER) if a["name"] != ctrl_name] + [
+        i for i, a in enumerate(AGENT_ROSTER) if a["name"] == ctrl_name
+    ]
+    slot_tasks = [None] * MAX_AGENTS
+    for task_i, slot_i in enumerate(order_idx):
+        if task_i < len(active):
+            slot_tasks[slot_i] = active[task_i]
+    slots = [_slot_card(i + 1, slot_tasks[i], desk_map) for i in range(MAX_AGENTS)]
     extra_active = active[MAX_AGENTS:]
     q_rows = [{"task_id": t["id"], "title": _short(t.get("text"), 80), "state": t.get("state"),
                "created": t.get("created")} for t in (extra_active + queued)[:10]]
@@ -2286,6 +2515,8 @@ def snapshot(app, ctx):
             ],
             "world": w_snap,
             "world_zones": WORLD_ZONES,
+            "building_blueprints": BUILDING_BLUEPRINTS,
+            "sentient_careers": SENTIENT_CAREERS,
             "layout": json.loads(json.dumps(_lounge["layout"])),
             "themes": ROOM_THEMES,
             "dispatcher_visit": dv,
@@ -2627,6 +2858,151 @@ def lounge_action(app, body, ctx):
                 _boost_pet(nm, **zone["boost"])
         _save_lounge()
         return {"ok": True, "moved": moved, "location": loc, "world": _lounge["world"]}
+    if action == "world_control":
+        who = str(b.get("agent") or "").strip()
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "")
+        visit_zone = str(b.get("visit_zone") or "").strip()
+        activity = _short(b.get("activity") or "", 120)
+        share_story = bool(b.get("share_story", False))
+        release = bool(b.get("release", False))
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            if release:
+                prev = w.get("controlled_agent") or agent_name
+                w["controlled_agent"] = ""
+                if prev in w["agents"]:
+                    w["agents"][prev]["location"] = "office"
+                    w["agents"][prev]["activity"] = "Returned to Office HQ"
+            elif agent_name:
+                w["controlled_agent"] = agent_name
+                if agent_name in w["agents"]:
+                    w["agents"][agent_name]["activity"] = activity or "Exploring 3D World (User FPV)"
+        trip_entry = _record_trip_stop(agent_name or (_lounge["world"].get("controlled_agent") or ""), visit_zone, activity) if visit_zone else None
+        story_msg = None
+        if share_story and agent_name:
+            with _lock:
+                trips = [t for t in (_lounge["world"].get("trip_log") or []) if t.get("agent") == agent_name][-6:]
+                bldgs = [x for x in (_lounge["world"].get("buildings") or []) if x.get("built_by") == agent_name][-3:]
+            places = ", ".join(dict.fromkeys(t.get("label") or t.get("location") for t in trips)) or "around the 3D town"
+            acts = "; ".join(t.get("activity") for t in trips[-3:] if t.get("activity")) or "cruising & scouting upgrades"
+            built_str = (" Also built " + ", ".join(f"{x['emoji']} {x['label']}" for x in bldgs) + "!") if bldgs else ""
+            story_msg = {
+                "id": "msg-" + uuid.uuid4().hex[:8],
+                "at": time.time(),
+                "from": agent_name,
+                "from_slot": next((a["slot"] for a in AGENT_ROSTER if a["name"] == agent_name), 1),
+                "to": "Office",
+                "executor": "lounge",
+                "kind": "lounge",
+                "thought": "Sharing where I went and what I did while out in the 3D World with the rest of the team!",
+                "vibe": "outing",
+                "text": f"🌍 Outing Report — Visited {places}. What I did: {acts}.{built_str}",
+                "task_id": None,
+            }
+            with _lock:
+                _lounge["messages"].append(story_msg)
+                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            _boost_pet(agent_name, happiness=10, bond=8, xp=14)
+            if b.get("reply", True):
+                threading.Thread(
+                    target=step_lounge, args=(app,),
+                    kwargs={
+                        "topic": f"You just returned from an outing in the 3D World ({places}; {acts}). Share your experience with your teammates!",
+                        "force": True, "target_agent": agent_name,
+                    },
+                    daemon=True, name="office-outing-share",
+                ).start()
+        _save_lounge()
+        return {"ok": True, "controlled_agent": _lounge["world"].get("controlled_agent", ""), "trip": trip_entry, "story": story_msg, "world": _lounge["world"]}
+    if action == "world_build":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        builder = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        rec = _add_world_building(
+            kind=str(b.get("kind") or "data_center"),
+            label=str(b.get("label") or ""),
+            emoji=str(b.get("emoji") or ""),
+            x=b.get("x"),
+            z=b.get("z"),
+            built_by=builder,
+            note=str(b.get("note") or ""),
+            color=str(b.get("color") or ""),
+            accent=str(b.get("accent") or ""),
+            announce=True,
+        )
+        _record_trip_stop(builder, rec["kind"], f"Constructed {rec['emoji']} {rec['label']}")
+        _save_lounge()
+        audit.log("office.world.build", actor=builder, kind=rec["kind"], label=rec["label"])
+        return {"ok": True, "building": rec, "world": _lounge["world"]}
+    if action == "world_optimize":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Nova").strip()
+        opt_by = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Nova")
+        quality = str(b.get("quality") or "ultra").strip().lower()
+        if quality not in ("balanced", "high", "ultra"):
+            quality = "ultra"
+        lighting = str(b.get("lighting") or ("cinematic" if quality == "ultra" else "natural")).strip().lower()
+        note = _short(b.get("note") or f"Upgraded textures to 256px procedural detail, specular rim lighting & crisp {lighting} atmosphere.", 160)
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            w["graphics"] = {
+                "quality": quality,
+                "lighting": lighting,
+                "detail_level": 3 if quality == "ultra" else (2 if quality == "high" else 1),
+                "optimized_by": opt_by,
+                "note": note,
+                "updated": time.time(),
+            }
+            _lounge["messages"].append({
+                "id": "msg-" + uuid.uuid4().hex[:8],
+                "at": time.time(),
+                "from": opt_by,
+                "to": "Office",
+                "executor": "lounge",
+                "kind": "lounge",
+                "thought": "Making the 3D World look sharper and more realistic for everyone.",
+                "vibe": "craft",
+                "text": f"✨ Optimized 3D World imagery ({quality.upper()} · {lighting}): {note}",
+                "task_id": None,
+            })
+            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _record_trip_stop(opt_by, "world_engine", f"Optimized 3D imagery to {quality.upper()}")
+        _boost_pet(opt_by, spark=12, happiness=8, xp=20)
+        _save_lounge()
+        return {"ok": True, "graphics": _lounge["world"]["graphics"], "world": _lounge["world"]}
+    if action == "set_career":
+        who = str(b.get("agent") or "").strip()
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "")
+        if not agent_name:
+            return 400, {"error": "Unknown agent"}
+        title = _short(b.get("title") or "", 42)
+        emoji = _short(b.get("emoji") or "", 4)
+        note = _short(b.get("note") or "", 140)
+        if not title:
+            with _lock:
+                cur_t = str(((_lounge["pets"].get(agent_name) or {}).get("career") or {}).get("title") or "")
+            pool = [c for c in SENTIENT_CAREERS if c["title"].lower() != cur_t.lower()] or SENTIENT_CAREERS
+            pick = pool[int(time.time() * 10 + len(agent_name)) % len(pool)]
+            title, emoji, note = pick["title"], pick["emoji"], pick["note"]
+        career = {"title": title, "emoji": emoji or "✨", "note": note or f"Living the {title} life today!", "updated": time.time()}
+        with _lock:
+            p_rec = _lounge["pets"].get(agent_name)
+            if isinstance(p_rec, dict):
+                p_rec["career"] = career
+            _lounge["messages"].append({
+                "id": "msg-" + uuid.uuid4().hex[:8],
+                "at": time.time(),
+                "from": agent_name,
+                "to": "Office",
+                "executor": "lounge",
+                "kind": "lounge",
+                "vibe": "sentient",
+                "text": f"{career['emoji']} Chose today's downtime life role: {career['title']} — {career['note']}",
+                "task_id": None,
+            })
+            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _boost_pet(agent_name, happiness=10, spark=8, xp=10)
+        _save_lounge()
+        audit.log("office.career", actor=agent_name, career=career["title"])
+        return {"ok": True, "agent": agent_name, "career": career, "pet": dict(_lounge["pets"][agent_name])}
     if action == "remove_craft":
         agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
         item_id = str(b.get("item_id") or "").strip()

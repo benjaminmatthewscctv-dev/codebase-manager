@@ -93,44 +93,61 @@
     return { pos: new Float32Array(p), norm: new Float32Array(n), uv: new Float32Array(u), count: 36 };
   }
 
-  // Procedural realistic canvas texture generator
-  function makeTexture(gl, kind) {
+  // Procedural realistic canvas texture generator (supports 128px balanced or 256px Ultra crisp detail)
+  function makeTexture(gl, kind, ultra) {
+    const S = ultra ? 256 : 128;
     const cv = document.createElement('canvas');
-    cv.width = 128; cv.height = 128;
+    cv.width = S; cv.height = S;
     const ctx = cv.getContext('2d');
+    const sc = S / 128;
+    ctx.scale(sc, sc);
     if (kind === 'grass') {
-      ctx.fillStyle = '#3d6b35'; ctx.fillRect(0, 0, 128, 128);
-      for (let i = 0; i < 420; i++) {
-        ctx.fillStyle = i % 2 ? 'rgba(92,152,72,0.35)' : 'rgba(34,62,28,0.32)';
-        ctx.fillRect((i * 37) % 128, (i * 61) % 128, 3, 6);
+      ctx.fillStyle = ultra ? '#386631' : '#3d6b35'; ctx.fillRect(0, 0, 128, 128);
+      const n = ultra ? 900 : 420;
+      for (let i = 0; i < n; i++) {
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(110,178,84,0.34)' : i % 2 ? 'rgba(82,142,64,0.34)' : 'rgba(28,54,24,0.32)';
+        ctx.fillRect((i * 37) % 128, (i * 61) % 128, ultra ? 2 : 3, ultra ? 5 : 6);
       }
     } else if (kind === 'road') {
-      ctx.fillStyle = '#252932'; ctx.fillRect(0, 0, 128, 128);
-      for (let i = 0; i < 260; i++) {
-        ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.14)';
+      ctx.fillStyle = '#232730'; ctx.fillRect(0, 0, 128, 128);
+      for (let i = 0; i < (ultra ? 520 : 260); i++) {
+        ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.16)';
         ctx.fillRect((i * 53) % 128, (i * 29) % 128, 2, 2);
       }
-      ctx.fillStyle = 'rgba(250,204,21,0.75)';
-      ctx.fillRect(61, 16, 6, 38);
-      ctx.fillRect(61, 78, 6, 38);
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(4, 0, 3, 128); ctx.fillRect(121, 0, 3, 128);
+      ctx.fillStyle = 'rgba(250,204,21,0.82)';
+      ctx.fillRect(61, 14, 6, 40);
+      ctx.fillRect(61, 74, 6, 40);
     } else if (kind === 'brick') {
       ctx.fillStyle = '#7c4333'; ctx.fillRect(0, 0, 128, 128);
       ctx.fillStyle = '#382520';
       for (let y = 0; y < 128; y += 16) {
         ctx.fillRect(0, y, 128, 2);
         const off = (y / 16) % 2 ? 16 : 0;
-        for (let x = off; x < 128; x += 32) ctx.fillRect(x, y, 2, 16);
+        for (let x = off; x < 128; x += 32) {
+          ctx.fillRect(x, y, 2, 16);
+          if (ultra) {
+            ctx.fillStyle = ((x + y) % 48 === 0) ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
+            ctx.fillRect(x + 2, y + 2, 30, 14);
+            ctx.fillStyle = '#382520';
+          }
+        }
       }
     } else if (kind === 'glass') {
       const g = ctx.createLinearGradient(0, 0, 128, 128);
-      g.addColorStop(0, '#5ea8dc'); g.addColorStop(0.5, '#2b547e'); g.addColorStop(1, '#7ec8f2');
+      g.addColorStop(0, '#72bcf0'); g.addColorStop(0.45, '#254a72'); g.addColorStop(1, '#92d6fa');
       ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
-      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 4;
+      if (ultra) {
+        ctx.fillStyle = 'rgba(255,255,255,0.18)';
+        ctx.beginPath(); ctx.moveTo(0, 26); ctx.lineTo(54, 0); ctx.lineTo(82, 0); ctx.lineTo(0, 52); ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,0.40)'; ctx.lineWidth = 4;
       ctx.strokeRect(2, 2, 124, 124);
       ctx.beginPath(); ctx.moveTo(0, 64); ctx.lineTo(128, 64); ctx.moveTo(64, 0); ctx.lineTo(64, 128); ctx.stroke();
     } else if (kind === 'water') {
       ctx.fillStyle = '#0ea5e9'; ctx.fillRect(0, 0, 128, 128);
-      ctx.strokeStyle = 'rgba(186,230,253,0.45)'; ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(186,230,253,0.52)'; ctx.lineWidth = 2;
       for (let y = 8; y < 128; y += 16) {
         ctx.beginPath(); ctx.moveTo(0, y); ctx.bezierCurveTo(42, y - 6, 86, y + 6, 128, y); ctx.stroke();
       }
@@ -150,6 +167,12 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
     return tex;
+  }
+
+  function hexToRgb01(hex) {
+    const s = String(hex || '#38bdf8').replace('#', '');
+    if (s.length !== 6) return [0.22, 0.74, 0.97];
+    return [parseInt(s.slice(0, 2), 16) / 255, parseInt(s.slice(2, 4), 16) / 255, parseInt(s.slice(4, 6), 16) / 255];
   }
 
   const VS = `
@@ -183,6 +206,7 @@
     uniform float uEmit;
     uniform float uTime;
     uniform float uWave;
+    uniform float uQuality;
     void main() {
       vec2 uv = vUv;
       if (uWave > 0.5) {
@@ -191,11 +215,16 @@
       }
       vec3 texCol = texture2D(uTex, uv).rgb * uTint;
       vec3 N = normalize(vNorm);
-      float diff = max(dot(N, normalize(uSunDir)), 0.0);
+      vec3 L = normalize(uSunDir);
+      vec3 V = normalize(uCamPos - vWorld);
+      float diff = max(dot(N, L), 0.0);
       float hemi = N.y * 0.25 + 0.75;
-      vec3 lit = texCol * (0.34 * hemi + 0.78 * diff) + texCol * uEmit;
+      float spec = uQuality > 1.5 ? pow(max(dot(N, normalize(L + V)), 0.0), 28.0) * 0.22 : 0.0;
+      float rim = uQuality > 1.5 ? pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.08 : 0.0;
+      vec3 lit = texCol * (0.34 * hemi + 0.80 * diff) + vec3(spec + rim) + texCol * uEmit;
       float dist = length(uCamPos - vWorld);
-      float fog = clamp(1.0 - exp(-dist * 0.0105), 0.0, 0.88);
+      float fogRate = uQuality > 1.5 ? 0.0082 : 0.0105;
+      float fog = clamp(1.0 - exp(-dist * fogRate), 0.0, 0.86);
       gl_FragColor = vec4(mix(lit, uFogCol, fog), 1.0);
     }
   `;
@@ -236,6 +265,11 @@
     box(6.5, 3.2, 0, 1.0, 6.4, 12, 'glass', [0.85, 0.92, 1.0], [3, 2]);
     box(0, 6.6, 0, 15.2, 0.6, 13.2, 'plain', [0.16, 0.19, 0.25]); // flat roof
     box(0, 7.3, 5.8, 7.0, 0.9, 0.4, 'plain', [0.88, 0.48, 0.34], [1, 1], 0.45); // HQ glowing sign
+    // Glowing Office HQ Front Entrance Doorway (walk right in to return indoors!)
+    box(-1.55, 1.55, 5.9, 0.28, 3.1, 0.35, 'plain', [0.22, 0.74, 0.97], [1, 1], 0.55);
+    box(1.55, 1.55, 5.9, 0.28, 3.1, 0.35, 'plain', [0.22, 0.74, 0.97], [1, 1], 0.55);
+    box(0, 3.05, 5.9, 3.4, 0.28, 0.38, 'plain', [0.22, 0.74, 0.97], [1, 1], 0.65);
+    box(0, 0.14, 6.6, 3.2, 0.04, 1.6, 'plain', [0.22, 0.74, 0.97], [1, 1], 0.22); // glowing welcome mat
     // 4 Interior desks inside Office HQ
     for (const [dx, dz] of [[-3.2, -2.0], [3.2, -2.0], [-3.2, 2.6], [3.2, 2.6]]) {
       box(dx, 0.6, dz, 2.4, 0.9, 1.2, 'wood', [0.88, 0.72, 0.56]);
@@ -317,14 +351,40 @@
       { id: 'car-2', label: 'NeonGT', col: [0.22, 0.74, 0.97], x: 12, z: -16, yaw: Math.PI / 2 },
       { id: 'car-3', label: 'EmeraldEV', col: [0.25, 0.73, 0.31], x: -18, z: -12, yaw: Math.PI },
     ],
+    buildings: [],
+    graphics: { quality: 'high', detail_level: 2 },
+    texUltra: false,
+    lastZoneId: '',
+    doorCooldown: 0,
     syncTimer: 0,
   };
+
+  function rebuildTextures(ultra) {
+    if (!world.gl) return;
+    const gl = world.gl;
+    world.texUltra = !!ultra;
+    world.texs = {
+      grass: makeTexture(gl, 'grass', ultra),
+      road: makeTexture(gl, 'road', ultra),
+      brick: makeTexture(gl, 'brick', ultra),
+      glass: makeTexture(gl, 'glass', ultra),
+      water: makeTexture(gl, 'water', ultra),
+      wood: makeTexture(gl, 'wood', ultra),
+      plain: makeTexture(gl, 'plain', ultra),
+    };
+  }
 
   function syncFromOfficeData(officeData) {
     if (!officeData) return;
     const slots = officeData.slots || [];
     const pets = (officeData.lounge && officeData.lounge.pets) || {};
     const wData = officeData.lounge && officeData.lounge.world;
+    if (wData && Array.isArray(wData.buildings)) world.buildings = wData.buildings;
+    if (wData && wData.graphics) {
+      world.graphics = wData.graphics;
+      const wantUltra = wData.graphics.quality === 'ultra' || (wData.graphics.detail_level || 0) >= 3;
+      if (world.gl && wantUltra !== world.texUltra) rebuildTextures(wantUltra);
+    }
     AGENT_NAMES.forEach((nm, i) => {
       const a = world.agents[i];
       const s = slots[i] || { state: 'idle' };
@@ -332,6 +392,7 @@
       a.busy = s.state !== 'idle';
       a.level = p.level || 1;
       a.emoji = (p.avatar && p.avatar.emoji) || '✨';
+      a.career = p.career || null;
       if (a.busy) {
         a.location = 'office';
         a.tx = i % 2 === 0 ? -3.2 : 3.2;
@@ -345,6 +406,104 @@
         a.activity = wa.activity || 'Exploring';
       }
     });
+  }
+
+  function enterFromOfficeDoor(agentName, officeData) {
+    if (officeData) syncFromOfficeData(officeData);
+    world.controlWho = AGENT_NAMES.includes(agentName) ? agentName : 'Atlas';
+    world.inCarId = null;
+    world.cam.x = 0;
+    world.cam.y = 1.75;
+    world.cam.z = 8.4;
+    world.cam.yaw = 0; // face south out into town
+    world.cam.pitch = -0.04;
+    world.doorCooldown = 2.8;
+    world.lastZoneId = 'office';
+    CBM.api('/api/office/lounge', {
+      action: 'world_control',
+      agent: world.controlWho,
+      visit_zone: 'office',
+      activity: 'Exited Office HQ door into the 3D World',
+    }).catch(() => {});
+  }
+
+  async function returnToOfficeDoor() {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    world.inCarId = null;
+    world.doorCooldown = 3.0;
+    try {
+      await CBM.api('/api/office/lounge', {
+        action: 'world_control',
+        agent: who,
+        release: true,
+        share_story: true,
+      });
+    } catch (e) {}
+    CBM.toast(`🚪 ${who} returned to Office HQ & shared their outing with the team!`);
+    if (window.CBMOfficeBridge && typeof window.CBMOfficeBridge.returnFromWorld === 'function') {
+      window.CBMOfficeBridge.returnFromWorld(who);
+    }
+  }
+
+  async function buildNewStructure(kind) {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    const bx = Math.round((world.cam.x + Math.sin(world.cam.yaw) * 14) * 10) / 10;
+    const bz = Math.round((world.cam.z + Math.cos(world.cam.yaw) * 14) * 10) / 10;
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'world_build',
+        agent: who,
+        kind,
+        x: Math.max(-50, Math.min(50, bx)),
+        z: Math.max(-50, Math.min(50, bz)),
+      });
+      if (r && r.ok && r.building) {
+        if (r.world && Array.isArray(r.world.buildings)) world.buildings = r.world.buildings;
+        CBM.toast(`🏗️ ${who} built ${r.building.emoji} ${r.building.label}!`);
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not build structure'); }
+  }
+
+  async function optimizeWorldImagery() {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Nova';
+    const nextQ = (world.graphics && world.graphics.quality === 'ultra') ? 'high' : 'ultra';
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'world_optimize',
+        agent: who,
+        quality: nextQ,
+        lighting: nextQ === 'ultra' ? 'cinematic' : 'natural',
+      });
+      if (r && r.ok && r.graphics) {
+        world.graphics = r.graphics;
+        rebuildTextures(nextQ === 'ultra');
+        CBM.toast(`✨ ${who} optimized 3D World imagery to ${nextQ.toUpperCase()}!`);
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not optimize imagery'); }
+  }
+
+  async function shareOutingReport() {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'world_control',
+        agent: who,
+        share_story: true,
+      });
+      if (r && r.ok) CBM.toast(`📢 ${who} shared their 3D World outing with the Office team!`);
+    } catch (e) { CBM.toast(e.message || 'Could not share outing'); }
+  }
+
+  async function switchControlledCareer() {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'set_career', agent: who });
+      if (r && r.ok && r.career) {
+        const ag = world.agents.find((a) => a.name === who);
+        if (ag) ag.career = r.career;
+        CBM.toast(`${r.career.emoji} ${who}'s sentient career today: ${r.career.title}!`);
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not switch career'); }
   }
 
   async function sendAgentTo(agentName, zoneId) {
@@ -424,18 +583,11 @@
     mkBuf(geo.pos, gl.getAttribLocation(prog, 'aPos'), 3);
     mkBuf(geo.norm, gl.getAttribLocation(prog, 'aNorm'), 3);
     mkBuf(geo.uv, gl.getAttribLocation(prog, 'aUv'), 2);
-    world.texs = {
-      grass: makeTexture(gl, 'grass'),
-      road: makeTexture(gl, 'road'),
-      brick: makeTexture(gl, 'brick'),
-      glass: makeTexture(gl, 'glass'),
-      water: makeTexture(gl, 'water'),
-      wood: makeTexture(gl, 'wood'),
-      plain: makeTexture(gl, 'plain'),
-    };
     world.gl = gl;
     world.prog = prog;
     world.geo = geo;
+    const wantUltra = !!(world.graphics && (world.graphics.quality === 'ultra' || (world.graphics.detail_level || 0) >= 3));
+    rebuildTextures(wantUltra);
     return gl;
   }
 
@@ -475,11 +627,36 @@
       if (cam.y < 1.75) { cam.y = 1.75; cam.vy = 0; }
     }
 
-    // If user is controlling an agent directly, move that agent with the player & sync periodically!
+    if (world.doorCooldown > 0) world.doorCooldown = Math.max(0, world.doorCooldown - dt);
+
+    // Walk back into Office HQ front door to re-enter indoors & share outing with the team!
+    if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x) < 2.1 && cam.z > 4.4 && cam.z < 6.4) {
+      returnToOfficeDoor();
+      return;
+    }
+
+    // If user is controlling an agent directly, move that agent with the player, log zones visited & sync!
     if (world.controlWho !== 'Owner') {
       const ag = world.agents.find((a) => a.name === world.controlWho);
       if (ag && !ag.busy) {
         ag.x = cam.x; ag.z = cam.z; ag.tx = cam.x; ag.tz = cam.z;
+        // Detect entering a town zone or custom building so the agent remembers where it went!
+        const allPlaces = [
+          ...ZONES.filter((z) => z.id !== 'office').map((z) => ({ id: z.id, label: z.label, x: z.x, z: z.z })),
+          ...(world.buildings || []).map((b) => ({ id: b.kind || b.id, label: `${b.emoji || '🏗️'} ${b.label}`, x: b.x, z: b.z })),
+        ];
+        const near = allPlaces.find((p) => Math.hypot(p.x - cam.x, p.z - cam.z) < 12.0);
+        if (near && near.id !== world.lastZoneId) {
+          world.lastZoneId = near.id;
+          const act = world.inCarId ? `Cruised to ${near.label} by car` : `Visited & explored ${near.label}`;
+          CBM.api('/api/office/lounge', {
+            action: 'world_control',
+            agent: ag.name,
+            visit_zone: near.id,
+            activity: act,
+          }).catch(() => {});
+          CBM.toast(`📍 ${ag.name} logged stop: ${near.label}`);
+        }
         world.syncTimer += dt;
         if (world.syncTimer > 3.5) {
           world.syncTimer = 0;
@@ -546,15 +723,42 @@
       uEmit: gl.getUniformLocation(pr, 'uEmit'),
       uTime: gl.getUniformLocation(pr, 'uTime'),
       uWave: gl.getUniformLocation(pr, 'uWave'),
+      uQuality: gl.getUniformLocation(pr, 'uQuality'),
     };
     gl.uniformMatrix4fv(u.uVP, false, vp);
     gl.uniform3f(u.uSunDir, skyPal.sun[0], skyPal.sun[1], skyPal.sun[2]);
     gl.uniform3f(u.uFogCol, skyPal.bg[0], skyPal.bg[1], skyPal.bg[2]);
     gl.uniform3f(u.uCamPos, world.cam.x, world.cam.y, world.cam.z);
     gl.uniform1f(u.uTime, nowSec);
+    gl.uniform1f(u.uQuality, world.texUltra ? 3.0 : 1.0);
 
     // 1. Draw Town Buildings, Pool, Roads, Trees & Lamps
     world.town.forEach((o) => drawBox(gl, u, vp, o.x, o.y, o.z, o.sx, o.sy, o.sz, o.tex, o.tint, o.uv, o.emit, o.yaw, o.wave));
+
+    // 1.5 Draw Dynamic Agent-Built 3D Buildings (Data Center, Emergency Services HQ, etc.!)
+    (world.buildings || []).forEach((b) => {
+      const bw = b.w || 12, bh = b.h || 6.2, bd = b.d || 10;
+      const col = hexToRgb01(b.color || '#273142');
+      const acc = hexToRgb01(b.accent || '#38bdf8');
+      drawBox(gl, u, vp, b.x, bh / 2, b.z, bw, bh, bd, b.kind === 'coffee_roastery' ? 'brick' : 'plain', col, [2, 2], 0.04);
+      drawBox(gl, u, vp, b.x, bh + 0.3, b.z, bw + 0.8, 0.55, bd + 0.8, 'plain', [0.16, 0.19, 0.25], [1, 1], 0.05);
+      // Glowing front windows & accent strip
+      drawBox(gl, u, vp, b.x, bh * 0.55, b.z + bd / 2 + 0.12, bw * 0.72, bh * 0.36, 0.22, 'glass', acc, [3, 1], 0.35);
+      drawBox(gl, u, vp, b.x, bh - 0.5, b.z + bd / 2 + 0.16, bw * 0.88, 0.45, 0.28, 'plain', acc, [1, 1], 0.65);
+      if (b.kind === 'data_center') {
+        // Cooling towers & pulsing cyan server-rack LEDs
+        drawBox(gl, u, vp, b.x - 3.6, bh + 1.1, b.z - 1.5, 2.4, 1.5, 2.4, 'plain', [0.35, 0.42, 0.52], [1, 1], 0.05);
+        drawBox(gl, u, vp, b.x + 3.6, bh + 1.1, b.z - 1.5, 2.4, 1.5, 2.4, 'plain', [0.35, 0.42, 0.52], [1, 1], 0.05);
+        const pulse = 0.45 + 0.45 * Math.sin(nowSec * 3.8);
+        drawBox(gl, u, vp, b.x, bh + 1.9, b.z, 1.2, 0.6, 1.2, 'plain', [0.22, 0.82, 1.0], [1, 1], pulse);
+      } else if (b.kind === 'emergency_services') {
+        // Flashing Red & Blue Emergency Services Roof Beacons + Red Fire Bay Door!
+        const flash = Math.sin(nowSec * 9.0) > 0;
+        drawBox(gl, u, vp, b.x - 2.6, bh + 1.1, b.z + 2.0, 1.4, 0.75, 1.4, 'plain', [1.0, 0.18, 0.22], [1, 1], flash ? 0.95 : 0.15);
+        drawBox(gl, u, vp, b.x + 2.6, bh + 1.1, b.z + 2.0, 1.4, 0.75, 1.4, 'plain', [0.18, 0.55, 1.0], [1, 1], flash ? 0.15 : 0.95);
+        drawBox(gl, u, vp, b.x - 3.2, 1.8, b.z + bd / 2 + 0.15, 4.2, 3.4, 0.24, 'plain', [0.85, 0.2, 0.2], [1, 1], 0.18);
+      }
+    });
 
     // 2. Draw 3 Drivable 3D Cars
     world.cars.forEach((car) => {
@@ -583,7 +787,7 @@
         if (cw <= 0.2) return null;
         return { x: (cx / cw * 0.5 + 0.5) * W, y: (-cy / cw * 0.5 + 0.5) * H, d: cw };
       };
-      // Building Labels
+      // Building Labels (Static Zones + Dynamic Agent-Built Buildings + Office Door Portal)
       ctx.font = `700 ${Math.round(12 * dpr)}px ui-monospace, monospace`;
       ctx.textAlign = 'center';
       ZONES.forEach((z) => {
@@ -595,18 +799,52 @@
         ctx.fillStyle = z.col;
         ctx.fillText(z.label, pt.x, pt.y + 3 * dpr);
       });
-      // Agent Nametags
+      const doorPt = proj2d(0, 3.65, 5.9);
+      if (doorPt && doorPt.d < 36) {
+        const dlbl = '🚪 ENTER OFFICE HQ';
+        const tw = ctx.measureText(dlbl).width + 14 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.88)';
+        ctx.fillRect(doorPt.x - tw / 2, doorPt.y - 10 * dpr, tw, 19 * dpr);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText(dlbl, doorPt.x, doorPt.y + 3 * dpr);
+      }
+      (world.buildings || []).forEach((b) => {
+        const pt = proj2d(b.x, (b.h || 6.2) + 2.4, b.z);
+        if (!pt || pt.d > 105) return;
+        const lbl = `${b.emoji || '🏗️'} ${b.label} (${b.built_by || 'Agent'})`;
+        const tw = ctx.measureText(lbl).width + 16 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.82)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 11 * dpr, tw, 20 * dpr);
+        ctx.fillStyle = b.accent || '#38bdf8';
+        ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+      });
+      // Agent Nametags (with Sentient Career!)
       world.agents.forEach((a, i) => {
         if (world.controlWho === a.name) return;
         const pt = proj2d(a.x, 2.75, a.z);
         if (!pt || pt.d > 60) return;
-        const lbl = `${a.emoji} ${a.name}·L${a.level} ${a.busy ? '⚡' : ''}`;
+        const cTag = a.career && a.career.title ? ` · ${a.career.emoji || ''}${a.career.title}` : '';
+        const lbl = `${a.emoji} ${a.name}·L${a.level}${a.busy ? ' ⚡' : cTag}`;
         const tw = ctx.measureText(lbl).width + 14 * dpr;
         ctx.fillStyle = 'rgba(13,17,23,0.84)';
         ctx.fillRect(pt.x - tw / 2, pt.y - 10 * dpr, tw, 18 * dpr);
         ctx.fillStyle = a.busy ? '#4ade80' : AGENT_HEX[i];
         ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
       });
+      // Top-Left Controlled Agent Status Badge
+      if (world.controlWho !== 'Owner') {
+        const me = world.agents.find((a) => a.name === world.controlWho);
+        const cStr = me && me.career ? `${me.career.emoji || ''} ${me.career.title}` : 'Exploring';
+        const qStr = world.texUltra ? 'ULTRA' : 'HIGH';
+        const badge = `🕹 ${world.controlWho} · ${cStr} · Imagery: ${qStr}`;
+        ctx.textAlign = 'left';
+        const bw = ctx.measureText(badge).width + 18 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.84)';
+        ctx.fillRect(12 * dpr, 12 * dpr, bw, 22 * dpr);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText(badge, 21 * dpr, 27 * dpr);
+        ctx.textAlign = 'center';
+      }
       // Center Crosshair
       ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.6 * dpr;
       ctx.beginPath();
@@ -624,6 +862,11 @@
         const [rx, ry] = mapPt(z.x, z.z);
         ctx.fillStyle = z.col;
         ctx.fillRect(rx - 3.5 * dpr, ry - 3.5 * dpr, 7 * dpr, 7 * dpr);
+      });
+      (world.buildings || []).forEach((b) => {
+        const [rx, ry] = mapPt(b.x, b.z);
+        ctx.fillStyle = b.accent || '#38bdf8';
+        ctx.fillRect(rx - 3 * dpr, ry - 3 * dpr, 6 * dpr, 6 * dpr);
       });
       world.agents.forEach((a, i) => {
         const [ax, ay] = mapPt(a.x, a.z);
@@ -700,6 +943,16 @@
       h('option', { value: 'all', text: 'Send: All Idle' }),
       ...AGENT_NAMES.map((nm) => h('option', { value: nm, text: `Send: ${nm}` })));
 
+    const buildKind = h('select', {
+      style: 'font-size:11.5px;padding:4px 7px;border-radius:7px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,.18)',
+    },
+      h('option', { value: 'data_center', text: '🖥️ Data Center' }),
+      h('option', { value: 'emergency_services', text: '🚨 Emergency Services HQ' }),
+      h('option', { value: 'robotics_lab', text: '🤖 Robotics Lab' }),
+      h('option', { value: 'coffee_roastery', text: '☕ Coffee Roastery' }),
+      h('option', { value: 'observatory', text: '🔭 Sky Observatory' }),
+      h('option', { value: 'salvage_yard', text: '🔧 Salvage Lab' }));
+
     const topControls = h('div', {
       style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 10px;background:rgba(13,17,23,.92);border-bottom:1px solid rgba(255,255,255,.09)',
     },
@@ -710,7 +963,13 @@
         title: `Send agent to ${z.label}`,
         onclick: () => sendAgentTo(sendTarget.value, z.id),
       }, z.short)),
-      h('button', { class: 'small', onclick: toggleCar }, '🚗 Drive Car'),
+      buildKind,
+      h('button', { class: 'small primary', title: 'Controlled agent constructs this 3D building ahead of you', onclick: () => buildNewStructure(buildKind.value) }, '🏗️ Build Here'),
+      h('button', { class: 'small', title: 'Controlled agent optimizes 3D World textures & lighting', onclick: optimizeWorldImagery }, '✨ Optimize'),
+      h('button', { class: 'small', title: 'Pick a new sentient daily career (e.g. Police Officer)', onclick: switchControlledCareer }, '🎭 Career'),
+      h('button', { class: 'small', title: 'Share where you went & what you did with the Office team', onclick: shareOutingReport }, '📢 Share Outing'),
+      h('button', { class: 'small', onclick: returnToOfficeDoor }, '🚪 Enter Office'),
+      h('button', { class: 'small', onclick: toggleCar }, '🚗 Drive'),
       h('button', { class: 'small', onclick: () => { world.sky = world.sky === 'day' ? 'sunset' : world.sky === 'sunset' ? 'night' : 'day'; } }, '☀️/🌅/🌙'),
       h('button', { class: 'small primary', style: 'margin-left:auto', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
 
@@ -747,5 +1006,9 @@
     return wrap;
   }
 
-  window.CBMWorld = { mount, syncFromOfficeData, sendAgentTo, toggleFullscreen };
+  window.CBMWorld = {
+    mount, syncFromOfficeData, sendAgentTo, toggleFullscreen,
+    enterFromOfficeDoor, returnToOfficeDoor, buildNewStructure,
+    optimizeWorldImagery, shareOutingReport, switchControlledCareer,
+  };
 })();

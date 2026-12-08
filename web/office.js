@@ -1451,6 +1451,8 @@
       e.preventDefault(); fpvInteractAgent('pat');
     } else if (k === 'r') {
       e.preventDefault(); fpvInteractAgent('provoke');
+    } else if (k === 'enter' && st.fpvTarget && st.fpvTarget.type === 'door') {
+      e.preventDefault(); exitOfficeDoor();
     } else if (k === 'escape') {
       toggleFpv();
     }
@@ -1459,6 +1461,45 @@
     const k = e.key.toLowerCase();
     if (st.fpvKeys[k]) delete st.fpvKeys[k];
   });
+
+  function exitOfficeDoor() {
+    const a = st.agents[st.fpvSlot - 1] || st.agents[0];
+    if (!a) return;
+    st.fpvKeys = {};
+    st.fpvGrab = null;
+    // Step slightly back from the door indoors so returning doesn't re-trigger immediately
+    a.x = 0.22; a.y = 0.78; a.tx = 0.22; a.ty = 0.78;
+    st.officeTab = 'world';
+    paint();
+    if (window.CBMWorld && typeof window.CBMWorld.enterFromOfficeDoor === 'function') {
+      window.CBMWorld.enterFromOfficeDoor(a.name, st.data);
+    }
+    CBM.toast(`🚪 ${a.name} exited through the Office door into the 3D World!`);
+  }
+
+  async function pickNewCareer(agentName) {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'set_career', agent: agentName });
+      if (r && r.ok && r.career) {
+        CBM.toast(`${r.career.emoji} ${agentName} chose: ${r.career.title}!`);
+        fetchOffice();
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not switch career'); }
+  }
+
+  window.CBMOfficeBridge = {
+    returnFromWorld(agentName) {
+      const idx = AGENT_NAMES.findIndex((n) => n === agentName);
+      if (idx >= 0) { st.fpvSlot = idx + 1; st.selected = idx + 1; }
+      const a = st.agents[st.fpvSlot - 1] || st.agents[0];
+      if (a) { a.x = 0.24; a.y = 0.76; a.tx = 0.24; a.ty = 0.76; }
+      st.fpv = true;
+      st.fpvYaw = Math.atan2(0.5 - (a ? a.x : 0.24), 0.5 - (a ? a.y : 0.76));
+      st.officeTab = 'stage';
+      paint();
+      fetchOffice();
+    },
+  };
 
   function stepFpv(dt) {
     const a = st.agents[st.fpvSlot - 1];
@@ -1479,6 +1520,11 @@
       a.y = Math.max(0.08, Math.min(0.92, ny));
       a.tx = a.x; a.ty = a.y;
       a.walking = true;
+      // Walk right through the South-West Office Exit Door into the open 3D World!
+      if (!st.fpvGrab && a.x >= 0.04 && a.x <= 0.20 && a.y >= 0.88) {
+        exitOfficeDoor();
+        return;
+      }
     } else {
       a.walking = false;
     }
@@ -1645,8 +1691,18 @@
       drawPoly3D([[wx - 0.9, 0.02, 0.15], [wx + 0.9, 0.02, 0.15], [wx + 1.1, 0.02, 2.2], [wx - 0.7, 0.02, 2.2]], beamFill, null);
     }
 
-    // 3D Office Doorway (south-west wall where the Dispatcher enters)
-    drawPoly3D([[0.45, 0, 9.95], [1.65, 0, 9.95], [1.65, 2.25, 9.95], [0.45, 2.25, 9.95]], '#3f2c1f', '#e3b341', 1.6);
+    // 3D Office Exit Doorway (south-west wall — walk right through to enter the open 3D World!)
+    drawPoly3D([[0.45, 0, 9.95], [1.65, 0, 9.95], [1.65, 2.28, 9.95], [0.45, 2.28, 9.95]], '#27364d', '#38bdf8', 2.2);
+    drawPoly3D([[0.60, 0.08, 9.92], [1.50, 0.08, 9.92], [1.50, 2.12, 9.92], [0.60, 2.12, 9.92]], 'rgba(56,189,248,0.22)', '#7dd3fc', 1.2);
+    drawPoly3D([[0.42, 0.02, 9.20], [1.68, 0.02, 9.20], [1.68, 0.02, 9.92], [0.42, 0.02, 9.92]], 'rgba(56,189,248,0.18)', '#38bdf8', 1);
+    const doorSign = projWorld(1.05, 2.52, 9.90);
+    if (doorSign) {
+      ctx.fillStyle = 'rgba(13,17,23,0.88)';
+      roundRect(ctx, doorSign.x - 66, doorSign.y - 11, 132, 20, 6); ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 10.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+      ctx.fillText('🚪 EXIT TO 3D WORLD', doorSign.x, doorSign.y + 3);
+    }
 
     // 3. Collect all 3D drawables (furnishings + other agents) & sort back-to-front
     const items = [];
@@ -1664,6 +1720,7 @@
         bestTarget = { type, ref, label, dist, sx: p.x, sy: p.y };
       }
     }
+    considerTarget('door', { id: 'exit_door' }, 1.05, 1.35, 9.85, 'Exit Door to 3D World');
 
     furnList.forEach((f) => {
       const fx = f.obj.x * 10, fz = f.obj.y * 10;
@@ -1862,11 +1919,13 @@
 
     const promptText = st.fpvGrab
       ? `Holding "${st.fpvGrab.label}" · Walk to rearrange · [G] Drop`
-      : st.fpvTarget && st.fpvTarget.type === 'furniture'
-        ? `[G] Grab "${st.fpvTarget.label}"`
-        : st.fpvTarget && st.fpvTarget.type === 'agent'
-          ? `${st.fpvTarget.label} · [F] Talk · [P] Pat · [R] Provoke`
-          : `FPV: ${me.name} · WASD walk · Drag to look`;
+      : st.fpvTarget && st.fpvTarget.type === 'door'
+        ? `🚪 Walk through Exit Door or press [Enter] to enter 3D World!`
+        : st.fpvTarget && st.fpvTarget.type === 'furniture'
+          ? `[G] Grab "${st.fpvTarget.label}"`
+          : st.fpvTarget && st.fpvTarget.type === 'agent'
+            ? `${st.fpvTarget.label} · [F] Talk · [P] Pat · [R] Provoke`
+            : `FPV: ${me.name} · WASD walk · Drag to look · Walk out 🚪 Door`;
     ctx.font = '600 11.5px ui-monospace, monospace';
     const ptw = ctx.measureText(promptText).width + 20;
     ctx.fillStyle = 'rgba(13, 16, 22, 0.85)'; ctx.strokeStyle = '#333d4f'; ctx.lineWidth = 1;
@@ -2064,6 +2123,10 @@
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'party') }, '🕺 Party'),
             customItems.length ? h('button', { class: 'small', onclick: () => giftExistingItem(customItems[customItems.length - 1].id, agent.name) },
               `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
+          h('div', { style: 'margin-top:7px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;border-radius:8px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.28)' },
+            h('span', { style: 'font-size:11.5px;color:var(--text);font-weight:600', text: `🌟 Career: ${(pet.career && pet.career.emoji) || '👮'} ${(pet.career && pet.career.title) || 'Explorer'}` }),
+            pet.career && pet.career.note ? h('span', { style: 'font-size:11px;color:var(--muted);flex:1 1 160px', text: pet.career.note }) : null,
+            h('button', { class: 'small', onclick: () => pickNewCareer(agent.name) }, '🎲 Switch Career')),
           h('div', { class: 'of-skin-row', style: 'margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px 8px;border-radius:8px;background:rgba(163,113,247,.08);border:1px solid rgba(163,113,247,.28)' },
             h('span', { style: 'font-size:11.5px;color:var(--text);font-weight:600', text: `🎭 Skin: ${(pet.avatar && pet.avatar.emoji) || '✨'} ${(pet.avatar && pet.avatar.label) || 'Custom Object'}` }),
             h('input', {
@@ -2230,7 +2293,8 @@
           h('span'), holdBtn('▲', 'w'), h('span'),
           holdBtn('◀', 'a'), holdBtn('▼', 's'), holdBtn('▶', 'd')),
         h('div', { class: 'of-fpv-acts' },
-          h('button', { class: 'primary', onclick: fpvToggleGrab }, st.fpvGrab ? 'Drop Here' : 'Grab / Move'),
+          h('button', { class: 'primary', onclick: exitOfficeDoor }, '🚪 Exit Door → 3D World'),
+          h('button', { onclick: fpvToggleGrab }, st.fpvGrab ? 'Drop Here' : 'Grab / Move'),
           h('button', { onclick: () => fpvInteractAgent('talk') }, '💬 Talk'),
           h('button', { onclick: () => fpvInteractAgent('pat') }, '♥ Pat'),
           h('button', { onclick: () => fpvInteractAgent('provoke') }, '🔥 Provoke'),
