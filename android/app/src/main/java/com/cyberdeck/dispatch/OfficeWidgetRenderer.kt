@@ -294,8 +294,42 @@ object OfficeWidgetRenderer {
                 c.drawText(name.take(1).uppercase(), ax, ay + 5f + bob, p)
             }
 
-            // Always-identifiable Name + Level pill beneath agent
-            val idText = (if (avatarEmoji.isNotEmpty()) "$avatarEmoji " else "") + "$name·L$level"
+            // 5.5 Draw 4-Row Trophy Bookcase (Row 1: Atlas, Row 2: Nova, Row 3: Koda, Row 4: Vega)
+            val tcx = W * 0.10f
+            val tcy = H * 0.84f
+            p.color = 0xFF2D1F16.toInt()
+            c.drawRoundRect(RectF(tcx - 32f, tcy - 28f, tcx + 32f, tcy + 28f), 6f, 6f, p)
+            p.style = Paint.Style.STROKE
+            p.color = 0xFFFBBF24.toInt()
+            p.strokeWidth = 1.6f
+            c.drawRoundRect(RectF(tcx - 32f, tcy - 28f, tcx + 32f, tcy + 28f), 6f, 6f, p)
+            p.style = Paint.Style.FILL
+            for (rIdx in 0 until 4) {
+                val ry = tcy - 23f + rIdx * 12f
+                p.color = 0xAA0D1117.toInt()
+                c.drawRect(tcx - 28f, ry, tcx + 28f, ry + 10f, p)
+                p.color = AGENT_COLORS[rIdx]
+                c.drawRect(tcx - 28f, ry, tcx - 25f, ry + 10f, p)
+                val trs = pets?.optJSONObject(AGENT_NAMES[rIdx])?.optJSONArray("trophies")
+                val nTr = trs?.length() ?: 0
+                if (nTr > 0) {
+                    p.color = 0xFFFDE047.toInt()
+                    for (ti in 0 until nTr.coerceAtMost(5)) {
+                        c.drawCircle(tcx - 18f + ti * 10f, ry + 5f, 3.2f, p)
+                    }
+                }
+            }
+
+            // Always-identifiable Name + Level + 3D World location pill beneath agent
+            val worldLoc = lounge?.optJSONObject("world")?.optJSONObject("agents")?.optJSONObject(name)?.optString("location")?.lowercase().orEmpty()
+            val locEmoji = when (worldLoc) {
+                "home" -> "🏡"
+                "store" -> "🛒"
+                "gym" -> "🏋️"
+                "pool" -> "🏊"
+                else -> ""
+            }
+            val idText = (if (locEmoji.isNotEmpty() && !busy) "$locEmoji" else if (avatarEmoji.isNotEmpty()) "$avatarEmoji" else "") + "$name·L$level"
             p.textSize = 11f
             p.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             p.textAlign = Paint.Align.CENTER

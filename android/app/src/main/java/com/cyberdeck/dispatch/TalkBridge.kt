@@ -220,12 +220,35 @@ class TalkBridge(
         activity.startActivity(UpdateActivity.intent(activity))
     }
 
-    /** Toggle true full-screen mode (hides the native Android bottom navigation bar for Full-Screen Agent Office). */
+    /** Toggle true immersive full-screen mode (hides native bottom bar + system bars + keeps screen awake for 3D World/Office). */
     @JavascriptInterface
     fun setFullscreen(on: Boolean) = ui {
         if (!host.onPcPage()) return@ui
         activity.findViewById<android.view.View>(R.id.bar)?.visibility =
             if (on) android.view.View.GONE else android.view.View.VISIBLE
+        if (on) {
+            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val ctrl = activity.window.insetsController
+            if (on) {
+                ctrl?.hide(android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars())
+                ctrl?.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                ctrl?.show(android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            activity.window.decorView.systemUiVisibility = if (on) {
+                android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            } else {
+                android.view.View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
     }
 
     // ------------------------------------------------------------------ what the screen calls (main thread)

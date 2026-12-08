@@ -104,6 +104,38 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
+        <!-- Row 2.5: 3D World Agent Controls + Dispatcher Judge Rewards -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/act_world"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/sheet_tile_bg"
+                android:text="🌍 3D World"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/act_rewards"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/sheet_tile_bg"
+                android:text="🏆 Judge Awards"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+        </LinearLayout>
+
         <!-- Row 3: Personal Context + App Theme -->
         <LinearLayout
             android:layout_width="match_parent"

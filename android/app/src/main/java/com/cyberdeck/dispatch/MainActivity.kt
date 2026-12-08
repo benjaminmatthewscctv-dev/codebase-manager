@@ -877,6 +877,8 @@ class MainActivity : Activity() {
         bind(R.id.act_debrief) { showAgentDebrief() }
         bind(R.id.act_craft) { promptCraftItem() }
         bind(R.id.act_wild) { toggleTomagyattchi() }
+        bind(R.id.act_world) { showWorldControlDialog() }
+        bind(R.id.act_rewards) { judgePendingRewards() }
         bind(R.id.act_context) { showContextUsers() }
         bind(R.id.act_theme) { promptAccentTheme() }
         bind(R.id.act_assistant) { openAssistantSettings() }
@@ -888,6 +890,69 @@ class MainActivity : Activity() {
         bind(R.id.act_reload) { connect() }
         bind(R.id.act_forget) { confirmForget() }
         dlg.show()
+    }
+
+    /** Native 3D World quick-control dialog: send idle agents to Home, Store, Gym, Pool, or Office HQ. */
+    private fun showWorldControlDialog() {
+        val agents = arrayOf("all", "Atlas", "Nova", "Koda", "Vega")
+        val agentLabels = arrayOf("All Idle Agents", "Atlas", "Nova", "Koda", "Vega")
+        val zones = arrayOf("home", "store", "gym", "pool", "office")
+        val zoneLabels = arrayOf("🏡 Agent Homes", "🛒 CyberMart Store", "🏋️ IronWorks Gym", "🏊 SunDeck Pool", "🏢 Office HQ")
+
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val agentSpin = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, agentLabels)
+        }
+        val zoneSpin = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, zoneLabels)
+        }
+        box.addView(agentSpin)
+        box.addView(zoneSpin)
+
+        AlertDialog.Builder(this)
+            .setTitle("🌍 3D World · Move Agents")
+            .setView(box)
+            .setPositiveButton("Send") { _, _ ->
+                val who = agents[agentSpin.selectedItemPosition]
+                val loc = zones[zoneSpin.selectedItemPosition]
+                val app = applicationContext
+                io.execute {
+                    val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_move").put("agent", who).put("location", loc))
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (r.code in 200..299) "🌍 Sent $who to ${zoneLabels[zoneSpin.selectedItemPosition]}" else getString(R.string.voice_failed_unreachable))
+                        navigate(HASH_OFFICE)
+                        DispatchOfficeWidget.refreshAll(this)
+                    }
+                }
+            }
+            .setNeutralButton("Open 3D World") { _, _ -> navigate(HASH_OFFICE) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Trigger Dispatcher Trophy Judge on all pending award nominations. */
+    private fun judgePendingRewards() {
+        val app = applicationContext
+        io.execute {
+            val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "judge_all_rewards"))
+            val j = r.json()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (r.code in 200..299 && j != null) {
+                    val appN = j.optInt("approved", 0)
+                    val denN = j.optInt("denied", 0)
+                    toast(if (appN + denN > 0) "⚖️ Dispatcher judged: $appN approved, $denN denied" else "No pending awards to judge")
+                    DispatchOfficeWidget.refreshAll(this)
+                } else {
+                    toast(getString(R.string.voice_failed_unreachable))
+                }
+            }
+        }
     }
 
     private fun savedAccentColor(): Int {
