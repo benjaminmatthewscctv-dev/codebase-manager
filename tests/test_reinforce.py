@@ -64,6 +64,35 @@ class ReinforceTests(unittest.TestCase):
                 self.assertTrue(del_res["removed"])
                 self.assertEqual(len(reinforce.snapshot()["lessons"]), 0)
 
+    def test_ollama_stream_captures_thinking_when_content_empty(self):
+        import io
+        import time
+        from cbm import dispatch as disp_mod
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        d = disp_mod.Dispatcher.__new__(disp_mod.Dispatcher)
+        d.cfg = {"root": "D:\\"}
+        d.lock = disp_mod.threading.Lock()
+        d._event = lambda *a, **kw: None
+        task = {"id": "t-think", "state": "running"}
+        hold = {}
+        payload = (
+            b'{"message":{"content":"","thinking":"Checked files and drafted MVP plan."},"done":false}\n'
+            b'{"message":{"content":"","thinking":" Ready to summarize."},"done":true,"done_reason":"stop"}\n'
+        )
+        with mock.patch.object(disp_mod._OPENER, "open", return_value=_FakeResp(payload)):
+            txt, calls = d._ollama_stream(
+                task,
+                {"model": "qwen4", "messages": [{"role": "user", "content": "hi"}]},
+                time.time() + 60, io.StringIO(), hold, lambda n: None,
+            )
+        self.assertEqual(txt, "")
+        self.assertEqual(calls, [])
+        self.assertIn("drafted MVP plan", hold["last_thinking"])
+
 
 if __name__ == "__main__":
     unittest.main()

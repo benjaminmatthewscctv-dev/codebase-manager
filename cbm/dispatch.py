@@ -2315,6 +2315,13 @@ class Dispatcher:
             else:
                 project = None
                 notes.append(f"'{req['project']}' is not a project on this PC.")
+        elif project:
+            # Guard against the router falsely binding a greenfield business/venture request to an unrelated repo
+            tl = (task.get("text") or "").lower()
+            p_tok = project.lower().replace("-", " ").replace("_", " ")
+            if (project.lower() not in tl and p_tok not in tl
+                    and re.search(r"\b(build(ing)?|start(ing)?|launch(ing)?|create)\s+a\s+(business|company|venture|startup)\b|\bgenerate\s+\$?\d+k?\b|\bmake\s+money\b", tl)):
+                project = None
         cwd = projects[project] if project else _drive(self.cfg["roots"][0])[1]
         scope = req["scope"] or (raw.get("scope") if raw.get("scope") in SCOPES else None)
         if scope is None:
@@ -3466,7 +3473,8 @@ class Dispatcher:
                     raise _Stop(_too_slow(self.cfg, body.get("model")))
                 raise _Stop(f"Ollama is not answering at {_opt(self.cfg, 'ollama_url')} ({e.__class__.__name__})")
         hold["resp"] = resp
-        said, calls, last = [], [], 0.0
+        hold["last_thinking"] = ""
+        said, thought_buf, calls, last = [], [], [], 0.0
         try:
             with resp:
                 for raw in resp:
@@ -3497,10 +3505,12 @@ class Dispatcher:
                         raise _Stop(f"Ollama: {err_msg}")
                     m = d.get("message") or {}
                     said.append(m.get("content") or "")
+                    if m.get("thinking"):
+                        thought_buf.append(str(m.get("thinking")))
                     calls += [c for c in m.get("tool_calls") or [] if isinstance(c, dict)]
                     if time.time() - last > 2:
                         last = time.time()
-                        status(sum(map(len, said)))
+                        status(sum(map(len, said)) + sum(map(len, thought_buf)))
                     if d.get("done"):
                         hold["done_reason"] = d.get("done_reason")
                         break
@@ -3513,7 +3523,14 @@ class Dispatcher:
             raise _Stop(f"lost the connection to Ollama ({e.__class__.__name__})")
         finally:
             hold["resp"] = None
-        cleaned = re.sub(r"<think>.*?(?:</think>|$)", "", "".join(said), flags=re.S).strip()
+        full_said = "".join(said)
+        cleaned = re.sub(r"<think>.*?(?:</think>|$)", "", full_said, flags=re.S).strip()
+        if not cleaned:
+            raw_think = "".join(thought_buf).strip()
+            if not raw_think:
+                tm = re.findall(r"<think>(.*?)(?:</think>|$)", full_said, flags=re.S)
+                raw_think = "\n".join(x.strip() for x in tm if x.strip())
+            hold["last_thinking"] = raw_think[-2000:] if raw_think else ""
         if hold.get("cut_short") and cleaned:
             cleaned += "\n\n[Note: report cut short at the time limit.]"
         return cleaned, calls
@@ -3757,34 +3774,6 @@ class Dispatcher:
                         calls = localagent.parse_calls(text, box.names)     # a call written out as text
                         text = "" if calls else text
                     if closing or not calls:
-                        if closing and not text:
-                            # Model exhausted its tool calls and returned empty content on the closing turn
-                            # (e.g. Qwen 4 emitted only <think> or attempted a tool call without tools enabled).
-                            # Retry once with a clean, compact plain-text synthesis prompt from gathered findings.
-                            notes_txt = "\n".join(f"- {s}" for s in sup_steps[-16:]) or "(no tool outputs recorded)"
-                            synth_msgs = [
-                                {"role": "system", "content": "Write a concise, direct plain-text final report for the owner. Do not call tools and do not output <think> tags."},
-                                {"role": "user", "content": (
-                                    f"Owner request: {_one_line(task['text'], 400)}\n\n"
-                                    f"Steps and findings gathered so far ({made} tool call(s)):\n{notes_txt}\n\n"
-                                    "Summarize clearly what was found, what worked, and any blockers or next steps."
-                                )},
-                            ]
-                            synth_body = {
-                                "model": model, "messages": synth_msgs, "stream": True, "think": False,
-                                "options": {**options, "num_predict": min(1000, options["num_predict"])},
-                                "keep_alive": OLLAMA_KEEP_ALIVE,
-                            }
-                            try:
-                                self._event(task, "status", f"{model} is synthesizing final report…", status=True, replace_status=True)
-                                text, _ = self._ollama_stream(task, synth_body, box.deadline, out, hold, lambda n: None)
-                            except Exception:
-                                text = ""
-                            if not text and sup_steps:
-                                text = (
-                                    f"Completed {made} tool call(s) before reaching the step limit. Summary of findings gathered:\n"
-                                    + "\n".join(f"- {s}" for s in sup_steps[-12:])
-                                )
                         if not text and not closing and hold.get("done_reason") == "length" and length_nudges < 2:
                             length_nudges += 1
                             messages.append({
@@ -3801,6 +3790,38 @@ class Dispatcher:
                             messages.append({"role": "user", "content": "You wrote nothing. Call a tool, or write "
                                              "your report."})
                             continue
+                        if not text:
+                            # Model returned empty content (either on the closing turn OR mid-loop after a nudge,
+                            # e.g. Qwen 4 emitted only thinking tokens or stalled with tools attached).
+                            # Retry once with a clean, compact plain-text synthesis prompt WITHOUT tools.
+                            notes_txt = "\n".join(f"- {s}" for s in sup_steps[-16:]) or "(no tool outputs recorded)"
+                            think_clue = (hold.get("last_thinking") or "").strip()
+                            clue_block = f"\n\nLatest reasoning notes:\n{think_clue[-900:]}" if think_clue else ""
+                            synth_msgs = [
+                                {"role": "system", "content": "Write a concise, direct plain-text final report for the owner. Do not call tools and do not output <think> tags."},
+                                {"role": "user", "content": (
+                                    f"Owner request: {_one_line(task['text'], 400)}\n\n"
+                                    f"Steps and findings gathered so far ({made} tool call(s)):\n{notes_txt}{clue_block}\n\n"
+                                    "Summarize clearly what was built or found, what worked, and any concrete next steps or approvals needed."
+                                )},
+                            ]
+                            synth_body = {
+                                "model": model, "messages": synth_msgs, "stream": True, "think": False,
+                                "options": {**options, "num_predict": min(1200, options["num_predict"])},
+                                "keep_alive": OLLAMA_KEEP_ALIVE,
+                            }
+                            try:
+                                self._event(task, "status", f"{model} is synthesizing final report…", status=True, replace_status=True)
+                                text, _ = self._ollama_stream(task, synth_body, box.deadline, out, hold, lambda n: None)
+                            except Exception:
+                                text = ""
+                            if not text and sup_steps:
+                                text = (
+                                    f"Completed {made} tool call(s). Summary of work & findings gathered:\n"
+                                    + "\n".join(f"- {s}" for s in sup_steps[-12:])
+                                )
+                            elif not text and think_clue:
+                                text = think_clue[-1200:]
                         ends = bool(text) and localagent.unrun(text)
                         shown = [] if ends or not text else localagent.unmade(text, made_marks)
                         if ends or shown:
