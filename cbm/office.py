@@ -24,6 +24,7 @@ LOUNGE_MAX_IDEAS = 30
 LOUNGE_MAX_BRIEFINGS = 40
 DEFAULT_INTERVAL_S = 22
 BRIEFING_INTERVAL_S = 90
+CONTEXT_TRAIN_INTERVAL_S = 180
 DEFAULT_MISSION = (
     "Research and coordinate practical ways to make money (micro-SaaS, apps, automation tools, "
     "digital products, productized services, and developer utilities)"
@@ -988,6 +989,7 @@ _lounge = {
 }
 _last_run = 0.0
 _last_briefing = 0.0
+_last_context_train = 0.0
 _last_briefing_sig = ""
 _busy = False
 _thread_started = False
@@ -2058,8 +2060,54 @@ def debrief(app, ctx=None):
     return {"ok": True, "text": text, "latest": latest, "briefings": briefs, "ideas": ideas}
 
 
+def _maybe_train_context_downtime(app):
+    """During downtime between full-team tasks, have an idle agent train Context & Intent mappings for Dispatcher + LLMs."""
+    global _last_context_train
+    now = time.time()
+    if (now - _last_context_train) < CONTEXT_TRAIN_INTERVAL_S:
+        return None
+    try:
+        d = dispatch.get(app.cfg)
+        active, _, _ = _live_tasks(d)
+        if len(active) >= MAX_AGENTS:
+            return None
+    except Exception:
+        pass
+    _last_context_train = now
+    try:
+        from . import context_engine
+        res = context_engine.train_intent_from_downtime(app.cfg, actor="Nova")
+        if isinstance(res, dict) and res.get("ok") and (res.get("learned") or res.get("guardrail")):
+            learned = res.get("learned") or []
+            gr = res.get("guardrail") or ""
+            txt = (
+                f"🧠 Downtime Context & Intent Training complete: mapped {', '.join(learned[:4]) or 'recent intents'}"
+                + (f" — Rule: {gr}" if gr else "")
+            )
+            with _lock:
+                _lounge["messages"].append({
+                    "id": "msg-" + uuid.uuid4().hex[:8],
+                    "at": time.time(),
+                    "from": "Nova",
+                    "from_slot": 2,
+                    "to": "Dispatcher",
+                    "executor": "lounge",
+                    "kind": "lounge",
+                    "thought": "Training Dispatcher & local LLMs on what the Owner's words mean and their intended results during downtime.",
+                    "vibe": "training",
+                    "text": _short(txt, 360),
+                    "task_id": None,
+                })
+                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            _boost_pet("Nova", spark=8, happiness=5, xp=15)
+            _save_lounge()
+        return res
+    except Exception:
+        return None
+
+
 def _lounge_loop(app):
-    """Background daemon that lets idle agents talk openly, research ideas, and send periodic updates to Dispatcher."""
+    """Background daemon that lets idle agents talk openly, research ideas, train context/intent, and send periodic updates."""
     time.sleep(8)
     while True:
         try:
@@ -2075,6 +2123,8 @@ def _lounge_loop(app):
             if brief_elapsed >= BRIEFING_INTERVAL_S:
                 record_briefing(app, kind="periodic")
             _maybe_auto_judge_backlog(app)
+            if enabled and not busy:
+                _maybe_train_context_downtime(app)
         except Exception:
             pass
         time.sleep(5)

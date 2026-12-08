@@ -55,6 +55,22 @@ _DISTILL_SYSTEM = (
     '"preferences": ["<concise preference about style, tools, models, or workflow>"]}'
 )
 
+_INTENT_TRAIN_SYSTEM = (
+    "You are the Downtime Context & Intent Training Agent for the Dispatch workstation.\n"
+    "Your job is to study the Owner's recent requests, phrasing, typos/shorthand, and task outcomes so BOTH the "
+    "Dispatcher router and local LLMs learn EXACTLY what the Owner's words mean and what intended result they expect.\n"
+    "Focus on:\n"
+    "- Hardware, projects, devices, and shorthand the Owner mentions (including common speech-to-text typos like 'cyberdack' -> 'cyberdeck').\n"
+    "- Exact intended action & deliverable (e.g., when they say 'flash giga r1 wifi via USB', they want firmware built & flashed on a local COM port with machine access, NOT web browsing).\n"
+    "- Never store passwords, API keys, or secrets.\n"
+    "Reply with ONE JSON object and nothing else:\n"
+    '{"mappings": [{"term": "<word or phrase>", "aliases": ["<typo or shorthand>"], '
+    '"meaning": "<what it means on this PC>", '
+    '"intended_result": "<exact outcome/action the Owner expects>", '
+    '"preferred_lane": "code|research|chat|crew"}], '
+    '"guardrail": "<1 concise intent-routing rule for the Dispatcher & LLMs>"}'
+)
+
 _lock = threading.RLock()
 _registry = None
 _profiles = {}          # user_id -> profile dict
@@ -621,6 +637,110 @@ def forget(app, body, ctx):
     return {"ok": True, "removed": removed}
 
 
+def train_intent_from_downtime(cfg, user_id=None, actor="Nova", max_tasks=10):
+    """Downtime agent job: studies recent Owner requests & task outcomes to train Dispatcher + LLMs on word meanings & intended results."""
+    uid = resolve_user(user_id=user_id)
+    with _lock:
+        if uid in _distilling:
+            return {"ok": False, "reason": "already_running"}
+        _distilling.add(uid)
+    try:
+        from . import dispatch, modelpick, reinforce
+        # Gather recent Dispatch tasks (text, lane, scope, state, error/result snippet)
+        tdir = config.DATA / "dispatch" / "tasks"
+        samples = []
+        if tdir.exists():
+            files = sorted(tdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:max_tasks]
+            for f in files:
+                try:
+                    t = json.loads(f.read_text(encoding="utf-8"))
+                    plan = t.get("plan") or {}
+                    samples.append(
+                        f"- Request: {_short(t.get('text'), 160)} | lane={plan.get('lane') or '?'} scope={plan.get('scope') or '?'} "
+                        f"state={t.get('state')} | outcome={_short(t.get('error') or t.get('result') or t.get('status') or '', 120)}"
+                    )
+                except Exception:
+                    continue
+        if not samples:
+            return {"ok": False, "reason": "no_recent_tasks"}
+
+        prof = _load_profile(uid)
+        existing = [f"{c.get('label')}: {c.get('meaning')}" for c in list((prof.get("concepts") or {}).values())[:20]]
+        user_prompt = (
+            "Already-learned concepts:\n" + ("\n".join(existing) or "(none yet)")
+            + "\n\nRecent Owner requests & task outcomes:\n" + "\n".join(samples)
+            + "\n\nExtract the top 1-4 high-value word/phrase -> meaning -> intended_result mappings so future requests are understood accurately."
+        )
+
+        # Pick fast local model (gemma4:12b) so downtime training is snappy and never blocks heavy GPU work
+        models = [{"name": m, "size": 0, "params": None, "caps": []} for m in (dispatch._ollama_models(cfg) or [])]
+        model = modelpick.pick_fast_router(models, fallback=dispatch._opt(cfg, "local_model") or "gemma4:12b")
+        url = dispatch._opt(cfg, "ollama_url") + "/api/chat"
+        opts = dispatch._ollama_options_for(cfg, model, desired_ctx=4096, compute="gpu", temperature=0.3, num_predict=550)
+        body = {
+            "model": model, "stream": False, "think": False, "format": "json",
+            "keep_alive": dispatch.OLLAMA_KEEP_ALIVE, "options": opts,
+            "messages": [
+                {"role": "system", "content": _INTENT_TRAIN_SYSTEM},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        r = dispatch._http(url, body, timeout=45)
+        raw = ((r.get("message") or {}).get("content") or "").strip()
+        m = re.search(r"\{.*\}", raw, re.S)
+        if not m:
+            return {"ok": False, "reason": "no_json"}
+        data = json.loads(m.group(0))
+        mappings = data.get("mappings") if isinstance(data.get("mappings"), list) else []
+        learned = []
+        with _lock:
+            prof = _load_profile(uid)
+            for mp in mappings[:5]:
+                if not isinstance(mp, dict):
+                    continue
+                term = _short(mp.get("term") or "", 42)
+                meaning = _short(mp.get("meaning") or "", 140)
+                intent = _short(mp.get("intended_result") or "", 150)
+                if not term or not (meaning or intent):
+                    continue
+                full_meaning = f"{meaning}" + (f" → Intended result: {intent}" if intent else "")
+                lane_hint = str(mp.get("preferred_lane") or "").strip().lower()
+                if lane_hint in ("code", "research", "chat", "crew"):
+                    full_meaning += f" [lane: {lane_hint}]"
+                aliases = [str(a).strip() for a in (mp.get("aliases") or []) if str(a).strip()][:5]
+                _upsert_concept(prof, term, full_meaning, kind="workflow", aliases=aliases, confidence=0.88)
+                learned.append(term)
+            if learned:
+                _save_profile(uid)
+
+        guardrail = _short(data.get("guardrail") or "", 200)
+        if guardrail:
+            reinforce.record_reward(
+                level="context_trainer", actor=actor, reward=0.6,
+                lesson=guardrail, scope="all", context=f"Downtime intent training ({', '.join(learned[:4])})",
+            )
+        audit.log("context.train_intent", actor=actor, learned=learned, guardrail=guardrail)
+        return {"ok": True, "learned": learned, "guardrail": guardrail, "model": model}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        with _lock:
+            _distilling.discard(uid)
+
+
+def train_now(app, body, ctx):
+    denied = _owner_guard(ctx)
+    if denied:
+        return denied
+    b = body or {}
+    uid = resolve_user(actor=(ctx or {}).get("actor"), user_id=b.get("user_id"))
+    if b.get("sync"):
+        return train_intent_from_downtime(app.cfg, user_id=uid, actor=str(b.get("agent") or "Nova"))
+    threading.Thread(target=train_intent_from_downtime, args=(app.cfg, uid, str(b.get("agent") or "Nova")),
+                     daemon=True, name="ctx-intent-train").start()
+    return {"ok": True, "started": True, "user_id": uid}
+
+
 def distill_now(app, body, ctx):
     denied = _owner_guard(ctx)
     if denied:
@@ -654,4 +774,5 @@ def routes(app):
         ("POST", "/api/context/teach"): lambda a, p, ctx: teach(a, p, ctx),
         ("POST", "/api/context/forget"): lambda a, p, ctx: forget(a, p, ctx),
         ("POST", "/api/context/distill"): lambda a, p, ctx: distill_now(a, p, ctx),
+        ("POST", "/api/context/train"): lambda a, p, ctx: train_now(a, p, ctx),
     }

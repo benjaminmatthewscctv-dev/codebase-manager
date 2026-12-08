@@ -37,6 +37,7 @@ _CREW_RE = re.compile(
 _CODE_RE = re.compile(
     r"\b(build|create|scaffold|implement|code|fix|patch|refactor|debug|write\s+(?:a\s+)?(?:script|app|tool|program|bot|website|api|code)|"
     r"edit\s+file|modify|compile|unit\s+tests?|deploy|install|apk|gradle|python|javascript|typescript|kotlin|html|css|"
+    r"flash|upload|firmware|sketch|arduino|giga|esp32|usb|serial|com\s*port|ssh|connect\s+to|cyberdeck|cyberdack|gps|wi-?fi|sensor|"
     r"build(ing)?\s+a\s+business|start\s+a\s+business|launch\s+a\s+(?:saas|startup|business|app))\b",
     re.I,
 )
