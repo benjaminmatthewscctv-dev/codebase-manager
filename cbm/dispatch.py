@@ -1061,7 +1061,7 @@ class Dispatcher:
 
     def submit(self, text, source="text", actor="local", executor=None, model=None, project=None, scope=None,
                rerun_of=None, clip=None, heard=None, room=None, route="local", pull=None, direct=False, raised=None,
-               func=None, deep=False, assignment=None, practice=None, schedule=None, desk_workspace=None):
+               func=None, deep=False, assignment=None, practice=None, schedule=None, desk_workspace=None, lane=None):
         """`direct`: a brief the manager wrote itself (crew.py), which no router reads or rewrites. It is planned
         at the scope asked for (read when none is), and above read it passes the same gate as any other job.
         `raised`: this is a job run again because its agent said its access was too small (_more).
@@ -1106,7 +1106,8 @@ class Dispatcher:
                             if direct and isinstance(schedule, dict)
                             and re.match(r"^sc-[0-9a-f]{6}$", str(schedule.get("id"))) else None),
                "raised": ({"from": str(raised.get("from")), "scope": str(raised.get("scope")),
-                           "why": _one_line(raised.get("why") or "", 240)} if isinstance(raised, dict) else None)}
+                           "why": _one_line(raised.get("why") or "", 240)} if isinstance(raised, dict) else None),
+               "lane": str(lane).strip().lower() if str(lane or "").strip().lower() in ("chat", "research", "code", "crew") else None}
         # `desk_workspace`: a direct brief that builds and tests in its own folder inside the desk
         # (/home/agent/spaces/<name>, on its own virtual desktop). Only local models are given the desk.
         dws = str(desk_workspace or "")
@@ -1318,6 +1319,11 @@ class Dispatcher:
             pass
         try:
             self._persona().new_thread(actor)
+        except Exception:
+            pass
+        try:
+            from . import lanes
+            lanes.reset_session("default")
         except Exception:
             pass
         audit.log("dispatch.new_session", actor=actor, since=now)
@@ -1877,6 +1883,11 @@ class Dispatcher:
         now = time.time()
         self._update(task, "done", "Answered", "done", result=reply, started=task["created"], ended=now, turns=1,
                      mood=mood, chat=self._record("reply", task, reply, router, mood))
+        try:
+            from . import lanes
+            lanes.record_turn(task["text"], reply, lane="chat", task_id=task["id"])
+        except Exception:
+            pass
 
     def _quiet_run(self, task, cmd, stdin, timeout, cwd=None, env=None):
         """Run a short helper process that a cancel can still stop. -> stdout"""
@@ -2326,6 +2337,11 @@ class Dispatcher:
         if raw.get("deck"):
             return deckroute.plan(self, task, router)
         notes = []
+        from . import lanes
+        lane_info = lanes.classify(task["text"], req=req, projects=projects)
+        lane = lane_info["lane"]
+        workspace = ""
+
         project = raw.get("project") if raw.get("project") in projects else None
         if req["project"]:
             if req["project"] in projects:
@@ -2333,6 +2349,15 @@ class Dispatcher:
             else:
                 project = None
                 notes.append(f"'{req['project']}' is not a project on this PC.")
+        elif lane in ("research", "chat", "crew") and not lane_info["named_project"]:
+            # Research, chat, and all-agent fan-out should not bind to an unrelated repo unless explicitly named
+            project = None
+        elif lane_info["is_greenfield"]:
+            project = None
+            workspace = lanes.ensure_greenfield_workspace(task["text"])
+            notes.append(f"Created dedicated greenfield workspace: {workspace}.")
+        elif not project and lane == "code" and lane_info["is_followup"] and lane_info.get("session_project") in projects:
+            project = lane_info["session_project"]
         elif project:
             # Guard against the router falsely binding a greenfield business/venture request to an unrelated repo
             tl = (task.get("text") or "").lower()
@@ -2340,10 +2365,23 @@ class Dispatcher:
             if (project.lower() not in tl and p_tok not in tl
                     and re.search(r"\b(build(ing)?|start(ing)?|launch(ing)?|create)\s+a\s+(business|company|venture|startup)\b|\bgenerate\s+\$?\d+k?\b|\bmake\s+money\b", tl)):
                 project = None
-        cwd = projects[project] if project else _drive(self.cfg["roots"][0])[1]
+        if not workspace and lane == "code" and not project and lane_info.get("session_workspace") and os.path.isdir(lane_info["session_workspace"]):
+            workspace = lane_info["session_workspace"]
+        cwd = workspace if workspace else (projects[project] if project else _drive(self.cfg["roots"][0])[1])
         scope = req["scope"] or (raw.get("scope") if raw.get("scope") in SCOPES else None)
         if scope is None:
-            scope = "workroom" if _WRITE_RE.search(task["text"]) else "read"
+            if lane in ("research", "chat", "crew"):
+                scope = "read"
+            elif lane == "code":
+                # Level 3 full workspace access: never silently cripple coding/build jobs to read-only!
+                if self.settings.get("level", 0) >= 3 and self._pc() == "auto" and not self._machine_refusal(task):
+                    scope = "machine"
+                else:
+                    scope = "workroom"
+            else:
+                scope = "workroom" if _WRITE_RE.search(task["text"]) else "read"
+        elif lane == "code" and scope == "read" and not req["scope"] and self.settings.get("level", 0) >= 3:
+            scope = "machine" if (self._pc() == "auto" and not self._machine_refusal(task)) else "workroom"
         if scope == "overwrite":
             return self._overwrite_plan(task, raw, router, project)
         if scope == "admin":
@@ -2417,6 +2455,10 @@ class Dispatcher:
                   (f"a workroom copy of {project}" if project else "a scratch room") if scope == "workroom" else
                   project if project else _drive(cwd)[0])
         body = str(raw.get("prompt") or "").strip() or task["text"]
+        # Inject persistent multi-turn session context so follow-ups inherit prior topic, role, and workspace
+        sess_ctx = lanes.format_session_context("default")
+        if sess_ctx and not req.get("direct") and not req.get("practice"):
+            body = sess_ctx + "\n\nCurrent Owner Request:\n" + body
         if len(body) > 20000:
             body = body[:20000]
         # a job the manager wrote itself (a schedule's run, an assignment's part, practice) is one thing already
@@ -2429,7 +2471,8 @@ class Dispatcher:
             body += "\n\n" + noted["text"]
         leads = self._hit_lines([h for h in task.get("_hits") or [] if project and h.get("project") == project])
         summary = _one_line(raw.get("summary") or task["text"], 300)
-        return {"summary": summary, "project": project, "cwd": cwd, "executor": executor, "model": model,
+        return {"summary": summary, "project": project, "cwd": cwd, "workspace": workspace, "lane": lane,
+                "executor": executor, "model": model,
                 "scope": scope, "target": target, "reason": " ".join([reason] + notes),
                 "prompt": self._brief(body, scope, target, cwd, leads, executor), "router": router,
                 "task_kind": kind, "_body": body, "_leads": leads, "_local_note": local_note,
@@ -2513,6 +2556,29 @@ class Dispatcher:
             return self._run_pull(task, plan, grant)
         if plan.get("kind") == "deck":      # for the cyberdeck: its dispatcher does the work, this one follows along
             return deckroute.run(self, task, plan)
+        if plan.get("lane") == "crew":      # True 4-Agent parallel fan-out (Atlas, Nova, Koda, Vega)
+            if not self._update(task, "running", "Running: fanning out across all 4 Office agents (Atlas, Nova, Koda, Vega)", started=time.time()):
+                return
+            t0 = time.time()
+            try:
+                from . import lanes
+                crew_model = self._fast_packager_model() or model or _opt(self.cfg, "local_model")
+                sess_ctx = lanes.format_session_context("default")
+                master = lanes.run_crew_fanout(
+                    self.cfg, task, task["text"], crew_model, web_enabled=bool(self._web()),
+                    session_ctx=sess_ctx,
+                    on_status=lambda msg: self._event(task, "status", msg, status=True, replace_status=True),
+                )
+                took = f"{time.time() - t0:.0f} s"
+                fields = {"result": master, "cost_usd": 0.0, "turns": 4, "ended": time.time()}
+                if not self._silent(task):
+                    fields.update(self._spoken(task, master, quiet=False))
+                lanes.record_turn(task["text"], master, lane="crew", project=plan.get("project"),
+                                  workspace=plan.get("workspace") or "", task_id=task["id"])
+                self._update(task, "done", f"Done in {took} (all 4 agents)", "done", **fields)
+            except Exception as e:
+                self._fail(task, f"{e.__class__.__name__}: {e}")
+            return
         room = None
         if scope == "workroom":
             if not self._update(task, "running", "Running: getting the workroom ready", started=time.time()):
@@ -2610,6 +2676,16 @@ class Dispatcher:
             fields["no_change"] = True
             extra += "; no file was changed"
         self._update(task, "done", f"Done in {took}{extra}", "done", **fields)
+        if not self._silent(task) and result:
+            try:
+                from . import lanes
+                lanes.record_turn(
+                    task["text"], result, lane=plan.get("lane") or "code",
+                    project=plan.get("project"), workspace=plan.get("workspace") or plan.get("cwd") or "",
+                    task_id=task["id"],
+                )
+            except Exception:
+                pass
 
     # ---- a request of several parts
     @staticmethod
@@ -3779,9 +3855,18 @@ class Dispatcher:
                     body = {"model": model, "messages": messages, "stream": True, "think": False,
                             "options": step_opts, "keep_alive": OLLAMA_KEEP_ALIVE}
                     if not closing:
-                        body["tools"] = localagent.specs(scope, can_run, web,
-                                                         social_offer.sites if social_offer else None,
-                                                         extras.specs if extras else None)
+                        all_specs = localagent.specs(scope, can_run, web,
+                                                     social_offer.sites if social_offer else None,
+                                                     extras.specs if extras else None)
+                        # In research/chat lanes without explicit local files, offer web tools only so the agent
+                        # never wastes 25 turns wandering D:\ looking for local files.
+                        if (task.get("plan") or {}).get("lane") == "research" and web:
+                            web_only = [sp for sp in all_specs if (sp.get("function") or {}).get("name") in ("web_search", "web_fetch", "social_search", "social_read")]
+                            body["tools"] = web_only or all_specs
+                        elif (task.get("plan") or {}).get("lane") == "chat":
+                            body["tools"] = [sp for sp in all_specs if (sp.get("function") or {}).get("name") in ("web_search", "web_fetch")] if web else []
+                        else:
+                            body["tools"] = all_specs
                     steps += 1
                     text, calls = self._ollama_stream(
                         task, body, box.deadline, out, hold,
@@ -4168,7 +4253,7 @@ def routes(app):
         return d._view(d.submit(p.get("text"), p.get("source") or "text", ctx.get("actor", "local"),
                                 p.get("executor"), p.get("model"), p.get("project"), clip=p.get("clip"),
                                 heard=p.get("heard"), scope=p.get("scope") if p.get("scope") in SCOPES else None,
-                                room=p.get("room"), route=d._via(ctx)))
+                                room=p.get("room"), route=d._via(ctx), lane=p.get("lane")))
 
     def fresh(p, ctx):          # a new measurement starts a process or reads the Hub: only the PC may ask for one
         return str(p.get("fresh") or "") in ("1", "true") and not ctx.get("remote")

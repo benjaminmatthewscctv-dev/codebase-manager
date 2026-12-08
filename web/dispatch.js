@@ -1301,6 +1301,7 @@
     const exec = chosenExecutor(), model = exec === 'auto' ? '' : chosenModel(exec);
     const body = { text, source, executor: exec };
     if (model) body.model = model;
+    if (st.lane && st.lane !== 'auto') body.lane = st.lane;
     if (source === 'voice' && heard && heard.text) { body.heard = heard.text; if (heard.clip) body.clip = heard.clip; }
     return body;
   }
@@ -4172,7 +4173,50 @@
     c.talkBtn = h('button', { type: 'button', class: 'dp-talkbtn', 'aria-pressed': 'false', onclick: () => (convo.on ? convoEnd('') : convoStart()) },
       icon('dp-ic-talk', sv('path', { d: 'M4 5.5h16v10.5h-8.5L7 20v-4H4z' })), c.talkLabel);
     c.barge = h('button', { type: 'button', class: 'dp-barge dp-hide', text: 'Stop and listen', title: 'Stop the speech and listen to you now', onclick: convoBarge });
+    const LANES = [
+      ['auto', '⚡ Auto'],
+      ['chat', '💬 Chat'],
+      ['research', '🔎 Research'],
+      ['code', '💻 Code'],
+      ['crew', '👥 All 4 Agents'],
+    ];
+    st.lane = st.lane || 'auto';
+    c.laneInfo = h('span', { style: 'margin-left:auto;font-size:11px;color:var(--muted);font-family:var(--mono,monospace);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px' });
+    const paintLanes = () => {
+      c.laneBtns.forEach(([k, btn]) => {
+        btn.style.background = st.lane === k ? 'rgba(217,119,87,.22)' : 'transparent';
+        btn.style.color = st.lane === k ? 'var(--accent, #d97757)' : 'var(--muted)';
+        btn.style.borderColor = st.lane === k ? 'rgba(217,119,87,.55)' : 'rgba(255,255,255,.10)';
+      });
+      const ls = CBM.S && CBM.S.ws && CBM.S.ws.lanes;
+      if (ls && (ls.workspace || ls.project || ls.topic)) {
+        const wsName = ls.project || (ls.workspace ? ls.workspace.split(/[\\/]/).pop() : '');
+        c.laneInfo.textContent = wsName ? `📁 ${wsName}` : `🧵 ${String(ls.topic || '').slice(0, 34)}`;
+      } else {
+        c.laneInfo.textContent = '';
+      }
+    };
+    c.laneBtns = LANES.map(([k, lbl]) => {
+      const btn = h('button', {
+        type: 'button',
+        style: 'font-size:11.5px;padding:3px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.10);background:transparent;color:var(--muted);cursor:pointer;white-space:nowrap',
+        text: lbl,
+        onclick: () => {
+          st.lane = k;
+          paintLanes();
+          CBM.api('/api/sessions/current', { lane_override: k }).catch(() => {});
+        },
+      });
+      return [k, btn];
+    });
+    c.laneBar = h('div', {
+      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:2px 2px 6px 2px',
+      'aria-label': 'Execution lane',
+    }, ...c.laneBtns.map((x) => x[1]), c.laneInfo);
+    st.paintLanes = paintLanes;
+    paintLanes();
     c.bar = h('div', { class: 'dp-chatbar', 'data-voice': 'idle', 'data-convo': 'off' },
+      c.laneBar,
       h('div', { class: 'dp-cline' }, c.convo, c.convoNote, c.micLabel, c.heard, c.review, c.engine), c.voiceErr, c.sendErr,
       h('div', { class: 'dp-crow' }, c.text, c.mic, c.send),
       h('div', { class: 'dp-cfoot' }, c.who, c.barge, c.talkBtn, h('span', { class: 'dp-chint', text: 'Enter sends · Shift+Enter starts a new line' })));
