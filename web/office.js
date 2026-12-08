@@ -67,7 +67,7 @@
     showStyle: false, showWorkshop: false, bottomTab: 'ideas',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
-    noteText: '', noteTarget: 'Office', craftText: '', craftGift: '',
+    noteText: '', noteTarget: 'Office', craftText: '', craftGift: '', skinHint: '', skinBusy: '',
     huddleUntil: 0, raf: 0, lastFrame: 0,
     canvas: null, ctx: null, localComms: [], seenMsgIds: new Set(), seenRewardIds: new Set(), rewardChoice: {},
     activeLink: null, // {fromIdx, toIdx, until}
@@ -310,6 +310,27 @@
       await fetchOffice();
       setTimeout(fetchOffice, 3500);
     } catch (e) { CBM.toast(e.message); }
+  }
+
+  async function regenAgentSkin(agentName) {
+    if (st.skinBusy) return;
+    st.skinBusy = agentName;
+    const hint = (st.skinHint || '').trim();
+    paintDetail();
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'regen_skin', agent: agentName, hint });
+      st.skinHint = '';
+      const idx = AGENT_NAMES.indexOf(agentName);
+      if (idx >= 0 && st.agents[idx]) {
+        const a = st.agents[idx];
+        a.bubble = `🎭 ${r.avatar.emoji} ${r.avatar.label}!`;
+        a.bubbleUntil = Date.now() + 5500;
+        spawnParticles(a.x, a.y, r.avatar.emoji || '🎭', r.avatar.accent || '#a371f7', 7);
+      }
+      CBM.toast(`🎭 ${agentName} transformed into ${r.avatar.emoji} ${r.avatar.label}!`);
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message || 'Could not regenerate skin'); }
+    finally { st.skinBusy = ''; paintDetail(); }
   }
 
   async function awardTrophy(agentName, trophyId, rewardId, reason) {
@@ -1068,46 +1089,69 @@
         ctx.globalAlpha = 1;
       }
 
-      // Agent body (hoodie) + head
-      ctx.fillStyle = color;
-      roundRect(ctx, ax - 9 + jitterX, ay - 2 + bob, 18, 13, 5); ctx.fill();
-      ctx.fillStyle = '#f1d7c4';
-      ctx.beginPath(); ctx.arc(ax + jitterX, ay - 7 + bob, 6.5, 0, Math.PI * 2); ctx.fill();
-      if (roasting) {
-        ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
-        ctx.fillText('💢', ax + 8, ay - 13 + bob);
-      }
-
-      // Tamagotchi facial expressions
-      ctx.strokeStyle = '#13161c'; ctx.fillStyle = '#13161c'; ctx.lineWidth = 1.3;
-      if (napping) {
-        // Closed sleepy eyes + tiny zZz
-        ctx.beginPath(); ctx.moveTo(ax - 4, ay - 7 + bob); ctx.lineTo(ax - 1.2, ay - 7 + bob);
-        ctx.moveTo(ax + 1.2, ay - 7 + bob); ctx.lineTo(ax + 4, ay - 7 + bob); ctx.stroke();
-        ctx.fillStyle = '#58a6ff'; ctx.font = '9px ui-monospace, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('zZz', ax + 8, ay - 12 + bob);
-      } else if (pet.mood === 'happy' || pet.mood === 'playful' || pet.mood === 'in_the_zone') {
-        // Happy curved eyes + smile
-        ctx.beginPath();
-        ctx.arc(ax - 2.3, ay - 7.5 + bob, 1.5, Math.PI, 0);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(ax + 2.3, ay - 7.5 + bob, 1.5, Math.PI, 0);
-        ctx.stroke();
-        ctx.beginPath(); ctx.arc(ax, ay - 5.2 + bob, 2.0, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      // Agent Custom Object Skin (self-chosen object form!) or fallback character
+      const avatar = pet && pet.avatar && Array.isArray(pet.avatar.shapes) && pet.avatar.shapes.length ? pet.avatar : null;
+      if (avatar) {
+        ctx.save();
+        ctx.translate(ax + jitterX, ay - 1 + bob);
+        avatar.shapes.forEach((sh) => {
+          ctx.save();
+          if (sh.glow) { ctx.shadowColor = sh.stroke || sh.fill || avatar.accent || color; ctx.shadowBlur = 9; }
+          if (sh.fill) ctx.fillStyle = sh.fill;
+          if (sh.stroke) { ctx.strokeStyle = sh.stroke; ctx.lineWidth = 1.4; }
+          const sx = (sh.x || 0) * 0.88, sy = (sh.y || 0) * 0.88;
+          if (sh.type === 'rect') {
+            const rw = (sh.w || 14) * 0.88, rh = (sh.h || 12) * 0.88;
+            roundRect(ctx, sx, sy, rw, rh, 3);
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'circle') {
+            ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, (sh.r || 6) * 0.88), 0, Math.PI * 2);
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'ellipse') {
+            ctx.beginPath(); ctx.ellipse(sx, sy, Math.max(2, ((sh.w || 14) * 0.88) / 2), Math.max(2, ((sh.h || 10) * 0.88) / 2), 0, 0, Math.PI * 2);
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'triangle') {
+            const tw = (sh.w || 14) * 0.88, th = (sh.h || 12) * 0.88;
+            ctx.beginPath(); ctx.moveTo(sx, sy - th / 2); ctx.lineTo(sx + tw / 2, sy + th / 2); ctx.lineTo(sx - tw / 2, sy + th / 2); ctx.closePath();
+            if (sh.fill) ctx.fill();
+            if (sh.stroke) ctx.stroke();
+          } else if (sh.type === 'line') {
+            ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo((sh.x2 || 8) * 0.88, (sh.y2 || 0) * 0.88);
+            if (sh.stroke) ctx.stroke();
+          }
+          ctx.restore();
+        });
+        ctx.restore();
+        if (roasting) {
+          ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+          ctx.fillText('💢', ax + 10, ay - 13 + bob);
+        } else if (napping) {
+          ctx.fillStyle = '#58a6ff'; ctx.font = '9px ui-monospace, monospace'; ctx.textAlign = 'left';
+          ctx.fillText('zZz', ax + 10, ay - 12 + bob);
+        }
       } else {
-        ctx.fillRect(ax - 3, ay - 8 + bob, 1.8, 2);
-        ctx.fillRect(ax + 1.2, ay - 8 + bob, 1.8, 2);
+        // Fallback hoodie + head
+        ctx.fillStyle = color;
+        roundRect(ctx, ax - 9 + jitterX, ay - 2 + bob, 18, 13, 5); ctx.fill();
+        ctx.fillStyle = '#f1d7c4';
+        ctx.beginPath(); ctx.arc(ax + jitterX, ay - 7 + bob, 6.5, 0, Math.PI * 2); ctx.fill();
       }
       if (pet.activity === 'coffee') {
         ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
-        ctx.fillText('☕', ax + 8, ay + 2 + bob);
+        ctx.fillText('☕', ax + 10, ay + 2 + bob);
       }
 
-      // Name + Level label underneath
-      ctx.fillStyle = st.selected === a.slot ? '#d97757' : '#cfd6e0';
+      // Always-identifiable Name + Level pill underneath
+      const idLbl = `${avatar && avatar.emoji ? avatar.emoji + ' ' : ''}${a.name} · L${pet.level || 1}`;
       ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(`${a.name} · L${pet.level || 1}`, ax, ay + 23);
+      const lw = ctx.measureText(idLbl).width + 10;
+      ctx.fillStyle = st.selected === a.slot ? 'rgba(217,119,87,0.28)' : 'rgba(13,17,23,0.78)';
+      roundRect(ctx, ax - lw / 2, ay + 14, lw, 14, 6); ctx.fill();
+      ctx.fillStyle = st.selected === a.slot ? '#f59e0b' : (s.state !== 'idle' ? '#4ade80' : '#e6edf3');
+      ctx.fillText(idLbl, ax, ay + 24);
     });
 
     // 7.2 Draw the Dispatcher Visitor when checking in on the Office!
@@ -1889,6 +1933,20 @@
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'party') }, '🕺 Party'),
             customItems.length ? h('button', { class: 'small', onclick: () => giftExistingItem(customItems[customItems.length - 1].id, agent.name) },
               `🎁 Gift ${customItems[customItems.length - 1].label.slice(0, 12)}`) : null),
+          h('div', { class: 'of-skin-row', style: 'margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px 8px;border-radius:8px;background:rgba(163,113,247,.08);border:1px solid rgba(163,113,247,.28)' },
+            h('span', { style: 'font-size:11.5px;color:var(--text);font-weight:600', text: `🎭 Skin: ${(pet.avatar && pet.avatar.emoji) || '✨'} ${(pet.avatar && pet.avatar.label) || 'Custom Object'}` }),
+            h('input', {
+              value: st.skinHint,
+              placeholder: 'Optional vibe (e.g. rubber duck, cyber cat)…',
+              style: 'flex:1 1 130px;font-size:11.5px;padding:4px 7px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)',
+              oninput: (e) => { st.skinHint = e.target.value; },
+              onkeydown: (e) => { if (e.key === 'Enter') regenAgentSkin(agent.name); },
+            }),
+            h('button', {
+              class: 'small primary',
+              disabled: st.skinBusy === agent.name,
+              onclick: () => regenAgentSkin(agent.name),
+            }, st.skinBusy === agent.name ? 'Generating…' : '🎭 Regenerate Skin')),
           (pet.trophies || []).length ? h('div', { class: 'of-gifts', style: 'margin-top:6px' },
             pet.trophies.slice(-6).reverse().map((tr) => h('span', { class: 'of-gift-chip', style: 'border-color:rgba(251,191,36,.45);color:#fde68a', title: tr.reason || '', text: `${tr.emoji || '🏆'} ${tr.label} (+${tr.xp} XP)` }))) : null,
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },

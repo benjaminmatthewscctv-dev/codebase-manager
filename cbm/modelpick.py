@@ -59,6 +59,7 @@ _REASON_RE = re.compile(r"\b(why|explain|analy[sz]e|analysis|compare|comparison|
                         r"think (?:through|about)|pros and cons|what would happen)\b", re.I)
 _CODER_RE = re.compile(r"coder|code|devstral|codestral|starcoder|codegemma|granite-code", re.I)
 _THINKER_RE = re.compile(r"(?:^|[-_/:])r1(?:$|[-_:])|reason|think|cogito|gpt-oss|qwq|magistral", re.I)
+_ABLITERATED_RE = re.compile(r"obliterat|abliterat|uncensored", re.I)
 _PARAMS_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([bm])(?![A-Za-z])", re.I)
 _VERSION_RE = re.compile(r"[A-Za-z]-?(\d{1,2}(?:\.\d+)?)(?!\d)")      # qwen3.5, phi-4; not a date like 2512
 _NOISE_RE = re.compile(r"instruct|chat|gguf|latest|preview|\bit\b|uncensored|abliterated|\ba\d+b\b|q\d[_a-z0-9]*|"
@@ -131,7 +132,8 @@ def facts(entry):
     return {"name": name, "size": int(entry.get("size") or 0), "params": params_b(name, entry.get("params")),
             "caps": caps, "version": version(name), "line": line(name), "stem": stem(name),
             "derived": bool(entry.get("derived")), "coder": bool(_CODER_RE.search(name)),
-            "thinker": "thinking" in caps or bool(_THINKER_RE.search(name)), "sees": "vision" in caps}
+            "thinker": "thinking" in caps or bool(_THINKER_RE.search(name)), "sees": "vision" in caps,
+            "abliterated": bool(_ABLITERATED_RE.search(name))}
 
 
 def practice_points(stats, kind):
@@ -174,7 +176,28 @@ def score(f, kind, resident=None, preferred=None, practice=None):
     elif kind == "writing" and f["coder"]:
         pts -= 8.0
         why.append("a coding model, not a writer")
+    # Smart specialization: prefer clean instruct/coder models for strict tool-calling code jobs,
+    # and prefer unfiltered/abliterated models for open-ended reasoning, strategy & creative work.
+    if f.get("abliterated"):
+        if kind == "code":
+            pts -= 10.0
+            why.append("unfiltered fine-tune (less strict on code tool JSON)")
+        elif kind in ("reasoning", "general", "writing"):
+            pts += 8.0
+            why.append("unfiltered reasoning & strategy")
     pts += min(10.0, 2.0 * f["version"])
+    # Live reinforcement learning reliability score from cbm.reinforce
+    try:
+        from . import reinforce
+        rel = reinforce.reliability_hint("local", f["name"])
+        if rel and int(rel.get("total") or 0) >= 2:
+            ema = float(rel.get("ema_reward") or 0.0)
+            rl_pts = round(max(-8.0, min(8.0, ema * 6.0)), 1)
+            if abs(rl_pts) >= 0.5:
+                pts += rl_pts
+                why.append(f"RL reliability {rl_pts:+.1f}")
+    except Exception:
+        pass
     if f.get("derived"):
         pts -= 12.0
         why.append("built on another model")
@@ -238,6 +261,27 @@ def pick(models, kind="general", need_tools=False, budget=None, resident=None, p
     if not r["fits"]:
         out["warning"] = _spill(r, budget)
     return out
+
+
+def pick_fast_router(models, fallback=""):
+    """Pick the fastest capable local model (<= 16B, non-embedding) for front-door routing and closing summaries."""
+    best, best_score = "", -999.0
+    for entry in models or []:
+        f = facts(entry)
+        nm = f["name"]
+        if not nm or "embedding" in f["caps"] or "embed" in nm.lower() or ":cloud" in nm.lower():
+            continue
+        b = f["params"] or (f["size"] / 0.62e9 if f["size"] else 12.0)
+        if b <= 2.0 or b > 18.0:
+            continue
+        sc = 25.0 - abs(b - 10.0) * 1.4
+        if not f.get("abliterated"):
+            sc += 6.0
+        if "gemma" in nm.lower() or "qwen" in nm.lower():
+            sc += 4.0
+        if sc > best_score:
+            best, best_score = nm, sc
+    return best or fallback
 
 
 def _spill(r, budget):

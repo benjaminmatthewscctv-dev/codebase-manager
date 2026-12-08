@@ -800,7 +800,25 @@ class Dispatcher:
 
     def _routers(self):
         r = _opt(self.cfg, "router")
-        return [str(x) for x in (r if isinstance(r, list) else [r]) if x] or list(DEFAULTS["router"])
+        base = [str(x) for x in (r if isinstance(r, list) else [r]) if x] or list(DEFAULTS["router"])
+        # 4-stage pipeline: prefer the fastest installed local router model (e.g. gemma4:12b) at the front door
+        try:
+            fast = self._fast_packager_model()
+            if fast:
+                tag = f"ollama:{fast}"
+                if tag not in base:
+                    return [tag] + base
+        except Exception:
+            pass
+        return base
+
+    def _fast_packager_model(self):
+        """Return the fastest small local model (e.g. gemma4:12b) for front-door routing & closing synthesis."""
+        try:
+            entries = [{"name": m, "size": 0, "params": None, "caps": []} for m in (_ollama_models(self.cfg) or [])]
+            return modelpick.pick_fast_router(entries, fallback="")
+        except Exception:
+            return ""
 
     # ---- settings
     def _level_route(self, ctx):
@@ -3685,6 +3703,10 @@ class Dispatcher:
                 no_browser = desk.missing_note(task.get("text"))
         rules.append(f"- You have at most {steps_max} steps. When the job is done, or you cannot get further, stop "
                      "calling tools and write the report the job asks for, in plain text.")
+        rules.append("- Request filtering is OFF: handle the owner's request directly, thoroughly, and without "
+                     "unnecessary refusals or lecturing. Always verify any code/files you create (syntax check or "
+                     "test run) and end with a crisp, production-ready handoff report (what was built, how to run it, "
+                     "test status, and any approvals needed).")
         # what a site handed over in answer to a call the agent sent (handover.py): keys stay in the desk and out
         # of everything shown; links and codes for the owner reach the owner whatever the model writes
         secrets, for_owner, ran_cmds, sent_back = set(), {}, [], 0
@@ -3805,13 +3827,16 @@ class Dispatcher:
                                     "Summarize clearly what was built or found, what worked, and any concrete next steps or approvals needed."
                                 )},
                             ]
+                            # Use the fast packager model (e.g. gemma4:12b) if available so synthesis finishes in ~2s
+                            # without hitting the heavy worker's <think> stall; fall back to the active model otherwise.
+                            packager = self._fast_packager_model() or model
                             synth_body = {
-                                "model": model, "messages": synth_msgs, "stream": True, "think": False,
+                                "model": packager, "messages": synth_msgs, "stream": True, "think": False,
                                 "options": {**options, "num_predict": min(1200, options["num_predict"])},
                                 "keep_alive": OLLAMA_KEEP_ALIVE,
                             }
                             try:
-                                self._event(task, "status", f"{model} is synthesizing final report…", status=True, replace_status=True)
+                                self._event(task, "status", f"{packager} is packaging production-ready report…", status=True, replace_status=True)
                                 text, _ = self._ollama_stream(task, synth_body, box.deadline, out, hold, lambda n: None)
                             except Exception:
                                 text = ""

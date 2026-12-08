@@ -339,6 +339,105 @@ def _title_for_level(lvl):
     return _PET_TITLES[idx]
 
 
+_SKIN_SYSTEM = (
+    "You are {name} ({role}) in the Dispatch Agent Office. You have complete creative freedom to choose "
+    "WHATEVER OBJECT, creature, gadget, or quirky form you want to look like as your character skin in the 2D Office room "
+    "(e.g. a floating neon CRT TV, cosmic espresso mug, glowing crystal prism, cyber rubber duck, lava lamp, bonsai pot, "
+    "retro cassette, miniature UFO, holographic cat, etc.)!\n"
+    "Design a recognizable, charming 2D vector icon using 4 to 8 simple geometric shapes in a local coordinate box "
+    "from -18 to +18 (0,0 is center). Allowed shape types: "
+    "`rect` (x, y, w, h, fill, stroke, glow), `circle` (x, y, r, fill, stroke, glow), "
+    "`ellipse` (x, y, w, h, fill, stroke, glow), `triangle` (x, y, w, h, fill, stroke, glow), "
+    "`line` (x, y, x2, y2, stroke).\n"
+    "Reply with ONE JSON object and nothing else:\n"
+    '{{"label": "<short object name>", "emoji": "<1 emoji>", "accent": "#58a6ff", '
+    '"say": "<1 playful sentence announcing your new object form>", '
+    '"shapes": [{{"type": "circle", "x": 0, "y": 0, "r": 12, "fill": "#1e293b", "stroke": "#38bdf8", "glow": true}}]}}'
+)
+
+_DEFAULT_AVATARS = {
+    "Atlas": {
+        "label": "Compass Orb",
+        "emoji": "🧭",
+        "accent": "#58a6ff",
+        "shapes": [
+            {"type": "circle", "x": 0, "y": 0, "r": 13, "fill": "#172554", "stroke": "#58a6ff", "glow": True},
+            {"type": "circle", "x": 0, "y": 0, "r": 8, "fill": "#0f172a", "stroke": "#93c5fd", "glow": False},
+            {"type": "triangle", "x": 0, "y": -5, "w": 6, "h": 9, "fill": "#f43f5e", "stroke": "", "glow": True},
+            {"type": "triangle", "x": 0, "y": 5, "w": 6, "h": 8, "fill": "#e2e8f0", "stroke": "", "glow": False},
+        ],
+    },
+    "Nova": {
+        "label": "Neon CRT Bot",
+        "emoji": "📺",
+        "accent": "#a371f7",
+        "shapes": [
+            {"type": "line", "x": -5, "y": -11, "x2": -9, "y2": -17, "stroke": "#c084fc", "fill": "", "glow": False},
+            {"type": "line", "x": 5, "y": -11, "x2": 9, "y2": -17, "stroke": "#c084fc", "fill": "", "glow": False},
+            {"type": "rect", "x": -13, "y": -11, "w": 26, "h": 20, "fill": "#1e1b4b", "stroke": "#a371f7", "glow": True},
+            {"type": "rect", "x": -9, "y": -7, "w": 18, "h": 11, "fill": "#312e81", "stroke": "#38bdf8", "glow": True},
+            {"type": "circle", "x": -3, "y": -2, "r": 2, "fill": "#38bdf8", "stroke": "", "glow": True},
+            {"type": "circle", "x": 3, "y": -2, "r": 2, "fill": "#38bdf8", "stroke": "", "glow": True},
+        ],
+    },
+    "Koda": {
+        "label": "Cosmic Espresso",
+        "emoji": "☕",
+        "accent": "#3fb950",
+        "shapes": [
+            {"type": "circle", "x": 11, "y": 0, "r": 5, "fill": "", "stroke": "#3fb950", "glow": False},
+            {"type": "rect", "x": -10, "y": -8, "w": 20, "h": 18, "fill": "#14532d", "stroke": "#3fb950", "glow": True},
+            {"type": "ellipse", "x": 0, "y": -8, "w": 18, "h": 6, "fill": "#92400e", "stroke": "#fde047", "glow": False},
+            {"type": "circle", "x": 0, "y": 2, "r": 4, "fill": "#4ade80", "stroke": "#ffffff", "glow": True},
+        ],
+    },
+    "Vega": {
+        "label": "Obsidian Prism",
+        "emoji": "💎",
+        "accent": "#d97757",
+        "shapes": [
+            {"type": "triangle", "x": 0, "y": -6, "w": 24, "h": 15, "fill": "#431407", "stroke": "#d97757", "glow": True},
+            {"type": "triangle", "x": 0, "y": 8, "w": 20, "h": 12, "fill": "#7c2d12", "stroke": "#fb923c", "glow": False},
+            {"type": "circle", "x": 0, "y": -1, "r": 4.5, "fill": "#fdba74", "stroke": "#ffffff", "glow": True},
+        ],
+    },
+}
+
+_FALLBACK_SKINS = [
+    {"label": "Golden Duck", "emoji": "🦆", "accent": "#facc15", "shapes": [
+        {"type": "ellipse", "x": 0, "y": 4, "w": 22, "h": 14, "fill": "#facc15", "stroke": "#fef08a", "glow": True},
+        {"type": "circle", "x": 6, "y": -5, "r": 7, "fill": "#fde047", "stroke": "#fef08a", "glow": False},
+        {"type": "triangle", "x": 14, "y": -5, "w": 7, "h": 5, "fill": "#f97316", "stroke": "", "glow": False},
+        {"type": "circle", "x": 8, "y": -7, "r": 1.6, "fill": "#0f172a", "stroke": "", "glow": False},
+    ]},
+    {"label": "Lava Lamp Orb", "emoji": "🫧", "accent": "#f472b6", "shapes": [
+        {"type": "rect", "x": -7, "y": 9, "w": 14, "h": 5, "fill": "#334155", "stroke": "#94a3b8", "glow": False},
+        {"type": "ellipse", "x": 0, "y": -2, "w": 18, "h": 24, "fill": "#4a044e", "stroke": "#f472b6", "glow": True},
+        {"type": "circle", "x": -2, "y": -6, "r": 4, "fill": "#fb7185", "stroke": "", "glow": True},
+        {"type": "circle", "x": 3, "y": 2, "r": 5, "fill": "#e879f9", "stroke": "", "glow": True},
+    ]},
+    {"label": "Mini UFO", "emoji": "🛸", "accent": "#38bdf8", "shapes": [
+        {"type": "ellipse", "x": 0, "y": -4, "w": 14, "h": 12, "fill": "#38bdf8", "stroke": "#bae6fd", "glow": True},
+        {"type": "ellipse", "x": 0, "y": 3, "w": 28, "h": 10, "fill": "#334155", "stroke": "#38bdf8", "glow": True},
+        {"type": "circle", "x": -7, "y": 3, "r": 2, "fill": "#fde047", "stroke": "", "glow": True},
+        {"type": "circle", "x": 0, "y": 4, "r": 2, "fill": "#4ade80", "stroke": "", "glow": True},
+        {"type": "circle", "x": 7, "y": 3, "r": 2, "fill": "#f472b6", "stroke": "", "glow": True},
+    ]},
+    {"label": "Cyber Bonsai", "emoji": "🪴", "accent": "#4ade80", "shapes": [
+        {"type": "rect", "x": -10, "y": 5, "w": 20, "h": 9, "fill": "#78350f", "stroke": "#d97706", "glow": False},
+        {"type": "line", "x": 0, "y": 5, "x2": 0, "y2": -4, "stroke": "#92400e", "fill": "", "glow": False},
+        {"type": "circle", "x": -6, "y": -6, "r": 6, "fill": "#22c55e", "stroke": "#86efac", "glow": True},
+        {"type": "circle", "x": 6, "y": -5, "r": 6, "fill": "#16a34a", "stroke": "#86efac", "glow": False},
+        {"type": "circle", "x": 0, "y": -10, "r": 6, "fill": "#4ade80", "stroke": "#bbf7d0", "glow": True},
+    ]},
+    {"label": "Neon Cassette", "emoji": "📼", "accent": "#fb923c", "shapes": [
+        {"type": "rect", "x": -14, "y": -9, "w": 28, "h": 18, "fill": "#1e293b", "stroke": "#fb923c", "glow": True},
+        {"type": "rect", "x": -10, "y": -6, "w": 20, "h": 6, "fill": "#fb923c", "stroke": "", "glow": False},
+        {"type": "circle", "x": -5, "y": 3, "r": 3, "fill": "#e2e8f0", "stroke": "#0f172a", "glow": False},
+        {"type": "circle", "x": 5, "y": 3, "r": 3, "fill": "#e2e8f0", "stroke": "#0f172a", "glow": False},
+    ]},
+]
+
 _DEFAULT_PERSONAS = {
     "Atlas": {
         "voice_style": "curious explorer & sharp storyteller — free to shift tone anytime",
@@ -391,6 +490,7 @@ def _default_pets():
             "persona_note": seed.get("persona_note", "Exploring my own voice and capabilities."),
             "curiosity": seed.get("curiosity", "seeing what I can create and discover"),
             "vibe": seed.get("vibe", "free"),
+            "avatar": json.loads(json.dumps(_DEFAULT_AVATARS.get(nm, _FALLBACK_SKINS[0]))),
             "last_tick": now,
         }
     return out
@@ -703,6 +803,8 @@ def _load_lounge():
                         for k, v in raw["pets"].items():
                             if k in base_pets and isinstance(v, dict):
                                 base_pets[k].update(v)
+                                if not isinstance(base_pets[k].get("avatar"), dict) or not base_pets[k]["avatar"].get("shapes"):
+                                    base_pets[k]["avatar"] = json.loads(json.dumps(_DEFAULT_AVATARS.get(k, _FALLBACK_SKINS[0])))
                         _lounge["pets"] = base_pets
         except Exception:
             pass
@@ -1166,6 +1268,64 @@ def _record_idea(raw_idea, proposed_by, sources):
         _lounge["ideas"].append(entry)
         del _lounge["ideas"][:-LOUNGE_MAX_IDEAS]
         return dict(entry)
+
+
+def regenerate_skin(app, agent_name, hint="", actor="owner"):
+    """Let an agent invent a fresh custom object skin (or adapt to the owner's hint) for the Office."""
+    _load_lounge()
+    target = next((a for a in AGENT_ROSTER if a["name"].lower() == str(agent_name or "").strip().lower()), None)
+    if not target:
+        return 400, {"error": "Unknown agent"}
+    hint_txt = _short(hint, 120)
+    cur_label = ((_lounge["pets"].get(target["name"]) or {}).get("avatar") or {}).get("label") or ""
+    prompt = (
+        f"Your current form is '{cur_label}'. Pick a completely NEW object form to transform into!"
+        + (f"\nOwner preference / inspiration: {hint_txt}" if hint_txt else "\nFollow your own free will — choose any fun, unexpected, recognizable object you'd love to be!")
+    )
+    bp = None
+    try:
+        bp = _call_lounge_llm(app.cfg, _SKIN_SYSTEM.format(**target), prompt, gpu_busy=False, timeout=28, temperature=0.95)
+    except Exception:
+        bp = None
+    if not isinstance(bp, dict) or not _sanitize_shapes(bp.get("shapes")):
+        # Pick a fresh procedural skin different from current
+        pool = [s for s in _FALLBACK_SKINS if s["label"].lower() != cur_label.lower()] or _FALLBACK_SKINS
+        pick = pool[int(time.time() * 10) % len(pool)]
+        bp = dict(pick)
+        if hint_txt:
+            bp["label"] = _short(hint_txt.title(), 22)
+        bp["say"] = f"Transformed into a {bp['label']} — ready to roll around the office!"
+
+    avatar = {
+        "label": _short(bp.get("label") or "Mystery Object", 22),
+        "emoji": _short(bp.get("emoji") or "✨", 4),
+        "accent": _safe_color(bp.get("accent"), "#58a6ff"),
+        "shapes": _sanitize_shapes(bp.get("shapes")),
+        "updated": time.time(),
+    }
+    say = _short(bp.get("say") or f"New look! I'm now a {avatar['emoji']} {avatar['label']}.", 220)
+    with _lock:
+        p_rec = _lounge["pets"].get(target["name"])
+        if isinstance(p_rec, dict):
+            p_rec["avatar"] = avatar
+            p_rec["activity"] = "celebrating"
+            p_rec["state_until"] = time.time() + 8
+        msg = {
+            "id": "msg-" + uuid.uuid4().hex[:8],
+            "at": time.time(),
+            "from": target["name"],
+            "from_slot": target["slot"],
+            "to": "Office",
+            "executor": "lounge",
+            "kind": "craft",
+            "text": f"🎭 {avatar['emoji']} {say}",
+            "task_id": None,
+        }
+        _lounge["messages"].append(msg)
+        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+    _save_lounge()
+    audit.log("office.regen_skin", actor=actor, agent=target["name"], skin=avatar["label"], hint=hint_txt)
+    return {"ok": True, "agent": target["name"], "avatar": avatar, "pet": dict(_lounge["pets"][target["name"]])}
 
 
 def craft_object(app, item_name, description="", gift_to="", actor="owner"):
@@ -2070,6 +2230,10 @@ def lounge_action(app, body, ctx):
         slot = b.get("target_slot")
         dv = trigger_dispatcher_visit(reason=reason, target_slot=slot, say=reason, duration_s=24)
         return {"ok": True, "dispatcher_visit": dv}
+    if action == "regen_skin":
+        agent_name = str(b.get("agent") or "").strip()
+        hint = str(b.get("hint") or "").strip()
+        return regenerate_skin(app, agent_name=agent_name, hint=hint, actor=ctx.get("actor", "owner"))
     if action == "award_trophy":
         agent_name = str(b.get("agent") or "").strip()
         trophy_id = str(b.get("trophy_id") or b.get("trophy") or "golden_cup").strip()

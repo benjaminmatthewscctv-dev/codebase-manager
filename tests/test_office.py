@@ -615,6 +615,44 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertEqual(len(snap2["lounge"]["pending_rewards"]), 0)
                 self.assertEqual(len(snap2["lounge"]["pets"]["Atlas"]["trophies"]), 1)
 
+    def test_agent_custom_object_skin_and_regenerate_action(self):
+        import tempfile
+        fake = _FakeDispatch([])
+        skin_reply = {
+            "label": "Floating Vinyl",
+            "emoji": "💿",
+            "accent": "#38bdf8",
+            "say": "Spinning into the office as a holographic vinyl record!",
+            "shapes": [
+                {"type": "circle", "x": 0, "y": 0, "r": 12, "fill": "#0f172a", "stroke": "#38bdf8", "glow": True},
+                {"type": "circle", "x": 0, "y": 0, "r": 4, "fill": "#f472b6", "stroke": "#ffffff", "glow": True},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake), \
+                    mock.patch.object(office, "_call_lounge_llm", return_value=skin_reply):
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[],
+                    layout=office.json.loads(office.json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                self.assertEqual(office._lounge["pets"]["Atlas"]["avatar"]["label"], "Compass Orb")
+                res = office.lounge_action(
+                    _App,
+                    {"action": "regen_skin", "agent": "Atlas", "hint": "holographic vinyl record"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["avatar"]["label"], "Floating Vinyl")
+                self.assertEqual(res["avatar"]["emoji"], "💿")
+                self.assertEqual(len(res["avatar"]["shapes"]), 2)
+                self.assertEqual(office._lounge["pets"]["Atlas"]["avatar"]["label"], "Floating Vinyl")
+
 
 if __name__ == "__main__":
     unittest.main()

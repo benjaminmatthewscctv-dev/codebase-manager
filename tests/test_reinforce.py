@@ -93,6 +93,19 @@ class ReinforceTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("drafted MVP plan", hold["last_thinking"])
 
+    def test_smart_fast_router_and_abliterated_specialization(self):
+        from cbm import modelpick
+        models = [
+            {"name": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M", "size": 33_000_000_000, "params": 35.0, "caps": ["tools", "thinking"]},
+            {"name": "gemma4:12b", "size": 7_000_000_000, "params": 12.0, "caps": ["tools"]},
+            {"name": "qwen2.5-coder:14b", "size": 9_000_000_000, "params": 14.0, "caps": ["tools"]},
+        ]
+        fast = modelpick.pick_fast_router(models)
+        self.assertIn(fast, ("gemma4:12b", "qwen2.5-coder:14b"))
+
+        picked_code = modelpick.pick(models, kind="code", need_tools=True)
+        self.assertEqual(picked_code["model"], "qwen2.5-coder:14b")
+
 
 if __name__ == "__main__":
     unittest.main()
