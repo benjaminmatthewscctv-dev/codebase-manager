@@ -652,6 +652,25 @@ class OfficeSnapshot(unittest.TestCase):
                 snap3 = office.snapshot(_App, {"actor": "local"})
                 self.assertTrue(any(r.get("decision") == "denied" for r in snap3["lounge"]["reward_log"]))
 
+                # Auto-judge triggers automatically once pending backlog reaches 4
+                office._lounge["pending_rewards"] = [
+                    {"id": f"rew-{i}", "agent": office.AGENT_ROSTER[i]["name"], "reason": f"Standout idea #{i}",
+                     "trigger": "idea", "suggested_trophy": "golden_cup", "suggested_xp": 120, "at": 0}
+                    for i in range(3)
+                ]
+                self.assertIsNone(office._maybe_auto_judge_backlog(_App))
+                office._lounge["pending_rewards"].append(
+                    {"id": "rew-3", "agent": "Vega", "reason": "Standout idea #3",
+                     "trigger": "idea", "suggested_trophy": "golden_cup", "suggested_xp": 120, "at": 0}
+                )
+                with mock.patch.object(office, "_call_lounge_llm", return_value={
+                    "approved": True, "trophy_id": "golden_cup", "xp": 125, "verdict": "Great work!",
+                }):
+                    batch = office._maybe_auto_judge_backlog(_App)
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["approved"], 4)
+                self.assertEqual(len(office._lounge["pending_rewards"]), 0)
+
     def test_agent_custom_object_skin_and_regenerate_action(self):
         import tempfile
         fake = _FakeDispatch([])

@@ -229,6 +229,7 @@ _PET_TITLES = [
     "Trailblazer", "Spark Savant", "Mastermind", "Quantum Creator", "Ascended AI",
 ]
 MAX_PENDING_REWARDS = 12
+AUTO_JUDGE_BACKLOG = 4
 
 TROPHY_CATALOG = {
     "golden_cup": {
@@ -820,6 +821,57 @@ def _record_denial(agent_name, reason, verdict, reward_id="", actor="Dispatcher"
     except Exception:
         pass
     return {"ok": True, "approved": False, "agent": agent_name, "verdict": verdict, "entry": entry}
+
+
+def judge_pending_rewards(app):
+    """Have the Dispatcher review and approve or deny all queued reward nominations."""
+    _load_lounge()
+    with _lock:
+        pending = list(_lounge.get("pending_rewards") or [])
+    if not pending:
+        return {"ok": True, "credited": 0, "approved": 0, "denied": 0, "items": []}
+    approved_n, denied_n, items = 0, 0, []
+    for rew in pending:
+        j = _judge_reward_with_dispatcher(
+            app.cfg, rew.get("agent") or "Atlas", rew.get("reason") or "",
+            result_snippet=rew.get("reason") or "", turns=3, files_changed=1,
+            lane=rew.get("trigger") or "office",
+            suggested_trophy=rew.get("suggested_trophy") or "golden_cup",
+            suggested_xp=int(rew.get("suggested_xp") or 100),
+        )
+        if j["approved"]:
+            res = award_trophy(
+                app, agent_name=rew.get("agent"), trophy_id=j["trophy_id"],
+                reward_id=rew.get("id") or "", note=f"{j['verdict']} ({rew.get('reason') or ''})",
+                actor="Dispatcher", reply=False, xp_override=j["xp"],
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                approved_n += 1
+                items.append({"approved": True, "verdict": j["verdict"], **res})
+        else:
+            den = _record_denial(
+                rew.get("agent") or "Atlas", rew.get("reason") or "", j["verdict"],
+                reward_id=rew.get("id") or "", actor="Dispatcher",
+            )
+            denied_n += 1
+            items.append(den)
+    if approved_n or denied_n:
+        trigger_dispatcher_visit(
+            reason=f"Judged {len(pending)} awards: {approved_n} approved, {denied_n} denied",
+            say=f"Judged the reward backlog: {approved_n} approved onto the bookcase, {denied_n} denied!",
+            duration_s=18,
+        )
+    return {"ok": True, "credited": approved_n, "approved": approved_n, "denied": denied_n, "items": items}
+
+
+def _maybe_auto_judge_backlog(app):
+    """Automatically run Dispatcher judging once the pending reward backlog hits AUTO_JUDGE_BACKLOG (4)."""
+    _load_lounge()
+    with _lock:
+        ready = bool(_lounge.get("auto_reward", True)) and len(_lounge.get("pending_rewards") or []) >= AUTO_JUDGE_BACKLOG
+    if not ready:
+        return None
+    return judge_pending_rewards(app)
 
 
 def evaluate_and_credit_task(cfg, task, plan, result="", turns=0, seconds=0.0, files_changed=0):
@@ -2022,6 +2074,7 @@ def _lounge_loop(app):
                 step_lounge(app)
             if brief_elapsed >= BRIEFING_INTERVAL_S:
                 record_briefing(app, kind="periodic")
+            _maybe_auto_judge_backlog(app)
         except Exception:
             pass
         time.sleep(5)
@@ -2452,31 +2505,7 @@ def lounge_action(app, body, ctx):
         audit.log("office.auto_reward", actor=ctx.get("actor", "owner"), enabled=ar)
         return {"ok": True, "auto_reward": ar}
     if action in ("credit_all_rewards", "judge_all_rewards"):
-        with _lock:
-            pending = list(_lounge.get("pending_rewards") or [])
-        approved_n, denied_n, items = 0, 0, []
-        for rew in pending:
-            j = _judge_reward_with_dispatcher(
-                app.cfg, rew.get("agent") or "Atlas", rew.get("reason") or "",
-                result_snippet=rew.get("reason") or "", turns=3, files_changed=1,
-                lane=rew.get("trigger") or "office",
-                suggested_trophy=rew.get("suggested_trophy") or "golden_cup",
-                suggested_xp=int(rew.get("suggested_xp") or 100),
-            )
-            if j["approved"]:
-                res = award_trophy(
-                    app, agent_name=rew.get("agent"), trophy_id=j["trophy_id"],
-                    reward_id=rew.get("id") or "", note=f"{j['verdict']} ({rew.get('reason') or ''})",
-                    actor="Dispatcher", reply=False, xp_override=j["xp"],
-                )
-                if isinstance(res, dict) and res.get("ok"):
-                    approved_n += 1
-                    items.append({"approved": True, "verdict": j["verdict"], **res})
-            else:
-                den = _record_denial(rew.get("agent") or "Atlas", rew.get("reason") or "", j["verdict"], reward_id=rew.get("id") or "", actor="Dispatcher")
-                denied_n += 1
-                items.append(den)
-        return {"ok": True, "credited": approved_n, "approved": approved_n, "denied": denied_n, "items": items}
+        return judge_pending_rewards(app)
     if action == "award_trophy":
         agent_name = str(b.get("agent") or "").strip()
         trophy_id = str(b.get("trophy_id") or b.get("trophy") or "golden_cup").strip()
