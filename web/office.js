@@ -65,7 +65,7 @@
     cmdText: '', cmdTarget: 'Office', cmdMode: 'auto', showTopChat: true, listening: false,
     missionDraft: null,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
-    showStyle: false, showWorkshop: false, showRewards: false, bottomTab: 'ideas',
+    showStyle: false, showWorkshop: false, showRewards: false, bottomTab: 'ideas', officeTab: 'stage', fullscreen: false, chatFilter: 'All',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '', skinHint: '', skinBusy: '',
@@ -332,6 +332,34 @@
       await fetchOffice();
     } catch (e) { CBM.toast(e.message || 'Could not regenerate skin'); }
     finally { st.skinBusy = ''; paintDetail(); }
+  }
+
+  function setFullscreen(on) {
+    st.fullscreen = !!on;
+    try {
+      if (window.CBMNative && typeof window.CBMNative.setFullscreen === 'function') {
+        window.CBMNative.setFullscreen(st.fullscreen);
+      }
+    } catch (e) {}
+    paint();
+    setTimeout(() => { if (st.canvas) drawOffice(); }, 60);
+  }
+
+  async function sendAuditFeedback(msg, positive) {
+    try {
+      const lesson = positive
+        ? `${msg.from} gave a great response/direction: ${String(msg.text || '').slice(0, 140)}`
+        : `Avoid repeating this direction from ${msg.from}: ${String(msg.text || '').slice(0, 140)}`;
+      await CBM.api('/api/reinforce/feedback', {
+        reward: positive ? 1.0 : -0.8,
+        lesson,
+        level: 'office',
+        scope: 'office',
+        actor: msg.from || 'Office',
+        context: String(msg.text || '').slice(0, 140),
+      });
+      CBM.toast(positive ? `👍 Positive feedback recorded for ${msg.from}` : `👎 Coaching feedback recorded for ${msg.from}`);
+    } catch (e) { CBM.toast(e.message || 'Feedback failed'); }
   }
 
   async function toggleAutoReward() {
@@ -1936,7 +1964,7 @@
   }
 
   /* ---------------------------------------------------------------- UI Rendering */
-  function renderCommsRows(mergedComms) {
+  function renderCommsRows(mergedComms, withAudit) {
     return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
       h('div', {},
         h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
@@ -1951,7 +1979,15 @@
         h('span', { text: m.text }),
         m.task_id ? h('a', { class: 'of-msg-link', text: 'open task',
           onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: m.task_id }) }) : null),
-      m.thought ? h('div', { class: 'of-thought', text: `💭 ${m.thought}` }) : null)) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
+      m.thought ? h('div', { class: 'of-thought', text: `💭 ${m.thought}` }) : null,
+      withAudit && m.executor !== 'owner' ? h('div', { class: 'of-fb-row' },
+        h('button', { class: 'small', onclick: () => sendAuditFeedback(m, true) }, '👍 Good'),
+        h('button', { class: 'small', onclick: () => sendAuditFeedback(m, false) }, '👎 Needs Fix'),
+        h('button', { class: 'small', onclick: () => {
+          st.cmdTarget = AGENT_NAMES.includes(m.from) ? m.from : 'Office';
+          const inp = st.main && st.main.querySelector('.of-cmd input');
+          if (inp) { inp.value = `Re: "${String(m.text || '').slice(0, 40)}…" — `; st.cmdText = inp.value; inp.focus(); }
+        } }, '💬 Reply')) : null)) : [h('div', { class: 'of-empty', text: 'Waiting for office activity…' })];
   }
 
   function paintDetail() {
@@ -2201,7 +2237,7 @@
         ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.craftGift === nm, text: `Gift to ${nm}` }))),
       h('button', { class: 'small primary', onclick: craftItem }, 'Build & Give')) : null;
 
-    const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') },
+    const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') + (st.fullscreen ? ' of-fullscreen' : '') },
       h('div', { class: 'of-stage-head' },
         h('span', {},
           h('b', { text: st.fpv ? `❯ 3D FPV · ${AGENT_NAMES[st.fpvSlot - 1]}` : '❯ AGENT OFFICE' }),
@@ -2217,9 +2253,13 @@
           h('button', { class: 'small' + (st.showRewards ? ' primary' : ''), title: 'Dispatcher Reward Handler & 4-Row Trophy Bookcase', onclick: () => { st.showRewards = !st.showRewards; paint(); } }, '🏆 Rewards'),
           h('button', { class: 'small' + (st.showWorkshop ? ' primary' : ''), title: 'Build & gift custom room items', onclick: () => { st.showWorkshop = !st.showWorkshop; paint(); } }, '🔨 Build'),
           h('button', { class: 'small' + (st.showStyle ? ' primary' : ''), title: 'Customize room theme, colors & windows', onclick: () => { st.showStyle = !st.showStyle; paint(); } }, '🎨 Style'),
-          h('button', { class: 'small' + (st.showCtx ? ' primary' : ''), title: 'Personal Context & Users', onclick: toggleContextPanel }, '🧠 Context'))),
+          h('button', { class: 'small' + (st.showCtx ? ' primary' : ''), title: 'Personal Context & Users', onclick: toggleContextPanel }, '🧠 Context'),
+          h('button', { class: 'small' + (st.fullscreen ? ' primary' : ''), title: 'Toggle Full Screen Office', onclick: () => setFullscreen(!st.fullscreen) }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'))),
       styleBar,
-      h('div', { class: 'of-stage-body' }, st.canvas, fpvHud),
+      h('div', { class: 'of-stage-body' },
+        st.canvas,
+        fpvHud,
+        st.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => setFullscreen(false) }, '✕ Exit Full Screen') : null),
       workshopBar,
       h('div', { class: 'of-legend' },
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.claude}` }), 'Claude'),
@@ -2388,15 +2428,46 @@
           })) : null);
     })() : null;
 
+    // Dedicated Office View Switcher: Stage | Agent Chat (Scrollable Audit & Feedback) | Ideas & Queue
+    const allComms = [...st.localComms, ...((d.comms) || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
+    const filteredAudit = allComms.filter((m) => {
+      if (st.chatFilter === 'All') return true;
+      if (st.chatFilter === 'Trophies') return m.kind === 'trophy';
+      return m.from === st.chatFilter || m.to === st.chatFilter;
+    });
+    const officeTabsBar = h('div', { class: 'of-tabs-bar' },
+      h('button', { class: st.officeTab === 'stage' ? 'on' : '', onclick: () => { st.officeTab = 'stage'; paint(); } }, '🏢 Office Stage'),
+      h('button', { class: st.officeTab === 'chat' ? 'on' : '', onclick: () => { st.officeTab = 'chat'; paint(); } }, `💬 Agent Chat (${allComms.length})`),
+      h('button', { class: st.officeTab === 'ideas' ? 'on' : '', onclick: () => { st.officeTab = 'ideas'; paint(); } }, `💡 Ideas & Queue (${ideas.length + activityCount})`),
+      h('button', { class: 'of-fs-pill' + (st.fullscreen ? ' on' : ''), onclick: () => { st.officeTab = 'stage'; setFullscreen(!st.fullscreen); } }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
+
+    const auditChatTab = h('section', { class: 'of-audit-chat' },
+      h('div', { class: 'of-top-chat-head' },
+        h('span', { text: '💬 AGENT CHAT AUDIT · Scroll full flow & send feedback' }),
+        h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+          ...['All', ...AGENT_NAMES, 'Trophies'].map((flt) => h('button', {
+            class: 'small' + (st.chatFilter === flt ? ' primary' : ''),
+            onclick: () => { st.chatFilter = flt; paint(); },
+          }, flt)))),
+      h('div', { class: 'of-mission-bar' },
+        h('span', { class: 'lbl', text: '🎯 Idle Mission:' }),
+        h('input', { value: curMission, placeholder: 'Set a custom focus for idle agents (leave blank for ScrapWired & Lounge)…',
+          oninput: (e) => { st.missionDraft = e.target.value; },
+          onkeydown: (e) => { if (e.key === 'Enter') setIdleMission(); } }),
+        h('button', { class: 'small primary', onclick: () => setIdleMission() }, 'Set'),
+        curMission ? h('button', { class: 'small', onclick: () => setIdleMission('') }, 'Reset') : null),
+      h('div', { class: 'of-audit-scroll' }, ...renderCommsRows(filteredAudit, true)));
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       bar,
+      officeTabsBar,
       rewardBanner,
       rewardsPanel,
       ctxPanel,
-      topChat,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
-      stage,
-      bottomBoard));
+      st.officeTab === 'chat' ? auditChatTab : null,
+      st.officeTab === 'stage' ? stage : null,
+      st.officeTab === 'ideas' ? bottomBoard : null));
 
     paintDetail();
     if (!st.raf) st.raf = requestAnimationFrame(loop);

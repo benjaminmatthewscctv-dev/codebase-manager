@@ -2337,10 +2337,21 @@ class Dispatcher:
         if raw.get("deck"):
             return deckroute.plan(self, task, router)
         notes = []
-        from . import lanes
+        from . import context_engine, entities, lanes
+        matched_ents = entities.resolve_entities(task["text"])
+        ctx_hits = context_engine.resolve_mentions(task["text"])
         lane_info = lanes.classify(task["text"], req=req, projects=projects)
         lane = lane_info["lane"]
+        # Enforce registered entity lane (e.g. hardware Cyberdeck / GIGA R1 WiFi -> code lane, never chat!)
+        if not req.get("lane") and matched_ents and matched_ents[0].get("no_web_substitute"):
+            lane = matched_ents[0].get("lane") or "code"
+        conf = entities.routing_confidence(task["text"], lane_info, matched_ents)
         workspace = ""
+        # If a registered entity specifies an exact local path, prefer it
+        for e in matched_ents:
+            if e.get("path") and os.path.isdir(e["path"]):
+                workspace = e["path"]
+                break
 
         project = raw.get("project") if raw.get("project") in projects else None
         if req["project"]:
@@ -2455,6 +2466,12 @@ class Dispatcher:
                   (f"a workroom copy of {project}" if project else "a scratch room") if scope == "workroom" else
                   project if project else _drive(cwd)[0])
         body = str(raw.get("prompt") or "").strip() or task["text"]
+        # Canonical Prompt Pre-Rewriter: attach resolved entities + anti-misdirect rules BEFORE session context
+        canon_hdr, no_web_sub = entities.canonicalize_prompt(task["text"], matched_ents, ctx_hits)
+        if canon_hdr:
+            body = canon_hdr + "\n\n" + body
+        if no_web_sub:
+            body += "\n\n[ANTI-MISDIRECT RULE]: A local registered device/target matched. Do NOT use web_search or web_fetch to substitute random GitHub repos for the Owner's actual local hardware or repository."
         # Inject persistent multi-turn session context so follow-ups inherit prior topic, role, and workspace
         sess_ctx = lanes.format_session_context("default")
         if sess_ctx and not req.get("direct") and not req.get("practice"):
@@ -2472,6 +2489,7 @@ class Dispatcher:
         leads = self._hit_lines([h for h in task.get("_hits") or [] if project and h.get("project") == project])
         summary = _one_line(raw.get("summary") or task["text"], 300)
         return {"summary": summary, "project": project, "cwd": cwd, "workspace": workspace, "lane": lane,
+                "confidence": conf["confidence"], "entities": [e["name"] for e in matched_ents[:4]],
                 "executor": executor, "model": model,
                 "scope": scope, "target": target, "reason": " ".join([reason] + notes),
                 "prompt": self._brief(body, scope, target, cwd, leads, executor), "router": router,

@@ -220,6 +220,14 @@ class TalkBridge(
         activity.startActivity(UpdateActivity.intent(activity))
     }
 
+    /** Toggle true full-screen mode (hides the native Android bottom navigation bar for Full-Screen Agent Office). */
+    @JavascriptInterface
+    fun setFullscreen(on: Boolean) = ui {
+        if (!host.onPcPage()) return@ui
+        activity.findViewById<android.view.View>(R.id.bar)?.visibility =
+            if (on) android.view.View.GONE else android.view.View.VISIBLE
+    }
+
     // ------------------------------------------------------------------ what the screen calls (main thread)
 
     fun onShown() {

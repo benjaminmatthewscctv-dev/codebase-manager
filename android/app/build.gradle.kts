@@ -15,8 +15,8 @@ android {
         applicationId = "com.cyberdeck.dispatch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "3.4"
+        versionCode = 20
+        versionName = "3.5"
         // The model engine is native code, built for 64-bit ARM phones only.
         //noinspection ChromeOsAbiSupport
         ndk { abiFilters += "arm64-v8a" }

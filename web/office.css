@@ -217,3 +217,99 @@
   .of-workshop { padding: 8px; gap: 6px; }
   .of-workshop input { flex: 1 1 100%; min-height: 36px; font-size: 13px; }
 }
+
+/* Office View Tabs, Dedicated Scrollable Agent Chat Audit Tab, and True Full-Screen Stage */
+.of-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+.of-tabs-bar button {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255,255,255,0.12));
+  background: rgba(255,255,255,0.03);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.of-tabs-bar button.on {
+  background: rgba(217,119,87,0.22);
+  border-color: var(--accent, #d97757);
+  color: var(--accent, #d97757);
+}
+.of-tabs-bar .of-fs-pill {
+  margin-left: auto;
+}
+.of-audit-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface, #141923);
+  border: 1px solid var(--border, rgba(255,255,255,0.10));
+  border-radius: 12px;
+  padding: 10px 12px;
+  min-height: 62vh;
+  max-height: 76vh;
+}
+.of-audit-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+.of-fb-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 5px;
+}
+.of-fb-row button {
+  font-size: 11px !important;
+  padding: 2px 8px !important;
+}
+.of-stage.of-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  background: #0d1117 !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+.of-stage.of-fullscreen .of-stage-head,
+.of-stage.of-fullscreen .of-legend {
+  display: none !important;
+}
+.of-stage.of-fullscreen .of-stage-body {
+  flex: 1 1 auto !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+.of-stage.of-fullscreen .of-canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+.of-fs-exit {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 10001;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.22);
+  background: rgba(13,17,23,0.84);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}

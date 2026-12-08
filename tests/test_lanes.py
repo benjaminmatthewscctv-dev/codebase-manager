@@ -106,6 +106,20 @@ class LanesTests(unittest.TestCase):
                 h3 = context_engine.resolve_mentions("ask quinn four to brainstorm")
                 self.assertTrue(h3 and h3[0]["label"] == "Qwen 4")
 
+    def test_entity_registry_canonicalizer_and_misdirect_learning(self):
+        from cbm import entities
+        with tempfile.TemporaryDirectory() as td:
+            ep = Path(td) / "entities.json"
+            with mock.patch.object(entities, "_path", lambda: ep):
+                entities._loaded = False
+                ents = entities.resolve_entities("connect to the cyberdack and flash giga r1 wifi")
+                names = [e["name"] for e in ents]
+                self.assertIn("Cyberdeck", names)
+                self.assertIn("GIGA R1 WiFi", names)
+                hdr, no_web = entities.canonicalize_prompt("connect to cyberdack", ents)
+                self.assertTrue(no_web)
+                self.assertIn("RESOLVED ENTITIES", hdr)
+
 
 if __name__ == "__main__":
     unittest.main()
