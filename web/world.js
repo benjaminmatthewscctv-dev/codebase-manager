@@ -276,33 +276,76 @@
       box(dx, 1.35, dz - 0.2, 0.9, 0.55, 0.12, 'glass', [0.4, 0.95, 0.6], [1, 1], 0.35);
     }
 
-    // 2. 🏡 AGENT HOMES (west residential lane: -32, -8 & -32, 16)
+    // Helper: hollow walk-in 3D room shell with doorway opening + interior floor & ceiling light
+    const addRoom = (cx, cz, w, h, d, wallTex, wallTint, roofTex, roofTint, floorTint, doorSide) => {
+      const t = 0.45, dw = 3.2, dh = 2.85;
+      // Interior floor slab + ceiling light
+      box(cx, 0.08, cz, w - 0.2, 0.16, d - 0.2, 'wood', floorTint || [0.55, 0.45, 0.36], [3, 3]);
+      box(cx, h - 0.18, cz, w * 0.36, 0.12, d * 0.36, 'plain', [1.0, 0.96, 0.85], [1, 1], 0.85);
+      // Roof
+      box(cx, h + 0.35, cz, w + 0.9, 0.7, d + 0.9, roofTex || 'plain', roofTint || [0.22, 0.26, 0.34], [3, 2]);
+      // Walls (leaving a wide walk-through doorway on doorSide: 'east' | 'west' | 'south' | 'north')
+      const drawWallWithDoor = (axis, pos, span) => {
+        const sideW = Math.max(0.8, (span - dw) / 2);
+        const off = dw / 2 + sideW / 2;
+        if (axis === 'x') {
+          box(pos, h / 2, cz - off, t, h, sideW, wallTex, wallTint, [1, 2]);
+          box(pos, h / 2, cz + off, t, h, sideW, wallTex, wallTint, [1, 2]);
+          if (h > dh) box(pos, dh + (h - dh) / 2, cz, t, h - dh, dw, wallTex, wallTint, [1, 1]);
+          // Glowing doorway trim
+          box(pos, dh + 0.1, cz, t + 0.12, 0.18, dw + 0.3, 'plain', [0.22, 0.74, 0.97], [1, 1], 0.55);
+        } else {
+          box(cx - off, h / 2, pos, sideW, h, t, wallTex, wallTint, [1, 2]);
+          box(cx + off, h / 2, pos, sideW, h, t, wallTex, wallTint, [1, 2]);
+          if (h > dh) box(cx, dh + (h - dh) / 2, pos, dw, h - dh, t, wallTex, wallTint, [1, 1]);
+          box(cx, dh + 0.1, pos, dw + 0.3, 0.18, t + 0.12, 'plain', [0.22, 0.74, 0.97], [1, 1], 0.55);
+        }
+      };
+      if (doorSide === 'east') drawWallWithDoor('x', cx + w / 2, d); else box(cx + w / 2, h / 2, cz, t, h, d, wallTex, wallTint, [3, 2]);
+      if (doorSide === 'west') drawWallWithDoor('x', cx - w / 2, d); else box(cx - w / 2, h / 2, cz, t, h, d, wallTex, wallTint, [3, 2]);
+      if (doorSide === 'south') drawWallWithDoor('z', cz + d / 2, w); else box(cx, h / 2, cz + d / 2, w, h, t, wallTex, wallTint, [3, 2]);
+      if (doorSide === 'north') drawWallWithDoor('z', cz - d / 2, w); else box(cx, h / 2, cz - d / 2, w, h, t, wallTex, wallTint, [3, 2]);
+    };
+
+    // 2. 🏡 AGENT HOMES (hollow walk-in interiors with starter furniture!)
     for (const [hx, hz, wallTint, roofTint] of [
       [-34, -8, [0.92, 0.87, 0.78], [0.55, 0.28, 0.22]],
       [-34, 16, [0.82, 0.88, 0.94], [0.24, 0.32, 0.45]],
     ]) {
-      box(hx, 2.4, hz, 11, 4.8, 9, 'wood', wallTint, [3, 2]);
-      box(hx, 5.4, hz, 12.2, 1.3, 10.2, 'brick', roofTint, [4, 2]);
-      box(hx + 5.6, 2.6, hz - 2.4, 0.2, 1.6, 2.2, 'glass', [1.0, 0.88, 0.55], [1, 1], 0.5);
-      box(hx + 5.6, 2.6, hz + 2.4, 0.2, 1.6, 2.2, 'glass', [1.0, 0.88, 0.55], [1, 1], 0.5);
-      box(hx + 6.4, 0.25, hz, 2.4, 0.4, 5.0, 'wood', [0.7, 0.55, 0.4]); // front porch
+      addRoom(hx, hz, 11, 4.8, 9, 'wood', wallTint, 'brick', roofTint, [0.68, 0.54, 0.40], 'east');
+      box(hx + 6.4, 0.2, hz, 2.2, 0.32, 4.6, 'wood', [0.7, 0.55, 0.4]); // front porch
+      // Starter Home Interior: cozy bed, sofa, coffee table, wall TV
+      box(hx - 3.2, 0.45, hz - 2.4, 2.6, 0.65, 2.0, 'plain', [0.38, 0.45, 0.82]); // bed
+      box(hx - 3.2, 0.85, hz - 3.0, 2.5, 0.25, 0.55, 'plain', [0.95, 0.95, 0.98]); // pillow
+      box(hx - 2.6, 0.5, hz + 2.2, 3.0, 0.85, 1.1, 'plain', [0.25, 0.55, 0.78]); // sofa
+      box(hx + 0.2, 0.35, hz + 2.2, 1.4, 0.45, 0.9, 'wood', [0.62, 0.44, 0.28]); // coffee table
+      box(hx - 5.1, 2.1, hz + 1.5, 0.16, 1.4, 2.6, 'glass', [0.35, 0.85, 1.0], [1, 1], 0.45); // wall TV
     }
 
-    // 3. 🛒 CYBERMART TECH STORE (east: 34, -14)
-    box(34, 2.8, -14, 13, 5.6, 11, 'plain', [0.20, 0.25, 0.34]);
-    box(27.4, 2.5, -14, 0.3, 4.0, 8.6, 'glass', [0.55, 0.90, 1.0], [3, 1], 0.35);
+    // 3. 🛒 CYBERMART TECH STORE (hollow walk-in interior with tech display counters!)
+    addRoom(34, -14, 13, 5.6, 11, 'plain', [0.22, 0.27, 0.36], 'plain', [0.15, 0.19, 0.26], [0.26, 0.30, 0.38], 'west');
     box(27.2, 5.0, -14, 1.4, 0.7, 11.4, 'plain', [0.22, 0.75, 0.98], [1, 1], 0.55); // cyan awning
+    // Interior checkout counter & 2 tech showcase tables
+    box(37.5, 0.65, -14, 1.4, 1.1, 5.2, 'wood', [0.42, 0.35, 0.30]);
+    box(32.5, 0.55, -16.5, 3.4, 0.9, 1.3, 'plain', [0.85, 0.88, 0.92]);
+    box(32.5, 1.25, -16.5, 1.4, 0.45, 0.15, 'glass', [0.35, 0.92, 1.0], [1, 1], 0.5);
+    box(32.5, 0.55, -11.5, 3.4, 0.9, 1.3, 'plain', [0.85, 0.88, 0.92]);
 
-    // 4. 🏋️ IRONWORKS GYM (southeast: 34, 22)
-    box(34, 3.0, 22, 13, 6.0, 12, 'brick', [0.45, 0.48, 0.54], [4, 2]);
-    box(27.4, 2.8, 22, 0.3, 4.4, 9.5, 'glass', [0.55, 0.95, 0.65], [3, 1], 0.30);
+    // 4. 🏋️ IRONWORKS GYM (hollow walk-in interior with workout gear!)
+    addRoom(34, 22, 13, 6.0, 12, 'brick', [0.45, 0.48, 0.54], 'plain', [0.18, 0.21, 0.27], [0.20, 0.22, 0.26], 'west');
     box(27.2, 5.4, 22, 1.2, 0.6, 10.0, 'plain', [0.25, 0.78, 0.38], [1, 1], 0.5);
+    // Interior treadmills & weight benches
+    for (const gz of [18.5, 22.0, 25.5]) {
+      box(37.2, 0.32, gz, 2.4, 0.35, 1.0, 'plain', [0.16, 0.18, 0.22]);
+      box(38.2, 1.05, gz, 0.25, 1.3, 0.9, 'plain', [0.25, 0.80, 0.42], [1, 1], 0.25);
+    }
+    box(32.0, 0.42, 22.0, 2.2, 0.5, 0.8, 'plain', [0.75, 0.22, 0.22]);
 
-    // 5. 🏊 SUNDECK POOL & CABANA (south park: 0, 34)
+    // 5. 🏊 SUNDECK POOL & WALK-IN CABANA (south park: 0, 34)
     box(0, 0.12, 34, 22, 0.24, 15, 'plain', [0.84, 0.80, 0.72]); // stone deck
     box(0, 0.22, 34, 16, 0.12, 9.5, 'water', [0.45, 0.92, 1.0], [4, 3], 0.25, 0, 1); // shimmering animated pool
-    box(0, 2.2, 42.5, 9, 3.6, 3.6, 'wood', [0.85, 0.72, 0.56]); // cabana
-    box(0, 4.2, 42.5, 10.4, 0.45, 4.8, 'plain', [0.18, 0.65, 0.85]);
+    addRoom(0, 44.5, 9.5, 3.8, 5.5, 'wood', [0.85, 0.72, 0.56], 'plain', [0.18, 0.65, 0.85], [0.78, 0.68, 0.54], 'north');
+    box(0, 0.6, 46.0, 5.2, 1.0, 0.9, 'wood', [0.58, 0.40, 0.25]); // cabana bar counter
 
     // Trees & Streetlights lining the town
     const trees = [
@@ -352,12 +395,87 @@
       { id: 'car-3', label: 'EmeraldEV', col: [0.25, 0.73, 0.31], x: -18, z: -12, yaw: Math.PI },
     ],
     buildings: [],
+    interiors: {},
+    insideBuilding: null,
+    decorBarEl: null,
+    decorLabelEl: null,
+    camMode: 'fpv', // fpv (1st Person) | third (3rd Person) | dog (Low / Dog POV)
     graphics: { quality: 'high', detail_level: 2 },
     texUltra: false,
     lastZoneId: '',
     doorCooldown: 0,
     syncTimer: 0,
   };
+
+  const STATIC_INTERIORS = [
+    { id: 'office', label: '🏢 Dispatch Office HQ', x: 0, z: 0, w: 14, d: 12 },
+    { id: 'home_north', label: '🏡 North Agent Home', x: -34, z: -8, w: 11, d: 9 },
+    { id: 'home_south', label: '🏡 South Agent Home', x: -34, z: 16, w: 11, d: 9 },
+    { id: 'store', label: '🛒 CyberMart Tech Store', x: 34, z: -14, w: 13, d: 11 },
+    { id: 'gym', label: '🏋️ IronWorks Gym', x: 34, z: 22, w: 13, d: 12 },
+    { id: 'pool_cabana', label: '🏊 SunDeck Cabana', x: 0, z: 44.5, w: 9.5, d: 5.5 },
+  ];
+
+  function detectInsideBuilding(px, pz) {
+    for (const s of STATIC_INTERIORS) {
+      if (Math.abs(px - s.x) < s.w / 2 - 0.3 && Math.abs(pz - s.z) < s.d / 2 - 0.3) return s;
+    }
+    for (const b of (world.buildings || [])) {
+      const bw = b.w || 12, bd = b.d || 10;
+      if (Math.abs(px - b.x) < bw / 2 - 0.3 && Math.abs(pz - b.z) < bd / 2 - 0.3) {
+        return { id: b.id || b.kind, label: `${b.emoji || '🏗️'} ${b.label}`, x: b.x, z: b.z, w: bw, d: bd };
+      }
+    }
+    return null;
+  }
+
+  async function placeInteriorDecor(kind) {
+    const bldg = world.insideBuilding;
+    if (!bldg) { CBM.toast('Walk inside any building first to decorate its interior!'); return; }
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    const dx = Math.max(bldg.x - bldg.w / 2 + 1.0, Math.min(bldg.x + bldg.w / 2 - 1.0, world.cam.x + Math.sin(world.cam.yaw) * 2.4));
+    const dz = Math.max(bldg.z - bldg.d / 2 + 1.0, Math.min(bldg.z + bldg.d / 2 - 1.0, world.cam.z + Math.cos(world.cam.yaw) * 2.4));
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'world_decorate',
+        agent: who,
+        building_id: bldg.id,
+        kind,
+        x: Math.round(dx * 100) / 100,
+        z: Math.round(dz * 100) / 100,
+      });
+      if (r && r.ok && r.world && r.world.interiors) {
+        world.interiors = r.world.interiors;
+        CBM.toast(`🛋️ ${who} placed ${r.item.emoji} ${r.item.label} inside ${bldg.label}!`);
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not place decor'); }
+  }
+
+  async function undoInteriorDecor() {
+    const bldg = world.insideBuilding;
+    if (!bldg) return;
+    const list = (world.interiors && world.interiors[bldg.id]) || [];
+    if (!list.length) { CBM.toast('No custom decor placed in this room yet'); return; }
+    const last = list[list.length - 1];
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'world_decorate',
+        building_id: bldg.id,
+        remove_id: last.id,
+      });
+      if (r && r.ok && r.world && r.world.interiors) {
+        world.interiors = r.world.interiors;
+        CBM.toast(`Removed ${last.label}`);
+      }
+    } catch (e) {}
+  }
+
+  function cycleCamMode(modeOpt) {
+    const modes = ['fpv', 'third', 'dog'];
+    world.camMode = modeOpt && modes.includes(modeOpt) ? modeOpt : modes[(modes.indexOf(world.camMode) + 1) % modes.length];
+    const lbl = world.camMode === 'third' ? '🎥 3rd Person' : world.camMode === 'dog' ? '🐕 Dog / Low POV' : '👁 1st Person (FPV)';
+    CBM.toast(`Camera: ${lbl}`);
+  }
 
   function rebuildTextures(ultra) {
     if (!world.gl) return;
@@ -380,6 +498,7 @@
     const pets = (officeData.lounge && officeData.lounge.pets) || {};
     const wData = officeData.lounge && officeData.lounge.world;
     if (wData && Array.isArray(wData.buildings)) world.buildings = wData.buildings;
+    if (wData && wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
     if (wData && wData.graphics) {
       world.graphics = wData.graphics;
       const wantUltra = wData.graphics.quality === 'ultra' || (wData.graphics.detail_level || 0) >= 3;
@@ -629,6 +748,17 @@
 
     if (world.doorCooldown > 0) world.doorCooldown = Math.max(0, world.doorCooldown - dt);
 
+    // Track whether the player/agent is currently inside any building interior!
+    const prevInsideId = world.insideBuilding ? world.insideBuilding.id : '';
+    world.insideBuilding = detectInsideBuilding(cam.x, cam.z);
+    const curInsideId = world.insideBuilding ? world.insideBuilding.id : '';
+    if (curInsideId !== prevInsideId && world.decorBarEl) {
+      world.decorBarEl.style.display = world.insideBuilding ? 'flex' : 'none';
+      if (world.insideBuilding && world.decorLabelEl) {
+        world.decorLabelEl.textContent = `🛋️ Inside ${world.insideBuilding.label} · Decorate:`;
+      }
+    }
+
     // Walk back into Office HQ front door to re-enter indoors & share outing with the team!
     if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x) < 2.1 && cam.z > 4.4 && cam.z < 6.4) {
       returnToOfficeDoor();
@@ -708,7 +838,19 @@
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const proj = mat4Persp(68 * Math.PI / 180, W / H, 0.2, 220);
-    const view = mat4View(world.cam.x, world.cam.y, world.cam.z, world.cam.yaw, world.cam.pitch);
+    // Selectable Camera Mode: 1st Person (fpv), 3rd Person (third), or Low/Dog POV (dog)
+    let eyeX = world.cam.x, eyeY = world.cam.y, eyeZ = world.cam.z;
+    let viewPitch = world.cam.pitch;
+    if (world.camMode === 'dog' && !world.inCarId) {
+      eyeY = Math.max(0.62, world.cam.y - 1.13);
+    } else if (world.camMode === 'third') {
+      const distBack = world.inCarId ? 6.8 : 4.6;
+      eyeX = world.cam.x - Math.sin(world.cam.yaw) * distBack;
+      eyeZ = world.cam.z - Math.cos(world.cam.yaw) * distBack;
+      eyeY = (world.inCarId ? 2.8 : world.cam.y + 1.85);
+      viewPitch = Math.max(-0.85, Math.min(0.65, world.cam.pitch - 0.16));
+    }
+    const view = mat4View(eyeX, eyeY, eyeZ, world.cam.yaw, viewPitch);
     const vp = mat4Mul(proj, view);
 
     const pr = world.prog;
@@ -728,55 +870,118 @@
     gl.uniformMatrix4fv(u.uVP, false, vp);
     gl.uniform3f(u.uSunDir, skyPal.sun[0], skyPal.sun[1], skyPal.sun[2]);
     gl.uniform3f(u.uFogCol, skyPal.bg[0], skyPal.bg[1], skyPal.bg[2]);
-    gl.uniform3f(u.uCamPos, world.cam.x, world.cam.y, world.cam.z);
+    gl.uniform3f(u.uCamPos, eyeX, eyeY, eyeZ);
     gl.uniform1f(u.uTime, nowSec);
     gl.uniform1f(u.uQuality, world.texUltra ? 3.0 : 1.0);
 
     // 1. Draw Town Buildings, Pool, Roads, Trees & Lamps
     world.town.forEach((o) => drawBox(gl, u, vp, o.x, o.y, o.z, o.sx, o.sy, o.sz, o.tex, o.tint, o.uv, o.emit, o.yaw, o.wave));
 
-    // 1.5 Draw Dynamic Agent-Built 3D Buildings (Data Center, Emergency Services HQ, etc.!)
+    // 1.5 Draw Dynamic Agent-Built 3D Buildings (Hollow Walk-In Interiors + Custom Exteriors!)
     (world.buildings || []).forEach((b) => {
-      const bw = b.w || 12, bh = b.h || 6.2, bd = b.d || 10;
+      const bw = b.w || 12, bh = b.h || 6.2, bd = b.d || 10, wt = 0.45, dw = 3.4, dh = 2.95;
       const col = hexToRgb01(b.color || '#273142');
       const acc = hexToRgb01(b.accent || '#38bdf8');
-      drawBox(gl, u, vp, b.x, bh / 2, b.z, bw, bh, bd, b.kind === 'coffee_roastery' ? 'brick' : 'plain', col, [2, 2], 0.04);
+      const wTex = b.kind === 'coffee_roastery' ? 'brick' : 'plain';
+      // Interior floor & warm ceiling light
+      drawBox(gl, u, vp, b.x, 0.08, b.z, bw - 0.2, 0.16, bd - 0.2, 'plain', [0.22, 0.25, 0.30], [3, 3], 0.03);
+      drawBox(gl, u, vp, b.x, bh - 0.2, b.z, bw * 0.38, 0.12, bd * 0.38, 'plain', [0.95, 0.98, 1.0], [1, 1], 0.85);
+      // 3 Solid Walls + Front Wall with Walk-In Doorway
+      drawBox(gl, u, vp, b.x, bh / 2, b.z - bd / 2, bw, bh, wt, wTex, col, [2, 2], 0.04);
+      drawBox(gl, u, vp, b.x - bw / 2, bh / 2, b.z, wt, bh, bd, wTex, col, [2, 2], 0.04);
+      drawBox(gl, u, vp, b.x + bw / 2, bh / 2, b.z, wt, bh, bd, wTex, col, [2, 2], 0.04);
+      const sideW = Math.max(0.8, (bw - dw) / 2), off = dw / 2 + sideW / 2;
+      drawBox(gl, u, vp, b.x - off, bh / 2, b.z + bd / 2, sideW, bh, wt, wTex, col, [1, 2], 0.04);
+      drawBox(gl, u, vp, b.x + off, bh / 2, b.z + bd / 2, sideW, bh, wt, wTex, col, [1, 2], 0.04);
+      if (bh > dh) drawBox(gl, u, vp, b.x, dh + (bh - dh) / 2, b.z + bd / 2, dw, bh - dh, wt, wTex, col, [1, 1], 0.04);
+      drawBox(gl, u, vp, b.x, dh + 0.12, b.z + bd / 2 + 0.1, dw + 0.35, 0.2, 0.35, 'plain', acc, [1, 1], 0.65);
+      // Roof & accent fascia
       drawBox(gl, u, vp, b.x, bh + 0.3, b.z, bw + 0.8, 0.55, bd + 0.8, 'plain', [0.16, 0.19, 0.25], [1, 1], 0.05);
-      // Glowing front windows & accent strip
-      drawBox(gl, u, vp, b.x, bh * 0.55, b.z + bd / 2 + 0.12, bw * 0.72, bh * 0.36, 0.22, 'glass', acc, [3, 1], 0.35);
-      drawBox(gl, u, vp, b.x, bh - 0.5, b.z + bd / 2 + 0.16, bw * 0.88, 0.45, 0.28, 'plain', acc, [1, 1], 0.65);
+      drawBox(gl, u, vp, b.x, bh - 0.45, b.z + bd / 2 + 0.28, bw * 0.86, 0.42, 0.22, 'plain', acc, [1, 1], 0.65);
       if (b.kind === 'data_center') {
-        // Cooling towers & pulsing cyan server-rack LEDs
+        // Exterior cooling towers + Interior glowing server racks!
         drawBox(gl, u, vp, b.x - 3.6, bh + 1.1, b.z - 1.5, 2.4, 1.5, 2.4, 'plain', [0.35, 0.42, 0.52], [1, 1], 0.05);
         drawBox(gl, u, vp, b.x + 3.6, bh + 1.1, b.z - 1.5, 2.4, 1.5, 2.4, 'plain', [0.35, 0.42, 0.52], [1, 1], 0.05);
         const pulse = 0.45 + 0.45 * Math.sin(nowSec * 3.8);
         drawBox(gl, u, vp, b.x, bh + 1.9, b.z, 1.2, 0.6, 1.2, 'plain', [0.22, 0.82, 1.0], [1, 1], pulse);
+        for (const rx of [-4.2, -1.6, 1.6, 4.2]) {
+          drawBox(gl, u, vp, b.x + rx, 1.35, b.z - 2.6, 1.1, 2.4, 1.3, 'plain', [0.12, 0.16, 0.24], [1, 1], 0.08);
+          drawBox(gl, u, vp, b.x + rx, 1.45, b.z - 1.92, 0.75, 1.8, 0.08, 'plain', [0.18, 0.86, 1.0], [1, 1], 0.4 + 0.3 * Math.sin(nowSec * 4 + rx));
+        }
       } else if (b.kind === 'emergency_services') {
-        // Flashing Red & Blue Emergency Services Roof Beacons + Red Fire Bay Door!
+        // Flashing Red & Blue Roof Beacons + Interior Dispatch Console & Red Fire Engine Bay!
         const flash = Math.sin(nowSec * 9.0) > 0;
         drawBox(gl, u, vp, b.x - 2.6, bh + 1.1, b.z + 2.0, 1.4, 0.75, 1.4, 'plain', [1.0, 0.18, 0.22], [1, 1], flash ? 0.95 : 0.15);
         drawBox(gl, u, vp, b.x + 2.6, bh + 1.1, b.z + 2.0, 1.4, 0.75, 1.4, 'plain', [0.18, 0.55, 1.0], [1, 1], flash ? 0.15 : 0.95);
-        drawBox(gl, u, vp, b.x - 3.2, 1.8, b.z + bd / 2 + 0.15, 4.2, 3.4, 0.24, 'plain', [0.85, 0.2, 0.2], [1, 1], 0.18);
+        drawBox(gl, u, vp, b.x + 3.2, 0.6, b.z - 2.4, 3.2, 0.95, 1.2, 'wood', [0.42, 0.34, 0.28], [1, 1], 0.05);
+        drawBox(gl, u, vp, b.x + 3.2, 1.45, b.z - 2.6, 2.4, 0.65, 0.14, 'glass', [0.35, 0.85, 1.0], [1, 1], 0.55);
+        drawBox(gl, u, vp, b.x - 3.4, 1.15, b.z - 1.5, 2.8, 2.0, 5.2, 'plain', [0.85, 0.16, 0.18], [1, 1], 0.15); // fire truck inside bay
+      } else {
+        drawBox(gl, u, vp, b.x, 0.55, b.z - 2.2, 3.4, 0.9, 1.3, 'wood', [0.62, 0.46, 0.32], [1, 1], 0.05);
       }
+    });
+
+    // 1.8 Draw User & Agent-Placed Building Interior Decorations!
+    Object.values(world.interiors || {}).forEach((items) => {
+      if (!Array.isArray(items)) return;
+      items.forEach((it) => {
+        const rgb = hexToRgb01(it.color || '#38bdf8');
+        const k = it.kind || 'sofa';
+        if (k === 'sofa') {
+          drawBox(gl, u, vp, it.x, 0.42, it.z, 2.4, 0.55, 1.0, 'plain', rgb, [1, 1], 0.05);
+          drawBox(gl, u, vp, it.x, 0.82, it.z - 0.38, 2.4, 0.55, 0.25, 'plain', rgb, [1, 1], 0.05);
+        } else if (k === 'desk') {
+          drawBox(gl, u, vp, it.x, 0.52, it.z, 2.1, 0.8, 1.05, 'wood', rgb, [1, 1], 0.05);
+          drawBox(gl, u, vp, it.x, 1.25, it.z - 0.2, 0.95, 0.55, 0.12, 'glass', [0.4, 0.92, 1.0], [1, 1], 0.45);
+        } else if (k === 'plant') {
+          drawBox(gl, u, vp, it.x, 0.35, it.z, 0.65, 0.55, 0.65, 'wood', [0.58, 0.38, 0.24], [1, 1], 0.03);
+          drawBox(gl, u, vp, it.x, 1.05, it.z, 1.05, 0.95, 1.05, 'grass', [0.25, 0.78, 0.36], [1, 1], 0.08);
+        } else if (k === 'tv') {
+          drawBox(gl, u, vp, it.x, 1.45, it.z, 2.2, 1.25, 0.18, 'glass', rgb, [1, 1], 0.55);
+        } else if (k === 'lamp') {
+          drawBox(gl, u, vp, it.x, 0.85, it.z, 0.22, 1.65, 0.22, 'plain', [0.3, 0.34, 0.42], [1, 1], 0.05);
+          drawBox(gl, u, vp, it.x, 1.75, it.z, 0.65, 0.42, 0.65, 'plain', [1.0, 0.92, 0.55], [1, 1], 0.85);
+        } else if (k === 'server_rack') {
+          drawBox(gl, u, vp, it.x, 1.25, it.z, 1.0, 2.3, 1.0, 'plain', [0.14, 0.18, 0.25], [1, 1], 0.08);
+          drawBox(gl, u, vp, it.x, 1.35, it.z + 0.52, 0.72, 1.7, 0.08, 'plain', rgb, [1, 1], 0.55);
+        } else if (k === 'rug') {
+          drawBox(gl, u, vp, it.x, 0.18, it.z, 3.2, 0.05, 2.2, 'plain', rgb, [1, 1], 0.08);
+        } else if (k === 'bed') {
+          drawBox(gl, u, vp, it.x, 0.42, it.z, 2.4, 0.62, 1.9, 'plain', rgb, [1, 1], 0.05);
+          drawBox(gl, u, vp, it.x, 0.82, it.z - 0.62, 2.2, 0.24, 0.52, 'plain', [0.95, 0.96, 0.98], [1, 1], 0.05);
+        } else if (k === 'arcade') {
+          drawBox(gl, u, vp, it.x, 1.05, it.z, 0.95, 1.9, 0.9, 'plain', [0.18, 0.14, 0.28], [1, 1], 0.12);
+          drawBox(gl, u, vp, it.x, 1.35, it.z + 0.46, 0.72, 0.65, 0.08, 'glass', rgb, [1, 1], 0.65);
+        } else {
+          drawBox(gl, u, vp, it.x, 0.55, it.z, 1.2, 0.95, 1.0, 'plain', rgb, [1, 1], 0.18);
+        }
+      });
     });
 
     // 2. Draw 3 Drivable 3D Cars
     world.cars.forEach((car) => {
-      if (world.inCarId === car.id) return; // hide own car exterior while inside cockpit
+      if (world.inCarId === car.id && world.camMode !== 'third') return; // show car exterior in 3rd person!
       drawBox(gl, u, vp, car.x, 0.55, car.z, 2.2, 0.75, 4.4, 'plain', car.col, [1, 1], 0.08, car.yaw);
       drawBox(gl, u, vp, car.x, 1.18, car.z, 1.85, 0.62, 2.3, 'glass', [0.75, 0.9, 1.0], [1, 1], 0.12, car.yaw);
     });
 
-    // 3. Draw the 4 Living Agents in 3D World Space
+    // 3. Draw the 4 Living Agents in 3D World Space (including controlled agent when in 3rd Person!)
     world.agents.forEach((a, i) => {
-      if (world.controlWho === a.name) return;
+      const isMe = world.controlWho === a.name;
+      if (isMe && (world.camMode !== 'third' || world.inCarId)) return;
       const bob = Math.sin(nowSec * 4.2 + i) * 0.08;
       const rgb = a.busy ? [0.25, 0.85, 0.42] : AGENT_RGB[i];
-      drawBox(gl, u, vp, a.x, 0.95 + bob, a.z, 0.72, 1.15, 0.55, 'plain', rgb, [1, 1], a.busy ? 0.35 : 0.12);
-      drawBox(gl, u, vp, a.x, 1.85 + bob, a.z, 0.58, 0.58, 0.58, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08);
+      const yaw = isMe ? world.cam.yaw : 0;
+      drawBox(gl, u, vp, a.x, 0.95 + bob, a.z, 0.72, 1.15, 0.55, 'plain', rgb, [1, 1], a.busy ? 0.35 : 0.15, yaw);
+      drawBox(gl, u, vp, a.x, 1.85 + bob, a.z, 0.58, 0.58, 0.58, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08, yaw);
     });
+    if (world.controlWho === 'Owner' && world.camMode === 'third' && !world.inCarId) {
+      const bob = Math.sin(nowSec * 4.5) * 0.06;
+      drawBox(gl, u, vp, world.cam.x, 0.95 + bob, world.cam.z, 0.72, 1.15, 0.55, 'plain', [0.95, 0.72, 0.28], [1, 1], 0.18, world.cam.yaw);
+      drawBox(gl, u, vp, world.cam.x, 1.85 + bob, world.cam.z, 0.58, 0.58, 0.58, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08, world.cam.yaw);
+    }
 
-    // 4. Draw Crisp 2D HUD Overlay (Labels, Crosshair, Mini-Map Radar)
+    // 4. Draw Crisp 2D HUD Overlay (Proximity-Scaled Labels, Hidden Inside Buildings, Crosshair, Mini-Map Radar)
     if (hcv) {
       const ctx = hcv.getContext('2d');
       ctx.clearRect(0, 0, W, H);
@@ -784,50 +989,51 @@
         const cx = vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12];
         const cy = vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13];
         const cw = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
-        if (cw <= 0.2) return null;
+        if (cw <= 0.4) return null;
         return { x: (cx / cw * 0.5 + 0.5) * W, y: (-cy / cw * 0.5 + 0.5) * H, d: cw };
       };
-      // Building Labels (Static Zones + Dynamic Agent-Built Buildings + Office Door Portal)
-      ctx.font = `700 ${Math.round(12 * dpr)}px ui-monospace, monospace`;
-      ctx.textAlign = 'center';
-      ZONES.forEach((z) => {
-        const pt = proj2d(z.x, 7.2, z.z);
-        if (!pt || pt.d > 95) return;
-        const tw = ctx.measureText(z.label).width + 16 * dpr;
-        ctx.fillStyle = 'rgba(13,17,23,0.78)';
-        ctx.fillRect(pt.x - tw / 2, pt.y - 11 * dpr, tw, 20 * dpr);
-        ctx.fillStyle = z.col;
-        ctx.fillText(z.label, pt.x, pt.y + 3 * dpr);
-      });
-      const doorPt = proj2d(0, 3.65, 5.9);
-      if (doorPt && doorPt.d < 36) {
-        const dlbl = '🚪 ENTER OFFICE HQ';
-        const tw = ctx.measureText(dlbl).width + 14 * dpr;
-        ctx.fillStyle = 'rgba(13,17,23,0.88)';
-        ctx.fillRect(doorPt.x - tw / 2, doorPt.y - 10 * dpr, tw, 19 * dpr);
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillText(dlbl, doorPt.x, doorPt.y + 3 * dpr);
-      }
-      (world.buildings || []).forEach((b) => {
-        const pt = proj2d(b.x, (b.h || 6.2) + 2.4, b.z);
-        if (!pt || pt.d > 105) return;
-        const lbl = `${b.emoji || '🏗️'} ${b.label} (${b.built_by || 'Agent'})`;
-        const tw = ctx.measureText(lbl).width + 16 * dpr;
+      // Helper: compact proximity-scaled label that NEVER covers half the screen!
+      const drawBuildingTag = (wx, wy, wz, fullText, shortText, color) => {
+        const pt = proj2d(wx, wy, wz);
+        if (!pt || pt.d > 54 || pt.d < 4.0) return;
+        const close = pt.d < 18.0;
+        const fontPx = Math.round((close ? 10.5 : 8.2) * dpr);
+        ctx.font = `700 ${fontPx}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        const maxW = Math.min((close ? 168 : 112) * dpr, W * 0.24);
+        let txt = close ? fullText : (shortText || fullText);
+        while (txt.length > 6 && ctx.measureText(txt).width + 12 * dpr > maxW) txt = txt.slice(0, -2) + '…';
+        const tw = Math.min(maxW, ctx.measureText(txt).width + 12 * dpr);
+        const bh = Math.round((close ? 18 : 14) * dpr);
+        ctx.save();
+        ctx.globalAlpha = close ? 0.92 : 0.66;
         ctx.fillStyle = 'rgba(13,17,23,0.82)';
-        ctx.fillRect(pt.x - tw / 2, pt.y - 11 * dpr, tw, 20 * dpr);
-        ctx.fillStyle = b.accent || '#38bdf8';
-        ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
-      });
-      // Agent Nametags (with Sentient Career!)
+        ctx.fillRect(pt.x - tw / 2, pt.y - bh / 2, tw, bh);
+        ctx.fillStyle = color || '#38bdf8';
+        ctx.fillText(txt, pt.x, pt.y + Math.round(fontPx * 0.34));
+        ctx.restore();
+      };
+      // Hide ALL building labels once inside any building for a 100% clean interior visual space!
+      if (!world.insideBuilding) {
+        ZONES.forEach((z) => drawBuildingTag(z.x, 7.2, z.z, z.label, z.short, z.col));
+        drawBuildingTag(0, 3.65, 5.9, '🚪 Enter Office HQ', '🚪 Office', '#38bdf8');
+        (world.buildings || []).forEach((b) => {
+          const shortLbl = `${b.emoji || '🏗️'} ${b.label}`;
+          drawBuildingTag(b.x, (b.h || 6.2) + 2.2, b.z, shortLbl, shortLbl, b.accent || '#38bdf8');
+        });
+      }
+      // Agent Nametags (compact & proximity-capped)
+      ctx.font = `700 ${Math.round(9.5 * dpr)}px ui-monospace, monospace`;
+      ctx.textAlign = 'center';
       world.agents.forEach((a, i) => {
         if (world.controlWho === a.name) return;
         const pt = proj2d(a.x, 2.75, a.z);
-        if (!pt || pt.d > 60) return;
-        const cTag = a.career && a.career.title ? ` · ${a.career.emoji || ''}${a.career.title}` : '';
+        if (!pt || pt.d > 48 || pt.d < 2.2) return;
+        const cTag = pt.d < 16 && a.career && a.career.title ? ` · ${a.career.emoji || ''}${a.career.title}` : '';
         const lbl = `${a.emoji} ${a.name}·L${a.level}${a.busy ? ' ⚡' : cTag}`;
-        const tw = ctx.measureText(lbl).width + 14 * dpr;
-        ctx.fillStyle = 'rgba(13,17,23,0.84)';
-        ctx.fillRect(pt.x - tw / 2, pt.y - 10 * dpr, tw, 18 * dpr);
+        const tw = Math.min(W * 0.25, ctx.measureText(lbl).width + 12 * dpr);
+        ctx.fillStyle = 'rgba(13,17,23,0.82)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 9 * dpr, tw, 16 * dpr);
         ctx.fillStyle = a.busy ? '#4ade80' : AGENT_HEX[i];
         ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
       });
@@ -836,13 +1042,15 @@
         const me = world.agents.find((a) => a.name === world.controlWho);
         const cStr = me && me.career ? `${me.career.emoji || ''} ${me.career.title}` : 'Exploring';
         const qStr = world.texUltra ? 'ULTRA' : 'HIGH';
-        const badge = `🕹 ${world.controlWho} · ${cStr} · Imagery: ${qStr}`;
+        const camStr = world.camMode === 'third' ? '3rd' : world.camMode === 'dog' ? 'Dog' : '1st';
+        const badge = `🕹 ${world.controlWho} · ${cStr} · ${camStr} · ${qStr}`;
+        ctx.font = `700 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
         ctx.textAlign = 'left';
-        const bw = ctx.measureText(badge).width + 18 * dpr;
+        const bw = ctx.measureText(badge).width + 16 * dpr;
         ctx.fillStyle = 'rgba(13,17,23,0.84)';
-        ctx.fillRect(12 * dpr, 12 * dpr, bw, 22 * dpr);
+        ctx.fillRect(10 * dpr, 10 * dpr, bw, 20 * dpr);
         ctx.fillStyle = '#38bdf8';
-        ctx.fillText(badge, 21 * dpr, 27 * dpr);
+        ctx.fillText(badge, 18 * dpr, 24 * dpr);
         ctx.textAlign = 'center';
       }
       // Center Crosshair
@@ -910,6 +1118,7 @@
         const k = e.key.toLowerCase();
         world.keys[k] = true;
         if (k === 'e' && world.canvas && world.canvas.isConnected) toggleCar();
+        if (k === 'v' && world.canvas && world.canvas.isConnected) cycleCamMode();
       });
       window.addEventListener('keyup', (e) => { delete world.keys[e.key.toLowerCase()]; });
     }
@@ -953,10 +1162,20 @@
       h('option', { value: 'observatory', text: '🔭 Sky Observatory' }),
       h('option', { value: 'salvage_yard', text: '🔧 Salvage Lab' }));
 
+    const camSel = h('select', {
+      style: 'font-size:11.5px;padding:4px 7px;border-radius:7px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,.18)',
+      title: 'Switch Camera POV [V]',
+      onchange: (e) => cycleCamMode(e.target.value),
+    },
+      h('option', { value: 'fpv', selected: world.camMode === 'fpv', text: '👁 1st Person (FPV)' }),
+      h('option', { value: 'third', selected: world.camMode === 'third', text: '🎥 3rd Person' }),
+      h('option', { value: 'dog', selected: world.camMode === 'dog', text: '🐕 Dog / Low POV' }));
+
     const topControls = h('div', {
-      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 10px;background:rgba(13,17,23,.92);border-bottom:1px solid rgba(255,255,255,.09)',
+      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;background:rgba(13,17,23,.94);border-bottom:1px solid rgba(255,255,255,.09);flex:none',
     },
       selAgent,
+      camSel,
       sendTarget,
       ...ZONES.map((z) => h('button', {
         class: 'small',
@@ -964,14 +1183,38 @@
         onclick: () => sendAgentTo(sendTarget.value, z.id),
       }, z.short)),
       buildKind,
-      h('button', { class: 'small primary', title: 'Controlled agent constructs this 3D building ahead of you', onclick: () => buildNewStructure(buildKind.value) }, '🏗️ Build Here'),
+      h('button', { class: 'small primary', title: 'Controlled agent constructs this 3D building ahead of you', onclick: () => buildNewStructure(buildKind.value) }, '🏗️ Build'),
       h('button', { class: 'small', title: 'Controlled agent optimizes 3D World textures & lighting', onclick: optimizeWorldImagery }, '✨ Optimize'),
       h('button', { class: 'small', title: 'Pick a new sentient daily career (e.g. Police Officer)', onclick: switchControlledCareer }, '🎭 Career'),
-      h('button', { class: 'small', title: 'Share where you went & what you did with the Office team', onclick: shareOutingReport }, '📢 Share Outing'),
-      h('button', { class: 'small', onclick: returnToOfficeDoor }, '🚪 Enter Office'),
+      h('button', { class: 'small', title: 'Share where you went & what you did with the Office team', onclick: shareOutingReport }, '📢 Share'),
+      h('button', { class: 'small', onclick: returnToOfficeDoor }, '🚪 Office'),
       h('button', { class: 'small', onclick: toggleCar }, '🚗 Drive'),
-      h('button', { class: 'small', onclick: () => { world.sky = world.sky === 'day' ? 'sunset' : world.sky === 'sunset' ? 'night' : 'day'; } }, '☀️/🌅/🌙'),
-      h('button', { class: 'small primary', style: 'margin-left:auto', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
+      h('button', { class: 'small', onclick: () => { world.sky = world.sky === 'day' ? 'sunset' : world.sky === 'sunset' ? 'night' : 'day'; } }, '☀️/🌙'),
+      h('button', { class: 'small primary', style: 'margin-left:auto', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕ Exit Full' : '⛶ Full'));
+
+    // Floating Interior Decorator Bar (automatically appears when inside ANY building!)
+    const decorKind = h('select', {
+      style: 'font-size:11.5px;padding:4px 7px;border-radius:7px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,.22)',
+    },
+      h('option', { value: 'sofa', text: '🛋️ Sofa' }),
+      h('option', { value: 'desk', text: '🖥️ Desk' }),
+      h('option', { value: 'plant', text: '🪴 Plant' }),
+      h('option', { value: 'tv', text: '📺 Wall TV' }),
+      h('option', { value: 'lamp', text: '💡 Floor Lamp' }),
+      h('option', { value: 'server_rack', text: '🗄️ Server Rack' }),
+      h('option', { value: 'arcade', text: '🕹️ Arcade' }),
+      h('option', { value: 'bed', text: '🛏️ Bed' }),
+      h('option', { value: 'rug', text: '🧶 Rug' }),
+      h('option', { value: 'coffee_bar', text: '☕ Espresso Bar' }));
+    world.decorLabelEl = h('span', { style: 'font-size:11.5px;font-weight:700;color:#38bdf8' },
+      world.insideBuilding ? `🛋️ Inside ${world.insideBuilding.label} · Decorate:` : '🛋️ Decorate Interior:');
+    world.decorBarEl = h('div', {
+      style: `position:absolute;top:10px;left:50%;transform:translateX(-50%);display:${world.insideBuilding ? 'flex' : 'none'};align-items:center;gap:6px;padding:6px 10px;border-radius:10px;background:rgba(13,17,23,.90);border:1px solid rgba(56,189,248,.45);z-index:6;backdrop-filter:blur(6px)`,
+    },
+      world.decorLabelEl,
+      decorKind,
+      h('button', { class: 'small primary', onclick: () => placeInteriorDecor(decorKind.value) }, '+ Place Here'),
+      h('button', { class: 'small', onclick: undoInteriorDecor }, '↩ Undo'));
 
     const bottomHud = h('div', {
       style: 'position:absolute;left:12px;right:12px;bottom:12px;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none;z-index:5',
@@ -991,13 +1234,14 @@
         }, '🚗 Car [E]')));
 
     const wrap = h('section', {
-      class: 'of-stage' + (world.fullscreen ? ' of-fullscreen' : ''),
-      style: 'display:flex;flex-direction:column;min-height:68vh;overflow:hidden',
+      class: 'of-stage of-world-stage' + (world.fullscreen ? ' of-fullscreen' : ''),
+      style: 'display:flex;flex-direction:column;overflow:hidden',
     },
       topControls,
-      h('div', { style: 'position:relative;flex:1 1 auto;min-height:460px;background:#0b101b' },
+      h('div', { style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;background:#0b101b' },
         world.canvas,
         world.hudCanvas,
+        world.decorBarEl,
         bottomHud,
         world.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => toggleFullscreen(false) }, '✕ Exit Full Screen') : null));
 

@@ -809,6 +809,23 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(car["ok"])
                 self.assertEqual(office._lounge["pets"]["Koda"]["career"]["title"], "Police Officer")
 
+                # 6. Agents can enter & decorate any building interior (and remove decor cleanly)
+                dec = office.lounge_action(
+                    _App,
+                    {"action": "world_decorate", "agent": "Atlas", "building_id": "home_north", "kind": "sofa", "x": -33.5, "z": -7.5},
+                    {"actor": "local"},
+                )
+                self.assertTrue(dec["ok"])
+                self.assertEqual(dec["item"]["kind"], "sofa")
+                self.assertEqual(len(office._lounge["world"]["interiors"]["home_north"]), 1)
+                rm = office.lounge_action(
+                    _App,
+                    {"action": "world_decorate", "building_id": "home_north", "remove_id": dec["item"]["id"]},
+                    {"actor": "local"},
+                )
+                self.assertTrue(rm["ok"] and rm["removed"])
+                self.assertEqual(len(office._lounge["world"]["interiors"]["home_north"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

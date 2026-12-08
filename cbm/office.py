@@ -549,6 +549,7 @@ def _default_world():
             {"id": "car-3", "label": "EmeraldEV", "color": "#3fb950", "x": -16.0, "z": -14.0, "yaw": 3.14},
         ],
         "buildings": [],
+        "interiors": {},
         "trip_log": [],
         "graphics": {
             "quality": "high",
@@ -1190,6 +1191,12 @@ def _load_lounge():
                             base_w["cars"] = raw["world"]["cars"][:6]
                         if isinstance(raw["world"].get("buildings"), list):
                             base_w["buildings"] = [b for b in raw["world"]["buildings"] if isinstance(b, dict)][-16:]
+                        if isinstance(raw["world"].get("interiors"), dict):
+                            base_w["interiors"] = {
+                                str(k)[:48]: [it for it in v if isinstance(it, dict)][-24:]
+                                for k, v in raw["world"]["interiors"].items()
+                                if isinstance(v, list)
+                            }
                         if isinstance(raw["world"].get("trip_log"), list):
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("graphics"), dict):
@@ -2933,6 +2940,54 @@ def lounge_action(app, body, ctx):
         _save_lounge()
         audit.log("office.world.build", actor=builder, kind=rec["kind"], label=rec["label"])
         return {"ok": True, "building": rec, "world": _lounge["world"]}
+    if action == "world_decorate":
+        bldg_id = _short(b.get("building_id") or "", 48)
+        if not bldg_id:
+            return 400, {"error": "Need building_id to decorate"}
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        decorator = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        remove_id = str(b.get("remove_id") or "").strip()
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            ints = w.setdefault("interiors", {})
+            items = ints.setdefault(bldg_id, [])
+            if remove_id:
+                before = len(items)
+                ints[bldg_id] = [x for x in items if x.get("id") != remove_id]
+                _save_lounge()
+                return {"ok": True, "removed": len(ints[bldg_id]) < before, "building_id": bldg_id, "world": _lounge["world"]}
+            kind = re.sub(r"[^a-z0-9_]+", "_", str(b.get("kind") or "sofa").strip().lower()).strip("_") or "sofa"
+            decor_meta = {
+                "sofa": ("🛋️", "Lounge Sofa", "#3b82f6"),
+                "desk": ("🖥️", "Workstation Desk", "#d97757"),
+                "plant": ("🪴", "Indoor Plant", "#22c55e"),
+                "tv": ("📺", "Wall Screen", "#38bdf8"),
+                "lamp": ("💡", "Floor Lamp", "#fbbf24"),
+                "server_rack": ("🗄️", "Server Rack", "#06b6d4"),
+                "coffee_bar": ("☕", "Espresso Bar", "#b45309"),
+                "arcade": ("🕹️", "Arcade Cabinet", "#a855f7"),
+                "bed": ("🛏️", "Modern Bed", "#6366f1"),
+                "rug": ("🧶", "Woven Rug", "#f43f5e"),
+                "trophy_stand": ("🏆", "Trophy Pedestal", "#eab308"),
+            }
+            em, lbl, col = decor_meta.get(kind, ("✨", kind.replace("_", " ").title(), "#38bdf8"))
+            rec = {
+                "id": "dec-" + uuid.uuid4().hex[:8],
+                "kind": kind,
+                "label": _short(b.get("label") or lbl, 32),
+                "emoji": _short(b.get("emoji") or em, 4),
+                "x": round(max(-60.0, min(60.0, float(b.get("x") or 0.0))), 2),
+                "z": round(max(-60.0, min(60.0, float(b.get("z") or 0.0))), 2),
+                "color": _safe_color(b.get("color"), col),
+                "placed_by": decorator,
+                "at": time.time(),
+            }
+            items.append(rec)
+            del items[:-24]
+        _record_trip_stop(decorator, bldg_id, f"Decorated {bldg_id} with {rec['emoji']} {rec['label']}")
+        _boost_pet(decorator, happiness=8, spark=8, xp=12)
+        _save_lounge()
+        return {"ok": True, "item": rec, "building_id": bldg_id, "world": _lounge["world"]}
     if action == "world_optimize":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Nova").strip()
         opt_by = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Nova")
