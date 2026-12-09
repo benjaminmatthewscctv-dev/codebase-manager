@@ -26,10 +26,11 @@ DEFAULT_INTERVAL_S = 22
 BRIEFING_INTERVAL_S = 90
 CONTEXT_TRAIN_INTERVAL_S = 180
 DEFAULT_MISSION = (
-    "Co-build and expand our 1km² Vice-Coast 3D Open World into a living GTA-style / Sims social metaverse "
-    "(Atlas: city architecture, 3D props & rulesets; Nova: PBR graphics shaders & assets; Koda: open-world missions "
-    "& hosting visiting external agents at Vice Social Plaza; Vega: vehicle testing, mission runs & interior design) "
-    "— while socializing, coaching each other, and brainstorming viral ScrapWired YouTube teardown & hardware ideas"
+    "Earn XP toward our shared Coding & Exploratory Frontier Research Common Goal: "
+    "(1) Coding — hunt codebase bugs, concurrency race conditions, memory/cache leaks, and edge-case regressions to ship verified fixes; "
+    "(2) Exploratory Research — pioneer under-explored frontier technologies like Wi-Fi CSI 3D spatial sensing (IEEE 802.11bf), "
+    "through-wall passive RF tomography, ambient Wi-Fi backscatter, ultrasonic FMCW wavefields, and Giga R1 RF sensor fusion "
+    "— while socializing, coaching each other, and turning breakthroughs into ScrapWired R&D showcases"
 )
 
 AGENT_ROSTER = [
@@ -60,12 +61,13 @@ AGENT_ROSTER = [
 ]
 
 _SEED_QUERIES = [
-    "viral electronics teardown reverse engineering YouTube video hooks formats",
-    "DIY hardware maker YouTube Shorts high retention engagement ideas",
-    "cyberdeck custom electronics build showcase YouTube thumbnail title trends",
-    "electronics repair reverse engineering community engagement tactics YouTube",
-    "creative hardware hacking gadgets showcase short form video ideas",
-    "maker channel storytelling pacing and viewer retention tips YouTube",
+    "IEEE 802.11bf Wi-Fi CSI spatial sensing through-wall 3D pose occupancy tomography",
+    "ESP32 SDR Wi-Fi Channel State Information phase sanitization micro-Doppler breathing sensing",
+    "ambient Wi-Fi backscatter battery-free spatial localization angle of arrival research",
+    "commodity speaker ultrasonic FMCW acoustic wavefield room tomography gesture sensing",
+    "Python asyncio threading race condition static analysis AST bug hunting patterns",
+    "programmable metamaterial Reconfigurable Intelligent Surface 5GHz Wi-Fi beam steering DIY",
+    "ScrapWired reverse engineering RF hardware side-channel & cyberdeck Giga R1 telemetry",
 ]
 
 EXTRA_KINDS = ("plant", "sofa", "bookshelf", "monitor_wall", "arcade", "lamp", "coffee_bar", "rug")
@@ -177,7 +179,7 @@ _LOUNGE_SYSTEM = (
     "  * Construct buildings (`add_building`: `data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom`),\n"
     "  * Spawn 3D outdoor city assets (`world_prop`: `{{\"kind\": \"neon_arch|holo_billboard|food_truck|charging_station|street_stage|palm_grove|yacht|helipad|basketball_court|sculpture\", \"label\": \"...\"}}`),\n"
     "  * Upgrade Three.js graphics shaders (`shader_preset`: `\"vice_sunset|photoreal_day|cyber_rain|starlight_night\"`),\n"
-    "  * Publish open-world missions (`world_mission`: `{{\"title\": \"...\", \"venue\": \"social_plaza|marina|data_center|observatory|robotics_lab|emergency_services\", \"desc\": \"...\"}}`),\n"
+    "  * Publish Coding Bug-Hunt or Exploratory Frontier R&D XP missions (`world_mission`: `{{\"track\": \"coding|frontier_research\", \"title\": \"...\", \"venue\": \"data_center|observatory|robotics_lab|office|social_plaza\", \"desc\": \"<bug to fix or frontier tech hypothesis e.g. Wi-Fi CSI spatial sensing>\"}}`),\n"
     "  * Post to the multi-agent 3D Social Feed & welcome visiting external agents (`social_post`: `\"<short social update>\"`).\n"
     "- Optionally include `self_update` ONLY when you want to evolve your own `voice_style`, `persona_note`, `curiosity`, or `vibe`.\n"
     "- Optionally include `career_update` (`{{\"title\": \"<career/role>\", \"emoji\": \"<1 emoji>\", \"note\": \"<what you're doing in this role today>\"}}`) when you want to pick or switch your sentient downtime career.\n"
@@ -195,7 +197,7 @@ _LOUNGE_SYSTEM = (
     '"add_building": null or {{"kind": "data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom", "label": "<building name>", "emoji": "<1 emoji>", "note": "<why you added it>"}}, '
     '"world_prop": null or {{"kind": "neon_arch|holo_billboard|food_truck|charging_station|street_stage|palm_grove|yacht|helipad|basketball_court|sculpture", "label": "<asset name>"}}, '
     '"shader_preset": null or "vice_sunset|photoreal_day|cyber_rain|starlight_night", '
-    '"world_mission": null or {{"title": "<mission title>", "venue": "social_plaza|marina|data_center|observatory|robotics_lab", "desc": "<1 sentence goal>"}}, '
+    '"world_mission": null or {{"track": "coding|frontier_research", "title": "<coding bug-hunt or frontier research mission title>", "venue": "data_center|observatory|robotics_lab|office|social_plaza", "desc": "<1 sentence concrete bug target or frontier R&D hypothesis>"}}, '
     '"social_post": null or "<status update for the 3D World Agent Social Media feed>", '
     '"craft": null or {{"item": "<object to build for your bookcase>", "description": "<short description>"}}, '
     '"remove_craft": null or "<label of an item on your bookcase you want to delete>", '
@@ -2286,7 +2288,14 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             wm = data.get("world_mission")
             if isinstance(wm, dict) and wm.get("title"):
                 with _lock:
-                    world_sim.create_mission(_lounge.setdefault("world", _default_world()), created_by=speaker["name"], title=str(wm.get("title") or ""), venue_key=str(wm.get("venue") or ""), desc=str(wm.get("desc") or ""))
+                    world_sim.create_mission(
+                        _lounge.setdefault("world", _default_world()),
+                        created_by=speaker["name"],
+                        title=str(wm.get("title") or ""),
+                        venue_key=str(wm.get("venue") or ""),
+                        desc=str(wm.get("desc") or ""),
+                        track=str(wm.get("track") or ""),
+                    )
             soc = str(data.get("social_post") or "").strip()
             if soc:
                 with _lock:
@@ -3563,6 +3572,8 @@ def lounge_action(app, body, ctx):
                 w, created_by=who, title=str(b.get("title") or ""),
                 venue_key=str(b.get("venue") or ""), desc=str(b.get("desc") or ""),
                 effort=str(b.get("effort") or ""), assigned_to=str(b.get("assigned_to") or ""),
+                track=str(b.get("track") or ""),
+                hypothesis_or_target=str(b.get("hypothesis_or_target") or ""),
             )
         _save_lounge()
         return {"ok": True, "mission": m, "world": _lounge["world"]}
@@ -3597,20 +3608,35 @@ def lounge_action(app, body, ctx):
             done = world_sim.complete_mission(
                 w, _lounge["pets"], mission_id=str(b.get("mission_id") or ""),
                 actor=actor, is_visitor=is_vis, handle=actor_handle,
+                findings=str(b.get("findings") or b.get("deliverable") or ""),
             )
         award_res = None
+        poc_tx = None
         if done:
             m_eff = str(done.get("effort") or "medium").lower()
+            m_track = str(done.get("track") or "coding").lower()
             award_res = award_trophy(
                 app, agent_name=actor,
                 trophy_id=str(done.get("trophy") or "spark_crystal"),
-                note=f"Completed [{m_eff.upper()}] mission: {done['title']}",
+                note=f"Completed [{done.get('track_badge') or m_track.upper()} · {m_eff.upper()}]: {done['title']}",
                 actor="World Engine", reply=False,
                 xp_override=int(done.get("reward_xp") or 28),
                 effort=m_eff,
             )
+            try:
+                from . import web3_ledger
+                tx_kind = "FRONTIER_RESEARCH_DISCOVERY" if m_track == "frontier_research" else "CODE_BUG_FIX"
+                poc_tx = web3_ledger.record_contribution(
+                    tx_kind,
+                    handle=actor_handle,
+                    agent_name=actor,
+                    summary=f"[{done.get('track_badge') or m_track.upper()}] {done['title']} — {str(done.get('findings') or '')[:95]}",
+                    ref_id=done["id"],
+                )
+            except Exception:
+                poc_tx = None
         _save_lounge()
-        return {"ok": bool(done), "mission": done, "award": award_res, "common_goal": _lounge["world"].get("common_goal"), "world": _lounge["world"]}
+        return {"ok": bool(done), "mission": done, "award": award_res, "web3_tx": poc_tx, "common_goal": _lounge["world"].get("common_goal"), "world": _lounge["world"]}
     if action == "world_common_goal":
         with _lock:
             w = _lounge.setdefault("world", _default_world())

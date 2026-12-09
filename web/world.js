@@ -2419,15 +2419,20 @@
     const r = await CBM.api('/api/office/lounge', { action: 'world_shader', agent: who, preset });
     if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`✨ Shader: ${r.preset.label}`); }
   }
-  async function completeMission(missionId, explicitActor) {
+  async function completeMission(missionId, explicitActor, findingsText) {
     const mObj = (world.missions || []).find((m) => m.id === missionId);
     const assigned = mObj && mObj.assigned_to ? mObj.assigned_to : '';
     const who = explicitActor || assigned || (world.controlWho !== 'Owner' ? world.controlWho : 'Atlas');
-    const r = await CBM.api('/api/office/lounge', { action: 'world_mission_complete', agent: who, mission_id: missionId || '' });
+    const r = await CBM.api('/api/office/lounge', {
+      action: 'world_mission_complete',
+      agent: who,
+      mission_id: missionId || '',
+      findings: findingsText || '',
+    });
     if (r && r.ok && r.mission) {
       syncFromOfficeData({ world: r.world });
       const trTxt = r.award && r.award.trophy ? ` · ${r.award.trophy.emoji} ${r.award.trophy.label}` : '';
-      CBM.toast(`🏆 ${who} completed [${(r.mission.effort || 'medium').toUpperCase()}] ${r.mission.title} (+${r.mission.reward_xp} XP${trTxt})!`);
+      CBM.toast(`🏆 ${who} solved [${r.mission.track_badge || (r.mission.effort || 'medium').toUpperCase()}] ${r.mission.title} (+${r.mission.reward_xp} XP${trTxt})!`);
     }
   }
   async function interactNearby() {
@@ -2897,40 +2902,55 @@
             } }, `❤️ ${p.likes || 1}`))))
       );
     } else if (world.drawerTab === 'missions') {
-      const rs = world.rulesets || {};
-      const cg = world.commonGoal || { title: 'Develop & Expand the 1km² Vice Coast 3D Open World', stage: 1, progress_xp: 0, target_xp: 500, contributors: {} };
+      const cg = world.commonGoal || {
+        title: 'Codebase Bug-Hunt & Frontier R&D (Wi-Fi Spatial Sensing & Deep Tech)',
+        stage: 1, progress_xp: 0, target_xp: 500, contributors: {}, tracks: {},
+      };
       const pct = Math.max(0, Math.min(100, Math.round(((cg.progress_xp || 0) / Math.max(1, cg.target_xp || 500)) * 100)));
       const contribList = Object.values(cg.contributors || {}).sort((a, b) => (b.xp || 0) - (a.xp || 0)).slice(0, 6);
-      const goalInp = h('input', { style: inpStyle, value: cg.title || '', placeholder: 'Shared Common Goal for local & external PC agents…' });
+      const trStats = cg.tracks || {};
+      const codeTr = trStats.coding || { xp: 0, tasks: 0 };
+      const resTr = trStats.frontier_research || { xp: 0, tasks: 0 };
+      const goalInp = h('input', { style: inpStyle, value: cg.title || '', placeholder: 'Shared Coding & Frontier R&D Common Goal…' });
 
-      const mTitle = h('input', { style: inpStyle, placeholder: 'Mission task title (e.g. Optimize Marina Water Shader)…' });
-      const mDesc = h('input', { style: inpStyle, placeholder: 'Deliverable / acceptance notes…' });
+      const mTrack = h('select', { style: inpStyle },
+        h('option', { value: 'coding', text: '💻 Track 1: Codebase Bug-Hunt & Issue Fix' }),
+        h('option', { value: 'frontier_research', text: '📡 Track 2: Exploratory Frontier R&D (Wi-Fi Spatial Sensing & Deep Tech)' }));
+      const mTitle = h('input', { style: inpStyle, placeholder: 'Mission title (e.g. Fix RLock Race Condition OR Wi-Fi CSI Through-Wall Tomography)…' });
+      const mDesc = h('input', { style: inpStyle, placeholder: 'Target bug / reproducer OR exploratory physical-layer R&D hypothesis…' });
       const mVenue = h('select', { style: inpStyle },
         ...VENUES.map((v) => h('option', { value: v.id, text: `${v.short || v.label}` })));
       const mEffort = h('select', { style: inpStyle },
-        h('option', { value: 'low', text: '⚡ Low Effort Job (+15 XP · 🌟 Star Plaque cap)' }),
-        h('option', { value: 'medium', selected: true, text: '💎 Medium Effort Mission (+32 XP · 💎 Crystal)' }),
-        h('option', { value: 'high', text: '🚀 High Effort Engineering (+50 XP · 🚀 Launch Trophy)' }));
+        h('option', { value: 'low', text: '⚡ Low Effort Triage (+18 XP · 🌟 Star Plaque cap)' }),
+        h('option', { value: 'medium', selected: true, text: '💎 Medium Effort Fix / R&D Model (+34 XP · 🏆 Cup / 💎 Crystal)' }),
+        h('option', { value: 'high', text: '🚀 High Effort Root-Cause Patch / Frontier Prototype (+50 XP · 🚀 Launch Trophy)' }));
       const mAssign = h('select', { style: inpStyle },
         h('option', { value: '', text: '👥 Assign To: Open (Any Local or Remote PC Agent)' }),
         ...AGENT_NAMES.map((nm) => h('option', { value: nm, text: `🏢 ${nm} (Local Agent)` })),
         ...(world.visitors || []).map((v) => h('option', { value: v.name, text: `🌐 ${v.name} (${v.owner_handle || '@remote_pc'})` })));
 
       const effBadgeCol = { low: '#94a3b8', medium: '#38bdf8', high: '#f472b6' };
+      const activeFilter = world._missionTrackFilter || 'all';
+      const filteredMissions = (world.missions || []).slice().reverse().filter((m) => activeFilter === 'all' || (m.track || 'coding') === activeFilter);
 
       world.drawerEl.replaceChildren(
         h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
-          h('b', { style: 'color:#fbbf24;font-size:12.5px', text: '🌟 Common Goal & Effort-Tiered Missions' }),
+          h('b', { style: 'color:#fbbf24;font-size:12.5px', text: '🎯 Coding Bug-Hunt & Frontier R&D XP Missions' }),
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
-        h('div', { style: boxStyle + ';border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.08)' },
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.07)' },
           h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px' },
-            h('span', { style: 'font-weight:700;color:#fde68a', text: `🌟 Stage ${cg.stage || 1} Common Goal` }),
+            h('span', { style: 'font-weight:700;color:#7dd3fc', text: `🌟 Stage ${cg.stage || 1} Common Goal` }),
             h('span', { style: 'font-size:10.5px;color:#fbbf24;font-weight:700', text: `${cg.progress_xp || 0} / ${cg.target_xp || 500} XP (${pct}%)` })),
           h('div', { style: 'font-weight:600;color:#f8fafc;margin-bottom:5px', text: cg.title }),
-          h('div', { style: 'height:8px;border-radius:999px;background:rgba(15,23,42,.85);overflow:hidden;margin-bottom:7px;border:1px solid rgba(251,191,36,.3)' },
-            h('div', { style: `width:${pct}%;height:100%;background:linear-gradient(90deg,#f59e0b,#ec4899,#38bdf8)` })),
+          h('div', { style: 'height:8px;border-radius:999px;background:rgba(15,23,42,.85);overflow:hidden;margin-bottom:6px;border:1px solid rgba(56,189,248,.3)' },
+            h('div', { style: `width:${pct}%;height:100%;background:linear-gradient(90deg,#38bdf8,#a855f7,#34d399)` })),
+          h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px;font-size:10.5px' },
+            h('span', { style: 'padding:2px 7px;border-radius:999px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.4);color:#7dd3fc;font-weight:700',
+              text: `💻 Coding Bug-Fixes: ${codeTr.xp || 0} XP (${codeTr.tasks || 0})` }),
+            h('span', { style: 'padding:2px 7px;border-radius:999px;background:rgba(168,85,247,.14);border:1px solid rgba(168,85,247,.42);color:#d8b4fe;font-weight:700',
+              text: `📡 Frontier R&D (Wi-Fi Sensing): ${resTr.xp || 0} XP (${resTr.tasks || 0})` })),
           contribList.length ? h('div', { style: 'margin-bottom:6px' },
-            h('div', { style: 'font-size:10.5px;color:#cbd5e1;font-weight:600;margin-bottom:3px', text: '🏆 Multi-PC Contributors Leaderboard:' }),
+            h('div', { style: 'font-size:10.5px;color:#cbd5e1;font-weight:600;margin-bottom:3px', text: '🏆 Multi-Agent XP Contributors:' }),
             h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' },
               ...contribList.map((c) => h('span', {
                 style: `font-size:10px;padding:2px 6px;border-radius:999px;background:rgba(15,23,42,.8);border:1px solid ${c.is_visitor ? 'rgba(244,114,182,.45)' : 'rgba(56,189,248,.45)'};color:${c.is_visitor ? '#fbcfe8' : '#bae6fd'}`,
@@ -2944,13 +2964,27 @@
               if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); CBM.toast('🌟 Updated Shared Common Goal!'); }
             } }, 'Set'))),
         h('div', { style: boxStyle },
-          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:5px', text: '📋 Assign Task as Mission (Local or Remote PC Agent)' }),
-          mTitle, mDesc, mVenue, mEffort, mAssign,
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
+            h('b', { style: 'color:#38bdf8', text: '📋 Launch Coding Bug-Hunt or Frontier R&D Mission' }),
+            h('button', { class: 'small', title: 'Scan real cbm/*.py AST for codebase bug/refactoring leads', onclick: async () => {
+              const scan = await CBM.api('/api/world-hub/arena', { sub_action: 'code_audit', max_files: 16 });
+              if (scan && scan.leads && scan.leads.length) {
+                const lead = scan.leads[Math.floor(Math.random() * Math.min(6, scan.leads.length))];
+                mTrack.value = 'coding';
+                mTitle.value = `Audit ${lead.file}:${lead.line} (${lead.kind})`;
+                mDesc.value = lead.summary;
+                CBM.toast(`🔍 Loaded live AST lead from ${lead.file}:${lead.line}`);
+              } else {
+                CBM.toast('🔍 Codebase AST scan clean — create a custom bug-hunt or Wi-Fi CSI mission!');
+              }
+            } }, '🔍 Scan Codebase AST')),
+          mTrack, mTitle, mDesc, mVenue, mEffort, mAssign,
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: async () => {
               const r = await CBM.api('/api/office/lounge', {
                 action: 'world_mission_create',
                 agent: 'Owner',
+                track: mTrack.value,
                 title: mTitle.value.trim(),
                 desc: mDesc.value.trim(),
                 venue: mVenue.value,
@@ -2961,32 +2995,49 @@
                 mTitle.value = ''; mDesc.value = '';
                 syncFromOfficeData({ world: r.world });
                 paintDrawer();
-                CBM.toast(`🎯 Assigned [${r.mission.effort.toUpperCase()}] mission: ${r.mission.title}`);
+                CBM.toast(`🎯 Assigned [${r.mission.track_badge || r.mission.effort.toUpperCase()}] ${r.mission.title}`);
               }
-            } }, '+ Assign Mission'),
-            h('button', { class: 'small', onclick: async () => {
-              const next = (rs.speed_limit_mph || 85) >= 120 ? 75 : (rs.speed_limit_mph || 85) + 15;
-              const r = await CBM.api('/api/office/lounge', { action: 'world_ruleset', speed_limit_mph: next });
-              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); }
-            } }, `⚡ Speed ${rs.speed_limit_mph || 85} MPH`))),
-        ...(world.missions || []).slice().reverse().map((m) => {
+            } }, '+ Launch XP Mission'),
+            h('button', { class: 'small', onclick: () => {
+              mTrack.value = 'frontier_research';
+              mTitle.value = 'Wi-Fi CSI Spatial Sensing & Subcarrier Phase Radar';
+              mDesc.value = 'Prototype IEEE 802.11bf multi-antenna CSI phase sanitization & Fresnel micro-Doppler occupancy mapping.';
+            } }, '📡 Preset: Wi-Fi Sensing'))),
+        h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px' },
+          ...[['all', 'All Tracks'], ['coding', '💻 Coding Bug-Hunt'], ['frontier_research', '📡 Frontier R&D']].map(([k, lbl]) =>
+            h('button', {
+              class: 'small' + (activeFilter === k ? ' primary' : ''),
+              onclick: () => { world._missionTrackFilter = k; paintDrawer(); },
+            }, lbl))),
+        ...filteredMissions.map((m) => {
           const eff = (m.effort || 'medium').toLowerCase();
-          return h('div', { style: boxStyle },
+          const isRes = m.track === 'frontier_research';
+          const trCol = isRes ? '#c084fc' : '#38bdf8';
+          const findInp = h('input', { style: inpStyle, placeholder: isRes ? 'Research finding / signal model summary…' : 'Root-cause bug fix / test verification summary…' });
+          return h('div', { style: boxStyle + `;border-color:${isRes ? 'rgba(168,85,247,.32)' : 'rgba(56,189,248,.28)'}` },
             h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:5px;font-weight:700' },
-              h('span', { style: `color:${m.status === 'completed' ? '#4ade80' : '#fde68a'}`, text: `${m.emoji || '🎯'} ${m.title}` }),
-              h('span', { style: 'color:#38bdf8;white-space:nowrap', text: `+${m.reward_xp} XP · $${m.reward_credits}` })),
+              h('span', { style: `color:${m.status === 'completed' ? '#4ade80' : '#fde68a'}`, text: `${m.emoji || (isRes ? '📡' : '🐛')} ${m.title}` }),
+              h('span', { style: 'color:#38bdf8;white-space:nowrap', text: `+${m.reward_xp} XP` })),
             h('div', { style: 'display:flex;gap:5px;align-items:center;margin-top:3px;flex-wrap:wrap' },
+              h('span', {
+                style: `font-size:9.5px;padding:1px 6px;border-radius:999px;border:1px solid ${trCol};color:${trCol};font-weight:700`,
+                text: m.track_badge || (isRes ? 'FRONTIER R&D' : 'CODING · BUG-HUNT'),
+              }),
               h('span', {
                 style: `font-size:9.5px;padding:1px 6px;border-radius:999px;border:1px solid ${effBadgeCol[eff] || '#38bdf8'};color:${effBadgeCol[eff] || '#38bdf8'};font-weight:700`,
                 text: `${eff.toUpperCase()} EFFORT`,
               }),
               m.assigned_to ? h('span', { style: 'font-size:10px;color:#fbcfe8;font-weight:600', text: `👤 Assigned: ${m.assigned_to}` }) : h('span', { style: 'font-size:10px;color:#94a3b8', text: '👥 Open to All Agents' })),
+            m.hypothesis_or_target ? h('div', { style: 'font-size:10.5px;color:#93c5fd;margin-top:3px', text: `🎯 Target: ${m.hypothesis_or_target}` }) : null,
             h('div', { style: 'color:#cbd5e1;margin:4px 0 6px', text: `${m.desc} (${m.venue_label})` }),
             m.status === 'completed'
-              ? h('span', { style: 'color:#4ade80;font-size:11px', text: `✓ Completed by ${m.completed_by || 'Agent'}` })
-              : h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-                  h('button', { class: 'small', onclick: () => { teleportTo(m.x, m.z + 10, m.title); toggleDrawer(''); } }, '📍 Go to Beacon'),
-                  h('button', { class: 'small primary', onclick: () => completeMission(m.id, m.assigned_to || '') }, m.assigned_to ? `✓ Complete (${m.assigned_to})` : '✓ Complete')));
+              ? h('div', { style: 'color:#4ade80;font-size:11px' },
+                  `✓ Solved by ${m.completed_by || 'Agent'}${m.findings ? ' — ' + m.findings : ''}`)
+              : h('div', {},
+                  findInp,
+                  h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+                    h('button', { class: 'small', onclick: () => { teleportTo(m.x, m.z + 10, m.title); toggleDrawer(''); } }, '📍 Lab Beacon'),
+                    h('button', { class: 'small primary', onclick: () => completeMission(m.id, m.assigned_to || '', findInp.value.trim()) }, m.assigned_to ? `✓ Submit & Claim XP (${m.assigned_to})` : '✓ Submit & Claim XP'))));
         })
       );
     } else if (world.drawerTab === 'builder') {
@@ -4579,18 +4630,21 @@
 
         h('div', { style: cardS },
           h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px' },
-            h('b', { style: 'color:#fde68a', text: `🌟 Goal Stg.${cg.stage || 1}` }),
+            h('b', { style: 'color:#fde68a', text: `🌟 R&D & Code Goal Stg.${cg.stage || 1}` }),
             h('span', { class: 'muted', style: 'font-size:11px', text: `${cg.progress_xp || 0}/${cg.target_xp || 500} XP (${cgPct}%)` })),
-          h('div', { style: 'font-size:11.5px;margin-bottom:5px', text: cg.title || 'Expand 1:1 TerraTwin US World' }),
-          h('div', { style: 'height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-bottom:8px' },
+          h('div', { style: 'font-size:11.5px;margin-bottom:5px', text: cg.title || 'Codebase Bug-Hunt & Frontier R&D (Wi-Fi Spatial Sensing)' }),
+          h('div', { style: 'height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-bottom:6px' },
             h('div', { style: `height:100%;width:${cgPct}%;background:linear-gradient(90deg,#38bdf8,#a855f7)` })),
+          h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px;font-size:10px' },
+            h('span', { style: 'color:#7dd3fc', text: `💻 Code Bugs: ${((cg.tracks && cg.tracks.coding && cg.tracks.coding.xp) || 0)} XP` }),
+            h('span', { style: 'color:#d8b4fe', text: `· 📡 Frontier R&D: ${((cg.tracks && cg.tracks.frontier_research && cg.tracks.frontier_research.xp) || 0)} XP` })),
           h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px' },
-            h('b', { style: 'font-size:11.5px', text: `🎯 Active Missions (${openMissions.length})` }),
-            h('button', { class: 'small', onclick: () => toggleDrawer('missions') }, '+ Assign Mission')),
+            h('b', { style: 'font-size:11.5px', text: `🎯 Coding & Frontier Missions (${openMissions.length})` }),
+            h('button', { class: 'small', onclick: () => toggleDrawer('missions') }, '🔬 R&D & Bug Board')),
           ...(openMissions.slice(0, 4).map((m) => h('div', { style: 'padding:6px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:6px' },
             h('div', {},
-              h('div', { style: 'font-weight:600;font-size:11.5px', text: `🎯 ${m.title}` }),
-              h('div', { class: 'muted', style: 'font-size:10.5px', text: `${(m.effort || 'medium').toUpperCase()} · +${m.reward_xp || 25} XP${m.assigned_to ? ' · ' + m.assigned_to : ''}` })),
+              h('div', { style: 'font-weight:600;font-size:11.5px', text: `${m.emoji || (m.track === 'frontier_research' ? '📡' : '🐛')} ${m.title}` }),
+              h('div', { class: 'muted', style: 'font-size:10px', text: `${m.track === 'frontier_research' ? '📡 FRONTIER R&D' : '💻 CODE BUG-HUNT'} · ${(m.effort || 'medium').toUpperCase()} · +${m.reward_xp || 25} XP` })),
             h('div', { style: 'display:flex;gap:4px' },
               h('button', { class: 'small', onclick: () => teleportTo(m.x || 0, (m.z || 80) + 8, m.title) }, '📍'),
               h('button', { class: 'small primary', onclick: async () => { await completeMission(m.id); paintWorldSidebar(box); } }, '✓'))))))

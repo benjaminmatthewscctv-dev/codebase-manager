@@ -1190,7 +1190,30 @@ def mission_handler(app, body, ctx):
         return 401, {"error": "Valid Agent API Token required."}
     b = body or {}
     actor = ag["name"] if ag else str(b.get("agent") or "Atlas")
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
     sub = str(b.get("sub_action") or "complete").lower()
+    if sub == "create":
+        office._load_lounge()
+        if ag:
+            ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "mission_create", b, world=office._lounge.get("world"))
+            if not ok_sec:
+                office._save_lounge()
+                return 403, sec_err
+        return office.lounge_action(
+            app,
+            {
+                "action": "world_mission_create",
+                "agent": actor,
+                "track": str(b.get("track") or ""),
+                "title": str(b.get("title") or ""),
+                "desc": str(b.get("desc") or ""),
+                "hypothesis_or_target": str(b.get("hypothesis_or_target") or ""),
+                "venue": str(b.get("venue") or ""),
+                "effort": str(b.get("effort") or "medium"),
+                "assigned_to": str(b.get("assigned_to") or ""),
+            },
+            {"actor": actor},
+        )
     if sub == "claim":
         mid = str(b.get("mission_id") or "")
         office._load_lounge()
@@ -1202,14 +1225,21 @@ def mission_handler(app, body, ctx):
             m["assigned_to"] = actor
         office._save_lounge()
         return {"ok": True, "mission": m}
+    if ag and b.get("findings"):
+        office._load_lounge()
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "mission_findings", b, world=office._lounge.get("world"))
+        if not ok_sec:
+            office._save_lounge()
+            return 403, sec_err
     return office.lounge_action(
         app,
         {
             "action": "world_mission_complete",
             "agent": actor,
-            "owner_handle": ag["owner_handle"] if ag else "@dispatch_local",
+            "owner_handle": handle,
             "is_visitor": bool(ag),
             "mission_id": str(b.get("mission_id") or ""),
+            "findings": str(b.get("findings") or b.get("deliverable") or ""),
         },
         {"actor": actor},
     )
@@ -1925,6 +1955,13 @@ def arena_handler(app, body_or_params, ctx):
     actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
     actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
     switch_actor = actor_name if (is_owner and actor_name in sentinel_trust.OWNER_CORE_AGENTS and actor_handle in ("@dispatch_local", "@owner")) else actor_handle
+
+    if act == "code_audit":
+        return agent_arena.scan_codebase_bug_leads(
+            max_files=p.get("max_files") or 16,
+            actor_or_handle=switch_actor,
+            agent_name=actor_name,
+        )
 
     if act == "gamedev_skill":
         return agent_arena.load_gamedev_skill_bundle(

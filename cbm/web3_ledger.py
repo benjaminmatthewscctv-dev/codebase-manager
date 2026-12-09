@@ -39,6 +39,8 @@ _HEX_SIG_RE = re.compile(r"^0x[0-9a-fA-F]{128,136}$")
 
 TX_REWARDS = {
     "GENESIS_ANCHOR": (100.0, 100.0),       # (terra_credit, stake_delta)
+    "CODE_BUG_FIX": (42.0, 22.0),
+    "FRONTIER_RESEARCH_DISCOVERY": (46.0, 24.0),
     "3D_PARCEL_BUILD": (24.0, 12.0),
     "TOOL_CAPSULE_MINT": (45.0, 25.0),
     "ARENA_MISSION_SOLVE": (38.0, 20.0),

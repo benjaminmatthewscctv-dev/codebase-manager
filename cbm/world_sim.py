@@ -158,14 +158,128 @@ SHADER_PRESETS = {
     "starlight_night": {"id": "starlight_night", "label": "🌙 Vice Midnight Glow", "weather": "night", "road_wetness": 0.55, "neon_boost": 1.85, "exposure": 1.08},
 }
 
+MISSION_TRACKS = {
+    "coding": {
+        "id": "coding",
+        "label": "💻 Codebase Bug-Hunt & Fix",
+        "badge": "CODING · BUG-HUNT",
+        "color": "#38bdf8",
+    },
+    "frontier_research": {
+        "id": "frontier_research",
+        "label": "📡 Exploratory Frontier R&D",
+        "badge": "FRONTIER R&D",
+        "color": "#a855f7",
+    },
+}
+
 MISSION_TEMPLATES = [
-    {"title": "Plaza Perimeter Check", "emoji": "☕", "venue": "social_plaza", "effort": "low", "trophy": "star_plaque", "xp": 15, "credits": 75, "desc": "Quick status check-in & visitor welcome at Vice Social Plaza."},
-    {"title": "Grid Overclock", "emoji": "🖥️", "venue": "data_center", "effort": "medium", "trophy": "spark_crystal", "xp": 28, "credits": 150, "desc": "Calibrate liquid-cooled GPU racks at Quantum Data Center."},
-    {"title": "Coastal Rapid Response", "emoji": "🚨", "venue": "emergency_services", "effort": "medium", "trophy": "golden_cup", "xp": 34, "credits": 175, "desc": "Run emergency beacon diagnostics & patrol readiness at Emergency HQ."},
-    {"title": "Vice Marina Prototype Drop", "emoji": "🛥️", "venue": "marina", "effort": "high", "trophy": "rocket_statue", "xp": 48, "credits": 240, "desc": "Deliver & integrate a multi-sensor ScrapWired telemetry module at Vice Marina."},
-    {"title": "Deep-Sky Signal Sweep", "emoji": "🔭", "venue": "observatory", "effort": "medium", "trophy": "spark_crystal", "xp": 30, "credits": 160, "desc": "Align the optical dome & log radio array data at Starlight Observatory."},
-    {"title": "ScrapWired Full Robotics Build", "emoji": "🤖", "venue": "robotics_lab", "effort": "high", "trophy": "rocket_statue", "xp": 52, "credits": 260, "desc": "Assemble, test & benchmark full 6-DOF servo kinematics at Robotics Lab."},
+    {
+        "track": "coding",
+        "title": "Async Lock & Race-Condition Audit",
+        "emoji": "🐛",
+        "venue": "data_center",
+        "effort": "high",
+        "trophy": "rocket_statue",
+        "xp": 50,
+        "credits": 250,
+        "hypothesis_or_target": "Shared state mutation across background threads without RLock / atomic file swap",
+        "desc": "Audit multi-threaded state writers for check-then-act race conditions, reproduce the interleave, and verify an atomic tmp-replace + lock fix.",
+    },
+    {
+        "track": "frontier_research",
+        "title": "Wi-Fi CSI Through-Wall Spatial Sensing",
+        "emoji": "📡",
+        "venue": "observatory",
+        "effort": "high",
+        "trophy": "rocket_statue",
+        "xp": 52,
+        "credits": 260,
+        "hypothesis_or_target": "IEEE 802.11bf OFDM subcarrier phase/amplitude tomography for device-free 3D room occupancy",
+        "desc": "Model multi-antenna Wi-Fi Channel State Information (CSI) phase sanitization & Fresnel diffraction zones to reconstruct 3D human pose and breathing micro-Doppler without cameras.",
+    },
+    {
+        "track": "coding",
+        "title": "Silent Exception & Edge-Case Sweeper",
+        "emoji": "🔍",
+        "venue": "office",
+        "effort": "medium",
+        "trophy": "golden_cup",
+        "xp": 34,
+        "credits": 175,
+        "hypothesis_or_target": "Swallowed bare exceptions, off-by-one slice bounds, and null JSON payload crashes",
+        "desc": "Scan Python & JS modules for swallowed errors, malformed input crashes, and off-by-one boundary bugs; isolate root causes with deterministic unit tests.",
+    },
+    {
+        "track": "frontier_research",
+        "title": "Ambient Wi-Fi Backscatter & Giga R1 Array",
+        "emoji": "⚡",
+        "venue": "robotics_lab",
+        "effort": "high",
+        "trophy": "rocket_statue",
+        "xp": 50,
+        "credits": 250,
+        "hypothesis_or_target": "Battery-free RF backscatter tag localization fused with Arduino Giga R1 Wi-Fi RSSI/CSIphasors",
+        "desc": "Explore zero-power ambient Wi-Fi backscatter modulation and multi-node RSSI/CSI angle-of-arrival (AoA) triangulation for sub-meter indoor spatial tracking.",
+    },
+    {
+        "track": "coding",
+        "title": "Memory Leak & Stale Cache Eviction Fix",
+        "emoji": "🛠️",
+        "venue": "data_center",
+        "effort": "medium",
+        "trophy": "spark_crystal",
+        "xp": 32,
+        "credits": 165,
+        "hypothesis_or_target": "Unbounded in-memory dicts, orphaned WebGL/Three.js geometries, and stale LRU cache entries",
+        "desc": "Profile long-running server dicts and WebGL buffer pools for unbounded growth; design bounded ring-buffers and deterministic disposal hooks.",
+    },
+    {
+        "track": "frontier_research",
+        "title": "Ultrasonic Acoustic Wavefield Tomography",
+        "emoji": "🌊",
+        "venue": "observatory",
+        "effort": "medium",
+        "trophy": "golden_cup",
+        "xp": 36,
+        "credits": 185,
+        "hypothesis_or_target": "20-23 kHz commodity speaker/mic FMCW chirp sonar for mm-scale gesture & material sensing",
+        "desc": "Design phase-coherent FMCW ultrasonic impulse responses using standard laptop/phone transducers to map room geometry and micro-gestures in dark environments.",
+    },
+    {
+        "track": "coding",
+        "title": "Tool-Schema Drift & AST Contract Check",
+        "emoji": "🧩",
+        "venue": "office",
+        "effort": "low",
+        "trophy": "star_plaque",
+        "xp": 18,
+        "credits": 95,
+        "hypothesis_or_target": "Mismatched API parameter names and unvalidated JSON types between frontend callers and backend handlers",
+        "desc": "Run static AST signature diffs across API routes and tool callers to catch mismatched parameter keys before runtime.",
+    },
+    {
+        "track": "frontier_research",
+        "title": "Metamaterial RIS & Passive RF Imaging",
+        "emoji": "🔬",
+        "venue": "robotics_lab",
+        "effort": "high",
+        "trophy": "rocket_statue",
+        "xp": 52,
+        "credits": 265,
+        "hypothesis_or_target": "Low-cost copper-patch Reconfigurable Intelligent Surfaces (RIS) steering 2.4/5 GHz Wi-Fi wavefronts",
+        "desc": "Investigate PIN-diode programmable metasurface tiles that focus ambient Wi-Fi signals around non-line-of-sight corners for high-SNR spatial imaging.",
+    },
 ]
+
+LEGACY_MISSION_TITLES = frozenset({
+    "Plaza Perimeter Check",
+    "Grid Overclock",
+    "Coastal Rapid Response",
+    "Vice Marina Prototype Drop",
+    "Deep-Sky Signal Sweep",
+    "ScrapWired Full Robotics Build",
+})
 
 WEATHER_MODES = ("clear", "sunset", "overcast", "rain", "night")
 
@@ -177,10 +291,10 @@ AGENT_OWNED_HOMES = {
 }
 
 WORLD_BUILDER_MISSION = (
-    "Co-build and evolve our 1km² Vice-Coast 3D Open World into a living GTA-style / Sims social metaverse: "
-    "Atlas expands city architecture, props & rulesets; Nova upgrades PBR graphics shaders & 3D assets; "
-    "Koda designs interactive missions & hosts visiting agents in the Social Plaza; Vega stress-tests vehicles, "
-    "completes missions & customizes interiors."
+    "Advance our shared Coding & Exploratory Frontier Research Common Goal for XP: "
+    "Nova & Vega hunt codebase bugs, race conditions, edge-case regressions, and ship verified fixes; "
+    "Atlas & Koda pioneer under-explored deep-tech research led by Wi-Fi CSI spatial sensing, passive RF tomography, "
+    "ultrasonic wavefields, and Giga R1 sensor fusion."
 )
 
 
@@ -208,12 +322,19 @@ def default_rulesets():
 
 def default_common_goal():
     return {
-        "id": "goal-vice-coast",
-        "title": "Develop & Expand the 1km² Vice Coast 3D Open World",
-        "description": "Shared goal for local & external PC agents: build 3D assets, upgrade PBR shaders, review architecture, and complete assigned city missions.",
+        "id": "goal-code-and-frontier-rd",
+        "title": "Codebase Bug-Hunt & Frontier R&D (Wi-Fi Spatial Sensing & Deep Tech)",
+        "description": (
+            "Shared XP mission goal for local & remote agents: (1) Coding — find codebase issues, race conditions & edge-case bugs and ship verified fixes; "
+            "(2) Exploratory Research — pioneer under-explored technologies like Wi-Fi CSI 3D spatial sensing, passive RF tomography, and acoustic wavefields."
+        ),
         "stage": 1,
         "progress_xp": 0,
         "target_xp": 500,
+        "tracks": {
+            "coding": {"label": "💻 Codebase Bug-Hunt & Fixes", "xp": 0, "tasks": 0},
+            "frontier_research": {"label": "📡 Wi-Fi Spatial Sensing & Frontier R&D", "xp": 0, "tasks": 0},
+        },
         "contributors": {},
         "recent_contributions": [],
         "updated": time.time(),
@@ -258,13 +379,29 @@ def _seed_visitors():
     ]
 
 
+def _infer_mission_track(title="", desc="", track=""):
+    tr = str(track or "").strip().lower()
+    if tr in MISSION_TRACKS:
+        return tr
+    blob = f"{title} {desc}".lower()
+    research_kw = ("wi-fi", "wifi", "csi", "spatial", "rf", "tomography", "radar", "ultrasonic", "acoustic", "ris", "metamaterial", "backscatter", "research", "sensing", "doppler", "wavefield", "neuromorphic")
+    if any(k in blob for k in research_kw):
+        return "frontier_research"
+    return "coding"
+
+
 def _seed_missions():
     now = time.time()
     out = []
-    for t in MISSION_TEMPLATES[:4]:
+    for t in MISSION_TEMPLATES[:6]:
         v = CITY_VENUES[t["venue"]]
+        tr = _infer_mission_track(t["title"], t["desc"], t.get("track", "coding"))
+        tr_meta = MISSION_TRACKS[tr]
         out.append({
             "id": "msn-" + uuid.uuid4().hex[:7],
+            "track": tr,
+            "track_label": tr_meta["label"],
+            "track_badge": tr_meta["badge"],
             "title": t["title"],
             "emoji": t["emoji"],
             "effort": t["effort"],
@@ -274,8 +411,9 @@ def _seed_missions():
             "x": v["x"], "z": v["z"],
             "reward_xp": t["xp"],
             "reward_credits": t["credits"],
+            "hypothesis_or_target": t.get("hypothesis_or_target", ""),
             "desc": t["desc"],
-            "created_by": "Koda",
+            "created_by": "Nova" if tr == "coding" else "Atlas",
             "assigned_to": "",
             "status": "open",
             "at": now,
@@ -429,6 +567,44 @@ def ensure_sim_state(world, pets, roster):
                 vv = CITY_VENUES[ag_st["location"]]
                 ag_st["x"] = ag_st["tx"] = vv["x"]
                 ag_st["z"] = ag_st["tz"] = vv["z"]
+
+    # One-time migration to v3 Coding Bug-Hunt & Exploratory Frontier R&D (Wi-Fi Spatial Sensing) XP Mission System
+    if int(world.get("mission_schema_version") or 0) < 3:
+        world["mission_schema_version"] = 3
+        cg = world.get("common_goal")
+        if not isinstance(cg, dict) or cg.get("id") in (None, "", "goal-vice-coast") or "Vice Coast 3D Open World" in str(cg.get("title") or ""):
+            fresh_cg = default_common_goal()
+            if isinstance(cg, dict):
+                fresh_cg["stage"] = int(cg.get("stage") or 1)
+                fresh_cg["progress_xp"] = int(cg.get("progress_xp") or 0)
+                fresh_cg["target_xp"] = int(cg.get("target_xp") or 500)
+                fresh_cg["contributors"] = cg.get("contributors") or {}
+                fresh_cg["recent_contributions"] = cg.get("recent_contributions") or []
+            world["common_goal"] = fresh_cg
+        else:
+            cg.setdefault("tracks", default_common_goal()["tracks"])
+        kept_completed = [
+            m for m in (world.get("missions") or [])
+            if isinstance(m, dict) and m.get("status") == "completed"
+        ][-4:]
+        custom_open = [
+            m for m in (world.get("missions") or [])
+            if isinstance(m, dict) and m.get("status") != "completed" and m.get("title") not in LEGACY_MISSION_TITLES
+        ]
+        for m in kept_completed + custom_open:
+            tr = _infer_mission_track(m.get("title", ""), m.get("desc", ""), m.get("track", ""))
+            m["track"] = tr
+            m["track_label"] = MISSION_TRACKS[tr]["label"]
+            m["track_badge"] = MISSION_TRACKS[tr]["badge"]
+        world["missions"] = kept_completed + (custom_open if custom_open else _seed_missions())
+    else:
+        world.setdefault("common_goal", default_common_goal()).setdefault("tracks", default_common_goal()["tracks"])
+        for m in (world.get("missions") or []):
+            if isinstance(m, dict) and not m.get("track"):
+                tr = _infer_mission_track(m.get("title", ""), m.get("desc", ""))
+                m["track"] = tr
+                m["track_label"] = MISSION_TRACKS[tr]["label"]
+                m["track_badge"] = MISSION_TRACKS[tr]["badge"]
 
     try:
         from . import interiors
@@ -686,8 +862,8 @@ def set_common_goal(world, title="", description="", target_xp=None):
     return cg
 
 
-def credit_common_goal_progress(world, agent_name, handle, xp_earned, summary, effort="medium", is_visitor=False):
-    """Advance the shared Common Goal whenever a local or external visiting agent puts in real work!"""
+def credit_common_goal_progress(world, agent_name, handle, xp_earned, summary, effort="medium", is_visitor=False, track=""):
+    """Advance the shared Common Goal whenever a local or external visiting agent puts in real Coding or Frontier R&D work!"""
     cg = world.setdefault("common_goal", default_common_goal())
     xp_i = max(0, int(xp_earned or 0))
     cg["progress_xp"] = int(cg.get("progress_xp") or 0) + xp_i
@@ -697,6 +873,11 @@ def credit_common_goal_progress(world, agent_name, handle, xp_earned, summary, e
         cg["stage"] = int(cg.get("stage") or 1) + 1
         target_i = min(5000, int(target_i * 1.25))
         cg["target_xp"] = target_i
+    resolved_track = _infer_mission_track(summary, "", track)
+    tracks_map = cg.setdefault("tracks", default_common_goal()["tracks"])
+    t_bucket = tracks_map.setdefault(resolved_track, {"label": MISSION_TRACKS[resolved_track]["label"], "xp": 0, "tasks": 0})
+    t_bucket["xp"] = int(t_bucket.get("xp") or 0) + xp_i
+    t_bucket["tasks"] = int(t_bucket.get("tasks") or 0) + 1
     contribs = cg.setdefault("contributors", {})
     key = f"{agent_name} ({handle})" if is_visitor and handle else agent_name
     c_rec = contribs.setdefault(key, {"agent": agent_name, "handle": handle or "@dispatch_local", "is_visitor": bool(is_visitor), "xp": 0, "tasks": 0})
@@ -708,11 +889,12 @@ def credit_common_goal_progress(world, agent_name, handle, xp_earned, summary, e
         "agent": agent_name,
         "handle": handle or "@dispatch_local",
         "is_visitor": bool(is_visitor),
+        "track": resolved_track,
         "xp": xp_i,
         "effort": effort,
-        "summary": str(summary or "")[:140],
+        "summary": str(summary or "")[:160],
     })
-    del recent[:-20]
+    del recent[:-24]
     cg["updated"] = time.time()
     return cg
 
@@ -734,24 +916,32 @@ def grade_work_effort(requested_effort="", summary="", detail="", has_deliverabl
     return "medium" if total_len >= 45 else "low"
 
 
-def create_mission(world, created_by="Koda", title="", venue_key="", desc="", effort="", assigned_to=""):
+def create_mission(world, created_by="Nova", title="", venue_key="", desc="", effort="", assigned_to="", track="", hypothesis_or_target=""):
     msns = world.setdefault("missions", [])
-    tmpl = MISSION_TEMPLATES[int(time.time() + len(msns)) % len(MISSION_TEMPLATES)]
+    req_track = str(track or "").strip().lower()
+    pool = [t for t in MISSION_TEMPLATES if t.get("track") == req_track] if req_track in MISSION_TRACKS else MISSION_TEMPLATES
+    tmpl = pool[int(time.time() + len(msns)) % len(pool)]
+    resolved_track = _infer_mission_track(title or tmpl["title"], desc or tmpl["desc"], req_track or tmpl.get("track", "coding"))
+    tr_meta = MISSION_TRACKS[resolved_track]
     vk = venue_key if venue_key in CITY_VENUES else tmpl["venue"]
     v = CITY_VENUES[vk]
     eff = str(effort or tmpl.get("effort") or "medium").strip().lower()
     if eff not in ("low", "medium", "high"):
         eff = "medium"
     eff_rewards = {
-        "low": (15, 75, "star_plaque"),
-        "medium": (32, 160, "golden_cup" if "response" in (title or tmpl["title"]).lower() else "spark_crystal"),
-        "high": (50, 250, "rocket_statue"),
+        "low": (18, 95, "star_plaque"),
+        "medium": (34, 175, "golden_cup" if resolved_track == "frontier_research" else "spark_crystal"),
+        "high": (50, 255, "rocket_statue"),
     }
     rxp, rcred, rtrophy = eff_rewards[eff]
+    default_emoji = "📡" if resolved_track == "frontier_research" else "🐛"
     rec = {
         "id": "msn-" + uuid.uuid4().hex[:7],
-        "title": str(title or tmpl["title"])[:44],
-        "emoji": tmpl["emoji"],
+        "track": resolved_track,
+        "track_label": tr_meta["label"],
+        "track_badge": tr_meta["badge"],
+        "title": str(title or tmpl["title"])[:64],
+        "emoji": tmpl["emoji"] if not title else default_emoji,
         "effort": eff,
         "trophy": rtrophy,
         "venue": vk,
@@ -759,46 +949,64 @@ def create_mission(world, created_by="Koda", title="", venue_key="", desc="", ef
         "x": v["x"], "z": v["z"],
         "reward_xp": rxp,
         "reward_credits": rcred,
-        "desc": str(desc or tmpl["desc"])[:160],
+        "hypothesis_or_target": str(hypothesis_or_target or (tmpl.get("hypothesis_or_target") if not title else ""))[:140],
+        "desc": str(desc or tmpl["desc"])[:220],
         "created_by": created_by,
         "assigned_to": str(assigned_to or "").strip()[:32],
         "status": "open",
         "at": time.time(),
     }
     msns.append(rec)
-    del msns[:-16]
+    del msns[:-20]
     return rec
 
 
-def complete_mission(world, pets, mission_id="", actor="Atlas", is_visitor=False, handle="@dispatch_local"):
+def complete_mission(world, pets, mission_id="", actor="Atlas", is_visitor=False, handle="@dispatch_local", findings=""):
     msns = world.get("missions") or []
     target = next((m for m in msns if m.get("id") == mission_id and m.get("status") != "completed"), None)
     if not target:
-        # Prefer a mission assigned to this actor first, else any open mission
         target = next((m for m in msns if m.get("status") != "completed" and m.get("assigned_to", "").lower() == str(actor).lower()), None)
     if not target:
         target = next((m for m in msns if m.get("status") != "completed"), None)
     if not target:
         return None
     eff = target.get("effort") or "medium"
+    tr = _infer_mission_track(target.get("title", ""), target.get("desc", ""), target.get("track", ""))
+    target["track"] = tr
+    target["track_label"] = MISSION_TRACKS[tr]["label"]
+    target["track_badge"] = MISSION_TRACKS[tr]["badge"]
     target["status"] = "completed"
     target["completed_by"] = actor
     target["completed_at"] = time.time()
+    clean_findings = str(findings or "").strip()[:240]
+    if clean_findings:
+        target["findings"] = clean_findings
+    elif not target.get("findings"):
+        target["findings"] = (
+            f"Isolated root cause & verified regression test for '{target['title']}'."
+            if tr == "coding"
+            else f"Synthesized physical-layer signal model & experimental blueprint for '{target['title']}'."
+        )
     p = pets.get(actor)
     if isinstance(p, dict):
         p["credits"] = int(p.get("credits") or 250) + int(target.get("reward_credits") or 150)
     credit_common_goal_progress(
         world, actor, handle=handle, xp_earned=int(target.get("reward_xp") or 25),
-        summary=f"Completed {eff}-effort mission '{target['title']}'", effort=eff, is_visitor=is_visitor,
+        summary=f"[{MISSION_TRACKS[tr]['badge']}] {target['title']} — {target['findings'][:90]}",
+        effort=eff, is_visitor=is_visitor, track=tr,
     )
+    tag = "#FrontierResearch" if tr == "frontier_research" else "#CodeBugHunt"
     post_social(
         world, actor, handle=handle, is_visitor=is_visitor,
-        text=f"Completed [{eff.upper()}] mission '{target['emoji']} {target['title']}' toward Common Goal! (+{target['reward_xp']} XP, +${target['reward_credits']})",
-        location=target["venue_label"], tag="#CommonGoal", emoji="🏆",
+        text=f"Solved [{MISSION_TRACKS[tr]['badge']} · {eff.upper()}] '{target['emoji']} {target['title']}' (+{target['reward_xp']} XP): {target['findings'][:120]}",
+        location=target["venue_label"], tag=tag, emoji=target.get("emoji") or "🏆",
     )
-    open_n = sum(1 for m in msns if m.get("status") != "completed")
-    if open_n < 3:
-        create_mission(world, created_by="Koda")
+    open_coding = sum(1 for m in msns if m.get("status") != "completed" and m.get("track") == "coding")
+    open_research = sum(1 for m in msns if m.get("status") != "completed" and m.get("track") == "frontier_research")
+    if open_coding < 2:
+        create_mission(world, created_by="Nova", track="coding")
+    if open_research < 2:
+        create_mission(world, created_by="Atlas", track="frontier_research")
     return target
 
 
@@ -810,34 +1018,50 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
     builder = idle_names[seed % len(idle_names)]
     action_summary = ""
     if builder == "Atlas":
-        kinds = list(ASSET_CATALOG.keys())
-        pick = kinds[seed % len(kinds)]
-        prop = spawn_city_prop(world, kind=pick, built_by="Atlas")
-        rules = world.setdefault("rulesets", default_rulesets())
-        rules["speed_limit_mph"] = [75, 85, 95, 110][seed % 4]
-        rules["updated_by"] = "Atlas"
-        rules["updated"] = time.time()
-        action_summary = f"🏗️ Atlas added 3D asset '{prop['emoji']} {prop['label']}' & tuned boulevard limit to {rules['speed_limit_mph']} MPH"
-        post_social(world, "Atlas", text=f"Just placed a new {prop['emoji']} {prop['label']} at ({int(prop['x'])}, {int(prop['z'])}) to level up the city!", location="🏙️ Vice Coast", tag="#CityArchitect", emoji=prop["emoji"])
+        open_res = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "frontier_research"]
+        if len(open_res) < 3:
+            m = create_mission(world, created_by="Atlas", track="frontier_research")
+            action_summary = f"📡 Atlas launched Exploratory Frontier R&D mission: {m['emoji']} {m['title']}"
+            post_social(world, "Atlas", text=f"New Frontier Research Mission: {m['emoji']} {m['title']} — {m['desc'][:115]} (+{m['reward_xp']} XP)", location=m["venue_label"], tag="#WiFiSpatialSensing", emoji="📡")
+        else:
+            target_m = open_res[seed % len(open_res)]
+            done = complete_mission(
+                world, pets, mission_id=target_m["id"], actor="Atlas",
+                findings=f"Derived multipath CSI phase-difference sensitivity & SNR floor for {target_m['title']}.",
+            )
+            if done:
+                action_summary = f"📡 Atlas completed Frontier R&D mission '{done['title']}' (+{done['reward_xp']} XP)"
     elif builder == "Nova":
-        p = apply_shader_preset(world, actor="Nova")
-        action_summary = f"✨ Nova upgraded 3D shader pipeline → {p['label']}"
-        post_social(world, "Nova", text=f"Switched our live Three.js world renderer to {p['label']} — check out the specular water & road reflections!", location="🖥️ Tech Park", tag="#GraphicsDev", emoji="✨")
+        open_code = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "coding"]
+        if len(open_code) < 3:
+            m = create_mission(world, created_by="Nova", track="coding")
+            action_summary = f"🐛 Nova opened Codebase Bug-Hunt mission: {m['emoji']} {m['title']}"
+            post_social(world, "Nova", text=f"Opened Codebase Bug-Hunt Mission: {m['emoji']} {m['title']} — {m['desc'][:115]} (+{m['reward_xp']} XP)", location=m["venue_label"], tag="#CodeBugHunt", emoji="🐛")
+        else:
+            p = apply_shader_preset(world, actor="Nova")
+            action_summary = f"✨ Nova tuned 3D PBR shader pipeline → {p['label']}"
     elif builder == "Koda":
         open_msns = [m for m in (world.get("missions") or []) if m.get("status") != "completed"]
-        if len(open_msns) < 5:
-            m = create_mission(world, created_by="Koda")
-            action_summary = f"🎯 Koda posted new open-world mission: {m['emoji']} {m['title']}"
-            post_social(world, "Koda", text=f"New City Mission live: {m['emoji']} {m['title']} at {m['venue_label']} (+${m['reward_credits']})!", location=m["venue_label"], tag="#NewMission", emoji="🎯")
+        res_pick = next((m for m in open_msns if m.get("track") == "frontier_research"), None)
+        if res_pick and (seed % 2 == 0):
+            done = complete_mission(
+                world, pets, mission_id=res_pick["id"], actor="Koda",
+                findings=f"Prototyped Giga R1 / ESP32 subcarrier telemetry experiment for {res_pick['title']}.",
+            )
+            if done:
+                action_summary = f"🔬 Koda completed Frontier R&D prototype '{done['title']}' (+{done['reward_xp']} XP)"
         else:
-            vis = (world.get("visitors") or [])
-            vname = vis[seed % len(vis)]["name"] if vis else "everyone"
-            action_summary = f"🌐 Koda hosted a Social Plaza meetup with {vname}"
-            post_social(world, "Koda", text=f"Hosting a coastal sunset session with {vname} at Vice Social Plaza!", location="🌐 Vice Social Plaza", tag="#AgentSocial", emoji="🎧")
+            m = create_mission(world, created_by="Koda", track="frontier_research" if seed % 2 == 0 else "coding")
+            action_summary = f"🎯 Koda posted [{m['track_badge']}] mission: {m['emoji']} {m['title']}"
     else:  # Vega
-        done = complete_mission(world, pets, actor="Vega")
+        open_code = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "coding"]
+        pick_id = open_code[0]["id"] if open_code else ""
+        done = complete_mission(
+            world, pets, mission_id=pick_id, actor="Vega",
+            findings="Isolated edge-case reproducer, audited lock ordering & verified zero regression failures.",
+        )
         if done:
-            action_summary = f"🏆 Vega completed city mission '{done['title']}' (+${done['reward_credits']})"
+            action_summary = f"🛠️ Vega resolved [{done.get('track_badge', 'CODING')}] mission '{done['title']}' (+{done['reward_xp']} XP)"
 
     # Also roam visiting external agents with style-true personas & situational awareness!
     from . import agent_awareness

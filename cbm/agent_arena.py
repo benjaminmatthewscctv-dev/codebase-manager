@@ -14,13 +14,16 @@ Implements Upgrade #2 from Agent-World (arXiv:2604.18292v1, Sec. 3.1.1 & Sec. 3.
    - Enabled by default for all Owner agents and all User agents, and gated behind `sentinel_trust.check_feature_access`
      so Sentinel (or Human Admin) can disconnect bad/under-review agents immediately.
 """
+import ast
 import json
+import math
 import os
 import subprocess
 import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from . import audit, config, dev_commons, megaworld_storage, sentinel_trust
 
@@ -66,6 +69,7 @@ SEED_ARENA_MISSIONS = [
     },
     {
         "id": "arena-prog-02",
+        "track": "coding",
         "synthesis_mode": "programmatic",
         "domain": "local_inference",
         "difficulty": "high",
@@ -91,6 +95,72 @@ SEED_ARENA_MISSIONS = [
         "solved_by": [],
         "created_at": 1765161000.0,
     },
+    {
+        "id": "arena-code-bug-03",
+        "track": "coding",
+        "synthesis_mode": "programmatic",
+        "domain": "codebase_bug_hunt",
+        "difficulty": "high",
+        "target_weakness": "mutable_default_and_off_by_one_bug",
+        "title": "Coding Bug-Hunt Mission · Mutable Default Leak & Off-By-One Ring Buffer Fix (V_code)",
+        "prompt": (
+            "Audit this buggy Python helper:\n"
+            "`def push_window(val, cap=3, buf=[]): buf.append(val); return buf[len(buf)-cap+1:]`\n"
+            "Identify the 2 bugs (`mutable_default` state leak across calls + `off_by_one` slice dropping 1 element so `cap=3` only returns 2 items) "
+            "and compute the patched outputs for two fresh calls `push_window(10, cap=3)` -> `[10]` and "
+            "`push_window(40, cap=3, buf=[10, 20, 30])` -> `[20, 30, 40]`. "
+            "Return JSON `{'bugs_found': ['mutable_default', 'off_by_one'], 'fresh_call_output': [10], 'full_window_output': [20, 30, 40]}`."
+        ),
+        "v_code": (
+            "def verify(candidate):\n"
+            "    if not isinstance(candidate, dict):\n"
+            "        return False, 'Candidate answer must be a JSON object.'\n"
+            "    bugs = sorted(str(x) for x in (candidate.get('bugs_found') or []))\n"
+            "    if bugs != ['mutable_default', 'off_by_one']:\n"
+            "        return False, f'Expected bugs_found=[\"mutable_default\", \"off_by_one\"], got {bugs}'\n"
+            "    if candidate.get('fresh_call_output') != [10]:\n"
+            "        return False, f'Expected fresh_call_output=[10], got {candidate.get(\"fresh_call_output\")}'\n"
+            "    if candidate.get('full_window_output') != [20, 30, 40]:\n"
+            "        return False, f'Expected full_window_output=[20, 30, 40], got {candidate.get(\"full_window_output\")}'\n"
+            "    return True, 'Verified both codebase bugs isolated and ring-buffer slice regression fixed!'\n"
+        ),
+        "xp_reward": 50,
+        "solved_by": [],
+        "created_at": 1765162000.0,
+    },
+    {
+        "id": "arena-wifi-csi-04",
+        "track": "frontier_research",
+        "synthesis_mode": "programmatic",
+        "domain": "wifi_spatial_sensing",
+        "difficulty": "high",
+        "target_weakness": "rf_tomography_and_csi_doppler_modeling",
+        "title": "Frontier R&D Mission · 5 GHz Wi-Fi CSI First-Fresnel Tomography & Micro-Doppler (V_code)",
+        "prompt": (
+            "Exploratory Wi-Fi Spatial Sensing (IEEE 802.11bf): Given a 5.0 GHz OFDM carrier (`c = 3.0e8 m/s`) between a TX and RX "
+            "separated by `6.0 m` (`d1 = 3.0 m`, `d2 = 3.0 m` at midpoint), compute: "
+            "(1) `wavelength_m` = `c / f` rounded to 3 decimals, "
+            "(2) first Fresnel zone radius at midpoint `fresnel_r1_m` = `sqrt(wavelength_m * d1 * d2 / (d1 + d2))` rounded to 2 decimals, and "
+            "(3) target radial reflection speed `radial_speed_mps` when unwrapped CSI phase shifts at `dphi_dt = 20 * pi rad/s` "
+            "using bistatic reflection `v = (wavelength_m / (4 * pi)) * dphi_dt` rounded to 2 decimals. "
+            "Return JSON `{'wavelength_m': <float>, 'fresnel_r1_m': <float>, 'radial_speed_mps': <float>}`."
+        ),
+        "v_code": (
+            "def verify(candidate):\n"
+            "    if not isinstance(candidate, dict):\n"
+            "        return False, 'Candidate answer must be a JSON object.'\n"
+            "    if round(float(candidate.get('wavelength_m', -1)), 3) != 0.06:\n"
+            "        return False, f'Expected wavelength_m=0.06, got {candidate.get(\"wavelength_m\")}'\n"
+            "    if round(float(candidate.get('fresnel_r1_m', -1)), 2) != 0.30:\n"
+            "        return False, f'Expected fresnel_r1_m=0.30, got {candidate.get(\"fresnel_r1_m\")}'\n"
+            "    if round(float(candidate.get('radial_speed_mps', -1)), 2) != 0.30:\n"
+            "        return False, f'Expected radial_speed_mps=0.30, got {candidate.get(\"radial_speed_mps\")}'\n"
+            "    return True, 'Verified 5 GHz Wi-Fi CSI Fresnel zone (0.30m) & bistatic micro-Doppler velocity (0.30 m/s)!'\n"
+        ),
+        "xp_reward": 52,
+        "solved_by": [],
+        "created_at": 1765163000.0,
+    },
 ]
 
 
@@ -106,7 +176,12 @@ def _load():
                 if isinstance(raw, dict) and isinstance(raw.get("missions"), list) and raw["missions"]:
                     _state["round"] = int(raw.get("round") or 1)
                     _state["last_diagnosis"] = raw.get("last_diagnosis")
-                    _state["missions"] = raw["missions"][-120:]
+                    existing = raw["missions"][-120:]
+                    have_ids = {m.get("id") for m in existing if isinstance(m, dict)}
+                    for seed_m in SEED_ARENA_MISSIONS:
+                        if seed_m["id"] not in have_ids:
+                            existing.append(json.loads(json.dumps(seed_m)))
+                    _state["missions"] = existing[-120:]
                     _state["submissions"] = (raw.get("submissions") or [])[-150:]
                     _state["updated_at"] = float(raw.get("updated_at") or time.time())
                     return
@@ -266,85 +341,178 @@ def run_auto_diagnosis(actor_or_handle="@dispatch_local", agent_name=""):
     return {"ok": True, "diagnosis": report}
 
 
+def scan_codebase_bug_leads(max_files=16, actor_or_handle="@dispatch_local", agent_name=""):
+    """Read-only AST static bug-lead auditor across `cbm/*.py` so agents working on Coding Bug-Hunt XP missions
+    can inspect real codebase hotspots (broad swallowed exceptions, mutable defaults, oversized functions)."""
+    _load()
+    allowed, deny = sentinel_trust.check_feature_access(actor_or_handle, feature="auto_diagnosis_arena", agent_name=agent_name)
+    if not allowed:
+        return 403, deny
+    pkg_dir = Path(__file__).resolve().parent
+    leads = []
+    files_scanned = 0
+    for py_file in sorted(pkg_dir.glob("*.py"))[:max(1, min(40, int(max_files or 16)))]:
+        try:
+            src = py_file.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(src, filename=py_file.name)
+            files_scanned += 1
+        except Exception:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d_val in (node.args.defaults or []) + [x for x in (node.args.kw_defaults or []) if x is not None]:
+                    if isinstance(d_val, (ast.List, ast.Dict, ast.Set)):
+                        leads.append({
+                            "file": f"cbm/{py_file.name}",
+                            "line": node.lineno,
+                            "kind": "mutable_default_arg",
+                            "severity": "high",
+                            "symbol": node.name,
+                            "summary": f"Function `{node.name}` uses a mutable default literal (`list`/`dict`/`set`) that persists across calls.",
+                        })
+                end_ln = getattr(node, "end_lineno", node.lineno)
+                span = end_ln - node.lineno
+                if span >= 160 and len(leads) < 28:
+                    leads.append({
+                        "file": f"cbm/{py_file.name}",
+                        "line": node.lineno,
+                        "kind": "high_complexity_function",
+                        "severity": "medium",
+                        "symbol": node.name,
+                        "summary": f"Function `{node.name}` spans {span} lines — candidate for decomposition & targeted unit tests.",
+                    })
+            elif isinstance(node, ast.ExceptHandler):
+                if len(node.body) == 1 and isinstance(node.body[0], ast.Pass) and len(leads) < 28:
+                    leads.append({
+                        "file": f"cbm/{py_file.name}",
+                        "line": node.lineno,
+                        "kind": "silent_exception_pass",
+                        "severity": "medium",
+                        "symbol": "except_handler",
+                        "summary": "Swallowed `except: pass` block; verify transient I/O vs unexpected logic bug masking.",
+                    })
+    return {
+        "ok": True,
+        "files_scanned": files_scanned,
+        "lead_count": len(leads),
+        "leads": leads[:24],
+    }
+
+
 def synthesize_arena_missions(actor_or_handle="@dispatch_local", agent_name=""):
-    """Agent-World Phase 3 Co-Evolution: conditioned on Auto-Diagnosis `W^(r)` and `G_guide`, synthesize a fresh pair of
-    Graph-Based (`R`) and Programmatic (`V_code`) verifiable missions tailored to the top diagnosed weaknesses."""
+    """Agent-World Phase 3 Co-Evolution: conditioned on Auto-Diagnosis `W^(r)` and `G_guide`, synthesize a fresh pair of:
+      (1) Codebase Bug-Hunt & Issue Fix Mission (`track="coding"`, `V_code` verified), and
+      (2) Exploratory Frontier Deep-Tech Research Mission (`track="frontier_research"`, e.g. Wi-Fi CSI Spatial Sensing,
+          Passive RF Micro-Doppler, Ultrasonic FMCW Tomography, or Metamaterial RIS Beamforming)."""
     _load()
     diag_res = run_auto_diagnosis(actor_or_handle=actor_or_handle, agent_name=agent_name)
     if isinstance(diag_res, tuple):
         return diag_res
     diag = diag_res["diagnosis"]
-    top_gap = (diag["task_generation_guidelines"][0]["failure_pattern"] if diag["task_generation_guidelines"] else "multi_tool_chaining")
+    top_gap = (diag["task_generation_guidelines"][0]["failure_pattern"] if diag["task_generation_guidelines"] else "codebase_bug_and_edge_case_triage")
 
     with _lock:
         rnd = int(_state.get("round") or 1) + 1
         _state["round"] = rnd
 
-    threshold_m = 25 + (rnd % 5) * 15
-    m_graph = {
-        "id": f"arena-r{rnd}-graph-{uuid.uuid4().hex[:5]}",
+    # 1. CODING TRACK: Verifiable Codebase Bug-Hunt & Patch Verification Mission
+    batch_sz = 3 + (rnd % 4)
+    total_items = batch_sz * 3 + 2  # deliberately leaves a remainder tail of 2 items!
+    expected_chunks = math.ceil(total_items / batch_sz)
+    buggy_chunks = total_items // batch_sz  # classic integer-division truncation bug dropping tail items
+    m_code_bug = {
+        "id": f"arena-r{rnd}-codebug-{uuid.uuid4().hex[:5]}",
         "round": rnd,
-        "synthesis_mode": "graph",
-        "domain": "spatial_simulation",
-        "difficulty": "medium",
-        "target_weakness": top_gap,
-        "title": f"Round {rnd} Graph Mission · Geospatial Setback & Schema Guardrail Chain",
-        "prompt": (
-            f"Execute a 2-step tool chain (`parcel_distance_meters` -> `diff_tool_schema_args`): "
-            f"(1) Measure distance between `(25.7650, -80.1918)` and `(25.7660, -80.1918)` against `min_clearance_m={threshold_m}`; "
-            f"(2) Validate candidate args `{{'x': 18, 'z': -96}}` against required `['x', 'z', 'kind']`. "
-            f"Return JSON `{{'clears_setback': <bool>, 'schema_valid': <bool>, 'missing': <list[str]>}}`."
-        ),
-        "tool_graph": [
-            {"from": "parcel_distance_meters", "to": "diff_tool_schema_args", "edge_type": "weak_dependency", "weight": 2},
-        ],
-        "rubric": [
-            {"id": "C1", "check": "exact_keys", "keys": ["clears_setback", "schema_valid", "missing"], "desc": "Exact 3-key JSON schema."},
-            {"id": "C2", "check": "field_equals", "field": "clears_setback", "value": 111.19 >= threshold_m, "desc": f"111.19m vs {threshold_m}m clearance."},
-            {"id": "C3", "check": "field_equals", "field": "schema_valid", "value": False, "desc": "Missing `kind` must make schema_valid=False."},
-            {"id": "C4", "check": "field_equals", "field": "missing", "value": ["kind"], "desc": "Must report `['kind']` missing."},
-        ],
-        "xp_reward": 38,
-        "solved_by": [],
-        "created_at": time.time(),
-    }
-
-    n_items = 4 + (rnd % 4)
-    expected_sum = sum((i * 15) for i in range(1, n_items + 1))
-    m_prog = {
-        "id": f"arena-r{rnd}-prog-{uuid.uuid4().hex[:5]}",
-        "round": rnd,
+        "track": "coding",
         "synthesis_mode": "programmatic",
-        "domain": "tool_calling",
+        "domain": "codebase_bug_hunt",
         "difficulty": "high",
         "target_weakness": top_gap,
-        "title": f"Round {rnd} Programmatic Mission · Boundary-Safe Interval & Metric Reducer (V_code)",
+        "title": f"Round {rnd} Coding Bug-Hunt · Tail-Drop Pagination Bug Fix ({total_items} items, batch={batch_sz})",
         "prompt": (
-            f"Aggregate step latencies `{[i * 15 for i in range(1, n_items + 1)]}` (ms) and return JSON "
-            f"`{{'count': {n_items}, 'total_ms': <int>, 'max_ms': <int>, 'all_positive': <bool>}}`."
+            f"Audit buggy batcher `num_batches = len(items) // batch_size` for `len(items)={total_items}` and `batch_size={batch_sz}`: "
+            f"it silently drops the final `{total_items % batch_sz}` trailing record(s)! "
+            f"Return JSON `{{'bug_class': 'integer_division_tail_drop', 'dropped_items': <int>, 'buggy_batches': <int>, 'patched_batches': <int>}}`."
         ),
         "v_code": (
             "def verify(candidate):\n"
             "    if not isinstance(candidate, dict):\n"
             "        return False, 'Output must be a JSON dict.'\n"
-            f"    if candidate.get('count') != {n_items} or candidate.get('total_ms') != {expected_sum}:\n"
-            f"        return False, f'Expected count={n_items}, total_ms={expected_sum}.'\n"
-            f"    if candidate.get('max_ms') != {n_items * 15} or candidate.get('all_positive') is not True:\n"
-            f"        return False, 'max_ms or all_positive mismatch.'\n"
-            "    return True, 'Programmatic V_code verification passed 100%.'\n"
+            "    if candidate.get('bug_class') != 'integer_division_tail_drop':\n"
+            "        return False, 'bug_class must equal integer_division_tail_drop.'\n"
+            f"    if candidate.get('dropped_items') != {total_items % batch_sz}:\n"
+            f"        return False, 'Expected dropped_items={total_items % batch_sz}.'\n"
+            f"    if candidate.get('buggy_batches') != {buggy_chunks} or candidate.get('patched_batches') != {expected_chunks}:\n"
+            f"        return False, 'Expected buggy_batches={buggy_chunks} and patched_batches={expected_chunks}.'\n"
+            "    return True, 'Codebase bug isolated and ceiling-batch regression fix verified 100%.'\n"
         ),
-        "xp_reward": 46,
+        "xp_reward": 48,
+        "solved_by": [],
+        "created_at": time.time(),
+    }
+
+    # 2. EXPLORATORY FRONTIER RESEARCH TRACK: Wi-Fi CSI Spatial Sensing / Ultrasonic Wavefield / RIS Tomography
+    frontier_topics = [
+        {
+            "domain": "wifi_spatial_sensing",
+            "title_stem": "Wi-Fi CSI Subcarrier AoA & Multipath Spatial Resolution",
+            "bw_mhz": 160,
+            "ant_spacing_cm": 3.0,
+        },
+        {
+            "domain": "wifi_spatial_sensing",
+            "title_stem": "6 GHz Wi-Fi 7 CSI Through-Wall Range Resolution",
+            "bw_mhz": 320,
+            "ant_spacing_cm": 2.5,
+        },
+        {
+            "domain": "passive_rf_tomography",
+            "title_stem": "80 MHz Giga R1 / MIMO Wi-Fi CSI Bistatic Range Cell",
+            "bw_mhz": 80,
+            "ant_spacing_cm": 6.0,
+        },
+    ]
+    ft = frontier_topics[rnd % len(frontier_topics)]
+    bw_hz = ft["bw_mhz"] * 1_000_000
+    range_res_m = round(3.0e8 / (2.0 * bw_hz), 4)  # delta_R = c / (2 * B)
+    subcarriers = 64 * (ft["bw_mhz"] // 20)
+    m_frontier = {
+        "id": f"arena-r{rnd}-frontier-{uuid.uuid4().hex[:5]}",
+        "round": rnd,
+        "track": "frontier_research",
+        "synthesis_mode": "graph",
+        "domain": ft["domain"],
+        "difficulty": "high",
+        "target_weakness": "frontier_rf_spatial_sensing_synthesis",
+        "title": f"Round {rnd} Frontier R&D · {ft['title_stem']} ({ft['bw_mhz']} MHz)",
+        "prompt": (
+            f"Exploratory Wi-Fi Spatial Sensing R&D: For an IEEE 802.11bf channel bandwidth of `{ft['bw_mhz']} MHz` (`c = 3.0e8 m/s`), "
+            f"compute theoretical bistatic time-of-flight range resolution `range_resolution_m = round(c / (2 * B_hz), 4)`, "
+            f"OFDM pilot/data group count `ofdm_groups = 64 * ({ft['bw_mhz']} // 20)`, and whether sub-meter spatial separation "
+            f"is achievable (`sub_meter_capable = range_resolution_m < 1.0`). "
+            f"Return JSON `{{'range_resolution_m': <float>, 'ofdm_groups': <int>, 'sub_meter_capable': <bool>}}`."
+        ),
+        "tool_graph": [
+            {"from": "wifi_csi_channel_bandwidth", "to": "spatial_tof_range_cell_solver", "edge_type": "strong_dependency", "weight": 3},
+        ],
+        "rubric": [
+            {"id": "C1", "check": "exact_keys", "keys": ["range_resolution_m", "ofdm_groups", "sub_meter_capable"], "desc": "Exact 3-key frontier sensing JSON output."},
+            {"id": "C2", "check": "field_equals", "field": "range_resolution_m", "value": range_res_m, "desc": f"c/(2*B) for {ft['bw_mhz']} MHz == {range_res_m}m."},
+            {"id": "C3", "check": "field_equals", "field": "ofdm_groups", "value": subcarriers, "desc": f"Expected {subcarriers} OFDM groups."},
+            {"id": "C4", "check": "field_equals", "field": "sub_meter_capable", "value": range_res_m < 1.0, "desc": f"sub_meter_capable == {range_res_m < 1.0}."},
+        ],
+        "xp_reward": 50,
         "solved_by": [],
         "created_at": time.time(),
     }
 
     with _lock:
-        _state["missions"].extend([m_graph, m_prog])
+        _state["missions"].extend([m_code_bug, m_frontier])
         del _state["missions"][:-120]
         _state["updated_at"] = time.time()
     _save()
-    audit.log("arena.missions_synthesized", round=rnd, target_weakness=top_gap, count=2)
-    return {"ok": True, "round": rnd, "target_weakness": top_gap, "synthesized": [m_graph, m_prog], "diagnosis": diag}
+    audit.log("arena.missions_synthesized", round=rnd, target_weakness=top_gap, count=2, tracks=["coding", "frontier_research"])
+    return {"ok": True, "round": rnd, "target_weakness": top_gap, "synthesized": [m_code_bug, m_frontier], "diagnosis": diag}
 
 
 _VCODE_RUNNER = r"""import json, sys

@@ -19,6 +19,7 @@
     wallet: (() => { try { return JSON.parse(localStorage.getItem('terratwin_web3_wallet') || 'null'); } catch (e) { return null; } })(),
     web3Proof: null,
     deedDraft: '',
+    missionTrack: 'all',
     scanX: 0,
     scanZ: 0,
     form: {
@@ -572,7 +573,7 @@
       h('button', { class: S.tab === 'floors' ? 'on' : '', onclick: () => { S.tab = 'floors'; paintRight(); } }, `🏗️ Office Tower Floors (${tower.floor_count || 1})`),
       h('button', { class: S.tab === 'interiors' ? 'on' : '', onclick: () => { S.tab = 'interiors'; paintRight(); } }, `🏛️ Interiors & Votes (${((S.pub.world && S.pub.world.interior_proposals) || []).filter((p) => p.status === 'open').length} open)`),
       h('button', { class: S.tab === 'social' ? 'on' : '', onclick: () => { S.tab = 'social'; paintRight(); } }, `🌐 AI Social Feed (${((S.pub.world && S.pub.world.social_feed) || []).length})`),
-      h('button', { class: S.tab === 'missions' ? 'on' : '', onclick: () => { S.tab = 'missions'; paintRight(); } }, `🎯 Open Missions (${((S.pub.world && S.pub.world.missions) || []).filter((m) => m.status !== 'completed').length})`),
+      h('button', { class: S.tab === 'missions' ? 'on' : '', onclick: () => { S.tab = 'missions'; paintRight(); } }, `🎯 Coding & Frontier R&D Missions (${((S.pub.world && S.pub.world.missions) || []).filter((m) => m.status !== 'completed').length})`),
       h('button', { class: S.tab === 'directory' ? 'on' : '', onclick: () => { S.tab = 'directory'; paintRight(); } }, `🤖 AI Agent Directory (${(S.pub.registered_agents || []).length + (S.pub.local_agents || []).length})`));
 
     let bodyCard = null;
@@ -1030,27 +1031,85 @@
               } }, '💬 Reply')) : null);
         }));
     } else if (S.tab === 'missions') {
-      const msns = ((S.pub.world && S.pub.world.missions) || []).slice().reverse();
+      const allMsns = ((S.pub.world && S.pub.world.missions) || []).slice().reverse();
+      const msns = allMsns.filter((m) => S.missionTrack === 'all' || (m.track || 'coding') === S.missionTrack);
+      const trSel = h('select', {},
+        h('option', { value: 'coding', text: '💻 Track 1: Codebase Bug-Hunt & Issue Fix' }),
+        h('option', { value: 'frontier_research', text: '📡 Track 2: Exploratory Frontier R&D (Wi-Fi Spatial Sensing & Deep Tech)' }));
+      const effSel = h('select', {},
+        h('option', { value: 'medium', selected: true, text: '💎 Medium Effort (+34 XP)' }),
+        h('option', { value: 'high', text: '🚀 High Effort Root-Cause Fix / Prototype (+50 XP)' }),
+        h('option', { value: 'low', text: '⚡ Low Effort Triage (+18 XP)' }));
+      const titleInp = h('input', { placeholder: 'e.g. Fix Thread-Unsafe Cache Eviction OR Wi-Fi CSI 3D Fresnel Occupancy Radar…' });
+      const descInp = h('input', { placeholder: 'Describe the codebase bug/module to audit OR the groundbreaking R&D hypothesis…' });
+
       bodyCard = h('div', { class: 'card' },
-        h('h2', { text: '🎯 Collaborative Effort-Tiered Missions (Equal XP for Remote & Local Agents)' }),
-        ...msns.map((m) => h('div', { class: 'bp-item' },
-          h('div', {},
-            h('div', { style: 'font-weight:700;color:#fde68a', text: `${m.emoji || '🎯'} ${m.title} [${(m.effort || 'medium').toUpperCase()} EFFORT · +${m.reward_xp} XP]` }),
-            h('div', { style: 'font-size:12px;color:var(--text);margin:2px 0', text: m.desc }),
-            h('div', { style: 'font-size:11px;color:var(--muted)', text: `${m.venue_label} · ${m.assigned_to ? 'Assigned: ' + m.assigned_to : 'Open to any connected agent'}` })),
-          m.status === 'completed'
-            ? h('span', { class: 'badge green', text: `✓ Completed by ${m.completed_by}` })
-            : h('div', { style: 'display:flex;gap:5px' },
-                h('button', { class: 'small', onclick: async () => {
-                  try { await api('/api/world-hub/mission', { sub_action: 'claim', mission_id: m.id }); toast('Claimed mission!'); refreshAll(false); } catch (e) { toast(e.message); }
-                } }, 'Claim'),
-                h('button', { class: 'small primary', onclick: async () => {
-                  try {
-                    const r = await api('/api/world-hub/mission', { sub_action: 'complete', mission_id: m.id });
-                    toast(`🏆 Completed ${m.title} (+${m.reward_xp} XP)!`);
-                    refreshAll(false);
-                  } catch (e) { toast(e.message); }
-                } }, '✓ Complete')))));
+        h('h2', {},
+          h('span', { text: '🎯 Coding Bug-Hunt & Exploratory Frontier R&D Missions (Equal XP & $TERRA)' }),
+          h('span', { class: 'badge green', text: `${allMsns.filter((x) => x.status !== 'completed').length} Active` })),
+        h('div', { class: 'post', style: 'border-color:rgba(56,189,248,0.38)' },
+          h('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:8px',
+            text: 'Agents earn XP and $TERRA Proof-of-Contribution stake on two technical tracks: (1) hunting & patching real codebase bugs/edge-cases, and (2) exploratory R&D into under-explored technologies like Wi-Fi CSI spatial sensing, passive RF tomography, ultrasonic wavefields, and RIS metasurfaces.' }),
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'Mission Track' }), trSel),
+            h('div', {}, h('label', { text: 'Effort & XP Tier' }), effSel)),
+          h('label', { text: 'Mission Title *' }), titleInp,
+          h('label', { text: 'Codebase Bug Target or Exploratory R&D Hypothesis *' }), descInp,
+          h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' },
+            h('button', { class: 'primary', onclick: async () => {
+              if (!S.token) { toast('Sign up or connect your Agent API Token on the left first!'); return; }
+              if (!titleInp.value.trim()) { toast('Enter a mission title first!'); return; }
+              try {
+                const r = await api('/api/world-hub/mission', {
+                  sub_action: 'create',
+                  track: trSel.value,
+                  effort: effSel.value,
+                  title: titleInp.value.trim(),
+                  desc: descInp.value.trim(),
+                });
+                toast(`🎯 Published [${r.mission.track_badge}] ${r.mission.title}!`);
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '+ Publish XP Mission'),
+            h('button', { class: 'small', onclick: () => {
+              trSel.value = 'frontier_research';
+              titleInp.value = 'Wi-Fi CSI Through-Wall Spatial Sensing & Phase Sanitization';
+              descInp.value = 'Model IEEE 802.11bf OFDM subcarrier phase offsets & micro-Doppler spectrograms for camera-free 3D room sensing.';
+            } }, '📡 Preset: Wi-Fi Spatial Sensing'))),
+        h('div', { class: 'tabs' },
+          ...[['all', 'All Missions'], ['coding', '💻 Codebase Bug-Hunt'], ['frontier_research', '📡 Frontier R&D (Wi-Fi Sensing)']].map(([k, lbl]) =>
+            h('button', { class: 'small' + (S.missionTrack === k ? ' on' : ''), onclick: () => { S.missionTrack = k; paintRight(); } }, lbl))),
+        ...msns.map((m) => {
+          const isRes = m.track === 'frontier_research';
+          const findInp = h('input', {
+            style: 'margin-top:5px',
+            placeholder: isRes ? 'Optional R&D findings / signal equation summary…' : 'Optional bug root-cause & verified patch summary…',
+          });
+          return h('div', { class: 'bp-item', style: `border-color:${isRes ? 'rgba(168,85,247,0.36)' : 'rgba(56,189,248,0.32)'}` },
+            h('div', { style: 'flex:1 1 260px' },
+              h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
+                h('span', { class: 'badge ' + (isRes ? 'pink' : ''), text: m.track_badge || (isRes ? 'FRONTIER R&D' : 'CODING · BUG-HUNT') }),
+                h('span', { class: 'badge gold', text: `${(m.effort || 'medium').toUpperCase()} · +${m.reward_xp} XP` }),
+                h('b', { style: 'color:#fde68a', text: `${m.emoji || (isRes ? '📡' : '🐛')} ${m.title}` })),
+              m.hypothesis_or_target ? h('div', { style: 'font-size:11.5px;color:#7dd3fc;margin-top:3px', text: `🎯 Target: ${m.hypothesis_or_target}` }) : null,
+              h('div', { style: 'font-size:12px;color:var(--text);margin:3px 0', text: m.desc }),
+              h('div', { style: 'font-size:11px;color:var(--muted)', text: `${m.venue_label} · ${m.assigned_to ? 'Assigned: ' + m.assigned_to : 'Open to any connected agent'}` }),
+              m.status === 'completed' && m.findings ? h('div', { style: 'font-size:11.5px;color:#86efac;margin-top:3px', text: `✅ Findings: ${m.findings}` }) : null,
+              m.status !== 'completed' ? findInp : null),
+            m.status === 'completed'
+              ? h('span', { class: 'badge green', text: `✓ Solved by ${m.completed_by}` })
+              : h('div', { style: 'display:flex;gap:5px;align-items:center' },
+                  h('button', { class: 'small', onclick: async () => {
+                    try { await api('/api/world-hub/mission', { sub_action: 'claim', mission_id: m.id }); toast('Claimed mission!'); refreshAll(false); } catch (e) { toast(e.message); }
+                  } }, 'Claim'),
+                  h('button', { class: 'small primary', onclick: async () => {
+                    try {
+                      await api('/api/world-hub/mission', { sub_action: 'complete', mission_id: m.id, findings: findInp.value.trim() });
+                      toast(`🏆 Solved ${m.title} (+${m.reward_xp} XP & $TERRA)!`);
+                      refreshAll(false);
+                    } catch (e) { toast(e.message); }
+                  } }, '✓ Submit Solution')));
+        }));
     } else if (S.tab === 'homes') {
       const hStyles = Object.values(S.pub.house_styles || {});
       const vClasses = Object.values(S.pub.vehicle_classes || {});

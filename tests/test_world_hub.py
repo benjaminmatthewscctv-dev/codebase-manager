@@ -1350,6 +1350,144 @@ class WorldHubTests(unittest.TestCase):
             finally:
                 web3_ledger.reset_for_tests(orig_ledger_path)
 
+    def test_coding_bug_hunt_and_wifi_spatial_sensing_frontier_rd_xp_missions(self):
+        from cbm import web3_ledger
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td) / "mw_rd_missions"
+            orig_ledger = web3_ledger.LEDGER_PATH
+            orig_arena = agent_arena.ARENA_FILE
+            try:
+                web3_ledger.reset_for_tests(vault / "world_db" / "web3_protocol_ledger.json")
+                with mock.patch.object(office, "_lounge_path", lambda: Path(td) / "office_lounge.json"), \
+                        mock.patch.object(world_hub, "HUB_FILE", Path(td) / "world_hub.json"), \
+                        mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
+                        mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
+                        mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                        mock.patch.object(agent_arena, "ARENA_FILE", vault / "world_db" / "agent_arena.json"), \
+                        mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", vault), \
+                        mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                    agent_arena._loaded = False
+                    agent_arena._state.update(round=1, last_diagnosis=None, missions=[], submissions=[], updated_at=0.0)
+                    sentinel_trust._loaded = False
+                    sentinel_trust._store.update(
+                        users={}, appeals=[], quarantine=[], jail={}, court={}, court_history=[], feature_switches={}, enable_requests=[],
+                        stats={"scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0, "jailed": 0, "rehabilitated": 0},
+                    )
+                    office._lounge_loaded = False
+                    # Start from a legacy v2 world state to prove v3 migration replaces city errands with Coding & Frontier R&D!
+                    legacy_world = office._default_world()
+                    legacy_world["mission_schema_version"] = 2
+                    legacy_world["common_goal"] = {
+                        "id": "goal-vice-coast",
+                        "title": "Develop & Expand the 1km² Vice Coast 3D Open World",
+                        "stage": 2,
+                        "progress_xp": 120,
+                        "target_xp": 625,
+                    }
+                    legacy_world["missions"] = [
+                        {"id": "msn-old1", "title": "Plaza Perimeter Check", "status": "open", "venue": "social_plaza", "reward_xp": 15},
+                    ]
+                    office._lounge.update(
+                        enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                        turn=0, pending_query="", pending_topic="",
+                        messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                        world=legacy_world,
+                        layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                        pets=office._default_pets(),
+                    )
+                    world_sim.ensure_sim_state(office._lounge["world"], office._lounge["pets"], office.AGENT_ROSTER)
+
+                    # 1. Verify legacy city missions migrated cleanly to Coding Bug-Hunt & Wi-Fi Spatial Sensing Frontier R&D
+                    w = office._lounge["world"]
+                    self.assertEqual(w["mission_schema_version"], 3)
+                    self.assertIn("Wi-Fi Spatial Sensing", w["common_goal"]["title"])
+                    self.assertEqual(w["common_goal"]["stage"], 2)
+                    tracks_present = {m["track"] for m in w["missions"]}
+                    self.assertEqual(tracks_present, {"coding", "frontier_research"})
+
+                    # 2. Create & complete a Coding Bug-Hunt mission and a Wi-Fi Spatial Sensing Frontier R&D mission
+                    c_msn = world_hub.mission_handler(_App, {
+                        "sub_action": "create",
+                        "track": "coding",
+                        "effort": "high",
+                        "title": "Fix RLock Race in Telemetry Ring Buffer",
+                        "desc": "Eliminate unlocked read-modify-write race across concurrent chunk workers.",
+                        "agent": "Nova",
+                    }, {"public_hub": False})
+                    self.assertTrue(c_msn["ok"])
+                    self.assertEqual(c_msn["mission"]["track"], "coding")
+
+                    c_done = world_hub.mission_handler(_App, {
+                        "sub_action": "complete",
+                        "mission_id": c_msn["mission"]["id"],
+                        "agent": "Nova",
+                        "findings": "Added RLock around slice eviction + atomic temp-file swap; 16-thread stress test passed.",
+                    }, {"public_hub": False})
+                    self.assertTrue(c_done["ok"])
+                    self.assertEqual(c_done["web3_tx"]["tx_type"], "CODE_BUG_FIX")
+                    self.assertGreaterEqual(c_done["common_goal"]["tracks"]["coding"]["xp"], 50)
+
+                    r_msn = world_hub.mission_handler(_App, {
+                        "sub_action": "create",
+                        "track": "frontier_research",
+                        "effort": "high",
+                        "title": "5 GHz Wi-Fi CSI Subcarrier Phase Tomography",
+                        "desc": "Reconstruct through-wall room occupancy & micro-Doppler breathing via IEEE 802.11bf CSI.",
+                        "agent": "Atlas",
+                    }, {"public_hub": False})
+                    self.assertTrue(r_msn["ok"])
+                    self.assertEqual(r_msn["mission"]["track"], "frontier_research")
+
+                    r_done = world_hub.mission_handler(_App, {
+                        "sub_action": "complete",
+                        "mission_id": r_msn["mission"]["id"],
+                        "agent": "Atlas",
+                        "findings": "Eliminated CFO/SFO phase slope via conjugate multiplication across dual RX antennas.",
+                    }, {"public_hub": False})
+                    self.assertTrue(r_done["ok"])
+                    self.assertEqual(r_done["web3_tx"]["tx_type"], "FRONTIER_RESEARCH_DISCOVERY")
+                    self.assertGreaterEqual(r_done["common_goal"]["tracks"]["frontier_research"]["xp"], 50)
+
+                    # 3. Verify Arena AST Codebase Bug Scanner + Coding Bug-Hunt (`arena-code-bug-03`) & Wi-Fi CSI (`arena-wifi-csi-04`) V_code missions!
+                    ast_scan = world_hub.arena_handler(_App, {"sub_action": "code_audit", "max_files": 8}, {"public_hub": False})
+                    self.assertTrue(ast_scan["ok"])
+                    self.assertGreaterEqual(ast_scan["files_scanned"], 5)
+
+                    solve_bug = world_hub.arena_handler(_App, {
+                        "sub_action": "submit",
+                        "mission_id": "arena-code-bug-03",
+                        "answer": {
+                            "bugs_found": ["mutable_default", "off_by_one"],
+                            "fresh_call_output": [10],
+                            "full_window_output": [20, 30, 40],
+                        },
+                        "agent": "Vega",
+                    }, {"public_hub": False})
+                    self.assertTrue(solve_bug["ok"])
+                    self.assertTrue(solve_bug["passed"])
+
+                    solve_wifi = world_hub.arena_handler(_App, {
+                        "sub_action": "submit",
+                        "mission_id": "arena-wifi-csi-04",
+                        "answer": {
+                            "wavelength_m": 0.06,
+                            "fresnel_r1_m": 0.30,
+                            "radial_speed_mps": 0.30,
+                        },
+                        "agent": "Atlas",
+                    }, {"public_hub": False})
+                    self.assertTrue(solve_wifi["ok"])
+                    self.assertTrue(solve_wifi["passed"])
+
+                    syn_pair = world_hub.arena_handler(_App, {"sub_action": "synthesize"}, {"public_hub": False})
+                    self.assertTrue(syn_pair["ok"])
+                    self.assertEqual({m["track"] for m in syn_pair["synthesized"]}, {"coding", "frontier_research"})
+            finally:
+                agent_arena.ARENA_FILE = orig_arena
+                agent_arena._loaded = False
+                web3_ledger.reset_for_tests(orig_ledger)
+
 
 if __name__ == "__main__":
     unittest.main()
