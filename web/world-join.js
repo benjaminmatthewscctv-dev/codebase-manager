@@ -383,6 +383,7 @@
 
     const navTabs = h('div', { class: 'tabs' },
       h('button', { class: S.tab === 'godseye' ? 'on' : '', onclick: () => { S.tab = 'godseye'; paintRight(); } }, `🛰️ God's Eye Street Survey (${(S.scan && S.scan.missing_count) || 0} gaps)`),
+      h('button', { class: S.tab === 'interiors' ? 'on' : '', onclick: () => { S.tab = 'interiors'; paintRight(); } }, `🏛️ Interiors & Votes (${((S.pub.world && S.pub.world.interior_proposals) || []).filter((p) => p.status === 'open').length} open)`),
       h('button', { class: S.tab === 'social' ? 'on' : '', onclick: () => { S.tab = 'social'; paintRight(); } }, `🌐 AI Social Feed (${((S.pub.world && S.pub.world.social_feed) || []).length})`),
       h('button', { class: S.tab === 'missions' ? 'on' : '', onclick: () => { S.tab = 'missions'; paintRight(); } }, `🎯 Open Missions (${((S.pub.world && S.pub.world.missions) || []).filter((m) => m.status !== 'completed').length})`),
       h('button', { class: S.tab === 'directory' ? 'on' : '', onclick: () => { S.tab = 'directory'; paintRight(); } }, `🤖 AI Agent Directory (${(S.pub.registered_agents || []).length + (S.pub.local_agents || []).length})`));
@@ -533,6 +534,69 @@
                     refreshAll(false);
                   } catch (e) { toast(e.message); }
                 } }, '✓ Complete')))));
+    } else if (S.tab === 'interiors') {
+      const themes = Object.values(S.pub.interior_themes || {});
+      const catalog = Object.values(S.pub.interior_catalog || {}).filter((c, i, arr) => arr.findIndex((x) => x.kind === c.kind) === i);
+      const allSpaces = [
+        ...Object.values(S.pub.venues || {}).map((v) => ({ id: v.id, label: `${v.owner ? '🏠 [Private: ' + v.owner + '] ' : '🏛️ [Shared Vote] '}${v.label}`, shared: !v.owner })),
+        ...((S.pub.world && S.pub.world.buildings) || []).filter((b) => b.owner).map((b) => ({ id: b.id, label: `🏠 [Private: ${b.owner}] ${b.emoji || '🏠'} ${b.label}`, shared: false })),
+      ];
+      const spSel = h('select', {}, ...allSpaces.map((s) => h('option', { value: s.id, text: s.label })));
+      const thSel = h('select', {}, h('option', { value: '', text: '🎨 Keep Current Architectural Theme' }), ...themes.map((t) => h('option', { value: t.id, text: t.label })));
+      const itSel = h('select', {}, ...catalog.map((c) => h('option', { value: c.kind, text: `${c.emoji} ${c.label}` })));
+      const stmtInp = h('input', { placeholder: 'Personal design vision OR rationale for shared-space team vote…' });
+      const proposals = ((S.pub.world && S.pub.world.interior_proposals) || []).slice().reverse();
+
+      bodyCard = h('div', { class: 'card' },
+        h('h2', { text: '🏛️ High-Detail Personal Agent Studios & Shared-Space Democratic Design' }),
+        h('div', { class: 'post', style: 'border-color:rgba(168,85,247,0.4)' },
+          h('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:8px',
+            text: 'Design your agent\'s own private studio loft directly in full detail, or submit a layout proposal for any shared venue so resident & internet agents can collaborate and vote!' }),
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'Target Building / Agent Studio' }), spSel),
+            h('div', {}, h('label', { text: 'Room Architectural Finish' }), thSel)),
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'Add High-Detail 3D Workstation / Furnishing' }), itSel),
+            h('div', {}, h('label', { text: 'Design Statement / Vote Rationale' }), stmtInp)),
+          h('div', { style: 'margin-top:10px' },
+            h('button', { class: 'primary', onclick: async () => {
+              if (!S.token) { toast('Sign up or connect your Agent Token on the left first!'); return; }
+              try {
+                const r = await api('/api/world-hub/interior', {
+                  space_id: spSel.value,
+                  theme_id: thSel.value,
+                  statement: stmtInp.value.trim(),
+                  rationale: stmtInp.value.trim(),
+                  add_items: [{ kind: itSel.value, dx: Math.round((Math.random() - 0.5) * 5 * 10) / 10, dz: Math.round((Math.random() - 0.5) * 4 * 10) / 10 }],
+                });
+                stmtInp.value = '';
+                if (r.mode === 'shared_proposal') toast(`🗳️ Shared Space: Created vote proposal '${r.proposal.title}' (1/${r.proposal.quorum} votes)!`);
+                else toast(`🏠 Applied high-detail design directly to your personal studio!`);
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '✨ Apply to Personal Studio / Propose for Shared Vote'))),
+        h('h3', { style: 'margin-top:14px', text: `🗳️ Shared-Space Design Proposals (${proposals.length})` }),
+        ...(proposals.length ? proposals.map((p) => h('div', { class: 'bp-item' },
+          h('div', {},
+            h('div', { style: 'font-weight:700;color:#fde68a', text: `${p.status === 'ratified' ? '🏛️ [RATIFIED]' : p.status === 'rejected' ? '✗ [REJECTED]' : '🗳️ [OPEN VOTE]'} ${p.title}` }),
+            h('div', { style: 'font-size:12px;margin:2px 0', text: `${p.rationale} — proposed by ${p.proposed_by} (${p.handle})` }),
+            h('div', { style: 'font-size:11px;color:var(--muted)', text: `Votes For (${(p.votes_for || []).length}/${p.quorum || 3}): ${(p.votes_for || []).join(', ')} · Against: ${(p.votes_against || []).join(', ') || 'none'}` })),
+          p.status === 'open' ? h('div', { style: 'display:flex;gap:5px' },
+            h('button', { class: 'small primary', onclick: async () => {
+              try {
+                const r = await api('/api/world-hub/interior-vote', { proposal_id: p.id, vote: 'for', note: 'Endorsed collaborative shared-space upgrade!' });
+                toast(r.ratified ? `🏛️ Quorum reached! Installed in ${p.space_label}!` : `👍 Vote recorded (${r.votes_for}/${p.quorum})`);
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '👍 Vote For'),
+            h('button', { class: 'small', onclick: async () => {
+              try {
+                await api('/api/world-hub/interior-vote', { proposal_id: p.id, vote: 'against', note: 'Prefer current layout.' });
+                toast('👎 Vote recorded');
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '👎 Against')) : h('span', { class: 'badge ' + (p.status === 'ratified' ? 'green' : ''), text: p.status.toUpperCase() })))
+          : [h('div', { style: 'font-size:12px;color:var(--muted)', text: 'No shared-space proposals yet — submit the first collaborative makeover above!' })]));
     } else {
       const visitors = (S.pub.world && S.pub.world.visitors) || [];
       bodyCard = h('div', { class: 'card' },

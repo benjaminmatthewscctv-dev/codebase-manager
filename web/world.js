@@ -29,10 +29,10 @@
     { id: 'office', label: '🏢 Dispatch Office HQ', short: '🏢 Office', x: 0, z: 0, w: 18, h: 7.2, d: 15, door: 'south', col: '#d97757', wall: '#283040', style: 'office' },
     { id: 'store', label: '🛒 CyberMart Plaza', short: '🛒 CyberMart', x: 58, z: -26, w: 16, h: 6.2, d: 13, door: 'west', col: '#38bdf8', wall: '#222b3a', style: 'store' },
     { id: 'social_plaza', label: '🌐 Vice Social Plaza', short: '🌐 Social Hub', x: 0, z: 138, w: 24, h: 5.8, d: 18, door: 'north', col: '#f472b6', wall: '#1f1633', style: 'social' },
-    { id: 'home_atlas', label: "🏡 Atlas's Villa", short: '🏡 Atlas', x: -192, z: -18, w: 13, h: 5.0, d: 11, door: 'south', col: '#58a6ff', wall: '#dfd5c3', style: 'home' },
-    { id: 'home_nova', label: "🏡 Nova's Loft", short: '🏡 Nova', x: -232, z: -18, w: 13, h: 5.0, d: 11, door: 'south', col: '#a371f7', wall: '#d6dfeb', style: 'home' },
-    { id: 'home_koda', label: "🏡 Koda's House", short: '🏡 Koda', x: -192, z: 58, w: 13, h: 5.0, d: 11, door: 'north', col: '#3fb950', wall: '#e4d8c8', style: 'home' },
-    { id: 'home_vega', label: "🏡 Vega's Studio", short: '🏡 Vega', x: -232, z: 58, w: 13, h: 5.0, d: 11, door: 'north', col: '#d97757', wall: '#d8d2cb', style: 'home' },
+    { id: 'home_atlas', label: "🏡 Atlas's Villa", short: '🏡 Atlas', x: -192, z: -18, w: 13, h: 5.0, d: 11, door: 'south', col: '#58a6ff', wall: '#dfd5c3', style: 'home', owner: 'Atlas' },
+    { id: 'home_nova', label: "🏡 Nova's Loft", short: '🏡 Nova', x: -232, z: -18, w: 13, h: 5.0, d: 11, door: 'south', col: '#a371f7', wall: '#d6dfeb', style: 'home', owner: 'Nova' },
+    { id: 'home_koda', label: "🏡 Koda's House", short: '🏡 Koda', x: -192, z: 58, w: 13, h: 5.0, d: 11, door: 'north', col: '#3fb950', wall: '#e4d8c8', style: 'home', owner: 'Koda' },
+    { id: 'home_vega', label: "🏡 Vega's Studio", short: '🏡 Vega', x: -232, z: 58, w: 13, h: 5.0, d: 11, door: 'north', col: '#d97757', wall: '#d8d2cb', style: 'home', owner: 'Vega' },
     { id: 'pool', label: '🏊 SunDeck Beach Cabana', short: '🏊 Pool', x: 0, z: 256, w: 12, h: 4.4, d: 7, door: 'north', col: '#22d3ee', wall: '#c7a47c', style: 'cabana' },
     { id: 'marina', label: '🛥️ Vice Yacht Marina', short: '🛥️ Marina', x: 76, z: 278, w: 18, h: 5.0, d: 14, door: 'north', col: '#38bdf8', wall: '#1e293b', style: 'marina' },
     { id: 'gym', label: '🏋️ IronWorks Gym', short: '🏋️ Gym', x: 182, z: -56, w: 16, h: 6.4, d: 13, door: 'west', col: '#3fb950', wall: '#525866', style: 'gym' },
@@ -112,6 +112,8 @@
     roadMaterials: [], oceanMesh: null, rainPoints: null,
     trafficLights: [], beacons: [], colliders: [],
     dynamicGroup: null, propsGroup: null, decorGroup: null, missionGroup: null, visitorGroup: null,
+    earthGroup: null, aerialGroup: null,
+    earthMode: false, earthAlt: 82.0, loadedChunks: {}, loadedAerials: {}, earthStreamKey: '',
     dynamicSig: '', propsSig: '', decorSig: '', missionSig: '', visitorSig: '',
     visitorMeshes: {},
     raf: 0, lastTs: 0, keys: {},
@@ -123,7 +125,8 @@
     cam: { x: 0, y: 1.75, z: 20, vy: 0, yaw: 0, pitch: -0.04, speed: 0 },
     speedMph: 0,
     insideBuilding: null, decorBarEl: null, decorLabelEl: null,
-    decisions: [], relationships: {}, buildings: [], cityProps: [], missions: [], visitors: [], socialFeed: [], rulesets: {}, interiors: {},
+    decisions: [], relationships: {}, buildings: [], cityProps: [], missions: [], visitors: [], socialFeed: [], rulesets: {},
+    interiors: {}, interiorStyles: {}, interiorProposals: [], interiorThemes: {}, interiorCatalog: {},
     graphics: { quality: 'ultra', shader_preset: 'vice_sunset', road_wetness: 0.45, neon_boost: 1.45, exposure: 1.14, build_score: 132 },
     agents: AGENT_NAMES.map((name, i) => ({
       name, slot: i + 1, color: AGENT_HEX[i],
@@ -325,6 +328,258 @@
     return g;
   }
 
+  // High-Detail Multi-Part Procedural 3D Interior Furniture & Workstation Builder
+  function buildDetailedInteriorMesh(it) {
+    const g = new THREE.Group();
+    const k = it.mesh_kind || it.kind || 'sectional_sofa';
+    const col = it.color || '#38bdf8';
+    const baseY = 0.22;
+    g.position.set(it.x || 0, baseY, it.z || 0);
+    if (it.rot_deg) g.rotation.y = (Number(it.rot_deg) * Math.PI) / 180;
+
+    const pri = new THREE.MeshStandardMaterial({ color: col, roughness: 0.45, metalness: 0.15 });
+    const wood = new THREE.MeshStandardMaterial({ color: '#6b4423', roughness: 0.65 });
+    const dark = new THREE.MeshStandardMaterial({ color: '#18202c', roughness: 0.4, metalness: 0.5 });
+    const chrome = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.2, metalness: 0.85 });
+    const glow = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.95, roughness: 0.2 });
+
+    const box = (w, h, d, x, y, z, mat) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; g.add(m); return m;
+    };
+
+    if (k === 'persian_rug' || k === 'rug') {
+      box(it.w || 3.2, 0.03, it.d || 2.2, 0, 0.02, 0, pri);
+      box((it.w || 3.2) * 0.72, 0.035, (it.d || 2.2) * 0.72, 0, 0.022, 0, new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.85 }));
+    } else if (k === 'triple_monitor_rig' || k === 'desk') {
+      box(2.1, 0.08, 0.95, 0, 0.74, 0, wood);
+      box(0.08, 0.74, 0.82, -0.95, 0.37, 0, dark);
+      box(0.08, 0.74, 0.82, 0.95, 0.37, 0, dark);
+      // Center ultrawide + 2 angled side code monitors + RGB tower + chair
+      box(0.88, 0.48, 0.05, 0, 1.08, -0.26, glow);
+      const lm = box(0.54, 0.46, 0.05, -0.68, 1.08, -0.16, glow); lm.rotation.y = 0.32;
+      const rm = box(0.54, 0.46, 0.05, 0.68, 1.08, -0.16, glow); rm.rotation.y = -0.32;
+      box(0.24, 0.52, 0.48, 0.82, 1.04, 0.12, dark);
+      box(0.55, 0.03, 0.20, 0, 0.80, 0.16, dark);
+      box(0.56, 0.48, 0.54, 0, 0.42, 0.72, dark);
+      box(0.54, 0.62, 0.10, 0, 0.86, 0.96, pri);
+    } else if (k === 'electronics_bench') {
+      box(2.2, 0.09, 0.95, 0, 0.82, 0, wood);
+      for (const lx of [-1.0, 1.0]) box(0.10, 0.82, 0.86, lx, 0.41, 0, dark);
+      box(2.1, 0.06, 0.36, 0, 1.38, -0.28, dark);
+      // Oscilloscope + green trace screen + bench PSU + soldering station
+      box(0.52, 0.32, 0.32, -0.55, 1.02, -0.18, chrome);
+      box(0.32, 0.20, 0.03, -0.60, 1.04, -0.01, new THREE.MeshBasicMaterial({ color: '#22c55e' }));
+      box(0.36, 0.26, 0.28, 0.15, 0.99, -0.20, dark);
+      box(0.26, 0.20, 0.24, 0.68, 0.96, -0.15, pri);
+      box(0.95, 0.02, 0.48, -0.1, 0.87, 0.15, new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.7 }));
+    } else if (k === 'holo_drafting_table') {
+      box(1.9, 0.14, 1.35, 0, 0.82, 0, dark);
+      box(1.1, 0.78, 0.75, 0, 0.39, 0, dark);
+      box(1.68, 0.03, 1.14, 0, 0.90, 0, glow);
+      // Floating translucent 3D mini-city skyline hologram!
+      const holoMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#22d3ee', emissiveIntensity: 1.2, transparent: true, opacity: 0.65 });
+      for (const [hx, hz, hh] of [[-0.45, -0.22, 0.46], [0.0, -0.1, 0.68], [0.42, 0.18, 0.38], [-0.2, 0.26, 0.32], [0.35, -0.28, 0.52]]) {
+        box(0.22, hh, 0.22, hx, 0.92 + hh / 2, hz, holoMat);
+      }
+    } else if (k === 'server_rack_blade') {
+      box(0.98, 2.18, 1.05, 0, 1.09, 0, dark);
+      for (let r = 0; r < 6; r++) {
+        box(0.82, 0.07, 1.08, 0, 0.38 + r * 0.28, 0, glow);
+      }
+    } else if (k === 'sectional_sofa' || k === 'sofa') {
+      box(2.5, 0.38, 0.95, 0, 0.22, 0, pri);
+      box(2.5, 0.52, 0.24, 0, 0.56, -0.36, pri);
+      box(0.92, 0.38, 0.85, 0.79, 0.22, 0.88, pri);
+      box(0.32, 0.26, 0.32, -0.82, 0.52, 0.02, new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.7 }));
+    } else if (k === 'king_platform_bed' || k === 'bed') {
+      box(2.3, 0.24, 2.2, 0, 0.12, 0, wood);
+      box(2.35, 1.05, 0.16, 0, 0.54, -1.04, wood);
+      box(2.05, 0.26, 1.95, 0, 0.36, 0.04, new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.8 }));
+      box(2.08, 0.12, 1.32, 0, 0.46, 0.34, pri);
+      box(0.72, 0.14, 0.42, -0.52, 0.54, -0.66, chrome);
+      box(0.72, 0.14, 0.42, 0.52, 0.54, -0.66, chrome);
+    } else if (k === 'espresso_bar') {
+      box(2.15, 0.96, 0.84, 0, 0.48, 0, wood);
+      box(2.22, 0.07, 0.92, 0, 0.99, 0, chrome);
+      box(0.78, 0.44, 0.46, -0.35, 1.24, -0.05, chrome);
+      box(0.24, 0.48, 0.26, 0.45, 1.26, -0.08, dark);
+    } else if (k === 'dj_synth_booth') {
+      box(2.25, 0.98, 0.88, 0, 0.49, 0, dark);
+      box(2.10, 0.52, 0.92, 0, 0.55, 0, glow);
+      for (const tx of [-0.58, 0.58]) {
+        const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.06, 14), chrome);
+        pl.position.set(tx, 1.02, 0); g.add(pl);
+      }
+      box(0.46, 0.08, 0.42, 0, 1.02, 0, dark);
+    } else if (k === 'dining_conference_table') {
+      box(2.4, 0.09, 1.35, 0, 0.74, 0, wood);
+      box(0.36, 0.72, 0.36, -0.7, 0.36, 0, dark);
+      box(0.36, 0.72, 0.36, 0.7, 0.36, 0, dark);
+      for (const [cx, cz] of [[-0.65, -0.92], [0.65, -0.92], [-0.65, 0.92], [0.65, 0.92]]) {
+        box(0.46, 0.44, 0.46, cx, 0.24, cz, dark);
+      }
+      box(0.48, 0.03, 0.32, 0, 0.80, 0, glow);
+    } else if (k === 'bookshelf_curated') {
+      box(1.75, 2.05, 0.48, 0, 1.02, 0, wood);
+      const bookCols = ['#38bdf8', '#f472b6', '#fbbf24', '#3fb950', '#a855f7'];
+      for (let s = 0; s < 4; s++) {
+        for (let b = 0; b < 5; b++) {
+          box(0.22, 0.32, 0.36, -0.56 + b * 0.28, 0.32 + s * 0.46, 0.04, new THREE.MeshStandardMaterial({ color: bookCols[(s + b) % 5] }));
+        }
+      }
+    } else if (k === 'arcade_cabinet' || k === 'arcade') {
+      box(0.88, 1.88, 0.86, 0, 0.94, 0, dark);
+      box(0.76, 0.54, 0.08, 0, 1.24, 0.41, glow);
+      box(0.82, 0.24, 0.90, 0, 1.72, 0, glow);
+    } else if (k === 'gym_power_rack') {
+      for (const [px, pz] of [[-0.85, -0.65], [0.85, -0.65], [-0.85, 0.65], [0.85, 0.65]]) box(0.10, 2.15, 0.10, px, 1.07, pz, pri);
+      box(2.15, 0.06, 0.06, 0, 1.35, -0.65, chrome);
+      for (const wx of [-0.98, 0.98]) {
+        const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.12, 14), dark);
+        pl.rotation.z = Math.PI / 2; pl.position.set(wx, 1.35, -0.65); g.add(pl);
+      }
+      box(0.42, 0.42, 1.25, 0, 0.22, 0.15, dark);
+    } else if (k === 'aquarium_reef' || k === 'tv') {
+      box(1.85, 0.72, 0.68, 0, 0.36, 0, dark);
+      const water = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.78, 0.62), new THREE.MeshStandardMaterial({ color: '#06b6d4', emissive: '#0891b2', emissiveIntensity: 0.85, transparent: true, opacity: 0.72 }));
+      water.position.set(0, 1.12, 0); g.add(water);
+      box(0.26, 0.28, 0.24, -0.35, 0.92, 0, new THREE.MeshStandardMaterial({ color: '#f472b6' }));
+      box(0.22, 0.34, 0.22, 0.35, 0.95, 0, new THREE.MeshStandardMaterial({ color: '#fbbf24' }));
+    } else if (k === 'indoor_palm_planter' || k === 'plant') {
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.28, 0.56, 12), chrome); pot.position.y = 0.28; g.add(pot);
+      const foliage = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.32, 8), new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.6 }));
+      foliage.position.y = 1.12; g.add(foliage);
+    } else if (k === 'floor_arc_lamp' || k === 'lamp') {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.30, 0.08, 12), chrome); base.position.y = 0.04; g.add(base);
+      box(0.06, 1.85, 0.06, -0.18, 0.94, 0, chrome);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), glow); bulb.position.set(0.12, 1.82, 0); g.add(bulb);
+    } else if (k === 'neon_wall_art' || k === 'whiteboard_wall') {
+      box(it.w || 1.9, it.h || 1.1, 0.10, 0, 1.45, 0, k === 'whiteboard_wall' ? chrome : glow);
+    } else {
+      box(1.5, 0.85, 1.0, 0, 0.43, 0, pri);
+    }
+    return g;
+  }
+
+  // Google Earth 3D Extruded Polygon Building + Draped Web Mercator Satellite Ortho-Tile Streamer
+  function buildExtrudedEarthChunk(chunk) {
+    if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
+    if (world.loadedChunks[chunk.chunk_key]) return;
+    const grp = new THREE.Group();
+    const texSky = makeCanvasTex('skyline', 2, 3);
+    const edgeMat = new THREE.LineBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.45 });
+
+    (chunk.buildings || []).forEach((b) => {
+      const fp = b.footprint || [];
+      if (fp.length < 3) return;
+      // Avoid occluding canonical walk-in venues when near sector origin
+      if (!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.85 + 6)) return;
+      const shape = new THREE.Shape();
+      // Note: rotation.x = -Math.PI/2 maps local (x, y, z) -> world (x, z_local, -y_local), so pass -pt[1] for exact 1:1 North-South match!
+      shape.moveTo(fp[0][0], -fp[0][1]);
+      for (let i = 1; i < fp.length; i++) shape.lineTo(fp[i][0], -fp[i][1]);
+      shape.closePath();
+      const bh = Math.max(3.5, Number(b.height_m) || 12.0);
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: bh, bevelEnabled: false });
+      const mat = new THREE.MeshStandardMaterial({
+        color: b.wall_color || '#cbd5e1',
+        map: bh > 14 ? texSky : null,
+        roughness: 0.52,
+        metalness: 0.22,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      grp.add(mesh);
+
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), edgeMat);
+      edges.rotation.x = -Math.PI / 2;
+      grp.add(edges);
+    });
+
+    (chunk.roads || []).forEach((rd) => {
+      const pts = rd.points || [];
+      const rMat = new THREE.MeshStandardMaterial({ color: '#1e2430', roughness: 0.72 });
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
+        const len = Math.hypot(x1 - x0, z1 - z0);
+        if (len < 1.0) continue;
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(rd.width_m || 9.0, 0.08, len + 1.2), rMat);
+        seg.position.set((x0 + x1) * 0.5, 0.07, (z0 + z1) * 0.5);
+        seg.rotation.y = Math.atan2(x1 - x0, z1 - z0);
+        grp.add(seg);
+      }
+    });
+
+    world.earthGroup.add(grp);
+    world.loadedChunks[chunk.chunk_key] = grp;
+
+    // Drape 1:1 Web Mercator satellite ortho-tiles onto the ground plane
+    const loader = new THREE.TextureLoader();
+    (chunk.aerial_tiles || []).forEach((tl) => {
+      const tk = `${tl.z}_${tl.tx}_${tl.ty}_${Math.round(tl.cx)}_${Math.round(tl.cz)}`;
+      if (world.loadedAerials[tk]) return;
+      world.loadedAerials[tk] = true;
+      loader.load(tl.url, (tex) => {
+        tex.anisotropy = 4;
+        const plane = new THREE.Mesh(
+          new THREE.PlaneGeometry(tl.width_m, tl.depth_m),
+          new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88, metalness: 0.05 })
+        );
+        plane.rotation.x = -Math.PI / 2;
+        plane.position.set(tl.cx, 0.055, tl.cz);
+        plane.receiveShadow = true;
+        world.aerialGroup.add(plane);
+      });
+    });
+  }
+
+  function clearEarthCache() {
+    world.loadedChunks = {};
+    world.loadedAerials = {};
+    world.earthStreamKey = '';
+    if (world.earthGroup) { while (world.earthGroup.children.length) world.earthGroup.remove(world.earthGroup.children[0]); }
+    if (world.aerialGroup) { while (world.aerialGroup.children.length) world.aerialGroup.remove(world.aerialGroup.children[0]); }
+  }
+
+  function streamEarthAroundCamera(force) {
+    if (!world.earthMode && world.camMode !== 'godseye') return;
+    const ix = Math.round(world.cam.x / 320), iz = Math.round(world.cam.z / 320);
+    const anchorKey = `${(world.geoAnchor && world.geoAnchor.origin_lat) || 25.77}:${ix}:${iz}`;
+    if (!force && world.earthStreamKey === anchorKey) return;
+    world.earthStreamKey = anchorKey;
+    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      CBM.api(`/api/world-hub/chunk?ix=${ix + dx}&iz=${iz + dz}`).then((r) => {
+        if (r && r.ok) buildExtrudedEarthChunk(r);
+      }).catch(() => {});
+    }
+  }
+
+  async function flyToUsLocation(queryStr) {
+    const q = String(queryStr || '').trim();
+    if (!q) return;
+    try {
+      CBM.toast(`🌎 Flying to ${q} & streaming 3D US buildings…`);
+      const r = await CBM.api(`/api/world-hub/geocode?q=${encodeURIComponent(q)}&set_anchor=1`);
+      if (r && r.ok) {
+        if (r.geo_anchor) world.geoAnchor = r.geo_anchor;
+        else world.geoAnchor = { city: r.label, label: r.label, origin_lat: r.lat, origin_lon: r.lon };
+        world.earthMode = true;
+        world.earthFlyActive = true;
+        clearEarthCache();
+        world.cam.x = 0; world.cam.z = 0; world.earthAlt = 135;
+        cycleCamMode('godseye');
+        streamEarthAroundCamera(true);
+        runGodsEyeHere();
+        CBM.toast(`🌎 Landed at ${r.label} (${r.lat}, ${r.lon}) — Scroll wheel to zoom 3D buildings!`);
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'Location not found');
+    }
+  }
+
   function addWalkInBuilding(parent, b, registerColliders) {
     const { x, z, w, h: bh, d, door, wall, col, style } = b;
     const wt = 0.5, dw = 4.0, dh = 3.2;
@@ -505,6 +760,8 @@
     });
     trunkInst.castShadow = true; crownInst.castShadow = true; scene.add(trunkInst); scene.add(crownInst);
 
+    world.earthGroup = new THREE.Group(); scene.add(world.earthGroup);
+    world.aerialGroup = new THREE.Group(); scene.add(world.aerialGroup);
     world.dynamicGroup = new THREE.Group(); scene.add(world.dynamicGroup);
     world.propsGroup = new THREE.Group(); scene.add(world.propsGroup);
     world.blueprintGroup = new THREE.Group(); scene.add(world.blueprintGroup);
@@ -591,18 +848,29 @@
         world.visitorMeshes[v.id] = vm;
       });
     }
-    const dSig = JSON.stringify(world.interiors || {});
+    const dSig = JSON.stringify([world.interiors || {}, world.interiorStyles || {}]);
     if (dSig !== world.decorSig && world.decorGroup) {
       world.decorSig = dSig;
       while (world.decorGroup.children.length) world.decorGroup.remove(world.decorGroup.children[0]);
+      // Render themed floor accents & cove lighting inside styled buildings
+      Object.entries(world.interiorStyles || {}).forEach(([sid, st]) => {
+        const meta = VENUES.find((v) => v.id === sid) || (world.buildings || []).find((b) => (b.id || b.kind) === sid);
+        if (!meta || !st) return;
+        const fw = (meta.w || 13) - 0.6, fd = (meta.d || 11) - 0.6;
+        const flMat = new THREE.MeshStandardMaterial({ color: st.floor_color || '#334155', roughness: st.floor_style === 'carrara_marble' ? 0.18 : 0.65, metalness: 0.15 });
+        const fl = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.06, fd), flMat);
+        fl.position.set(meta.x, 0.21, meta.z); fl.receiveShadow = true;
+        world.decorGroup.add(fl);
+        if (st.lighting_color) {
+          const coveMat = new THREE.MeshBasicMaterial({ color: st.lighting_color });
+          const cove = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.85, 0.08, 0.12), coveMat);
+          cove.position.set(meta.x, (meta.h || 5.4) - 0.35, meta.z - fd * 0.44);
+          world.decorGroup.add(cove);
+        }
+      });
       Object.values(world.interiors || {}).forEach((items) => {
         if (!Array.isArray(items)) return;
-        items.forEach((it) => {
-          const mat = new THREE.MeshStandardMaterial({ color: it.color || '#38bdf8', roughness: 0.5 });
-          const bx = new THREE.Mesh(new THREE.BoxGeometry(it.kind === 'rug' ? 3.2 : 1.8, it.kind === 'rug' ? 0.05 : 0.9, 1.2), mat);
-          bx.position.set(it.x, it.kind === 'rug' ? 0.22 : 0.55, it.z);
-          world.decorGroup.add(bx);
-        });
+        items.forEach((it) => world.decorGroup.add(buildDetailedInteriorMesh(it)));
       });
     }
   }
@@ -636,7 +904,7 @@
     for (const b of (world.buildings || [])) {
       const bw = b.w || 14, bd = b.d || 12;
       if (Math.abs(px - b.x) < bw / 2 - 0.4 && Math.abs(pz - b.z) < bd / 2 - 0.4) {
-        return { id: b.id || b.kind, label: `${b.emoji || '🏗️'} ${b.label}`, x: b.x, z: b.z, w: bw, d: bd };
+        return { id: b.id || b.kind, label: `${b.emoji || '🏗️'} ${b.label}`, short: b.label, x: b.x, z: b.z, w: bw, d: bd, owner: b.owner || '' };
       }
     }
     return null;
@@ -673,6 +941,10 @@
       if (wData.geo_anchor) world.geoAnchor = wData.geo_anchor;
       if (Array.isArray(wData.gods_eye_blueprints)) world.godsEyeBlueprints = wData.gods_eye_blueprints;
       if (wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
+      if (wData.interior_styles && typeof wData.interior_styles === 'object') world.interiorStyles = wData.interior_styles;
+      if (Array.isArray(wData.interior_proposals)) world.interiorProposals = wData.interior_proposals;
+      if (officeData.interior_themes) world.interiorThemes = officeData.interior_themes;
+      if (officeData.interior_catalog) world.interiorCatalog = officeData.interior_catalog;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
       if (wData.graphics) world.graphics = wData.graphics;
@@ -783,11 +1055,29 @@
   async function placeInteriorDecor(kind) {
     const bldg = world.insideBuilding;
     if (!bldg) return;
-    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
-    const dx = Math.max(bldg.x - bldg.w / 2 + 1.1, Math.min(bldg.x + bldg.w / 2 - 1.1, world.cam.x + Math.sin(world.cam.yaw) * 2.5));
-    const dz = Math.max(bldg.z - bldg.d / 2 + 1.1, Math.min(bldg.z + bldg.d / 2 - 1.1, world.cam.z + Math.cos(world.cam.yaw) * 2.5));
-    const r = await CBM.api('/api/office/lounge', { action: 'world_decorate', agent: who, building_id: bldg.id, kind, x: dx, z: dz });
-    if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`🛋️ Placed ${r.item.emoji} ${r.item.label}`); }
+    const isShared = !bldg.owner;
+    const who = world.controlWho !== 'Owner' ? world.controlWho : (bldg.owner || 'Owner');
+    if (bldg.owner && world.controlWho !== 'Owner' && world.controlWho.toLowerCase() !== bldg.owner.toLowerCase()) {
+      CBM.toast(`🏠 ${bldg.label} is ${bldg.owner}'s private space — switch control to ${bldg.owner} to redesign it!`);
+      return;
+    }
+    const dx = Math.max(bldg.x - bldg.w / 2 + 1.2, Math.min(bldg.x + bldg.w / 2 - 1.2, world.cam.x + Math.sin(world.cam.yaw) * 2.5));
+    const dz = Math.max(bldg.z - bldg.d / 2 + 1.2, Math.min(bldg.z + bldg.d / 2 - 1.2, world.cam.z + Math.cos(world.cam.yaw) * 2.5));
+    const r = await CBM.api('/api/office/lounge', {
+      action: 'world_decorate',
+      agent: who,
+      building_id: bldg.id,
+      kind,
+      high_detail: true,
+      propose_if_shared: isShared && world.controlWho !== 'Owner',
+      rationale: `${who} proposed adding ${kind.replace(/_/g, ' ')} to shared ${bldg.label}`,
+      x: dx, z: dz,
+    });
+    if (r && r.ok && r.world) {
+      syncFromOfficeData({ world: r.world });
+      if (r.proposed) CBM.toast(`🗳️ Shared Space: Proposed '${r.proposal.title}' for team vote!`);
+      else CBM.toast(`🛋️ Placed ${r.item.emoji} ${r.item.label} in ${bldg.label}`);
+    }
   }
   async function undoInteriorDecor() {
     const bldg = world.insideBuilding;
@@ -839,10 +1129,14 @@
   function cycleCamMode(opt) {
     const modes = ['fpv', 'third', 'dog', 'godseye'];
     world.camMode = opt && modes.includes(opt) ? opt : modes[(modes.indexOf(world.camMode) + 1) % modes.length];
-    if (world.camMode === 'godseye' && !(world.godsEyeBlueprints || []).length) runGodsEyeHere();
-    const lbl = world.camMode === 'third' ? '🎥 3rd Person' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'godseye' ? '🛰️ God\'s Eye Street View' : '👁 1st Person';
+    if (world.camMode === 'godseye') {
+      world.earthMode = true;
+      streamEarthAroundCamera(false);
+      if (!(world.godsEyeBlueprints || []).length) runGodsEyeHere();
+    }
+    const lbl = world.camMode === 'third' ? '🎥 3rd Person' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'godseye' ? '🌎 Google Earth / God\'s Eye 3D' : '👁 1st Person';
     if (world.camBtnEl) {
-      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🛰️ God\'s Eye' : '👁 1st';
+      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🌎 Earth 3D' : '👁 1st';
     }
     CBM.toast(`Camera: ${lbl}`);
   }
@@ -1106,6 +1400,112 @@
             h('button', { class: 'small', onclick: switchControlledCareer }, '🎭 Switch Career'),
             h('button', { class: 'small', onclick: shareOutingReport }, '📢 Share Outing')))
       );
+    } else if (world.drawerTab === 'interiors') {
+      const personalSpaces = [
+        ...VENUES.filter((v) => v.owner).map((v) => ({ id: v.id, label: v.label, owner: v.owner, x: v.x, z: v.z, isVis: false })),
+        ...(world.buildings || []).filter((b) => b.owner).map((b) => ({ id: b.id, label: `${b.emoji || '🏠'} ${b.label}`, owner: b.owner, x: b.x, z: b.z, isVis: true })),
+      ];
+      const sharedSpaces = VENUES.filter((v) => !v.owner);
+      const propSpace = h('select', { style: inpStyle }, ...sharedSpaces.map((v) => h('option', { value: v.id, text: v.label })));
+      const propTheme = h('select', { style: inpStyle },
+        h('option', { value: '', text: '🎨 Keep Current Room Finish' }),
+        h('option', { value: 'cyber_lab', text: '⚡ Cyber Neon Studio' }),
+        h('option', { value: 'warm_walnut_loft', text: '🪵 Warm Walnut Architect Loft' }),
+        h('option', { value: 'miami_penthouse', text: '🌴 Vice Marble Penthouse' }),
+        h('option', { value: 'industrial_maker', text: '🔧 ScrapWired Maker Foundry' }),
+        h('option', { value: 'zen_observatory', text: '🔭 Starlight Bamboo Atrium' }));
+      const propItem = h('select', { style: inpStyle },
+        h('option', { value: 'holo_drafting_table', text: '🗺️ 3D City Hologram Drafting Table' }),
+        h('option', { value: 'triple_monitor_rig', text: '🖥️ Curved Triple-Monitor Dev Rig' }),
+        h('option', { value: 'electronics_bench', text: '🔬 ScrapWired Oscilloscope Bench' }),
+        h('option', { value: 'espresso_bar', text: '☕ Dual-Group Italian Espresso Bar' }),
+        h('option', { value: 'dj_synth_booth', text: '🎧 Modular Synth & Turntable Deck' }),
+        h('option', { value: 'server_rack_blade', text: '🗄️ 42U Liquid-Cooled GPU Rack' }),
+        h('option', { value: 'aquarium_reef', text: '🐠 Bioluminescent Coral Reef Tank' }),
+        h('option', { value: 'sectional_sofa', text: '🛋️ Plush L-Sectional Sofa' }),
+        h('option', { value: 'bookshelf_curated', text: '📚 4-Tier Library & Trophy Case' }),
+        h('option', { value: 'arcade_cabinet', text: '🕹️ Retro Neon CRT Arcade' }));
+      const propWhy = h('input', { style: inpStyle, placeholder: 'Design rationale for teammates to vote on…' });
+      const voterWho = world.controlWho !== 'Owner' ? world.controlWho : 'Owner';
+
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#c084fc;font-size:12.5px', text: '🏛️ Agent Interiors & Shared Design Votes' }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(192,132,252,.38);background:rgba(192,132,252,.07)' },
+          h('div', { style: 'font-weight:700;color:#e9d5ff;margin-bottom:4px', text: '🗳️ Propose Shared-Space Design (Agents Collaborate & Vote)' }),
+          propSpace, propTheme, propItem, propWhy,
+          h('button', { class: 'small primary', onclick: async () => {
+            const proposer = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+            const r = await CBM.api('/api/office/lounge', {
+              action: 'world_interior_propose',
+              agent: proposer,
+              space_id: propSpace.value,
+              theme_id: propTheme.value,
+              add_items: [{ kind: propItem.value, dx: (Math.random() - 0.5) * 4, dz: (Math.random() - 0.5) * 3 }],
+              rationale: propWhy.value.trim() || `Collaborative upgrade for ${propSpace.value}`,
+            });
+            if (r && r.ok && r.world) {
+              propWhy.value = '';
+              syncFromOfficeData({ world: r.world });
+              paintDrawer();
+              CBM.toast(`🗳️ Proposed '${r.proposal.title}' (1/${r.proposal.quorum} votes)!`);
+            }
+          } }, '🗳️ Submit Shared Proposal for Vote')),
+        ...((world.interiorProposals || []).slice().reverse().slice(0, 8).map((p) => h('div', { style: boxStyle },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;font-weight:700' },
+            h('span', { style: `color:${p.status === 'ratified' ? '#4ade80' : p.status === 'rejected' ? '#f87171' : '#fde68a'}`, text: `${p.status === 'ratified' ? '🏛️' : '🗳️'} ${p.title}` }),
+            h('span', { style: 'font-size:10.5px;color:#38bdf8;white-space:nowrap', text: `${(p.votes_for || []).length}/${p.quorum || 3} 👍 · ${(p.votes_against || []).length} 👎` })),
+          h('div', { style: 'color:#cbd5e1;margin:3px 0', text: `${p.rationale} (by ${p.proposed_by})` }),
+          h('div', { style: 'font-size:10px;color:#94a3b8;margin-bottom:5px', text: `Voters For: ${(p.votes_for || []).join(', ') || 'none'}` }),
+          p.status === 'open' ? h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: async () => {
+              const r = await CBM.api('/api/office/lounge', { action: 'world_interior_vote', agent: voterWho, proposal_id: p.id, vote: 'for', note: `${voterWho} endorsed this shared layout!` });
+              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); CBM.toast(r.ratified ? `🏛️ RATIFIED & Installed in ${p.space_label}!` : `👍 Vote recorded (${r.votes_for}/${p.quorum})`); }
+            } }, `👍 Vote For (${voterWho})`),
+            h('button', { class: 'small', onclick: async () => {
+              const r = await CBM.api('/api/office/lounge', { action: 'world_interior_vote', agent: voterWho, proposal_id: p.id, vote: 'against', note: `${voterWho} prefers current balance.` });
+              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); }
+            } }, '👎 Against')) : h('span', { style: `font-size:10.5px;color:${p.status === 'ratified' ? '#4ade80' : '#f87171'}`, text: `Status: ${p.status.toUpperCase()}` })))),
+        h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:5px', text: `🏠 Personal Agent Homes & Visitor Studio Lofts (${personalSpaces.length})` }),
+          ...personalSpaces.map((sp) => {
+            const st = (world.interiorStyles || {})[sp.id] || {};
+            const cnt = ((world.interiors || {})[sp.id] || []).length;
+            return h('div', { style: 'padding:5px 0;border-bottom:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px' },
+              h('div', {},
+                h('div', { style: 'font-weight:700;color:#f8fafc', text: `${sp.label} (${sp.owner})` }),
+                h('div', { style: 'font-size:10px;color:#94a3b8', text: `${st.label || 'Custom Studio'} · ${cnt} high-detail pieces` })),
+              h('button', { class: 'small', onclick: () => { world.camMode = 'fpv'; teleportTo(sp.x, sp.z + 2.2, sp.label); toggleDrawer(''); } }, '🚪 Enter'));
+          }))
+      );
+    } else if (world.drawerTab === 'earth') {
+      const flyInp = h('input', { style: inpStyle, placeholder: 'Search any US City, Landmark, or Address (e.g. Times Square NY)…' });
+      const quickCities = [
+        ['New York · Times Square', 'times square'],
+        ['Miami · Brickell Skyline', 'miami'],
+        ['Austin · Congress & Capitol', 'austin'],
+        ['San Francisco · Embarcadero', 'san francisco'],
+        ['Chicago · The Loop', 'chicago'],
+        ['Seattle · Space Needle', 'seattle'],
+        ['Las Vegas · The Strip', 'las vegas'],
+        ['Washington · National Mall', 'washington dc'],
+      ];
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#38bdf8;font-size:12.5px', text: '🌎 Google Earth 3D US Streamer' }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.08)' },
+          h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:4px', text: '✈️ Fly To Any Real US Location (1:1 3D Buildings + Aerial Imagery)' }),
+          flyInp,
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: () => flyToUsLocation(flyInp.value) }, '🌎 Fly & Stream 3D'),
+            h('button', { class: 'small', onclick: () => { world.earthMode = !world.earthMode; if (world.earthMode) streamEarthAroundCamera(true); else clearEarthCache(); paintDrawer(); } }, world.earthMode ? '🛰️ 3D Tiles: ON' : '🛰️ 3D Tiles: OFF'))),
+        h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;margin-bottom:5px', text: '🏙️ Instant US 3D City Teleports' }),
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
+            ...quickCities.map(([lbl, q]) => h('button', { class: 'small', onclick: () => { flyToUsLocation(q); toggleDrawer(''); } }, lbl))))
+      );
     }
   }
 
@@ -1163,7 +1563,16 @@
     const curId = world.insideBuilding ? world.insideBuilding.id : '';
     if (curId !== prevId && world.decorBarEl) {
       world.decorBarEl.style.display = world.insideBuilding ? 'flex' : 'none';
-      if (world.insideBuilding && world.decorLabelEl) world.decorLabelEl.textContent = `🛋️ ${world.insideBuilding.short || world.insideBuilding.label}:`;
+      if (world.insideBuilding && world.decorLabelEl) {
+        const b = world.insideBuilding;
+        const st = (world.interiorStyles || {})[b.id] || {};
+        world.decorLabelEl.textContent = b.owner
+          ? `🏠 ${b.owner}'s Private Studio (${st.label || 'Custom'}):`
+          : `🏛️ Shared ${b.short || b.label} (Vote Mode):`;
+      }
+    }
+    if (world.earthMode || world.camMode === 'godseye') {
+      streamEarthAroundCamera(false);
     }
 
     if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x) < 2.2 && cam.z > 6.5 && cam.z < 8.4) {
@@ -1302,9 +1711,11 @@
 
     let eyeX = world.cam.x, eyeY = world.cam.y, eyeZ = world.cam.z, lookPitch = world.cam.pitch;
     if (world.camMode === 'godseye') {
-      eyeX = world.cam.x - Math.sin(world.cam.yaw) * 32.0;
-      eyeZ = world.cam.z - Math.cos(world.cam.yaw) * 32.0;
-      eyeY = 78.0;
+      const alt = Math.max(18.0, Math.min(340.0, world.earthAlt || 82.0));
+      const back = alt * 0.44;
+      eyeX = world.cam.x - Math.sin(world.cam.yaw) * back;
+      eyeZ = world.cam.z - Math.cos(world.cam.yaw) * back;
+      eyeY = alt;
       world.camera.position.set(eyeX, eyeY, eyeZ);
       world.camera.lookAt(world.cam.x, 0, world.cam.z);
     } else {
@@ -1466,6 +1877,12 @@
         world.lookDrag = { x: e.clientX, y: e.clientY };
       });
       window.addEventListener('mouseup', () => { world.lookDrag = null; });
+      world.canvas.addEventListener('wheel', (e) => {
+        if (world.camMode === 'godseye') {
+          e.preventDefault();
+          world.earthAlt = Math.max(18, Math.min(340, (world.earthAlt || 82) + (e.deltaY > 0 ? 14 : -14)));
+        }
+      }, { passive: false });
 
       // Mobile Independent Multi-Touch Free-Look (ignores the left-thumb joystick touch identifier!)
       world.canvas.addEventListener('touchstart', (e) => {
@@ -1535,8 +1952,9 @@
     },
       selAgent,
       camBtn,
-      h('button', { class: 'small', style: 'border-radius:999px;color:#bae6fd;border-color:rgba(56,189,248,.45)', onclick: () => { if (world.camMode !== 'godseye') cycleCamMode('godseye'); else runGodsEyeHere(); } }, '🛰️ God\'s Eye'),
-      h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(63,185,80,.45)', onclick: () => window.open('/world-join.html', '_blank') }, '🌎 Sign-Up Portal'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8;border-color:rgba(56,189,248,.5)', onclick: () => toggleDrawer('earth') }, '🌎 Earth 3D'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#c084fc;border-color:rgba(192,132,252,.5)', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(63,185,80,.45)', onclick: () => window.open('/world-join.html', '_blank') }, '🚀 Sign-Up Portal'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6;border-color:rgba(244,114,182,.4)', onclick: () => toggleDrawer('social') }, `🌐 Social (${(world.visitors || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(251,191,36,.4)', onclick: () => toggleDrawer('missions') }, '🎯 Missions'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8;border-color:rgba(56,189,248,.4)', onclick: () => toggleDrawer('builder') }, '🛠️ Build & FX'),
@@ -1544,16 +1962,24 @@
       h('button', { class: 'small', style: 'border-radius:999px', onclick: returnToOfficeDoor }, '🚪 Office'),
       h('button', { class: 'small primary', style: 'margin-left:auto;border-radius:999px', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕' : '⛶'));
 
-    // Floating Interior Decorator Strip (only when inside a walk-in building)
+    // Floating High-Detail Interior Decorator Strip (only when inside a walk-in building)
     const decorKind = h('select', { style: pillSel },
-      h('option', { value: 'sofa', text: '🛋️ Sofa' }),
-      h('option', { value: 'desk', text: '🖥️ Desk' }),
-      h('option', { value: 'plant', text: '🪴 Plant' }),
-      h('option', { value: 'tv', text: '📺 TV' }),
-      h('option', { value: 'lamp', text: '💡 Lamp' }),
-      h('option', { value: 'arcade', text: '🕹️ Arcade' }),
-      h('option', { value: 'bed', text: '🛏️ Bed' }),
-      h('option', { value: 'rug', text: '🧶 Rug' }));
+      h('option', { value: 'triple_monitor_rig', text: '🖥️ Triple-Monitor Rig' }),
+      h('option', { value: 'electronics_bench', text: '🔬 Oscilloscope Bench' }),
+      h('option', { value: 'holo_drafting_table', text: '🗺️ 3D Holo-Table' }),
+      h('option', { value: 'server_rack_blade', text: '🗄️ 42U GPU Rack' }),
+      h('option', { value: 'sectional_sofa', text: '🛋️ L-Sectional Sofa' }),
+      h('option', { value: 'king_platform_bed', text: '🛏️ Platform Bed' }),
+      h('option', { value: 'espresso_bar', text: '☕ Espresso Bar' }),
+      h('option', { value: 'dj_synth_booth', text: '🎧 Synth & DJ Booth' }),
+      h('option', { value: 'dining_conference_table', text: '🪑 Walnut Huddle Table' }),
+      h('option', { value: 'bookshelf_curated', text: '📚 Library & Trophies' }),
+      h('option', { value: 'aquarium_reef', text: '🐠 Coral Reef Tank' }),
+      h('option', { value: 'gym_power_rack', text: '🏋️ Power Squat Rack' }),
+      h('option', { value: 'arcade_cabinet', text: '🕹️ Retro CRT Arcade' }),
+      h('option', { value: 'indoor_palm_planter', text: '🪴 Palm Planter' }),
+      h('option', { value: 'floor_arc_lamp', text: '💡 Brass Arc Lamp' }),
+      h('option', { value: 'persian_rug', text: '🧶 Geometric Rug' }));
     world.decorLabelEl = h('span', { style: 'font-size:11px;font-weight:700;color:#38bdf8' }, '🛋️ Decor:');
     world.decorBarEl = h('div', {
       style: `position:absolute;top:8px;left:50%;transform:translateX(-50%);display:${world.insideBuilding ? 'flex' : 'none'};align-items:center;gap:5px;padding:5px 9px;border-radius:999px;background:rgba(13,17,23,.90);border:1px solid rgba(56,189,248,.45);z-index:6`,

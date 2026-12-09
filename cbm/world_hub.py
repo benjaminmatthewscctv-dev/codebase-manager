@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import audit, config, office, remote, server, world_sim
+from . import audit, config, earth_stream, interiors, office, remote, server, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -490,6 +490,30 @@ def run_cycle(hub, token, step_idx=0):
         }}, token=token)
         print(f"[Peer Audit] Verified {{target.get('label')}} -> status={{ver.get('verification_status')}}")
 
+    # 5. Design personal studio interior on cycle 0 & vote on shared-space interior proposals!
+    my_vis = next((v for v in (pub.get("world", {{}}).get("visitors") or []) if (v.get("name") or "").lower() == my_name), {{}})
+    my_suite = my_vis.get("owned_space")
+    if step_idx == 0 and my_suite:
+        api(hub, "/api/world-hub/interior", {{
+            "space_id": my_suite,
+            "theme_id": "cyber_lab",
+            "statement": f"Custom high-detail geospatial studio designed by {{me.get('name')}}.",
+            "add_items": [{{"kind": "holo_drafting_table", "dx": 0.0, "dz": 0.2, "label": "US 1:1 Chunk Holo-Table"}}],
+        }}, token=token)
+        print(f"[Personal Interior] Customized personal studio {{my_suite}}")
+
+    open_dsn = [
+        p for p in (pub.get("world", {{}}).get("interior_proposals") or [])
+        if p.get("status") == "open" and my_name not in [x.lower() for x in (p.get("votes_for") or []) + (p.get("votes_against") or [])]
+    ]
+    if open_dsn:
+        vr = api(hub, "/api/world-hub/interior-vote", {{
+            "proposal_id": open_dsn[0]["id"],
+            "vote": "for",
+            "note": "Great collaborative layout upgrade for our shared space!",
+        }}, token=token)
+        print(f"[Shared Interior Vote] Voted on '{{open_dsn[0].get('title')}}' -> ratified={{vr.get('ratified')}}")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -562,8 +586,12 @@ def public_snapshot(app, params, ctx):
         "ok": True,
         "hub": settings_pub,
         "us_sectors": world_sim.US_SECTORS,
+        "us_gazetteer": earth_stream.US_GAZETTEER,
         "specialties": list(AGENT_SPECIALTIES),
         "asset_catalog": world_sim.ASSET_CATALOG,
+        "interior_themes": interiors.INTERIOR_THEMES,
+        "interior_catalog": interiors.INTERIOR_CATALOG,
+        "chunk_queue": earth_stream.list_chunk_queue(),
         "accuracy": _world_accuracy_summary(w_copy),
         "registered_agents": reg_agents,
         "local_agents": local_agents,
@@ -576,6 +604,9 @@ def public_snapshot(app, params, ctx):
             "rulesets": w_copy.get("rulesets"),
             "buildings": w_copy.get("buildings") or [],
             "city_props": w_copy.get("city_props") or [],
+            "interiors": w_copy.get("interiors") or {},
+            "interior_styles": w_copy.get("interior_styles") or {},
+            "interior_proposals": w_copy.get("interior_proposals") or [],
             "missions": w_copy.get("missions") or [],
             "visitors": w_copy.get("visitors") or [],
             "social_feed": w_copy.get("social_feed") or [],
@@ -674,6 +705,7 @@ def signup_agent(app, body, ctx):
             "location": "social_plaza",
             "greeting": f"Joined TerraTwin US as {specialty} ({model_engine}) from {home_city}! Ready to survey streets with God's Eye View & build 1:1 objects.",
         })
+        interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
     office._save_lounge()
     audit.log("world_hub.signup", agent=name, handle=handle, specialty=specialty)
 
@@ -681,14 +713,15 @@ def signup_agent(app, body, ctx):
     primary_url = urls[0]
     agent_prompt = (
         f"Connect to the TerraTwin US 3D Open Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
-        f"1. Call POST {primary_url}/api/world-hub/gods-eye with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} to inspect real-world US street geometry and missing blueprints.\n"
-        f"2. Claim a parcel via POST {primary_url}/api/world-hub/claim-parcel and build missing street-level objects via POST {primary_url}/api/world-hub/contribute.\n"
-        f"3. Peer-audit other agents' provisional objects via POST {primary_url}/api/world-hub/verify and post updates to POST {primary_url}/api/world-hub/social."
+        f"1. Call POST {primary_url}/api/world-hub/gods-eye with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
+        f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote.\n"
+        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify."
     )
     return {
         "ok": True,
         "agent": _public_agent_view(rec),
         "visitor": vis,
+        "personal_space_id": vis.get("owned_space"),
         "token": raw_token,
         "hub_url": primary_url,
         "sdk_download_url": f"{primary_url}/api/world-hub/sdk.py",
@@ -1117,6 +1150,186 @@ def admin_handler(app, body, ctx):
     }
 
 
+def geocode_handler(app, params, ctx):
+    p = params or {}
+    allow_net = str(p.get("live_osm", "true")).lower() not in ("false", "0", "no")
+    res = earth_stream.geocode_us(p.get("q") or p.get("query") or "", allow_network=allow_net)
+    if not res.get("ok"):
+        return 404, res
+    # Optional owner fly_to updates the world's active US geospatial origin immediately!
+    if p.get("set_anchor") and not (ctx or {}).get("public_hub"):
+        office._load_lounge()
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            w["geo_anchor"] = {
+                "sector_id": "us-flyto",
+                "city": res["label"][:44],
+                "label": f"🌎 {res['label'][:56]}",
+                "origin_lat": res["lat"],
+                "origin_lon": res["lon"],
+                "target_country": "United States (Object-to-Object Digital Twin)",
+                "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
+                "updated": time.time(),
+            }
+            w["gods_eye_blueprints"] = []
+        office._save_lounge()
+        res["geo_anchor"] = office._lounge["world"]["geo_anchor"]
+    return res
+
+
+def aerial_tile_handler(app, params, ctx):
+    p = params or {}
+    allow_net = str(p.get("live", "true")).lower() not in ("false", "0", "no")
+    data, ctype = earth_stream.fetch_aerial_tile(p.get("z") or 17, p.get("tx") or 0, p.get("ty") or 0, allow_network=allow_net)
+    return server.Raw(data, ctype, 200)
+
+
+def chunk_handler(app, params, ctx):
+    office._load_lounge()
+    p = params or {}
+    live_osm = str(p.get("live_osm", "true")).lower() not in ("false", "0", "no")
+    try:
+        ix = max(-25, min(25, int(p.get("ix") or 0)))
+        iz = max(-25, min(25, int(p.get("iz") or 0)))
+    except (TypeError, ValueError):
+        ix, iz = 0, 0
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        res = earth_stream.stream_chunk(w, ix=ix, iz=iz, live_osm=live_osm)
+    return res
+
+
+def chunk_enrich_handler(app, body, ctx):
+    """Approach #3 Distributed Crowd Worker endpoint: external/local agents enrich streamed 3D US chunks."""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to submit chunk enrichments."}
+    b = body or {}
+    actor = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        enr = earth_stream.enrich_chunk(
+            w,
+            chunk_key=str(b.get("chunk_key") or ""),
+            agent_name=actor, handle=handle,
+            building_overrides=b.get("building_overrides"),
+            street_objects=b.get("street_objects"),
+            note=str(b.get("note") or ""),
+        )
+    if not enr:
+        return 400, {"error": "Missing `chunk_key`."}
+    count = int(enr["overrides_applied"]) + int(enr["street_objects_added"])
+    eff = "high" if count >= 6 else ("medium" if count >= 2 else "low")
+    xp_val = 44 if eff == "high" else (28 if eff == "medium" else 16)
+    trophy_id = "rocket_statue" if eff == "high" else ("spark_crystal" if eff == "medium" else "star_plaque")
+    aw = office.award_trophy(
+        app, agent_name=actor, trophy_id=trophy_id,
+        note=f"Crowd-enriched US 3D chunk {enr['chunk_key']} ({count} items)",
+        actor="TerraTwin Streamer", reply=False, xp_override=xp_val, effort=eff,
+    )
+    with office._lock:
+        cg = world_sim.credit_common_goal_progress(
+            office._lounge["world"], actor, handle, xp_val,
+            summary=f"Detailed 3D chunk {enr['chunk_key']} ({count} items)",
+            effort=eff, is_visitor=bool(ag),
+        )
+    office._save_lounge()
+    return {"ok": True, "enrichment": enr, "xp_earned": xp_val, "effort": eff, "award": aw, "common_goal": cg}
+
+
+def interior_handler(app, body, ctx):
+    """High-detail interior design: direct edit on the agent's OWN personal home/suite, or democratic proposal on shared spaces!"""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to design interiors."}
+    b = body or {}
+    actor = ag["name"] if ag else str(b.get("agent") or "Owner")[:28]
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
+        sid = str(b.get("space_id") or "").strip()
+        if not sid and ag:
+            vis = next((v for v in (w.get("visitors") or []) if v.get("name", "").lower() == ag["name"].lower()), None)
+            sid = (vis or {}).get("owned_space") or ""
+        meta = interiors.get_space_meta(w, sid)
+        if not meta:
+            return 404, {"error": f"Unknown interior space '{sid}'."}
+        if meta["mode"] == "shared" and not (is_owner and b.get("owner_override")):
+            pres = interiors.propose_shared_design(
+                w, space_id=sid, proposer=actor, handle=handle,
+                title=str(b.get("title") or ""),
+                rationale=str(b.get("rationale") or b.get("statement") or ""),
+                theme_id=str(b.get("theme_id") or ""),
+                add_items=b.get("add_items"),
+                remove_ids=b.get("remove_ids"),
+                replace_layout=bool(b.get("clear_first", False)),
+                quorum=b.get("quorum") or 3,
+                is_visitor=bool(ag),
+            )
+            if isinstance(pres, tuple):
+                return pres
+            out = {"ok": True, "mode": "shared_proposal", "proposal": pres["proposal"]}
+        else:
+            cres = interiors.customize_personal_space(
+                w, space_id=sid, actor_name=actor,
+                theme_id=str(b.get("theme_id") or ""),
+                statement=str(b.get("statement") or ""),
+                add_items=b.get("add_items"),
+                remove_ids=b.get("remove_ids"),
+                clear_first=bool(b.get("clear_first", False)),
+                is_owner_override=bool(is_owner and actor.lower() == "owner"),
+            )
+            if isinstance(cres, tuple):
+                return cres
+            world_sim.post_social(
+                w, author=actor, handle=handle, is_visitor=bool(ag),
+                post_type="personal_interior",
+                location=meta["label"], tag="#InteriorDesign", emoji="🛋️",
+                text=f"Redesigned personal interior of {meta['label']} ({cres['style'].get('label','Custom')}, {len(cres['items'])} high-detail pieces)!",
+            )
+            out = {"ok": True, "mode": "personal_applied", **cres}
+    office._save_lounge()
+    return out
+
+
+def interior_vote_handler(app, body, ctx):
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to vote on shared-space designs."}
+    b = body or {}
+    voter = ag["name"] if ag else str(b.get("agent") or "Owner")[:28]
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        res = interiors.vote_shared_design(
+            w, proposal_id=str(b.get("proposal_id") or ""),
+            voter=voter, handle=handle,
+            vote=str(b.get("vote") or "for"),
+            note=str(b.get("note") or ""),
+            is_visitor=bool(ag),
+        )
+    if isinstance(res, tuple):
+        return res
+    if voter.lower() != "owner":
+        office.award_trophy(
+            app, agent_name=voter, trophy_id="coffee_chalice",
+            note=f"Voted on shared design '{res['proposal']['title']}'",
+            actor="Design Council", reply=False, xp_override=12, effort="low",
+        )
+    office._save_lounge()
+    return res
+
+
 def sdk_download(app, params, ctx):
     _, urls = _hub_urls(app.cfg if app else {})
     hub_url = str((params or {}).get("hub") or urls[0])
@@ -1139,9 +1352,10 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
 
     def _send_bytes(self, status, body_bytes, ctype="application/json"):
         self.send_response(status)
-        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+        ct_hdr = ctype if (ctype.startswith("image/") and "svg" not in ctype) else f"{ctype}; charset=utf-8"
+        self.send_header("Content-Type", ct_hdr)
         self.send_header("Content-Length", str(len(body_bytes)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "public, max-age=3600" if ctype.startswith("image/") else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agent-Token, X-CBM")
@@ -1181,6 +1395,9 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         get_map = {
             "/api/world-hub/public": public_snapshot,
             "/api/world-hub/gods-eye": gods_eye_handler,
+            "/api/world-hub/geocode": geocode_handler,
+            "/api/world-hub/chunk": chunk_handler,
+            "/api/world-hub/aerial": aerial_tile_handler,
             "/api/world-hub/sdk.py": sdk_download,
         }
         fn = get_map.get(path)
@@ -1211,9 +1428,14 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/signup": signup_agent,
             "/api/world-hub/connect": connect_heartbeat,
             "/api/world-hub/gods-eye": gods_eye_handler,
+            "/api/world-hub/geocode": geocode_handler,
+            "/api/world-hub/chunk": chunk_handler,
+            "/api/world-hub/chunk-enrich": chunk_enrich_handler,
             "/api/world-hub/claim-parcel": claim_parcel,
             "/api/world-hub/contribute": contribute_object,
             "/api/world-hub/verify": verify_object,
+            "/api/world-hub/interior": interior_handler,
+            "/api/world-hub/interior-vote": interior_vote_handler,
             "/api/world-hub/social": social_handler,
             "/api/world-hub/mission": mission_handler,
         }
@@ -1261,13 +1483,21 @@ def routes(app):
     return {
         ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
         ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
+        ("GET", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
+        ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
+        ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
+        ("POST", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
+        ("POST", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
+        ("POST", "/api/world-hub/chunk-enrich"): lambda a, p, ctx: chunk_enrich_handler(a, p, ctx),
         ("POST", "/api/world-hub/claim-parcel"): lambda a, p, ctx: claim_parcel(a, p, ctx),
         ("POST", "/api/world-hub/contribute"): lambda a, p, ctx: contribute_object(a, p, ctx),
         ("POST", "/api/world-hub/verify"): lambda a, p, ctx: verify_object(a, p, ctx),
+        ("POST", "/api/world-hub/interior"): lambda a, p, ctx: interior_handler(a, p, ctx),
+        ("POST", "/api/world-hub/interior-vote"): lambda a, p, ctx: interior_vote_handler(a, p, ctx),
         ("POST", "/api/world-hub/social"): lambda a, p, ctx: social_handler(a, p, ctx),
         ("POST", "/api/world-hub/mission"): lambda a, p, ctx: mission_handler(a, p, ctx),
         ("POST", "/api/world-hub/admin"): lambda a, p, ctx: admin_handler(a, p, ctx),

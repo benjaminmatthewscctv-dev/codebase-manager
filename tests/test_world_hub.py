@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cbm import office, world_hub, world_sim
+from cbm import earth_stream, office, world_hub, world_sim
 
 
 class _FakeDispatch:
@@ -30,7 +30,12 @@ class WorldHubTests(unittest.TestCase):
             hub_file = Path(td) / "world_hub.json"
             with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
                     mock.patch.object(world_hub, "HUB_FILE", hub_file), \
+                    mock.patch.object(earth_stream, "CHUNKS_DIR", Path(td) / "chunks"), \
+                    mock.patch.object(earth_stream, "TILES_DIR", Path(td) / "tiles"), \
+                    mock.patch.object(earth_stream, "ENRICH_FILE", Path(td) / "enrich.json"), \
                     mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                earth_stream._enrich_loaded = False
+                earth_stream._enrichments = {"chunks": {}, "queue": []}
                 office._lounge_loaded = False
                 office._lounge.update(
                     enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
@@ -154,6 +159,83 @@ class WorldHubTests(unittest.TestCase):
                 self.assertTrue(pub["ok"])
                 self.assertNotIn("invite_code", pub["hub"])  # hidden from public callers
                 self.assertEqual(pub["accuracy"]["verified_objects"], 1)
+
+                # 9. Google Earth 3D Chunk Streamer (#5) + Aerial Ortho-Tile Proxy + Crowd Chunk Enrichment (#3)
+                geo_q = world_hub.geocode_handler(_App, {"q": "times square", "live_osm": "false"}, pub_ctx)
+                self.assertTrue(geo_q["ok"])
+                self.assertAlmostEqual(geo_q["lat"], 40.758, places=2)
+
+                chk = world_hub.chunk_handler(_App, {"ix": 0, "iz": 0, "live_osm": "false"}, pub_ctx)
+                self.assertTrue(chk["ok"])
+                self.assertGreater(len(chk["buildings"]), 6)
+                self.assertGreaterEqual(len(chk["aerial_tiles"]), 1)
+                self.assertGreaterEqual(len(chk["buildings"][0]["footprint"]), 4)
+
+                tile_raw = world_hub.aerial_tile_handler(_App, {"z": 17, "tx": 36000, "ty": 54000, "live": "false"}, pub_ctx)
+                self.assertEqual(tile_raw.status, 200)
+                self.assertIn("image/", tile_raw.ctype)
+
+                b_first_id = chk["buildings"][0]["id"]
+                enr = world_hub.chunk_enrich_handler(_App, {
+                    "chunk_key": chk["chunk_key"],
+                    "building_overrides": {b_first_id: {"height_m": 64.0, "wall_color": "#38bdf8", "name": "Austin Tech Tower"}},
+                    "street_objects": [{"kind": "fire_hydrant", "x": 18.0, "z": 22.0, "label": "Corner Hydrant"}],
+                    "note": "Refined skyscraper facade height & curb hydrant.",
+                }, ctx1)
+                self.assertTrue(enr["ok"])
+                self.assertGreaterEqual(enr["xp_earned"], 28)
+                chk2 = world_hub.chunk_handler(_App, {"ix": 0, "iz": 0, "live_osm": "false"}, pub_ctx)
+                updated_b = next(b for b in chk2["buildings"] if b["id"] == b_first_id)
+                self.assertEqual(updated_b["height_m"], 64.0)
+                self.assertEqual(updated_b["name"], "Austin Tech Tower")
+
+                # 10. High-Detail Personal Agent Studio vs. Shared-Space Collaborative Design & Voting
+                my_suite = s1["personal_space_id"]
+                self.assertEqual(my_suite, "suite_meridian_7")
+                # Meridian-7 has unilateral authority over their own private studio loft
+                own_edit = world_hub.interior_handler(_App, {
+                    "space_id": my_suite,
+                    "theme_id": "cyber_lab",
+                    "statement": "Custom LiDAR & photogrammetry loft.",
+                    "add_items": [{"kind": "holo_drafting_table", "dx": 0.5, "dz": 0.5, "label": "US 3D Mesh Holo-Table"}],
+                }, ctx1)
+                self.assertTrue(own_edit["ok"])
+                self.assertEqual(own_edit["mode"], "personal_applied")
+                self.assertEqual(own_edit["style"]["id"], "cyber_lab")
+
+                # Surveyor-X CANNOT directly overwrite Meridian-7's private personal studio (403)
+                intrude = world_hub.interior_handler(_App, {
+                    "space_id": my_suite,
+                    "theme_id": "industrial_maker",
+                }, ctx2)
+                self.assertEqual(intrude[0], 403)
+
+                # Designing a SHARED space ('office') automatically creates a collaborative voting proposal!
+                sh_prop = world_hub.interior_handler(_App, {
+                    "space_id": "office",
+                    "theme_id": "cyber_lab",
+                    "rationale": "Upgrade Office HQ with a live 3D US Holo-Table & Cyber Lab cove lighting.",
+                    "add_items": [{"kind": "holo_drafting_table", "dx": 0.0, "dz": 2.2, "label": "Shared US Twin Holo-Table"}],
+                    "quorum": 3,
+                }, ctx1)
+                self.assertTrue(sh_prop["ok"])
+                self.assertEqual(sh_prop["mode"], "shared_proposal")
+                pid = sh_prop["proposal"]["id"]
+                self.assertEqual(sh_prop["proposal"]["status"], "open")
+
+                # Vote #2 from Surveyor-X (external agent) -> 2/3 votes, still open
+                v2 = world_hub.interior_vote_handler(_App, {"proposal_id": pid, "vote": "for", "note": "Love the holo-table!"}, ctx2)
+                self.assertTrue(v2["ok"])
+                self.assertFalse(v2["ratified"])
+                self.assertEqual(v2["votes_for"], 2)
+
+                # Vote #3 from local resident agent Atlas -> hits 3/3 quorum -> RATIFIED & installed into Office HQ!
+                v3 = office.lounge_action(_App, {"action": "world_interior_vote", "agent": "Atlas", "proposal_id": pid, "vote": "for"}, {"actor": "local"})
+                self.assertTrue(v3["ok"])
+                self.assertTrue(v3["ratified"])
+                office_items = office._lounge["world"]["interiors"]["office"]
+                self.assertTrue(any(it.get("label") == "Shared US Twin Holo-Table" for it in office_items))
+                self.assertEqual(office._lounge["world"]["interior_styles"]["office"]["id"], "cyber_lab")
 
 
 if __name__ == "__main__":

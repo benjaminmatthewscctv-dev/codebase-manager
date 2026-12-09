@@ -1333,13 +1333,17 @@ def _load_lounge():
                         if isinstance(raw["world"].get("cars"), list) and raw["world"]["cars"]:
                             base_w["cars"] = raw["world"]["cars"][:6]
                         if isinstance(raw["world"].get("buildings"), list):
-                            base_w["buildings"] = [b for b in raw["world"]["buildings"] if isinstance(b, dict)][-16:]
+                            base_w["buildings"] = [b for b in raw["world"]["buildings"] if isinstance(b, dict)][-40:]
                         if isinstance(raw["world"].get("interiors"), dict):
                             base_w["interiors"] = {
-                                str(k)[:48]: [it for it in v if isinstance(it, dict)][-24:]
+                                str(k)[:48]: [it for it in v if isinstance(it, dict)][-28:]
                                 for k, v in raw["world"]["interiors"].items()
                                 if isinstance(v, list)
                             }
+                        if isinstance(raw["world"].get("interior_styles"), dict):
+                            base_w["interior_styles"] = raw["world"]["interior_styles"]
+                        if isinstance(raw["world"].get("interior_proposals"), list):
+                            base_w["interior_proposals"] = [p for p in raw["world"]["interior_proposals"] if isinstance(p, dict)][-30:]
                         if isinstance(raw["world"].get("trip_log"), list):
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
@@ -3250,53 +3254,105 @@ def lounge_action(app, body, ctx):
         audit.log("office.world.build", actor=builder, kind=rec["kind"], label=rec["label"])
         return {"ok": True, "building": rec, "world": _lounge["world"]}
     if action == "world_decorate":
+        from . import interiors as int_mod
         bldg_id = _short(b.get("building_id") or "", 48)
         if not bldg_id:
             return 400, {"error": "Need building_id to decorate"}
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
-        decorator = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        decorator = who if who.lower() == "owner" else next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), who or "Atlas")
         remove_id = str(b.get("remove_id") or "").strip()
         with _lock:
             w = _lounge.setdefault("world", _default_world())
+            int_mod.ensure_interiors_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            meta = int_mod.get_space_meta(w, bldg_id)
             ints = w.setdefault("interiors", {})
             items = ints.setdefault(bldg_id, [])
+            if meta and meta["mode"] == "shared" and b.get("propose_if_shared") and not b.get("owner_override"):
+                raw_k = str(b.get("kind") or "").strip().lower()
+                add_list = [{"kind": raw_k, "dx": float(b.get("x", meta["x"])) - meta["x"], "dz": float(b.get("z", meta["z"])) - meta["z"], "label": str(b.get("label") or "")}] if raw_k else []
+                pres = int_mod.propose_shared_design(
+                    w, bldg_id, proposer=decorator, rationale=str(b.get("rationale") or ""),
+                    theme_id=str(b.get("theme_id") or ""), add_items=add_list,
+                    remove_ids=[remove_id] if remove_id else None,
+                )
+                if isinstance(pres, tuple):
+                    return pres
+                _save_lounge()
+                return {"ok": True, "proposed": True, "proposal": pres["proposal"], "world": _lounge["world"]}
+            if meta and meta["mode"] == "private" and meta["owner"] and decorator.lower() not in ("owner", meta["owner"].lower()):
+                return 403, {"error": f"{meta['label']} is {meta['owner']}'s private personal space — only {meta['owner']} can redesign it."}
+            if b.get("theme_id") and b["theme_id"] in int_mod.INTERIOR_THEMES:
+                st_map = w.setdefault("interior_styles", {})
+                cur_st = dict(st_map.get(bldg_id) or {})
+                cur_st.update(int_mod.INTERIOR_THEMES[b["theme_id"]], updated_by=decorator, updated=time.time())
+                if b.get("statement"):
+                    cur_st["statement"] = _short(b["statement"], 180)
+                st_map[bldg_id] = cur_st
             if remove_id:
                 before = len(items)
                 ints[bldg_id] = [x for x in items if x.get("id") != remove_id]
                 _save_lounge()
                 return {"ok": True, "removed": len(ints[bldg_id]) < before, "building_id": bldg_id, "world": _lounge["world"]}
-            kind = re.sub(r"[^a-z0-9_]+", "_", str(b.get("kind") or "sofa").strip().lower()).strip("_") or "sofa"
-            decor_meta = {
-                "sofa": ("🛋️", "Lounge Sofa", "#3b82f6"),
-                "desk": ("🖥️", "Workstation Desk", "#d97757"),
-                "plant": ("🪴", "Indoor Plant", "#22c55e"),
-                "tv": ("📺", "Wall Screen", "#38bdf8"),
-                "lamp": ("💡", "Floor Lamp", "#fbbf24"),
-                "server_rack": ("🗄️", "Server Rack", "#06b6d4"),
-                "coffee_bar": ("☕", "Espresso Bar", "#b45309"),
-                "arcade": ("🕹️", "Arcade Cabinet", "#a855f7"),
-                "bed": ("🛏️", "Modern Bed", "#6366f1"),
-                "rug": ("🧶", "Woven Rug", "#f43f5e"),
-                "trophy_stand": ("🏆", "Trophy Pedestal", "#eab308"),
-            }
-            em, lbl, col = decor_meta.get(kind, ("✨", kind.replace("_", " ").title(), "#38bdf8"))
+            raw_kind = re.sub(r"[^a-z0-9_]+", "_", str(b.get("kind") or "sofa").strip().lower()).strip("_") or "sofa"
+            cat = int_mod.INTERIOR_CATALOG.get(raw_kind)
+            em = (cat["emoji"] if cat else "✨")
+            lbl = (cat["label"] if cat else raw_kind.replace("_", " ").title())
+            col = (cat["color"] if cat else "#38bdf8")
             rec = {
                 "id": "dec-" + uuid.uuid4().hex[:8],
-                "kind": kind,
-                "label": _short(b.get("label") or lbl, 32),
+                "kind": raw_kind if raw_kind in ("sofa", "desk", "plant", "tv", "lamp", "arcade", "bed", "rug") and not b.get("high_detail") else (cat["kind"] if cat else raw_kind),
+                "mesh_kind": cat["kind"] if cat else raw_kind,
+                "label": _short(b.get("label") or lbl, 44),
                 "emoji": _short(b.get("emoji") or em, 4),
                 "x": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("x") or 0.0))), 2),
                 "z": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("z") or 0.0))), 2),
+                "w": cat["w"] if cat else 1.8,
+                "d": cat["d"] if cat else 1.1,
+                "h": cat["h"] if cat else 1.0,
+                "rot_deg": round(float(b.get("rot_deg") or 0.0) % 360.0, 1),
                 "color": _safe_color(b.get("color"), col),
                 "placed_by": decorator,
                 "at": time.time(),
             }
             items.append(rec)
-            del items[:-24]
-        _record_trip_stop(decorator, bldg_id, f"Decorated {bldg_id} with {rec['emoji']} {rec['label']}")
-        _boost_pet(decorator, happiness=8, spark=8, xp=12)
+            del items[:-28]
+        if decorator in _lounge["pets"]:
+            _record_trip_stop(decorator, bldg_id, f"Decorated {bldg_id} with {rec['emoji']} {rec['label']}")
+            _boost_pet(decorator, happiness=8, spark=8, xp=12)
         _save_lounge()
         return {"ok": True, "item": rec, "building_id": bldg_id, "world": _lounge["world"]}
+    if action == "world_interior_propose":
+        from . import interiors as int_mod
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            res = int_mod.propose_shared_design(
+                w, space_id=str(b.get("space_id") or b.get("building_id") or "office"),
+                proposer=who, rationale=str(b.get("rationale") or ""),
+                title=str(b.get("title") or ""), theme_id=str(b.get("theme_id") or ""),
+                add_items=b.get("add_items"), remove_ids=b.get("remove_ids"),
+                replace_layout=bool(b.get("replace_layout", False)),
+                quorum=b.get("quorum") or 3,
+            )
+        if isinstance(res, tuple):
+            return res
+        _save_lounge()
+        return {**res, "world": _lounge["world"]}
+    if action == "world_interior_vote":
+        from . import interiors as int_mod
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Owner").strip()
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            res = int_mod.vote_shared_design(
+                w, proposal_id=str(b.get("proposal_id") or ""),
+                voter=who, vote=str(b.get("vote") or "for"), note=str(b.get("note") or ""),
+            )
+        if isinstance(res, tuple):
+            return res
+        if res.get("ratified") and who in _lounge["pets"]:
+            _boost_pet(who, happiness=10, bond=8, xp=14)
+        _save_lounge()
+        return {**res, "world": _lounge["world"]}
     if action == "world_sim_tick":
         decs = autonomous_world_tick(app, force=True) or []
         return {"ok": True, "decisions": decs, "world": _lounge["world"]}
@@ -3796,6 +3852,7 @@ def world_state(app, ctx):
         for p in pets_out.values():
             if isinstance(p, dict):
                 p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
+        from . import interiors as int_mod
         return {
             "ok": True,
             "world": w_out,
@@ -3804,6 +3861,8 @@ def world_state(app, ctx):
             "venues": world_sim.CITY_VENUES,
             "asset_catalog": world_sim.ASSET_CATALOG,
             "shader_presets": world_sim.SHADER_PRESETS,
+            "interior_themes": int_mod.INTERIOR_THEMES,
+            "interior_catalog": int_mod.INTERIOR_CATALOG,
             "now": time.time(),
         }
 

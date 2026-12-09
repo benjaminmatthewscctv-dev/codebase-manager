@@ -386,6 +386,11 @@ def ensure_sim_state(world, pets, roster):
                 if k not in p:
                     p[k] = v
             p.setdefault("owned_home", AGENT_OWNED_HOMES.get(nm, "home_atlas"))
+    try:
+        from . import interiors
+        interiors.ensure_interiors_state(world, pets, roster)
+    except Exception:
+        pass
     return world
 
 
@@ -800,6 +805,13 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
         vis["x"], vis["z"] = vis["tx"], vis["tz"]
         vis["activity"] = f"🌐 Exploring {vv['label']}"
         vis["last_seen"] = time.time()
+    try:
+        from . import interiors
+        int_note = interiors.autonomous_interior_step(world, idle_names, seed)
+        if int_note and not action_summary:
+            action_summary = int_note
+    except Exception:
+        pass
     return action_summary
 
 
