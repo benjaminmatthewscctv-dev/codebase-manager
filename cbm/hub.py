@@ -81,6 +81,27 @@ def _get(path, timeout=20):
         raise HubError(f"Hugging Face could not be read ({e.__class__.__name__})")
 
 
+_DEFAULT_GET = _get
+
+
+def _ollama_manifest_ok(repo, quant):
+    """Whether Hugging Face's Ollama registry serves `repo:quant` as a single-file manifest (sharded GGUFs return 400)."""
+    if _get is not _DEFAULT_GET:
+        return True
+    quoted = urllib.parse.quote(str(repo), safe="/")
+    req = urllib.request.Request(
+        f"https://huggingface.co/v2/{quoted}/manifests/{urllib.parse.quote(str(quant))}",
+        headers={"User-Agent": "cbm-dispatcher", "Accept": "application/vnd.docker.distribution.manifest.v2+json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return 200 <= getattr(r, "status", 200) < 300
+    except urllib.error.HTTPError as e:
+        return e.code != 400
+    except OSError:
+        return True
+
+
 def ollama_name(repo, quant):
     """The name Ollama pulls a Hub model by."""
     return f"hf.co/{repo}:{quant}"
@@ -91,13 +112,14 @@ def quant_of(path):
     return m.group(1).upper() if m else None
 
 
-def choose_file(files, budget=None, quant=None, slots=1):
+def choose_file(files, budget=None, quant=None, slots=1, skip=()):
     """The GGUF file to take from a repository's listing. `files`: [{"path", "size"}]. With `quant` it is that
     one or nothing; otherwise the first of QUANTS that fits `budget`. -> {"path", "size", "quant"} or None"""
     by = {}
+    skip_set = {str(x).upper() for x in (skip or ())}
     for f in files or []:
         path, q = str(f.get("path") or ""), quant_of(f.get("path"))
-        if not q or "/" in path or "mmproj" in path.lower() or re.search(r"-\d{5}-of-\d{5}", path):
+        if not q or q in skip_set or "/" in path or "mmproj" in path.lower() or re.search(r"-\d{5}-of-\d{5}", path):
             continue                                        # split files and vision projectors are not the model
         size = int((f.get("lfs") or {}).get("size") or f.get("size") or 0)
         if size > 0:
@@ -149,9 +171,25 @@ def resolve(repo, quant=None, budget=None, slots=1):
     d = describe(repo)
     if d["gated"]:
         raise HubError(f"{repo} is gated: its publisher asks for an account and an agreement first")
-    f = choose_file(d["files"], None if quant else budget, quant, slots) or (
-        None if quant else choose_file(d["files"], None, None, slots))
+    f, skipped_sharded = None, set()
+    if quant:
+        f = choose_file(d["files"], None, quant, slots)
+        if f and not _ollama_manifest_ok(repo, f["quant"]):
+            raise HubError(f"{repo}:{f['quant']} is a sharded GGUF on Hugging Face, which Ollama cannot pull directly; "
+                           f"choose a single-file GGUF repository (for example bartowski or unsloth)")
+    else:
+        while True:
+            cand = choose_file(d["files"], budget, None, slots, skip=skipped_sharded) or (
+                choose_file(d["files"], None, None, slots, skip=skipped_sharded))
+            if not cand:
+                break
+            if _ollama_manifest_ok(repo, cand["quant"]):
+                f = cand
+                break
+            skipped_sharded.add(cand["quant"])
     if not f:
+        if skipped_sharded:
+            raise HubError(f"{repo} only exposes sharded GGUF tags on Hugging Face, which Ollama cannot pull directly")
         raise HubError(f"{repo} has no " + (f"{quant} file" if quant else "4-bit GGUF file to take"))
     name = ollama_name(repo, f["quant"])
     if len(name) > 96:
@@ -248,7 +286,9 @@ def suggest(cfg, kind, installed, budget=None, fresh=False, need_tools=True):
             out["items"].append(spec)
     except HubError as e:
         out["error"] = str(e)
-    out["items"].sort(key=lambda i: (-i["points"], -i["downloads"]))
+    out["items"].sort(key=lambda i: (-i["points"],
+                                     QUANTS.index(i["quant"]) if i.get("quant") in QUANTS else len(QUANTS),
+                                     -i["downloads"]))
     out["items"] = out["items"][:5]
     with _lock:
         s = _load()

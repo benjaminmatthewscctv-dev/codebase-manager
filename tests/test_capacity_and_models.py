@@ -386,6 +386,18 @@ class HubLooking(unittest.TestCase):
         self.assertFalse(hub.may_offer("c/d"))
         self.assertTrue(hub.may_offer("e/f"))
 
+    def test_sharded_ollama_manifest_tags_are_skipped_or_refused(self):
+        orig = hub._ollama_manifest_ok
+        try:
+            hub._ollama_manifest_ok = lambda repo, q: q != "Q4_K_M"
+            with self.assertRaises(hub.HubError) as e:
+                hub.resolve("bartowski/Qwen3-Coder-14B-Instruct-GGUF", quant="Q4_K_M")
+            self.assertIn("sharded GGUF", str(e.exception))
+            spec = hub.resolve("bartowski/Qwen3-Coder-14B-Instruct-GGUF", budget=int(10.3 * GB))
+            self.assertEqual(spec["quant"], "Q3_K_M")
+        finally:
+            hub._ollama_manifest_ok = orig
+
 
 if __name__ == "__main__":
     unittest.main()
