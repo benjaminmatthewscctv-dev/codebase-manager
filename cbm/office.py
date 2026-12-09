@@ -536,27 +536,30 @@ _DEFAULT_CAREERS = {
 
 def _default_world():
     return {
+        "autonomy": True,
         "controlled_agent": "",
         "agents": {
-            "Atlas": {"location": "office", "x": -3.0, "z": -2.0, "tx": -3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ"},
-            "Nova": {"location": "office", "x": 3.0, "z": -2.0, "tx": 3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ"},
-            "Koda": {"location": "office", "x": -3.0, "z": 3.0, "tx": -3.0, "tz": 3.0, "in_car": False, "activity": "At Office HQ"},
-            "Vega": {"location": "office", "x": 3.0, "z": 3.0, "tx": 3.0, "tz": 3.0, "in_car": False, "activity": "At Office HQ"},
+            "Atlas": {"location": "office", "x": -3.0, "z": -2.0, "tx": -3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ", "decision_reason": "", "thought": ""},
+            "Nova": {"location": "office", "x": 3.0, "z": -2.0, "tx": 3.0, "tz": -2.0, "in_car": False, "activity": "At Office HQ", "decision_reason": "", "thought": ""},
+            "Koda": {"location": "office", "x": -3.0, "z": 3.0, "tx": -3.0, "tz": 3.0, "in_car": False, "activity": "At Office HQ", "decision_reason": "", "thought": ""},
+            "Vega": {"location": "office", "x": 3.0, "z": 3.0, "tx": 3.0, "tz": 3.0, "in_car": False, "activity": "At Office HQ", "decision_reason": "", "thought": ""},
         },
         "cars": [
             {"id": "car-1", "label": "CyberCoupe", "color": "#d97757", "x": -12.0, "z": 16.0, "yaw": 0.0},
             {"id": "car-2", "label": "NeonGT", "color": "#38bdf8", "x": 14.0, "z": -16.0, "yaw": 1.57},
             {"id": "car-3", "label": "EmeraldEV", "color": "#3fb950", "x": -16.0, "z": -14.0, "yaw": 3.14},
+            {"id": "car-4", "label": "MetroCruiser", "color": "#1e293b", "x": 18.0, "z": 6.0, "yaw": 0.0, "police": True},
         ],
         "buildings": [],
         "interiors": {},
         "trip_log": [],
+        "decisions": [],
         "graphics": {
-            "quality": "high",
+            "quality": "ultra",
             "lighting": "cinematic",
-            "detail_level": 2,
-            "optimized_by": "",
-            "note": "",
+            "detail_level": 3,
+            "optimized_by": "System",
+            "note": "GTA-style coastal city atmosphere & 256px procedural PBR textures",
             "updated": 0.0,
         },
     }
@@ -1182,6 +1185,7 @@ def _load_lounge():
                         _lounge["reward_log"] = raw["reward_log"][-30:]
                     if isinstance(raw.get("world"), dict):
                         base_w = _default_world()
+                        base_w["autonomy"] = bool(raw["world"].get("autonomy", True))
                         base_w["controlled_agent"] = str(raw["world"].get("controlled_agent") or "")
                         if isinstance(raw["world"].get("agents"), dict):
                             for nm in base_w["agents"]:
@@ -1199,6 +1203,8 @@ def _load_lounge():
                             }
                         if isinstance(raw["world"].get("trip_log"), list):
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
+                        if isinstance(raw["world"].get("decisions"), list):
+                            base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
                         if isinstance(raw["world"].get("graphics"), dict):
                             base_w["graphics"].update(raw["world"]["graphics"])
                         _lounge["world"] = base_w
@@ -2342,8 +2348,162 @@ def _maybe_train_context_downtime(app):
         return None
 
 
+_WORLD_SIM_INTERVAL_S = 26
+_last_world_sim = 0.0
+
+
+def autonomous_world_tick(app, force=False):
+    """Sims-style autonomous free-roam & decision engine: idle agents weigh their needs (energy/mood/spark),
+    sentient career, and town landmarks to freely decide where to go, whether to drive/patrol, or socialize."""
+    global _last_world_sim
+    _load_lounge()
+    _tick_pets()
+    now = time.time()
+    if not force and (now - _last_world_sim) < _WORLD_SIM_INTERVAL_S:
+        return None
+    with _lock:
+        w = _lounge.setdefault("world", _default_world())
+        if not force and not w.get("autonomy", True):
+            return None
+        ctrl_name = str(w.get("controlled_agent") or "")
+    try:
+        d = dispatch.get(app.cfg)
+        active, _, _ = _live_tasks(d)
+    except Exception:
+        active = []
+    # Match snapshot() task assignment order so busy agents stay at Office HQ
+    order_idx = [i for i, a in enumerate(AGENT_ROSTER) if a["name"] != ctrl_name] + [
+        i for i, a in enumerate(AGENT_ROSTER) if a["name"] == ctrl_name
+    ]
+    busy_names = {AGENT_ROSTER[order_idx[i]]["name"] for i in range(min(MAX_AGENTS, len(active)))}
+
+    _last_world_sim = now
+    seed = int(now // 5)
+    made = []
+
+    with _lock:
+        w = _lounge.setdefault("world", _default_world())
+        bldgs = list(w.get("buildings") or [])
+        decs = w.setdefault("decisions", [])
+        for idx, ag in enumerate(AGENT_ROSTER):
+            nm = ag["name"]
+            if nm in busy_names or nm == ctrl_name:
+                continue
+            pet = _lounge["pets"].get(nm) or {}
+            energy = int(pet.get("energy", 80))
+            happy = int(pet.get("happiness", 80))
+            spark = int(pet.get("spark", 80))
+            career = pet.get("career") or _DEFAULT_CAREERS.get(nm, SENTIENT_CAREERS[0])
+            c_title = str(career.get("title") or "Explorer")
+            c_low = c_title.lower()
+            cur_loc = str((w["agents"].get(nm) or {}).get("location") or "office")
+
+            # Sims-style Needs + Sentient Career Decision Tree
+            in_car = False
+            tx, tz = 0.0, 0.0
+            loc = "office"
+            activity = "Hanging out"
+            reason = ""
+            thought = ""
+            boost = {}
+
+            if energy < 54:
+                loc = "home"
+                tx, tz = (-34.0 + (idx % 2) * 2.4, -8.0 if idx % 2 == 0 else 16.0)
+                activity = "🏡 Recharging at Home"
+                reason = f"Energy low ({energy}%) — heading home to rest"
+                thought = "Need a quick recharge at home."
+                boost = {"energy": 18, "happiness": 6, "xp": 4}
+            elif happy < 68:
+                loc = "pool"
+                tx, tz = (-4.0 + idx * 2.6, 35.5)
+                activity = "🏊 Relaxing at SunDeck Pool"
+                reason = f"Mood dip ({happy}%) — hitting SunDeck Pool to unwind"
+                thought = "Poolside sun will boost my mood!"
+                boost = {"happiness": 16, "energy": 6, "xp": 5}
+            elif spark < 70:
+                dc = next((b for b in bldgs if b.get("kind") in ("data_center", "robotics_lab")), None)
+                if dc:
+                    loc = dc.get("kind")
+                    tx, tz = float(dc.get("x", 0.0)), float(dc.get("z", 0.0)) + 2.0
+                    activity = f"{dc.get('emoji','🖥️')} Tinkering at {dc.get('label')}"
+                    reason = f"Spark low ({spark}%) — optimizing systems at {dc.get('label')}"
+                    thought = f"Let's tune {dc.get('label')} for inspiration."
+                else:
+                    loc = "gym"
+                    tx, tz = (33.0 + (idx % 2) * 2.0, 20.0 + idx * 1.4)
+                    activity = "🏋️ Training at IronWorks Gym"
+                    reason = f"Spark low ({spark}%) — getting a pump at IronWorks Gym"
+                    thought = "Time for a quick gym session."
+                boost = {"spark": 15, "happiness": 6, "xp": 6}
+            else:
+                # High vitals: live out sentient career or free-roam the city!
+                roll = (seed + idx * 7) % 5
+                if ("police" in c_low or "racer" in c_low or "fire" in c_low) and roll in (0, 1, 2):
+                    in_car = True
+                    patrol_pts = [(-18.0, 16.0), (18.0, 16.0), (18.0, -16.0), (-18.0, -16.0), (0.0, 16.0)]
+                    tx, tz = patrol_pts[(seed + idx) % len(patrol_pts)]
+                    loc = "roaming"
+                    activity = f"{career.get('emoji','🚔')} {c_title} Street Patrol"
+                    reason = f"Living as {c_title} — cruising the city boulevard"
+                    thought = "Keeping the downtown streets lively!"
+                    boost = {"happiness": 8, "spark": 6, "xp": 7}
+                elif roll == 1 and bldgs:
+                    pick_b = bldgs[(seed + idx) % len(bldgs)]
+                    loc = pick_b.get("kind") or "custom"
+                    tx, tz = float(pick_b.get("x", 0.0)), float(pick_b.get("z", 0.0)) + 1.8
+                    activity = f"{pick_b.get('emoji','🏗️')} Visiting {pick_b.get('label')}"
+                    reason = f"Free-roam curiosity — checking out {pick_b.get('label')}"
+                    thought = f"Checking in on {pick_b.get('label')}."
+                    boost = {"spark": 8, "happiness": 8, "xp": 6}
+                else:
+                    zone_keys = [k for k in ("store", "gym", "pool", "home", "office") if k != cur_loc]
+                    pick_k = zone_keys[(seed + idx * 3) % len(zone_keys)]
+                    z = WORLD_ZONES[pick_k]
+                    loc = pick_k
+                    tx = z["x"] + ((idx - 1.5) * 2.0)
+                    tz = z["z"] + ((idx % 2) * 1.8)
+                    activity = f"{z['emoji']} Hanging out at {z['label']}"
+                    reason = f"Free-roam decision — headed to {z['label']}"
+                    thought = f"Feeling like visiting {z['label']}!"
+                    boost = {"happiness": 7, "spark": 5, "xp": 5}
+
+            rec = w["agents"].setdefault(nm, {})
+            rec["location"] = loc
+            rec["tx"] = round(max(-56.0, min(56.0, tx)), 2)
+            rec["tz"] = round(max(-56.0, min(56.0, tz)), 2)
+            rec["in_car"] = in_car
+            rec["activity"] = activity
+            rec["decision_reason"] = reason
+            rec["thought"] = thought
+            rec["updated"] = now
+
+            entry = {
+                "id": "dec-" + uuid.uuid4().hex[:8],
+                "at": now,
+                "agent": nm,
+                "emoji": career.get("emoji", "✨"),
+                "career": c_title,
+                "location": loc,
+                "activity": activity,
+                "reason": reason,
+                "in_car": in_car,
+            }
+            decs.append(entry)
+            del decs[:-14]
+            made.append((nm, entry, boost))
+
+    for nm, entry, boost in made:
+        if boost:
+            _boost_pet(nm, **boost)
+        _record_trip_stop(nm, entry["location"], entry["reason"])
+    if made:
+        _save_lounge()
+    return [m[1] for m in made]
+
+
 def _lounge_loop(app):
-    """Background daemon that lets idle agents talk openly, research ideas, train context/intent, and send periodic updates."""
+    """Background daemon that lets idle agents talk openly, research ideas, train context/intent, and free-roam the 3D city."""
     time.sleep(8)
     while True:
         try:
@@ -2359,6 +2519,7 @@ def _lounge_loop(app):
             if brief_elapsed >= BRIEFING_INTERVAL_S:
                 record_briefing(app, kind="periodic")
             _maybe_auto_judge_backlog(app)
+            autonomous_world_tick(app)
             if enabled and not busy:
                 _maybe_train_context_downtime(app)
         except Exception:
@@ -2988,6 +3149,36 @@ def lounge_action(app, body, ctx):
         _boost_pet(decorator, happiness=8, spark=8, xp=12)
         _save_lounge()
         return {"ok": True, "item": rec, "building_id": bldg_id, "world": _lounge["world"]}
+    if action == "world_sim_tick":
+        decs = autonomous_world_tick(app, force=True) or []
+        return {"ok": True, "decisions": decs, "world": _lounge["world"]}
+    if action == "world_autonomy":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            w["autonomy"] = bool(b["enabled"]) if "enabled" in b else (not w.get("autonomy", True))
+            on = w["autonomy"]
+        _save_lounge()
+        return {"ok": True, "autonomy": on, "world": _lounge["world"]}
+    if action == "world_interact":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        actor_nm = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        kind = str(b.get("kind") or "socialize").strip().lower()
+        target_nm = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("target") or "").strip().lower()), "")
+        acts = {
+            "workout": ("🏋️ Crushed a workout at IronWorks Gym", dict(spark=18, happiness=12, energy=-4, xp=14)),
+            "swim": ("🏊 Took a refreshing swim at SunDeck Pool", dict(happiness=22, energy=12, xp=10)),
+            "rest": ("🛏️ Took a power nap at Home", dict(energy=32, happiness=10, xp=8)),
+            "shop": ("🛒 Picked up fresh hardware at CyberMart", dict(happiness=16, spark=14, xp=10)),
+            "coffee": ("☕ Grabbed a fresh espresso", dict(energy=22, spark=14, happiness=10, xp=8)),
+            "socialize": (f"💬 Hung out & swapped ideas with {target_nm or 'locals'}", dict(happiness=16, bond=10, spark=10, xp=12)),
+        }
+        lbl, kw = acts.get(kind, acts["socialize"])
+        pet = _boost_pet(actor_nm, **kw)
+        if target_nm and target_nm != actor_nm:
+            _boost_pet(target_nm, happiness=12, bond=8, spark=8, xp=8)
+        _record_trip_stop(actor_nm, kind, lbl)
+        _save_lounge()
+        return {"ok": True, "agent": actor_nm, "activity": lbl, "pet": pet, "world": _lounge["world"]}
     if action == "world_optimize":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Nova").strip()
         opt_by = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Nova")

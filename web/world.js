@@ -155,6 +155,20 @@
       ctx.fillStyle = '#7c5538'; ctx.fillRect(0, 0, 128, 128);
       ctx.fillStyle = 'rgba(0,0,0,0.16)';
       for (let y = 0; y < 128; y += 16) ctx.fillRect(0, y, 128, 2);
+    } else if (kind === 'sidewalk') {
+      ctx.fillStyle = '#9aa3b2'; ctx.fillRect(0, 0, 128, 128);
+      ctx.strokeStyle = 'rgba(40,48,60,0.32)'; ctx.lineWidth = 2;
+      for (let x = 0; x <= 128; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 128); ctx.stroke(); }
+      for (let y = 0; y <= 128; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(128, y); ctx.stroke(); }
+    } else if (kind === 'skyline') {
+      ctx.fillStyle = '#182234'; ctx.fillRect(0, 0, 128, 128);
+      for (let y = 6; y < 122; y += 14) {
+        for (let x = 6; x < 122; x += 14) {
+          const lit = ((x * 7 + y * 13) % 5) !== 0;
+          ctx.fillStyle = lit ? 'rgba(186,230,253,0.78)' : 'rgba(30,41,59,0.9)';
+          ctx.fillRect(x, y, 9, 9);
+        }
+      }
     } else {
       ctx.fillStyle = '#e2e8f0'; ctx.fillRect(0, 0, 128, 128);
     }
@@ -252,11 +266,22 @@
     // Ground grass expanse (140 x 140)
     box(0, -0.25, 0, 140, 0.5, 140, 'grass', [0.95, 1.0, 0.92], [28, 28]);
 
-    // Asphalt Road Loop + Cross Streets
-    box(0, 0.02, 16, 86, 0.05, 7, 'road', [1, 1, 1], [12, 1]);
-    box(0, 0.02, -16, 86, 0.05, 7, 'road', [1, 1, 1], [12, 1]);
-    box(-18, 0.02, 0, 7, 0.05, 68, 'road', [1, 1, 1], [1, 10]);
-    box(18, 0.02, 0, 7, 0.05, 68, 'road', [1, 1, 1], [1, 10]);
+    // Sidewalk Boulevards & Asphalt Road Loop + Crosswalks (GTA-style city grid!)
+    box(0, 0.01, 16, 92, 0.04, 11.4, 'sidewalk', [0.88, 0.90, 0.92], [20, 2]);
+    box(0, 0.01, -16, 92, 0.04, 11.4, 'sidewalk', [0.88, 0.90, 0.92], [20, 2]);
+    box(-18, 0.01, 0, 11.4, 0.04, 74, 'sidewalk', [0.88, 0.90, 0.92], [2, 16]);
+    box(18, 0.01, 0, 11.4, 0.04, 74, 'sidewalk', [0.88, 0.90, 0.92], [2, 16]);
+    box(0, 0.03, 16, 86, 0.05, 7.2, 'road', [1, 1, 1], [12, 1]);
+    box(0, 0.03, -16, 86, 0.05, 7.2, 'road', [1, 1, 1], [12, 1]);
+    box(-18, 0.03, 0, 7.2, 0.05, 68, 'road', [1, 1, 1], [1, 10]);
+    box(18, 0.03, 0, 7.2, 0.05, 68, 'road', [1, 1, 1], [1, 10]);
+    // White Zebra Crosswalk Stripes at the 4 main intersections
+    for (const [ix, iz] of [[-18, 16], [18, 16], [-18, -16], [18, -16]]) {
+      for (let s = -2.4; s <= 2.4; s += 1.2) {
+        box(ix + s, 0.06, iz + 4.4, 0.55, 0.02, 1.8, 'plain', [0.95, 0.96, 0.98]);
+        box(ix + s, 0.06, iz - 4.4, 0.55, 0.02, 1.8, 'plain', [0.95, 0.96, 0.98]);
+      }
+    }
 
     // 1. 🏢 DISPATCH OFFICE HQ (center: 0, 0)
     box(0, 0.1, 0, 16, 0.2, 14, 'plain', [0.22, 0.24, 0.28], [4, 4]); // plaza slab
@@ -347,20 +372,39 @@
     addRoom(0, 44.5, 9.5, 3.8, 5.5, 'wood', [0.85, 0.72, 0.56], 'plain', [0.18, 0.65, 0.85], [0.78, 0.68, 0.54], 'north');
     box(0, 0.6, 46.0, 5.2, 1.0, 0.9, 'wood', [0.58, 0.40, 0.25]); // cabana bar counter
 
-    // Trees & Streetlights lining the town
-    const trees = [
-      [-12, -26], [12, -26], [-24, -22], [24, -26], [-24, 32], [24, 36],
-      [-13, 34], [13, 34], [-44, 4], [44, 4], [-10, -8], [10, 8],
-    ];
+    // Palm Trees lining the GTA-style coastal boulevard + Oak park trees
+    const palms = [[-11, 21.5], [11, 21.5], [-11, -21.5], [11, -21.5], [-24, 21.5], [24, 21.5], [-24, -21.5], [24, -21.5], [-10, 10.5], [10, 10.5]];
+    palms.forEach(([px, pz]) => {
+      box(px, 2.8, pz, 0.48, 5.6, 0.48, 'wood', [0.62, 0.48, 0.34]);
+      box(px, 5.7, pz, 4.4, 0.35, 1.1, 'grass', [0.30, 0.76, 0.34], [2, 1]);
+      box(px, 5.7, pz, 1.1, 0.35, 4.4, 'grass', [0.34, 0.80, 0.36], [1, 2]);
+      box(px, 6.1, pz, 2.8, 0.35, 2.8, 'grass', [0.40, 0.85, 0.40], [1, 1], 0, Math.PI / 4);
+    });
+    const trees = [[-12, -28], [12, -28], [-24, 34], [24, 36], [-13, 34], [13, 34], [-44, 4], [44, 4]];
     trees.forEach(([tx, tz]) => {
       box(tx, 1.5, tz, 0.7, 3.0, 0.7, 'wood', [0.52, 0.36, 0.24]);
       box(tx, 3.8, tz, 3.2, 2.6, 3.2, 'grass', [0.35, 0.72, 0.38], [2, 2]);
       box(tx, 5.4, tz, 2.1, 1.5, 2.1, 'grass', [0.42, 0.82, 0.42], [2, 2]);
     });
-    const lamps = [[-14, 12], [14, 12], [-14, -12], [14, -12], [-14, 22], [14, 22]];
+    // Streetlights & Neon ScrapWired Boulevard Billboard
+    const lamps = [[-12.5, 11.2], [12.5, 11.2], [-12.5, -11.2], [12.5, -11.2], [-12.5, 21.2], [12.5, 21.2]];
     lamps.forEach(([lx, lz]) => {
-      box(lx, 2.5, lz, 0.22, 5.0, 0.22, 'plain', [0.22, 0.26, 0.32]);
-      box(lx, 5.1, lz, 0.7, 0.35, 0.7, 'plain', [1.0, 0.92, 0.62], [1, 1], 0.85);
+      box(lx, 2.7, lz, 0.22, 5.4, 0.22, 'plain', [0.22, 0.26, 0.32]);
+      box(lx, 5.45, lz, 0.85, 0.35, 0.85, 'plain', [1.0, 0.92, 0.62], [1, 1], 0.85);
+    });
+    // Glowing Neon City Billboard overlooking the main intersection
+    box(23.5, 4.0, -23.5, 0.45, 8.0, 0.45, 'plain', [0.24, 0.28, 0.35]);
+    box(23.5, 7.6, -23.5, 8.6, 3.4, 0.38, 'plain', [0.10, 0.14, 0.22], [1, 1], 0.15, -Math.PI / 4);
+    box(23.3, 7.6, -23.3, 7.8, 2.6, 0.16, 'plain', [0.95, 0.42, 0.22], [1, 1], 0.72, -Math.PI / 4);
+    // Distant Downtown GTA-Style Coastal High-Rise Skyline framing the horizon!
+    const skyline = [
+      [-62, -62, 12, 26, 12], [-42, -66, 14, 36, 12], [-18, -68, 13, 30, 12], [16, -68, 15, 42, 13], [44, -64, 14, 28, 12], [64, -56, 12, 34, 12],
+      [66, -18, 12, 32, 14], [66, 18, 13, 28, 13], [60, 56, 14, 24, 12], [-64, 52, 14, 26, 12], [-66, 6, 12, 30, 14],
+    ];
+    skyline.forEach(([sx, sz, sw, sh, sd]) => {
+      box(sx, sh / 2, sz, sw, sh, sd, 'skyline', [0.85, 0.90, 0.98], [2, Math.max(3, Math.round(sh / 6))], 0.14);
+      box(sx, sh + 0.5, sz, sw * 0.6, 1.0, sd * 0.6, 'plain', [0.18, 0.22, 0.30]);
+      box(sx, sh + 1.4, sz, 0.6, 0.6, 0.6, 'plain', [1.0, 0.22, 0.25], [1, 1], 0.9); // aviation warning beacon
     });
     return objs;
   }
@@ -393,18 +437,28 @@
       { id: 'car-1', label: 'CyberCoupe', col: [0.85, 0.47, 0.34], x: -10, z: 16, yaw: 0 },
       { id: 'car-2', label: 'NeonGT', col: [0.22, 0.74, 0.97], x: 12, z: -16, yaw: Math.PI / 2 },
       { id: 'car-3', label: 'EmeraldEV', col: [0.25, 0.73, 0.31], x: -18, z: -12, yaw: Math.PI },
+      { id: 'car-4', label: 'MetroCruiser', col: [0.12, 0.16, 0.24], x: 18, z: 6, yaw: 0, police: true },
     ],
+    npcTraffic: [
+      { seg: 0, t: 0.15, col: [0.92, 0.25, 0.28], speed: 0.055 },
+      { seg: 1, t: 0.45, col: [0.95, 0.78, 0.22], speed: 0.048 },
+      { seg: 2, t: 0.75, col: [0.88, 0.90, 0.95], speed: 0.052 },
+    ],
+    autonomy: true,
+    decisions: [],
     buildings: [],
     interiors: {},
     insideBuilding: null,
     decorBarEl: null,
     decorLabelEl: null,
+    skyCanvas: null,
     camMode: 'fpv', // fpv (1st Person) | third (3rd Person) | dog (Low / Dog POV)
-    graphics: { quality: 'high', detail_level: 2 },
-    texUltra: false,
+    graphics: { quality: 'ultra', detail_level: 3 },
+    texUltra: true,
     lastZoneId: '',
     doorCooldown: 0,
     syncTimer: 0,
+    speedMph: 0,
   };
 
   const STATIC_INTERIORS = [
@@ -488,6 +542,8 @@
       glass: makeTexture(gl, 'glass', ultra),
       water: makeTexture(gl, 'water', ultra),
       wood: makeTexture(gl, 'wood', ultra),
+      sidewalk: makeTexture(gl, 'sidewalk', ultra),
+      skyline: makeTexture(gl, 'skyline', ultra),
       plain: makeTexture(gl, 'plain', ultra),
     };
   }
@@ -499,6 +555,8 @@
     const wData = officeData.lounge && officeData.lounge.world;
     if (wData && Array.isArray(wData.buildings)) world.buildings = wData.buildings;
     if (wData && wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
+    if (wData && typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
+    if (wData && Array.isArray(wData.decisions)) world.decisions = wData.decisions;
     if (wData && wData.graphics) {
       world.graphics = wData.graphics;
       const wantUltra = wData.graphics.quality === 'ultra' || (wData.graphics.detail_level || 0) >= 3;
@@ -510,19 +568,27 @@
       const p = pets[nm] || {};
       a.busy = s.state !== 'idle';
       a.level = p.level || 1;
+      a.mood = p.mood || 'focused';
+      a.energy = typeof p.energy === 'number' ? p.energy : 80;
+      a.happiness = typeof p.happiness === 'number' ? p.happiness : 80;
       a.emoji = (p.avatar && p.avatar.emoji) || '✨';
       a.career = p.career || null;
       if (a.busy) {
         a.location = 'office';
+        a.in_car = false;
         a.tx = i % 2 === 0 ? -3.2 : 3.2;
         a.tz = i < 2 ? -2.0 : 2.6;
         a.activity = '⚡ Working at Office HQ';
+        a.thought = '';
       } else if (wData && wData.agents && wData.agents[nm] && world.controlWho !== nm) {
         const wa = wData.agents[nm];
         a.location = wa.location || 'office';
+        a.in_car = !!wa.in_car;
         a.tx = typeof wa.tx === 'number' ? wa.tx : (typeof wa.x === 'number' ? wa.x : a.tx);
         a.tz = typeof wa.tz === 'number' ? wa.tz : (typeof wa.z === 'number' ? wa.z : a.tz);
         a.activity = wa.activity || 'Exploring';
+        a.thought = wa.thought || '';
+        a.decision_reason = wa.decision_reason || '';
       }
     });
   }
@@ -625,6 +691,46 @@
     } catch (e) { CBM.toast(e.message || 'Could not switch career'); }
   }
 
+  async function triggerSimStep() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'world_sim_tick' });
+      if (r && r.ok && r.world) {
+        syncFromOfficeData({ slots: [], lounge: { world: r.world, pets: {} } });
+        const n = (r.decisions || []).length;
+        CBM.toast(n ? `🧠 ${n} agent(s) made new autonomous Sims decisions!` : 'All agents are currently busy or controlled');
+      }
+    } catch (e) { CBM.toast(e.message || 'Sim tick failed'); }
+  }
+
+  async function toggleAutonomy() {
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'world_autonomy', enabled: !world.autonomy });
+      if (r && r.ok) {
+        world.autonomy = !!r.autonomy;
+        CBM.toast(`🧠 Autonomous Free-Roam: ${world.autonomy ? 'ON' : 'OFF'}`);
+      }
+    } catch (e) {}
+  }
+
+  async function interactNearby() {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    // 1. Check if near another agent to socialize!
+    const nearAg = world.agents.find((a) => a.name !== world.controlWho && Math.hypot(a.x - world.cam.x, a.z - world.cam.z) < 7.5);
+    let kind = 'socialize', target = nearAg ? nearAg.name : '';
+    if (!nearAg) {
+      const b = world.insideBuilding;
+      if (b && b.id.startsWith('home')) kind = 'rest';
+      else if (b && b.id === 'gym') kind = 'workout';
+      else if (b && b.id === 'store') kind = 'shop';
+      else if (Math.hypot(world.cam.x, world.cam.z - 34) < 14) kind = 'swim';
+      else kind = 'coffee';
+    }
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'world_interact', agent: who, kind, target });
+      if (r && r.ok) CBM.toast(`${r.activity} (+XP & Sims Vitals!)`);
+    } catch (e) { CBM.toast(e.message || 'Could not interact'); }
+  }
+
   async function sendAgentTo(agentName, zoneId) {
     try {
       const r = await CBM.api('/api/office/lounge', { action: 'world_move', agent: agentName, location: zoneId });
@@ -685,7 +791,7 @@
   }
 
   function initWebGL(cv) {
-    const gl = cv.getContext('webgl', { antialias: true });
+    const gl = cv.getContext('webgl', { antialias: true, alpha: true });
     if (!gl) return null;
     gl.enable(gl.DEPTH_TEST);
     const prog = createProgram(gl);
@@ -734,7 +840,20 @@
     if (len > 0.01) {
       cam.x = Math.max(-64, Math.min(64, cam.x + (mx / len) * speed * dt));
       cam.z = Math.max(-64, Math.min(64, cam.z + (mz / len) * speed * dt));
+      world.speedMph = Math.round(speed * 2.2);
+    } else {
+      world.speedMph = 0;
     }
+    // Advance ambient GTA-style city traffic smoothly along the boulevard loop
+    const loopPts = [[-18, 16], [18, 16], [18, -16], [-18, -16]];
+    world.npcTraffic.forEach((nc) => {
+      nc.t += nc.speed * dt;
+      if (nc.t >= 1) { nc.t -= 1; nc.seg = (nc.seg + 1) % 4; }
+      const a = loopPts[nc.seg], b = loopPts[(nc.seg + 1) % 4];
+      nc.x = a[0] + (b[0] - a[0]) * nc.t;
+      nc.z = a[1] + (b[1] - a[1]) * nc.t;
+      nc.yaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
+    });
     if (world.inCarId) {
       const car = world.cars.find((c) => c.id === world.inCarId);
       if (car) { car.x = cam.x; car.z = cam.z; car.yaw = cam.yaw; }
@@ -795,15 +914,19 @@
       }
     }
 
-    // Smoothly walk all agents toward their target locations (auto-sprinting back to Office HQ if busy!)
+    // Smoothly walk or drive all agents toward their autonomous Sims target locations!
     world.agents.forEach((a) => {
       if (world.controlWho === a.name && !a.busy) return;
       const dx = a.tx - a.x, dz = a.tz - a.z;
       const dist = Math.hypot(dx, dz);
       if (dist > 0.35) {
-        const sp = a.busy ? 14.0 : 5.2;
+        const sp = a.busy ? 14.0 : (a.in_car ? 12.5 : 5.4);
         a.x += (dx / dist) * Math.min(dist, sp * dt);
         a.z += (dz / dist) * Math.min(dist, sp * dt);
+        a.yaw = Math.atan2(dx, dz);
+        a.walking = true;
+      } else {
+        a.walking = false;
       }
     });
   }
@@ -815,13 +938,56 @@
     const nowSec = ts / 1000;
     stepWorld(dt, nowSec);
 
-    const cv = world.canvas, hcv = world.hudCanvas;
+    const cv = world.canvas, hcv = world.hudCanvas, scv = world.skyCanvas;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = Math.max(300, Math.floor(cv.clientWidth * dpr));
     const H = Math.max(220, Math.floor(cv.clientHeight * dpr));
     if (cv.width !== W || cv.height !== H) {
       cv.width = W; cv.height = H;
       if (hcv) { hcv.width = W; hcv.height = H; }
+      if (scv) { scv.width = W; scv.height = H; }
+    }
+
+    // 0. Draw GTA-style Coastal Atmospheric Sky Gradient + Sun/Moon + Drifting Clouds behind WebGL!
+    if (scv) {
+      const sctx = scv.getContext('2d');
+      const g = sctx.createLinearGradient(0, 0, 0, H);
+      if (world.sky === 'night') {
+        g.addColorStop(0, '#040814'); g.addColorStop(0.55, '#0c1830'); g.addColorStop(1, '#18263d');
+      } else if (world.sky === 'sunset') {
+        g.addColorStop(0, '#1e2a54'); g.addColorStop(0.45, '#b84c42'); g.addColorStop(0.78, '#f59e56'); g.addColorStop(1, '#ffd59a');
+      } else {
+        g.addColorStop(0, '#1b64b8'); g.addColorStop(0.52, '#5ca8e6'); g.addColorStop(0.86, '#b8def8'); g.addColorStop(1, '#dceef9');
+      }
+      sctx.fillStyle = g;
+      sctx.fillRect(0, 0, W, H);
+      // Glowing Sun or Moon disc shifted gently with camera yaw
+      const sunX = ((0.68 - (world.cam.yaw / (Math.PI * 2)) % 1) + 1) % 1 * W;
+      const sunY = (world.sky === 'sunset' ? 0.36 : 0.20) * H + world.cam.pitch * H * 0.45;
+      const rad = (world.sky === 'night' ? 18 : 34) * dpr;
+      const sg = sctx.createRadialGradient(sunX, sunY, rad * 0.15, sunX, sunY, rad * 2.6);
+      if (world.sky === 'night') {
+        sg.addColorStop(0, 'rgba(226,238,255,0.95)'); sg.addColorStop(0.4, 'rgba(148,184,255,0.28)'); sg.addColorStop(1, 'rgba(148,184,255,0)');
+      } else {
+        sg.addColorStop(0, 'rgba(255,250,224,0.98)'); sg.addColorStop(0.35, 'rgba(255,208,128,0.42)'); sg.addColorStop(1, 'rgba(255,200,120,0)');
+      }
+      sctx.fillStyle = sg;
+      sctx.beginPath(); sctx.arc(sunX, sunY, rad * 2.6, 0, Math.PI * 2); sctx.fill();
+      if (world.sky === 'night') {
+        sctx.fillStyle = 'rgba(255,255,255,0.72)';
+        for (let i = 0; i < 42; i++) {
+          const sx = ((i * 97 + 13) % 100) / 100 * W;
+          const sy = ((i * 53 + 7) % 52) / 100 * H;
+          sctx.fillRect(sx, sy, 1.6 * dpr, 1.6 * dpr);
+        }
+      } else {
+        sctx.fillStyle = world.sky === 'sunset' ? 'rgba(255,214,175,0.26)' : 'rgba(255,255,255,0.28)';
+        for (let i = 0; i < 6; i++) {
+          const cx = (((i * 0.19 + nowSec * 0.004) % 1.2) - 0.1) * W;
+          const cy = (0.12 + (i % 3) * 0.09) * H;
+          sctx.beginPath(); sctx.ellipse(cx, cy, 78 * dpr, 18 * dpr, 0, 0, Math.PI * 2); sctx.fill();
+        }
+      }
     }
 
     const gl = world.gl || initWebGL(cv);
@@ -829,12 +995,12 @@
     gl.viewport(0, 0, W, H);
 
     const skyPal = world.sky === 'night'
-      ? { bg: [0.05, 0.08, 0.16], sun: [-0.3, 0.6, -0.5] }
+      ? { bg: [0.07, 0.11, 0.20], sun: [-0.3, 0.6, -0.5] }
       : world.sky === 'sunset'
-        ? { bg: [0.76, 0.42, 0.32], sun: [0.8, 0.28, -0.4] }
-        : { bg: [0.46, 0.72, 0.94], sun: [0.55, 0.85, 0.35] };
+        ? { bg: [0.85, 0.52, 0.36], sun: [0.8, 0.28, -0.4] }
+        : { bg: [0.68, 0.85, 0.96], sun: [0.55, 0.85, 0.35] };
 
-    gl.clearColor(skyPal.bg[0], skyPal.bg[1], skyPal.bg[2], 1.0);
+    gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const proj = mat4Persp(68 * Math.PI / 180, W / H, 0.2, 220);
@@ -958,27 +1124,80 @@
       });
     });
 
-    // 2. Draw 3 Drivable 3D Cars
+    // 1.9 Animated GTA-Style Intersection Traffic Lights
+    const sigPhase = Math.floor(nowSec / 4.5) % 3; // 0: green, 1: yellow, 2: red
+    const sigCol = sigPhase === 0 ? [0.22, 0.95, 0.38] : sigPhase === 1 ? [0.98, 0.82, 0.18] : [0.98, 0.22, 0.22];
+    for (const [tx, tz] of [[-14.2, 12.2], [14.2, 12.2], [-14.2, -12.2], [14.2, -12.2]]) {
+      drawBox(gl, u, vp, tx, 2.8, tz, 0.22, 5.6, 0.22, 'plain', [0.18, 0.20, 0.25]);
+      drawBox(gl, u, vp, tx, 5.2, tz, 0.52, 1.15, 0.42, 'plain', [0.10, 0.12, 0.15]);
+      drawBox(gl, u, vp, tx, 5.2, tz, 0.56, 0.35, 0.46, 'plain', sigCol, [1, 1], 0.95);
+    }
+
+    // Helper: detailed multi-part GTA-style 3D vehicle (chassis, cabin, 4 wheels, headlights, taillights, police lightbar)
+    const drawVehicle = (vx, vz, vyaw, col, police) => {
+      const sy = Math.sin(vyaw), cy = Math.cos(vyaw);
+      drawBox(gl, u, vp, vx, 0.58, vz, 2.25, 0.72, 4.5, 'plain', col, [1, 1], 0.08, vyaw);
+      drawBox(gl, u, vp, vx, 1.18, vz, 1.85, 0.58, 2.25, 'glass', [0.78, 0.92, 1.0], [1, 1], 0.16, vyaw);
+      // 4 Dark Wheels
+      for (const [wx, wz] of [[-1.08, 1.35], [1.08, 1.35], [-1.08, -1.35], [1.08, -1.35]]) {
+        drawBox(gl, u, vp, vx + wx * cy + wz * sy, 0.36, vz - wx * sy + wz * cy, 0.32, 0.68, 0.72, 'plain', [0.10, 0.11, 0.14], [1, 1], 0.02, vyaw);
+      }
+      // Glowing White Headlights (front) & Red Taillights (rear)
+      drawBox(gl, u, vp, vx + sy * 2.26, 0.58, vz + cy * 2.26, 1.8, 0.22, 0.14, 'plain', [1.0, 0.98, 0.85], [1, 1], 0.92, vyaw);
+      drawBox(gl, u, vp, vx - sy * 2.26, 0.58, vz - cy * 2.26, 1.8, 0.20, 0.14, 'plain', [1.0, 0.18, 0.18], [1, 1], 0.85, vyaw);
+      if (police) {
+        const fl = Math.sin(nowSec * 10.0) > 0;
+        drawBox(gl, u, vp, vx - cy * 0.42, 1.56, vz + sy * 0.42, 0.55, 0.20, 0.28, 'plain', [1.0, 0.16, 0.20], [1, 1], fl ? 0.98 : 0.12, vyaw);
+        drawBox(gl, u, vp, vx + cy * 0.42, 1.56, vz - sy * 0.42, 0.55, 0.20, 0.28, 'plain', [0.18, 0.55, 1.0], [1, 1], fl ? 0.12 : 0.98, vyaw);
+      }
+    };
+
+    // 2. Draw Drivable 3D Cars + Ambient GTA-Style City Traffic
     world.cars.forEach((car) => {
-      if (world.inCarId === car.id && world.camMode !== 'third') return; // show car exterior in 3rd person!
-      drawBox(gl, u, vp, car.x, 0.55, car.z, 2.2, 0.75, 4.4, 'plain', car.col, [1, 1], 0.08, car.yaw);
-      drawBox(gl, u, vp, car.x, 1.18, car.z, 1.85, 0.62, 2.3, 'glass', [0.75, 0.9, 1.0], [1, 1], 0.12, car.yaw);
+      if (world.inCarId === car.id && world.camMode !== 'third') return;
+      drawVehicle(car.x, car.z, car.yaw, car.col, !!car.police);
+    });
+    world.npcTraffic.forEach((nc) => {
+      if (typeof nc.x === 'number') drawVehicle(nc.x, nc.z, nc.yaw || 0, nc.col, false);
     });
 
-    // 3. Draw the 4 Living Agents in 3D World Space (including controlled agent when in 3rd Person!)
+    // Helper: Articulated Sims-Style 3D Agent (legs, torso, arms, head, + glowing Sims Plumbob mood diamond!)
+    const drawSimsAgent = (ax, az, ayaw, rgb, mood, walking, busy, idx) => {
+      const stride = walking ? Math.sin(nowSec * 9.5 + idx) * 0.24 : 0;
+      const bob = walking ? Math.abs(Math.sin(nowSec * 9.5 + idx)) * 0.08 : Math.sin(nowSec * 3.2 + idx) * 0.04;
+      const cy = Math.cos(ayaw), sy = Math.sin(ayaw);
+      // Legs
+      drawBox(gl, u, vp, ax - cy * 0.18 + sy * stride, 0.36, az + sy * 0.18 + cy * stride, 0.24, 0.72, 0.26, 'plain', [0.16, 0.20, 0.28], [1, 1], 0.04, ayaw);
+      drawBox(gl, u, vp, ax + cy * 0.18 - sy * stride, 0.36, az - sy * 0.18 - cy * stride, 0.24, 0.72, 0.26, 'plain', [0.16, 0.20, 0.28], [1, 1], 0.04, ayaw);
+      // Torso & Arms
+      drawBox(gl, u, vp, ax, 1.12 + bob, az, 0.68, 0.86, 0.42, 'plain', rgb, [1, 1], busy ? 0.35 : 0.14, ayaw);
+      drawBox(gl, u, vp, ax - cy * 0.44 - sy * stride * 0.7, 1.08 + bob, az + sy * 0.44 - cy * stride * 0.7, 0.20, 0.72, 0.22, 'plain', rgb, [1, 1], 0.10, ayaw);
+      drawBox(gl, u, vp, ax + cy * 0.44 + sy * stride * 0.7, 1.08 + bob, az - sy * 0.44 + cy * stride * 0.7, 0.20, 0.72, 0.22, 'plain', rgb, [1, 1], 0.10, ayaw);
+      // Head
+      drawBox(gl, u, vp, ax, 1.84 + bob, az, 0.50, 0.52, 0.50, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08, ayaw);
+      // Rotating Glowing Sims Plumbob Mood Diamond above head!
+      const pCol = busy ? [0.22, 0.95, 0.42]
+        : mood === 'in_the_zone' ? [0.18, 0.96, 0.48]
+        : mood === 'happy' ? [0.22, 0.86, 1.0]
+        : mood === 'sleepy' ? [0.98, 0.45, 0.35]
+        : [0.98, 0.80, 0.22];
+      drawBox(gl, u, vp, ax, 2.48 + Math.sin(nowSec * 3.5 + idx) * 0.08, az, 0.22, 0.42, 0.22, 'plain', pCol, [1, 1], 0.92, nowSec * 1.8 + idx);
+    };
+
+    // 3. Draw the 4 Living Sims Agents in 3D World Space (cruising in cars or walking!)
     world.agents.forEach((a, i) => {
       const isMe = world.controlWho === a.name;
       if (isMe && (world.camMode !== 'third' || world.inCarId)) return;
-      const bob = Math.sin(nowSec * 4.2 + i) * 0.08;
+      if (a.in_car && !isMe) {
+        const isCop = a.career && /police|fire/i.test(a.career.title || '');
+        drawVehicle(a.x, a.z, a.yaw || 0, isCop ? [0.12, 0.16, 0.24] : AGENT_RGB[i], isCop);
+        return;
+      }
       const rgb = a.busy ? [0.25, 0.85, 0.42] : AGENT_RGB[i];
-      const yaw = isMe ? world.cam.yaw : 0;
-      drawBox(gl, u, vp, a.x, 0.95 + bob, a.z, 0.72, 1.15, 0.55, 'plain', rgb, [1, 1], a.busy ? 0.35 : 0.15, yaw);
-      drawBox(gl, u, vp, a.x, 1.85 + bob, a.z, 0.58, 0.58, 0.58, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08, yaw);
+      drawSimsAgent(a.x, a.z, isMe ? world.cam.yaw : (a.yaw || 0), rgb, a.mood, !!a.walking || (isMe && world.speedMph > 0), a.busy, i);
     });
     if (world.controlWho === 'Owner' && world.camMode === 'third' && !world.inCarId) {
-      const bob = Math.sin(nowSec * 4.5) * 0.06;
-      drawBox(gl, u, vp, world.cam.x, 0.95 + bob, world.cam.z, 0.72, 1.15, 0.55, 'plain', [0.95, 0.72, 0.28], [1, 1], 0.18, world.cam.yaw);
-      drawBox(gl, u, vp, world.cam.x, 1.85 + bob, world.cam.z, 0.58, 0.58, 0.58, 'plain', [0.95, 0.85, 0.76], [1, 1], 0.08, world.cam.yaw);
+      drawSimsAgent(world.cam.x, world.cam.z, world.cam.yaw, [0.95, 0.72, 0.28], 'in_the_zone', world.speedMph > 0, false, 9);
     }
 
     // 4. Draw Crisp 2D HUD Overlay (Proximity-Scaled Labels, Hidden Inside Buildings, Crosshair, Mini-Map Radar)
@@ -1037,22 +1256,38 @@
         ctx.fillStyle = a.busy ? '#4ade80' : AGENT_HEX[i];
         ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
       });
-      // Top-Left Controlled Agent Status Badge
-      if (world.controlWho !== 'Owner') {
+      // Top-Left Controlled Agent Status + Live Autonomous Sims Decisions Ticker!
+      ctx.font = `700 ${Math.round(9.5 * dpr)}px ui-monospace, monospace`;
+      ctx.textAlign = 'left';
+      let topY = 10 * dpr;
+      if (world.controlWho !== 'Owner' || world.inCarId) {
         const me = world.agents.find((a) => a.name === world.controlWho);
-        const cStr = me && me.career ? `${me.career.emoji || ''} ${me.career.title}` : 'Exploring';
-        const qStr = world.texUltra ? 'ULTRA' : 'HIGH';
+        const cStr = me && me.career ? `${me.career.emoji || ''} ${me.career.title}` : 'Free Roam';
         const camStr = world.camMode === 'third' ? '3rd' : world.camMode === 'dog' ? 'Dog' : '1st';
-        const badge = `🕹 ${world.controlWho} · ${cStr} · ${camStr} · ${qStr}`;
-        ctx.font = `700 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
-        ctx.textAlign = 'left';
+        const spdStr = world.inCarId ? ` · 🚗 ${world.speedMph} MPH` : '';
+        const badge = `🕹 ${world.controlWho} · ${cStr} · ${camStr}${spdStr}`;
         const bw = ctx.measureText(badge).width + 16 * dpr;
         ctx.fillStyle = 'rgba(13,17,23,0.84)';
-        ctx.fillRect(10 * dpr, 10 * dpr, bw, 20 * dpr);
+        ctx.fillRect(10 * dpr, topY, bw, 19 * dpr);
         ctx.fillStyle = '#38bdf8';
-        ctx.fillText(badge, 18 * dpr, 24 * dpr);
-        ctx.textAlign = 'center';
+        ctx.fillText(badge, 18 * dpr, topY + 13 * dpr);
+        topY += 23 * dpr;
       }
+      // Show latest 2 autonomous Sims agent decisions cleanly in top-left
+      const latestDecs = (world.decisions || []).slice(-2).reverse();
+      if (latestDecs.length && !world.insideBuilding) {
+        ctx.font = `600 ${Math.round(8.6 * dpr)}px ui-monospace, monospace`;
+        latestDecs.forEach((dec) => {
+          const line = `🧠 ${dec.agent}: ${dec.reason || dec.activity}`.slice(0, 52);
+          const lw = Math.min(W * 0.42, ctx.measureText(line).width + 14 * dpr);
+          ctx.fillStyle = 'rgba(13,17,23,0.72)';
+          ctx.fillRect(10 * dpr, topY, lw, 16 * dpr);
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillText(line, 16 * dpr, topY + 11 * dpr);
+          topY += 18 * dpr;
+        });
+      }
+      ctx.textAlign = 'center';
       // Center Crosshair
       ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.6 * dpr;
       ctx.beginPath();
@@ -1097,7 +1332,8 @@
   function mount(officeData) {
     syncFromOfficeData(officeData);
     if (!world.canvas) {
-      world.canvas = h('canvas', { style: 'width:100%;height:100%;display:block;touch-action:none;cursor:grab' });
+      world.skyCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none' });
+      world.canvas = h('canvas', { style: 'position:relative;width:100%;height:100%;display:block;touch-action:none;cursor:grab;background:transparent' });
       world.hudCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none' });
       const startLook = (x, y) => { world.lookDrag = { x, y }; };
       const moveLook = (x, y) => {
@@ -1119,6 +1355,7 @@
         world.keys[k] = true;
         if (k === 'e' && world.canvas && world.canvas.isConnected) toggleCar();
         if (k === 'v' && world.canvas && world.canvas.isConnected) cycleCamMode();
+        if (k === 'f' && world.canvas && world.canvas.isConnected) interactNearby();
       });
       window.addEventListener('keyup', (e) => { delete world.keys[e.key.toLowerCase()]; });
     }
@@ -1187,6 +1424,9 @@
       h('button', { class: 'small', title: 'Controlled agent optimizes 3D World textures & lighting', onclick: optimizeWorldImagery }, '✨ Optimize'),
       h('button', { class: 'small', title: 'Pick a new sentient daily career (e.g. Police Officer)', onclick: switchControlledCareer }, '🎭 Career'),
       h('button', { class: 'small', title: 'Share where you went & what you did with the Office team', onclick: shareOutingReport }, '📢 Share'),
+      h('button', { class: 'small', title: 'Toggle autonomous Sims free-roam decisions', onclick: toggleAutonomy }, world.autonomy ? '🧠 Auto-Sim: ON' : '🧠 Auto-Sim: OFF'),
+      h('button', { class: 'small', title: 'Have idle agents make a Sims decision right now', onclick: triggerSimStep }, '⚡ Sim Step'),
+      h('button', { class: 'small', title: 'Socialize with nearby agent or use venue [F]', onclick: interactNearby }, '✨ Interact [F]'),
       h('button', { class: 'small', onclick: returnToOfficeDoor }, '🚪 Office'),
       h('button', { class: 'small', onclick: toggleCar }, '🚗 Drive'),
       h('button', { class: 'small', onclick: () => { world.sky = world.sky === 'day' ? 'sunset' : world.sky === 'sunset' ? 'night' : 'day'; } }, '☀️/🌙'),
@@ -1239,6 +1479,7 @@
     },
       topControls,
       h('div', { style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;background:#0b101b' },
+        world.skyCanvas,
         world.canvas,
         world.hudCanvas,
         world.decorBarEl,
@@ -1254,5 +1495,6 @@
     mount, syncFromOfficeData, sendAgentTo, toggleFullscreen,
     enterFromOfficeDoor, returnToOfficeDoor, buildNewStructure,
     optimizeWorldImagery, shareOutingReport, switchControlledCareer,
+    triggerSimStep, toggleAutonomy, interactNearby,
   };
 })();

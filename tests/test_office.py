@@ -826,6 +826,17 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(rm["ok"] and rm["removed"])
                 self.assertEqual(len(office._lounge["world"]["interiors"]["home_north"]), 0)
 
+                # 7. Autonomous Sims free-roam decision tick moves idle agents based on needs/career & logs decisions
+                office._lounge["pets"]["Vega"]["energy"] = 35
+                sim = office.lounge_action(_App, {"action": "world_sim_tick"}, {"actor": "local"})
+                self.assertTrue(sim["ok"])
+                self.assertGreaterEqual(len(sim["decisions"]), 2)
+                self.assertEqual(office._lounge["world"]["agents"]["Vega"]["location"], "home")
+                # Interactive world activity boosts vitals
+                inter = office.lounge_action(_App, {"action": "world_interact", "agent": "Atlas", "kind": "swim"}, {"actor": "local"})
+                self.assertTrue(inter["ok"])
+                self.assertIn("SunDeck Pool", inter["activity"])
+
 
 if __name__ == "__main__":
     unittest.main()
