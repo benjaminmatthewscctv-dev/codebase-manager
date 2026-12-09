@@ -105,7 +105,8 @@
   }
 
   const world = {
-    mountEl: null, skyCanvas: null, canvas: null, hudCanvas: null, drawerEl: null, mapBarEl: null,
+    mountEl: null, viewportEl: null, skyCanvas: null, canvas: null, hudCanvas: null, drawerEl: null, mapBarEl: null,
+    navModeBtnEl: null, resizeObs: null,
     drawerTab: '', // '' | 'social' | 'missions' | 'builder'
     showMapBar: false,
     renderer: null, scene: null, camera: null, sunLight: null, hemiLight: null,
@@ -122,12 +123,17 @@
     dynamicSig: '', propsSig: '', decorSig: '', missionSig: '', visitorSig: '',
     visitorMeshes: {},
     raf: 0, lastTs: 0, keys: {},
-    // Mobile Multi-Touch Analog Thumbstick + Simultaneous Right-Thumb Look
+    // Mobile Multi-Touch Analog Thumbstick + Simultaneous Pan / Pinch-Zoom / Tilt / Orbit
     joyTouchId: null, joyOrigin: { x: 0, y: 0 }, joyVec: { x: 0, y: 0 }, joyKnobEl: null,
     lookTouchId: null, lookDrag: null,
+    navMode: 'orbit', // 'orbit' | 'pan'
+    zoomDist: 6.8,
+    panOffset: { x: 0, z: 0 },
+    canvasTouches: new Map(),
+    pinchState: null,
     weather: 'sunset', shaderPreset: 'vice_sunset', autonomy: true,
-    controlWho: 'Owner', camMode: 'fpv', inCarId: null, fullscreen: false,
-    cam: { x: 0, y: 1.75, z: 20, vy: 0, yaw: 0, pitch: -0.04, speed: 0 },
+    controlWho: 'Owner', camMode: 'third', inCarId: null, fullscreen: false,
+    cam: { x: 0, y: 1.75, z: 20, vy: 0, yaw: 0, pitch: -0.26, speed: 0 },
     speedMph: 0,
     insideBuilding: null, decorBarEl: null, decorLabelEl: null,
     decisions: [], relationships: {}, buildings: [], cityProps: [], missions: [], visitors: [], socialFeed: [], rulesets: {},
@@ -743,7 +749,9 @@
 
   function streamEarthAroundCamera(force) {
     if (!world.earthMode && world.camMode !== 'godseye') return;
-    const ix = Math.round(world.cam.x / 320), iz = Math.round(world.cam.z / 320);
+    const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
+    const fz = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
+    const ix = Math.round(fx / 320), iz = Math.round(fz / 320);
     const anchorKey = `${(world.geoAnchor && world.geoAnchor.origin_lat) || 25.77}:${(world.geoAnchor && world.geoAnchor.origin_lon) || -80.19}:${ix}:${iz}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
@@ -770,9 +778,10 @@
         world.inCarId = null;
         if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
         clearEarthCache();
+        world.panOffset.x = 0; world.panOffset.z = 0;
         world.cam.x = 0; world.cam.z = 14; world.cam.y = 1.75; world.cam.yaw = Math.PI; world.cam.speed = 0;
         if (preferAerial) {
-          world.earthAlt = 125;
+          world.earthAlt = 125; world.zoomDist = 125;
           cycleCamMode('godseye');
         } else if (world.camMode === 'godseye') {
           cycleCamMode('third');
@@ -809,6 +818,7 @@
         world.inCarId = null;
         if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
         clearEarthCache();
+        world.panOffset.x = 0; world.panOffset.z = 0;
         world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = 1.75; world.cam.yaw = Math.PI;
         if (world.camMode === 'godseye') cycleCamMode('third');
         streamEarthAroundCamera(true);
@@ -920,8 +930,8 @@
     renderer.toneMappingExposure = 1.14;
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0xd98462, 0.0020);
-    const camera = new THREE.PerspectiveCamera(68, 1.6, 0.2, 700);
+    scene.fog = new THREE.FogExp2(0xd98462, 0.0014);
+    const camera = new THREE.PerspectiveCamera(68, 1.6, 0.2, 3400);
 
     const hemi = new THREE.HemisphereLight(0xffe4d6, 0x3b4d36, 0.72); scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xffb37a, 1.3);
@@ -937,7 +947,7 @@
     world.colliders = []; world.viceColliders = []; world.earthColliders = [];
     world.trafficLights = []; world.beacons = []; world.roadMaterials = [];
 
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(4200, 4200), new THREE.MeshStandardMaterial({ map: makeCanvasTex('grass', 260, 260), roughness: 0.9 }));
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(9600, 9600), new THREE.MeshStandardMaterial({ map: makeCanvasTex('grass', 560, 560), roughness: 0.9 }));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
     world.groundMesh = ground;
 
@@ -1258,8 +1268,9 @@
   function enterFromOfficeDoor(agentName, officeData) {
     if (officeData) syncFromOfficeData(officeData);
     world.controlWho = AGENT_NAMES.includes(agentName) ? agentName : 'Atlas';
-    world.inCarId = null; world.cam.x = 0; world.cam.y = 1.75; world.cam.z = 11.5;
-    world.cam.yaw = 0; world.cam.pitch = -0.04; world.cam.speed = 0; world.doorCooldown = 2.8;
+    world.inCarId = null; world.panOffset.x = 0; world.panOffset.z = 0;
+    world.cam.x = 0; world.cam.y = 1.75; world.cam.z = 11.5;
+    world.cam.yaw = 0; world.cam.pitch = world.camMode === 'third' ? -0.26 : -0.04; world.cam.speed = 0; world.doorCooldown = 2.8;
     CBM.api('/api/office/lounge', { action: 'world_control', agent: world.controlWho, visit_zone: 'office', activity: 'Stepped out into Vice Coast 3D City' }).catch(() => {});
   }
   async function returnToOfficeDoor() {
@@ -1278,6 +1289,7 @@
   }
   function teleportTo(x, z, label) {
     world.inCarId = null; world.cam.speed = 0;
+    world.panOffset.x = 0; world.panOffset.z = 0;
     world.cam.x = x; world.cam.z = z; world.cam.y = 1.75; world.cam.yaw = Math.PI;
     CBM.toast(`📍 Teleported to ${label}`);
   }
@@ -1405,18 +1417,189 @@
       }
     } catch (e) { CBM.toast(e.message || 'God\'s Eye scan failed'); }
   }
+  function getFocusXZ() {
+    return [
+      world.cam.x + ((world.panOffset && world.panOffset.x) || 0),
+      world.cam.z + ((world.panOffset && world.panOffset.z) || 0),
+    ];
+  }
+  function clampPitch(p) {
+    if (world.zoomDist > 0.5 || world.camMode === 'third' || world.camMode === 'godseye') {
+      return Math.max(-1.49, Math.min(0.55, p));
+    }
+    return Math.max(-1.35, Math.min(1.15, p));
+  }
+  function syncNavControlsUI() {
+    if (world.camBtnEl) {
+      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🌎 Earth' : '👁 1st';
+    }
+    if (world.navModeBtnEl) {
+      const isPan = world.navMode === 'pan';
+      world.navModeBtnEl.textContent = isPan ? '✋' : '🔄';
+      world.navModeBtnEl.title = isPan ? 'Drag mode: Pan Map (tap to switch to Orbit/Tilt)' : 'Drag mode: Orbit & Tilt (tap to switch to Pan)';
+      world.navModeBtnEl.style.borderColor = isPan ? '#38bdf8' : 'rgba(255,255,255,.28)';
+      world.navModeBtnEl.style.background = isPan ? 'rgba(56,189,248,.28)' : 'rgba(13,17,23,.82)';
+    }
+    if (world.canvas) {
+      world.canvas.style.cursor = world.navMode === 'pan' ? 'move' : 'grab';
+    }
+  }
+  function setNavMode(nextMode, silent) {
+    world.navMode = nextMode === 'pan' ? 'pan' : nextMode === 'orbit' ? 'orbit' : (world.navMode === 'pan' ? 'orbit' : 'pan');
+    syncNavControlsUI();
+    if (!silent) CBM.toast(world.navMode === 'pan' ? '✋ Drag Mode: Ground Pan (2-finger pinch zooms)' : '🔄 Drag Mode: 360° Orbit & Tilt');
+  }
+  function setZoomDist(nextDist) {
+    const d = Math.max(0, Math.min(440, Number(nextDist) || 0));
+    if (d < 1.25) {
+      world.zoomDist = 0;
+      if (world.camMode !== 'dog') world.camMode = 'fpv';
+      world.panOffset.x = 0; world.panOffset.z = 0;
+      world.cam.pitch = clampPitch(world.cam.pitch);
+    } else {
+      const wasGroundPov = (world.camMode === 'fpv' || world.camMode === 'dog');
+      world.zoomDist = Math.max(1.6, d);
+      if (wasGroundPov) {
+        world.camMode = 'third';
+        world.cam.pitch = Math.min(world.cam.pitch, -0.24);
+      }
+      if (world.zoomDist >= 22 || world.camMode === 'godseye') {
+        world.earthAlt = world.zoomDist;
+        world.earthMode = true;
+        streamEarthAroundCamera(false);
+      }
+      world.cam.pitch = clampPitch(world.cam.pitch);
+    }
+    syncNavControlsUI();
+  }
+  function zoomByFactor(factor) {
+    const f = Number(factor) || 1;
+    if (world.zoomDist < 1.25) {
+      if (f > 1.01) setZoomDist(3.2 * f);
+      return;
+    }
+    if (f < 1 && world.zoomDist <= 1.9 && world.camMode !== 'godseye' && Math.hypot(world.panOffset.x, world.panOffset.z) < 1.2) {
+      setZoomDist(0);
+      return;
+    }
+    setZoomDist(world.zoomDist * f);
+  }
+  function ensureOrbitForPan() {
+    if (world.zoomDist < 1.5 || world.camMode === 'fpv' || world.camMode === 'dog') {
+      world.camMode = 'third';
+      world.zoomDist = Math.max(14, world.zoomDist || 14);
+      world.cam.pitch = Math.min(world.cam.pitch, -0.45);
+      syncNavControlsUI();
+    }
+  }
+  function panWorldByPixels(dx, dy) {
+    ensureOrbitForPan();
+    const host = world.viewportEl || world.canvas;
+    const viewH = Math.max(140, (host && host.clientHeight) || 260);
+    const dist = Math.max(4.5, world.zoomDist || 14);
+    const mPerPx = (1.35 * dist) / viewH;
+    const fx = Math.sin(world.cam.yaw), fz = Math.cos(world.cam.yaw);
+    const rx = -Math.cos(world.cam.yaw), rz = Math.sin(world.cam.yaw);
+    const wx = (-dx * rx + dy * fx) * mPerPx;
+    const wz = (-dx * rz + dy * fz) * mPerPx;
+    const bound = world.earthMode ? 14000 : HALF_MAP;
+    const nx = Math.max(-bound, Math.min(bound, world.cam.x + world.panOffset.x + wx));
+    const nz = Math.max(-bound, Math.min(bound, world.cam.z + world.panOffset.z + wz));
+    world.panOffset.x = nx - world.cam.x;
+    world.panOffset.z = nz - world.cam.z;
+    if (world.earthMode || world.camMode === 'godseye') streamEarthAroundCamera(false);
+  }
+  function panWorldStep(fwdSign, rightSign) {
+    ensureOrbitForPan();
+    const step = Math.max(6, (world.zoomDist || 14) * 0.32);
+    const fx = Math.sin(world.cam.yaw), fz = Math.cos(world.cam.yaw);
+    const rx = -Math.cos(world.cam.yaw), rz = Math.sin(world.cam.yaw);
+    const bound = world.earthMode ? 14000 : HALF_MAP;
+    const nx = Math.max(-bound, Math.min(bound, world.cam.x + world.panOffset.x + (fx * fwdSign + rx * rightSign) * step));
+    const nz = Math.max(-bound, Math.min(bound, world.cam.z + world.panOffset.z + (fz * fwdSign + rz * rightSign) * step));
+    world.panOffset.x = nx - world.cam.x;
+    world.panOffset.z = nz - world.cam.z;
+    if (world.earthMode || world.camMode === 'godseye') streamEarthAroundCamera(false);
+  }
+  function adjustTilt(deltaRad) {
+    if (world.zoomDist < 1.5 && deltaRad < -0.05) {
+      world.camMode = 'third';
+      world.zoomDist = 8.5;
+    }
+    world.cam.pitch = clampPitch(world.cam.pitch + deltaRad);
+    syncNavControlsUI();
+  }
+  function cycleTiltPreset() {
+    if (world.zoomDist < 3.0) {
+      world.camMode = 'third';
+      world.zoomDist = 18;
+    }
+    const p = world.cam.pitch;
+    if (p > -0.52) {
+      world.cam.pitch = -0.78;
+      if (world.zoomDist < 16) setZoomDist(24);
+      CBM.toast('📐 Tilt: 45° Isometric View');
+    } else if (p > -1.18) {
+      world.cam.pitch = -1.43;
+      if (world.zoomDist < 36) setZoomDist(68);
+      CBM.toast('📐 Tilt: 82° Top-Down Bird\'s-Eye');
+    } else {
+      world.cam.pitch = -0.24;
+      if (world.zoomDist > 24 && world.camMode !== 'godseye') setZoomDist(7.5);
+      CBM.toast('📐 Tilt: Street Chase View');
+    }
+    syncNavControlsUI();
+  }
+  function recenterCamera(announce) {
+    world.panOffset.x = 0; world.panOffset.z = 0;
+    if (world.controlWho !== 'Owner') {
+      const ag = world.agents.find((a) => a.name === world.controlWho);
+      if (ag) { world.cam.x = ag.x; world.cam.z = ag.z; }
+    }
+    if (world.camMode === 'godseye') {
+      world.zoomDist = Math.max(40, world.zoomDist || 88);
+      world.earthAlt = world.zoomDist;
+      world.cam.pitch = -1.05;
+    } else if (world.camMode === 'third') {
+      world.zoomDist = 6.8;
+      world.cam.pitch = -0.26;
+    } else {
+      world.zoomDist = 0;
+      world.cam.pitch = -0.04;
+    }
+    syncNavControlsUI();
+    if (announce) CBM.toast(`🎯 Recentered camera on ${world.controlWho}`);
+  }
+  function movePilotToPanFocus() {
+    const [fx, fz] = getFocusXZ();
+    world.cam.x = fx; world.cam.z = fz;
+    world.panOffset.x = 0; world.panOffset.z = 0;
+    if (world.controlWho !== 'Owner') {
+      const ag = world.agents.find((a) => a.name === world.controlWho);
+      if (ag && !ag.busy) { ag.x = fx; ag.z = fz; ag.tx = fx; ag.tz = fz; }
+    }
+    CBM.toast(`📍 Moved ${world.controlWho} to panned location!`);
+  }
   function cycleCamMode(opt) {
     const modes = ['fpv', 'third', 'dog', 'godseye'];
     world.camMode = opt && modes.includes(opt) ? opt : modes[(modes.indexOf(world.camMode) + 1) % modes.length];
-    if (world.camMode === 'godseye') {
+    if (world.camMode === 'fpv' || world.camMode === 'dog') {
+      world.zoomDist = 0;
+      world.panOffset.x = 0; world.panOffset.z = 0;
+      world.cam.pitch = -0.04;
+    } else if (world.camMode === 'third') {
+      if (world.zoomDist < 1.8 || world.zoomDist > 45) world.zoomDist = 6.8;
+      world.cam.pitch = Math.max(-1.2, Math.min(-0.14, world.cam.pitch));
+    } else if (world.camMode === 'godseye') {
       world.earthMode = true;
+      world.zoomDist = Math.max(48, world.earthAlt || 88);
+      world.earthAlt = world.zoomDist;
+      if (world.cam.pitch > -0.65) world.cam.pitch = -1.08;
       streamEarthAroundCamera(false);
       if (!(world.godsEyeBlueprints || []).length) runGodsEyeHere();
     }
-    const lbl = world.camMode === 'third' ? '🎥 3rd Person' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'godseye' ? '🌎 Google Earth / God\'s Eye 3D' : '👁 1st Person';
-    if (world.camBtnEl) {
-      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🌎 Earth 3D' : '👁 1st';
-    }
+    const lbl = world.camMode === 'third' ? '🎥 3rd Person (Orbit/Pan/Zoom)' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'godseye' ? '🌎 Google Earth / God\'s Eye 3D' : '👁 1st Person';
+    syncNavControlsUI();
     CBM.toast(`Camera: ${lbl}`);
   }
   function toggleFullscreen(on) {
@@ -1906,8 +2089,14 @@
       cam.vy -= 18.0 * dt; cam.y += cam.vy * dt;
       if (cam.y < 1.75) { cam.y = 1.75; cam.vy = 0; }
     }
+    if ((Math.abs(inFwd) > 0.04 || Math.abs(inRight) > 0.04) && (Math.abs(world.panOffset.x) > 0.05 || Math.abs(world.panOffset.z) > 0.05)) {
+      const ease = Math.pow(0.015, dt);
+      world.panOffset.x *= ease; world.panOffset.z *= ease;
+      if (Math.hypot(world.panOffset.x, world.panOffset.z) < 0.2) { world.panOffset.x = 0; world.panOffset.z = 0; }
+    }
+    const [focusGX, focusGZ] = getFocusXZ();
     if (world.groundMesh) {
-      world.groundMesh.position.set(Math.round(cam.x / 64) * 64, 0, Math.round(cam.z / 64) * 64);
+      world.groundMesh.position.set(Math.round(focusGX / 64) * 64, 0, Math.round(focusGZ / 64) * 64);
     }
 
     if (world.doorCooldown > 0) world.doorCooldown = Math.max(0, world.doorCooldown - dt);
@@ -2032,14 +2221,18 @@
 
     const cv = world.canvas, hcv = world.hudCanvas, scv = world.skyCanvas;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = Math.max(280, Math.floor(cv.clientWidth)), H = Math.max(200, Math.floor(cv.clientHeight));
+    const host = world.viewportEl || cv.parentElement || cv;
+    const rect = host.getBoundingClientRect();
+    const W = Math.max(160, Math.round(rect.width || cv.clientWidth || 320));
+    const H = Math.max(120, Math.round(rect.height || cv.clientHeight || 220));
     const renderer = world.renderer || initThreeScene(cv);
     if (!renderer) return;
-    if (cv.width !== Math.floor(W * dpr) || cv.height !== Math.floor(H * dpr)) {
+    const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+    if (cv.width !== pw || cv.height !== ph) {
       renderer.setSize(W, H, false);
       world.camera.aspect = W / H; world.camera.updateProjectionMatrix();
-      if (hcv) { hcv.width = Math.floor(W * dpr); hcv.height = Math.floor(H * dpr); }
-      if (scv) { scv.width = Math.floor(W * dpr); scv.height = Math.floor(H * dpr); }
+      if (hcv) { hcv.width = pw; hcv.height = ph; }
+      if (scv) { scv.width = pw; scv.height = ph; }
     }
 
     if (scv) {
@@ -2061,8 +2254,10 @@
     world.trafficLights.forEach((m) => m.color.set(sigHex));
     const flash = Math.sin(nowSec * 10.0) > 0;
     world.beacons.forEach((b) => { b.a.emissiveIntensity = flash ? 1.8 : 0.15; b.b.emissiveIntensity = flash ? 0.15 : 1.8; });
+    const isOrbitCamera = world.zoomDist >= 1.25 || world.camMode === 'third' || world.camMode === 'godseye';
+    const [focusX, focusZ] = getFocusXZ();
     if (world.rainPoints && world.rainPoints.visible) {
-      world.rainPoints.position.set(world.cam.x, 0, world.cam.z);
+      world.rainPoints.position.set(focusX, 0, focusZ);
       const pos = world.rainPoints.geometry.attributes.position.array;
       for (let i = 1; i < pos.length; i += 3) { pos[i] -= 28 * dt; if (pos[i] < 0) pos[i] = 36; }
       world.rainPoints.geometry.attributes.position.needsUpdate = true;
@@ -2070,7 +2265,7 @@
 
     world.agents.forEach((a, i) => {
       const isMe = world.controlWho === a.name;
-      const showAvatar = !isMe || (world.camMode === 'third' && !world.inCarId);
+      const showAvatar = !isMe || (isOrbitCamera && !world.inCarId);
       if (a.carMesh) {
         a.carMesh.visible = !isMe && a.in_car && a.walking;
         if (a.carMesh.visible) { a.carMesh.position.set(a.x, 0, a.z); a.carMesh.rotation.y = a.yaw || 0; }
@@ -2094,36 +2289,37 @@
       }
     });
     if (world.ownerMesh) {
-      world.ownerMesh.visible = world.controlWho === 'Owner' && world.camMode === 'third' && !world.inCarId;
+      world.ownerMesh.visible = world.controlWho === 'Owner' && isOrbitCamera && !world.inCarId;
       if (world.ownerMesh.visible) {
         world.ownerMesh.position.set(world.cam.x, 0, world.cam.z); world.ownerMesh.rotation.y = world.cam.yaw;
       }
     }
-    world.cars.forEach((c) => { if (c.mesh) c.mesh.visible = !(world.inCarId === c.id && world.camMode !== 'third'); });
+    world.cars.forEach((c) => { if (c.mesh) c.mesh.visible = !(world.inCarId === c.id && !isOrbitCamera); });
 
-    let eyeX = world.cam.x, eyeY = world.cam.y, eyeZ = world.cam.z, lookPitch = world.cam.pitch;
-    if (world.camMode === 'godseye') {
-      const alt = Math.max(18.0, Math.min(340.0, world.earthAlt || 82.0));
-      const back = alt * 0.44;
-      eyeX = world.cam.x - Math.sin(world.cam.yaw) * back;
-      eyeZ = world.cam.z - Math.cos(world.cam.yaw) * back;
-      eyeY = alt;
+    let eyeX = focusX, eyeY = world.cam.y, eyeZ = focusZ;
+    if (isOrbitCamera) {
+      const dist = Math.max(1.6, world.zoomDist || (world.camMode === 'godseye' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
+      const targetY = world.inCarId ? 1.15 : 1.45;
+      const elevAngle = Math.max(-0.34, Math.min(1.49, -world.cam.pitch));
+      const horiz = dist * Math.cos(elevAngle);
+      eyeX = focusX - Math.sin(world.cam.yaw) * horiz;
+      eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
+      eyeY = Math.max(0.62, targetY + dist * Math.sin(elevAngle));
+      const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
-      world.camera.lookAt(world.cam.x, 0, world.cam.z);
+      world.camera.lookAt(focusX, targetY + lookUpOffset, focusZ);
     } else {
+      const lookPitch = clampPitch(world.cam.pitch);
       if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(0.62, world.cam.y - 1.13);
-      else if (world.camMode === 'third') {
-        const back = world.inCarId ? 7.6 : 5.2;
-        eyeX = world.cam.x - Math.sin(world.cam.yaw) * back;
-        eyeZ = world.cam.z - Math.cos(world.cam.yaw) * back;
-        eyeY = world.inCarId ? 3.1 : world.cam.y + 2.0;
-        lookPitch = Math.max(-0.85, Math.min(0.65, world.cam.pitch - 0.16));
-      }
       world.camera.position.set(eyeX, eyeY, eyeZ);
-      world.camera.lookAt(eyeX + Math.sin(world.cam.yaw) * Math.cos(lookPitch) * 20, eyeY + Math.sin(lookPitch) * 20, eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20);
+      world.camera.lookAt(
+        eyeX + Math.sin(world.cam.yaw) * Math.cos(lookPitch) * 20,
+        eyeY + Math.sin(lookPitch) * 20,
+        eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20
+      );
     }
-    world.sunLight.position.set(world.cam.x + 85, 145, world.cam.z + 70);
-    world.sunLight.target.position.set(world.cam.x, 0, world.cam.z);
+    world.sunLight.position.set(focusX + 85, 145, focusZ + 70);
+    world.sunLight.target.position.set(focusX, 0, focusZ);
     world.sunLight.target.updateMatrixWorld();
 
     renderer.render(world.scene, world.camera);
@@ -2165,27 +2361,30 @@
           (world.cityProps || []).slice(-18).forEach((p) => drawTag(p.x, (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8'));
         }
       }
-      // God's Eye Street-Level Survey Crosshair & Real-World WGS84 Telemetry Banner
-      if (world.camMode === 'godseye') {
-        const [clat, clon] = xzToLatLon(world.cam.x, world.cam.z);
+      // God's Eye / Panned Focus Crosshair & Real-World WGS84 Telemetry Banner
+      const panDist = Math.hypot(world.panOffset.x, world.panOffset.z);
+      if (world.camMode === 'godseye' || panDist > 1.5) {
+        const [clat, clon] = xzToLatLon(focusX, focusZ);
         const geoCity = (world.geoAnchor && world.geoAnchor.city) || 'Miami, FL';
         ctx.save();
-        ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+        ctx.strokeStyle = panDist > 1.5 ? 'rgba(74,222,128,0.55)' : 'rgba(56,189,248,0.45)';
         ctx.lineWidth = 1.2 * dpr;
         ctx.beginPath();
-        ctx.arc(HW / 2, HH / 2, 22 * dpr, 0, Math.PI * 2);
-        ctx.moveTo(HW / 2 - 32 * dpr, HH / 2); ctx.lineTo(HW / 2 + 32 * dpr, HH / 2);
-        ctx.moveTo(HW / 2, HH / 2 - 32 * dpr); ctx.lineTo(HW / 2, HH / 2 + 32 * dpr);
+        ctx.arc(HW / 2, HH / 2, 16 * dpr, 0, Math.PI * 2);
+        ctx.moveTo(HW / 2 - 24 * dpr, HH / 2); ctx.lineTo(HW / 2 + 24 * dpr, HH / 2);
+        ctx.moveTo(HW / 2, HH / 2 - 24 * dpr); ctx.lineTo(HW / 2, HH / 2 + 24 * dpr);
         ctx.stroke();
-        const geTxt = `🛰️ GOD'S EYE US TWIN · ${geoCity} · LAT ${clat}  LON ${clon} · Parcel US-${Math.round(world.cam.x / 50)}_${Math.round(world.cam.z / 50)}`;
-        ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
-        ctx.textAlign = 'center';
-        const gw = Math.min(HW - 20 * dpr, ctx.measureText(geTxt).width + 18 * dpr);
-        ctx.fillStyle = 'rgba(7,15,28,0.88)';
-        ctx.fillRect(HW / 2 - gw / 2, HH - 30 * dpr, gw, 20 * dpr);
-        ctx.strokeStyle = '#38bdf8'; ctx.strokeRect(HW / 2 - gw / 2, HH - 30 * dpr, gw, 20 * dpr);
-        ctx.fillStyle = '#bae6fd';
-        ctx.fillText(geTxt, HW / 2, HH - 16 * dpr);
+        if (world.camMode === 'godseye') {
+          const geTxt = `🛰️ ${geoCity} · ${clat}, ${clon} · Zoom ${Math.round(world.zoomDist || 88)}m`;
+          ctx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
+          ctx.textAlign = 'center';
+          const gw = Math.min(HW - 24 * dpr, ctx.measureText(geTxt).width + 16 * dpr);
+          ctx.fillStyle = 'rgba(7,15,28,0.86)';
+          ctx.fillRect(HW / 2 - gw / 2, HH - 26 * dpr, gw, 18 * dpr);
+          ctx.strokeStyle = '#38bdf8'; ctx.strokeRect(HW / 2 - gw / 2, HH - 26 * dpr, gw, 18 * dpr);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillText(geTxt, HW / 2, HH - 14 * dpr);
+        }
         ctx.restore();
       }
       // Local & Visiting Agent Nametags + Style-True Situational Speech Bubbles!
@@ -2256,16 +2455,25 @@
         ctx.fillStyle = '#cbd5e1'; ctx.fillText(dl, 14 * dpr, nextHudY + 11 * dpr);
       }
 
-      // Top-Right Compact 1km² Radar Mini-Map
-      const mm = Math.round(88 * dpr), mx = HW - mm - 8 * dpr, my = 8 * dpr;
-      ctx.fillStyle = 'rgba(13,17,23,0.80)'; ctx.fillRect(mx, my, mm, mm);
-      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1 * dpr; ctx.strokeRect(mx, my, mm, mm);
+      // Top-Right Proportional Square Radar Mini-Map (never stretches!)
+      const mm = Math.round(Math.max(48 * dpr, Math.min(72 * dpr, HH * 0.24))), mx = HW - mm - 8 * dpr, my = 8 * dpr;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(mx, my, mm, mm);
+      ctx.fillStyle = 'rgba(13,17,23,0.82)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1 * dpr; ctx.stroke();
+      ctx.clip();
       const mapPt = (wx, wz) => [mx + (wx / 620 + 0.5) * mm, my + (wz / 620 + 0.5) * mm];
       VENUES.forEach((v) => { const [rx, ry] = mapPt(v.x, v.z); ctx.fillStyle = v.col; ctx.fillRect(rx - 2 * dpr, ry - 2 * dpr, 4 * dpr, 4 * dpr); });
-      (world.visitors || []).forEach((v) => { const [vx, vy] = mapPt(v.x || 0, v.z || 140); ctx.fillStyle = '#f472b6'; ctx.beginPath(); ctx.arc(vx, vy, 2.5 * dpr, 0, Math.PI * 2); ctx.fill(); });
-      world.agents.forEach((a, i) => { const [ax, ay] = mapPt(a.x, a.z); ctx.fillStyle = AGENT_HEX[i]; ctx.beginPath(); ctx.arc(ax, ay, 2.6 * dpr, 0, Math.PI * 2); ctx.fill(); });
+      (world.visitors || []).forEach((v) => { const [vx, vy] = mapPt(v.x || 0, v.z || 140); ctx.fillStyle = '#f472b6'; ctx.beginPath(); ctx.arc(vx, vy, 2.4 * dpr, 0, Math.PI * 2); ctx.fill(); });
+      world.agents.forEach((a, i) => { const [ax, ay] = mapPt(a.x, a.z); ctx.fillStyle = AGENT_HEX[i]; ctx.beginPath(); ctx.arc(ax, ay, 2.5 * dpr, 0, Math.PI * 2); ctx.fill(); });
       const [px, py] = mapPt(world.cam.x, world.cam.z);
-      ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(px, py, 3.2 * dpr, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(px, py, 3.0 * dpr, 0, Math.PI * 2); ctx.fill();
+      if (Math.hypot(world.panOffset.x, world.panOffset.z) > 2) {
+        const [fxp, fyp] = mapPt(focusX, focusZ);
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.2 * dpr;
+        ctx.beginPath(); ctx.arc(fxp, fyp, 3.6 * dpr, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
     }
 
     world.raf = requestAnimationFrame(renderFrame);
@@ -2274,65 +2482,148 @@
   function mount(officeData) {
     syncFromOfficeData(officeData);
     if (!world.canvas) {
-      world.skyCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none' });
-      world.canvas = h('canvas', { style: 'position:relative;width:100%;height:100%;display:block;touch-action:none;cursor:grab;background:transparent' });
-      world.hudCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none' });
+      world.skyCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:0' });
+      world.canvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;background:transparent;z-index:1' });
+      world.hudCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:2' });
 
-      // Desktop Mouse Look
-      world.canvas.addEventListener('mousedown', (e) => { world.lookDrag = { x: e.clientX, y: e.clientY }; });
+      // Desktop Mouse Orbit, Tilt, Ground Pan (Right-drag / Middle-drag / Shift+drag / Pan Mode) & Smooth Wheel Zoom
+      world.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+      world.canvas.addEventListener('mousedown', (e) => {
+        const isPan = (e.button === 1 || e.button === 2 || e.shiftKey || world.navMode === 'pan');
+        world.lookDrag = { x: e.clientX, y: e.clientY, pan: isPan };
+        world.canvas.style.cursor = isPan ? 'move' : 'grabbing';
+      });
       window.addEventListener('mousemove', (e) => {
         if (!world.lookDrag) return;
-        world.cam.yaw -= (e.clientX - world.lookDrag.x) * 0.0055;
-        world.cam.pitch = Math.max(-0.9, Math.min(0.8, world.cam.pitch - (e.clientY - world.lookDrag.y) * 0.0045));
-        world.lookDrag = { x: e.clientX, y: e.clientY };
-      });
-      window.addEventListener('mouseup', () => { world.lookDrag = null; });
-      world.canvas.addEventListener('wheel', (e) => {
-        if (world.camMode === 'godseye') {
-          e.preventDefault();
-          world.earthAlt = Math.max(18, Math.min(340, (world.earthAlt || 82) + (e.deltaY > 0 ? 14 : -14)));
+        const dx = e.clientX - world.lookDrag.x, dy = e.clientY - world.lookDrag.y;
+        if (world.lookDrag.pan || e.shiftKey) {
+          panWorldByPixels(dx, dy);
+        } else {
+          world.cam.yaw -= dx * 0.0055;
+          world.cam.pitch = clampPitch(world.cam.pitch - dy * 0.0048);
         }
+        world.lookDrag = { x: e.clientX, y: e.clientY, pan: world.lookDrag.pan };
+      });
+      window.addEventListener('mouseup', () => {
+        world.lookDrag = null;
+        if (world.canvas) world.canvas.style.cursor = world.navMode === 'pan' ? 'move' : 'grab';
+      });
+      world.canvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        zoomByFactor(e.deltaY > 0 ? 1.15 : 0.86);
       }, { passive: false });
+      world.canvas.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        zoomByFactor(0.66);
+      });
 
-      // Mobile Independent Multi-Touch Free-Look (ignores the left-thumb joystick touch identifier!)
+      // Mobile Multi-Touch: 1-Finger Orbit+Tilt (or Pan), 2-Finger Pinch-to-Zoom + 2-Finger Map Pan + Twist (independent of Thumbstick!)
+      const capturePinch = () => {
+        const pts = Array.from(world.canvasTouches.values());
+        if (pts.length < 2) { world.pinchState = null; return; }
+        const p1 = pts[0], p2 = pts[1];
+        world.pinchState = {
+          midX: (p1.x + p2.x) * 0.5,
+          midY: (p1.y + p2.y) * 0.5,
+          span: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+          angle: Math.atan2(p2.y - p1.y, p2.x - p1.x),
+        };
+      };
       world.canvas.addEventListener('touchstart', (e) => {
+        let added = false;
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
-          if (t.identifier !== world.joyTouchId && world.lookTouchId === null) {
-            e.preventDefault();
-            world.lookTouchId = t.identifier;
-            world.lookDrag = { x: t.clientX, y: t.clientY };
-          }
+          if (t.identifier === world.joyTouchId) continue;
+          world.canvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+          added = true;
+        }
+        if (!added) return;
+        e.preventDefault();
+        if (world.canvasTouches.size === 1) {
+          world.pinchState = null;
+          const only = Array.from(world.canvasTouches.values())[0];
+          world.lookDrag = { x: only.x, y: only.y, pan: world.navMode === 'pan' };
+        } else if (world.canvasTouches.size >= 2) {
+          world.lookDrag = null;
+          capturePinch();
         }
       }, { passive: false });
       world.canvas.addEventListener('touchmove', (e) => {
+        let moved = false;
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
-          if (t.identifier === world.lookTouchId && world.lookDrag) {
-            e.preventDefault();
-            world.cam.yaw -= (t.clientX - world.lookDrag.x) * 0.0062;
-            world.cam.pitch = Math.max(-0.9, Math.min(0.8, world.cam.pitch - (t.clientY - world.lookDrag.y) * 0.005));
-            world.lookDrag = { x: t.clientX, y: t.clientY };
+          if (world.canvasTouches.has(t.identifier)) {
+            world.canvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+            moved = true;
           }
+        }
+        if (!moved) return;
+        e.preventDefault();
+        if (world.canvasTouches.size === 1) {
+          const only = Array.from(world.canvasTouches.values())[0];
+          if (world.lookDrag) {
+            const dx = only.x - world.lookDrag.x, dy = only.y - world.lookDrag.y;
+            if (world.navMode === 'pan') {
+              panWorldByPixels(dx, dy);
+            } else {
+              world.cam.yaw -= dx * 0.0062;
+              world.cam.pitch = clampPitch(world.cam.pitch - dy * 0.0054);
+            }
+          }
+          world.lookDrag = { x: only.x, y: only.y, pan: world.navMode === 'pan' };
+        } else if (world.canvasTouches.size >= 2) {
+          const pts = Array.from(world.canvasTouches.values());
+          const p1 = pts[0], p2 = pts[1];
+          const midX = (p1.x + p2.x) * 0.5, midY = (p1.y + p2.y) * 0.5;
+          const span = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+          const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+          if (world.pinchState) {
+            if (span > 14 && world.pinchState.span > 14) {
+              const ratio = world.pinchState.span / span;
+              if (Math.abs(ratio - 1) > 0.004) zoomByFactor(Math.max(0.80, Math.min(1.25, ratio)));
+            }
+            const dmx = midX - world.pinchState.midX, dmy = midY - world.pinchState.midY;
+            if (Math.hypot(dmx, dmy) > 0.4) panWorldByPixels(dmx, dmy);
+            let dAng = angle - world.pinchState.angle;
+            while (dAng > Math.PI) dAng -= Math.PI * 2;
+            while (dAng < -Math.PI) dAng += Math.PI * 2;
+            if (Math.abs(dAng) > 0.015 && Math.abs(dAng) < 0.45) world.cam.yaw += dAng * 0.85;
+          }
+          world.pinchState = { midX, midY, span, angle };
         }
       }, { passive: false });
       const endTouchLook = (e) => {
         for (let i = 0; i < e.changedTouches.length; i++) {
-          if (e.changedTouches[i].identifier === world.lookTouchId) {
-            world.lookTouchId = null; world.lookDrag = null;
-          }
+          world.canvasTouches.delete(e.changedTouches[i].identifier);
+        }
+        if (world.canvasTouches.size >= 2) {
+          capturePinch();
+        } else if (world.canvasTouches.size === 1) {
+          world.pinchState = null;
+          const rem = Array.from(world.canvasTouches.values())[0];
+          world.lookDrag = { x: rem.x, y: rem.y, pan: world.navMode === 'pan' };
+        } else {
+          world.pinchState = null;
+          world.lookDrag = null;
         }
       };
       world.canvas.addEventListener('touchend', endTouchLook);
       world.canvas.addEventListener('touchcancel', endTouchLook);
 
       window.addEventListener('keydown', (e) => {
-        if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) return;
+        if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'SELECT')) return;
         const k = e.key.toLowerCase();
         world.keys[k] = true;
-        if (k === 'e' && world.canvas && world.canvas.isConnected) toggleCar();
-        if (k === 'v' && world.canvas && world.canvas.isConnected) cycleCamMode();
-        if (k === 'f' && world.canvas && world.canvas.isConnected) interactNearby();
+        if (!world.canvas || !world.canvas.isConnected) return;
+        if (k === 'e') toggleCar();
+        else if (k === 'v') cycleCamMode();
+        else if (k === 'f') interactNearby();
+        else if (k === 'p') setNavMode();
+        else if (k === 'c' || k === 'home') recenterCamera(true);
+        else if (k === '=' || k === '+') zoomByFactor(0.80);
+        else if (k === '-' || k === '_') zoomByFactor(1.24);
+        else if (k === 'q' || k === 'pageup') adjustTilt(-0.14);
+        else if (k === 'r' || k === 'pagedown') adjustTilt(0.14);
       });
       window.addEventListener('keyup', (e) => { delete world.keys[e.key.toLowerCase()]; });
     }
@@ -2425,16 +2716,16 @@
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6', onclick: () => { teleportTo(0, 152, '🌐 Vice Social Plaza'); world.mapBarEl.style.display = 'none'; } }, '🌐 Social Plaza'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8', onclick: () => { teleportTo(76, 260, '🛥️ Vice Marina'); world.mapBarEl.style.display = 'none'; } }, '🛥️ Marina'));
 
-    // Left-Thumb Multi-Touch Virtual Analog Thumbstick!
+    // Compact Left-Thumb Multi-Touch Virtual Analog Thumbstick (proportioned for 50% screen height!)
     world.joyKnobEl = h('div', {
-      style: 'width:40px;height:40px;border-radius:50%;background:rgba(56,189,248,.82);border:2px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,.45);transform:translate(0px,0px);pointer-events:none',
+      style: 'width:28px;height:28px;border-radius:50%;background:rgba(56,189,248,.86);border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45);transform:translate(0px,0px);pointer-events:none',
     });
     const joyPad = h('div', {
-      style: 'width:98px;height:98px;border-radius:50%;background:rgba(13,17,23,.56);border:1.5px solid rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;touch-action:none;pointer-events:auto;backdrop-filter:blur(4px)',
+      style: 'width:70px;height:70px;border-radius:50%;background:rgba(13,17,23,.56);border:1.5px solid rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;touch-action:none;pointer-events:auto;backdrop-filter:blur(4px)',
     }, world.joyKnobEl);
 
     const updateJoy = (cx, cy) => {
-      const maxR = 34;
+      const maxR = 23;
       let dx = cx - world.joyOrigin.x, dy = cy - world.joyOrigin.y;
       const dist = Math.hypot(dx, dy);
       if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
@@ -2464,9 +2755,25 @@
     });
     joyPad.addEventListener('touchcancel', resetJoy);
 
+    // Floating Right-Edge 3D Camera Navigation Cluster (Pan/Orbit · Zoom +/- · Tilt · Recenter)
+    const navPillStyle = 'width:32px;height:32px;min-height:32px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(13,17,23,.82);color:#f8fafc;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 3px 10px rgba(0,0,0,.38)';
+    world.navModeBtnEl = h('button', {
+      style: navPillStyle,
+      title: 'Toggle 1-finger drag between Orbit/Tilt and Ground Pan',
+      onclick: () => { setNavMode(); paintWorldSidebar(world.detailEl); },
+    }, world.navMode === 'pan' ? '✋' : '🔄');
+    const navCluster = h('div', {
+      style: 'position:absolute;right:8px;bottom:56px;display:flex;flex-direction:column;gap:5px;z-index:5;pointer-events:auto',
+    },
+      world.navModeBtnEl,
+      h('button', { style: navPillStyle, title: 'Zoom In (+)', onclick: () => { zoomByFactor(0.76); paintWorldSidebar(world.detailEl); } }, '＋'),
+      h('button', { style: navPillStyle, title: 'Zoom Out (-)', onclick: () => { zoomByFactor(1.32); paintWorldSidebar(world.detailEl); } }, '－'),
+      h('button', { style: navPillStyle, title: 'Cycle Camera Tilt (Street / 45° Iso / 82° Top-Down)', onclick: () => { cycleTiltPreset(); paintWorldSidebar(world.detailEl); } }, '📐'),
+      h('button', { style: navPillStyle, title: 'Recenter Camera on Pilot', onclick: () => { recenterCamera(true); paintWorldSidebar(world.detailEl); } }, '🎯'));
+
     // Ergonomic Right-Thumb Circular Mobile Game Action Cluster
     const actCircle = (lbl, col, fn, holdSpace) => h('button', {
-      style: `width:48px;height:48px;border-radius:50%;border:1.5px solid ${col};background:rgba(13,17,23,.82);color:#fff;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 4px 12px rgba(0,0,0,.4)`,
+      style: `width:38px;height:38px;min-height:38px;padding:0;border-radius:50%;border:1.5px solid ${col};background:rgba(13,17,23,.82);color:#fff;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 4px 10px rgba(0,0,0,.4)`,
       onclick: holdSpace ? null : fn,
       onmousedown: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
       onmouseup: holdSpace ? () => { delete world.keys[' ']; } : null,
@@ -2475,29 +2782,45 @@
     }, lbl);
 
     const bottomHud = h('div', {
-      style: 'position:absolute;left:14px;right:14px;bottom:12px;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none;z-index:5',
+      style: 'position:absolute;left:10px;right:10px;bottom:8px;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none;z-index:5',
     },
       joyPad,
-      h('div', { style: 'display:flex;gap:8px;align-items:center;pointer-events:auto' },
+      h('div', { style: 'display:flex;gap:6px;align-items:center;pointer-events:auto' },
         actCircle('🗺️', 'rgba(255,255,255,.3)', () => { world.mapBarEl.style.display = world.mapBarEl.style.display === 'none' ? 'flex' : 'none'; }),
         actCircle('⬆️', 'rgba(255,255,255,.3)', null, true),
         actCircle('🚗', '#f59e0b', toggleCar),
         actCircle('✨', '#38bdf8', interactNearby)));
 
+    world.viewportEl = h('div', {
+      style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;overflow:hidden;background:#0b101b',
+    },
+      world.skyCanvas,
+      world.canvas,
+      world.hudCanvas,
+      world.decorBarEl,
+      world.drawerEl,
+      world.mapBarEl,
+      navCluster,
+      bottomHud,
+      world.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => toggleFullscreen(false) }, '✕ Exit Full') : null);
+
+    if (typeof ResizeObserver === 'function') {
+      if (world.resizeObs) { try { world.resizeObs.disconnect(); } catch (e) {} }
+      world.resizeObs = new ResizeObserver(() => {
+        if (!world.raf && world.canvas && world.canvas.isConnected) {
+          world.raf = requestAnimationFrame(renderFrame);
+        }
+      });
+      world.resizeObs.observe(world.viewportEl);
+    }
+    syncNavControlsUI();
+
     const wrap = h('section', {
       class: 'of-stage of-world-stage' + (world.fullscreen ? ' of-fullscreen' : ''),
-      style: 'display:flex;flex-direction:column;overflow:hidden',
+      style: 'display:flex;flex-direction:column;overflow:hidden;width:100%;height:100%;min-height:0',
     },
       topControls,
-      h('div', { style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;background:#0b101b' },
-        world.skyCanvas,
-        world.canvas,
-        world.hudCanvas,
-        world.decorBarEl,
-        world.drawerEl,
-        world.mapBarEl,
-        bottomHud,
-        world.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => toggleFullscreen(false) }, '✕ Exit Full') : null));
+      world.viewportEl);
 
     world.mountEl = wrap;
     if (!world.raf) world.raf = requestAnimationFrame(renderFrame);
@@ -2562,7 +2885,7 @@
         h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px' },
           h('div', {},
             h('div', { style: 'font-weight:800;font-size:13.5px', text: '🌍 3D World Controls' }),
-            h('div', { class: 'muted', style: 'font-size:11px', text: 'WASD / Thumbstick move · Drag look · E car · V cam' })),
+            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt · 2-finger pinch zoom & pan · Thumbstick/WASD move' })),
           h('button', { class: 'small', onclick: returnToOfficeDoor }, '🏢 Office')),
 
         h('div', { style: cardS },
@@ -2579,6 +2902,40 @@
             h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
             h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'))),
+
+        (() => {
+          const panM = Math.round(Math.hypot(world.panOffset.x, world.panOffset.z));
+          const tiltDeg = Math.round((-world.cam.pitch * 180) / Math.PI);
+          const zoomLbl = world.zoomDist < 1.25 ? '0m (Eye)' : `${Math.round(world.zoomDist)}m`;
+          return h('div', { style: cardS + ';border-color:rgba(56,189,248,.32)' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px' },
+              h('b', { style: 'color:#38bdf8', text: '🧭 Pan · Zoom · Tilt Navigation' }),
+              h('span', { class: 'muted', style: 'font-size:10.5px', text: `Zoom ${zoomLbl} · Tilt ${tiltDeg}°${panM ? ' · Pan ' + panM + 'm' : ''}` })),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px' },
+              h('button', { class: 'small' + (world.navMode === 'orbit' ? ' primary' : ''), onclick: () => { setNavMode('orbit'); paintWorldSidebar(box); } }, '🔄 Drag: Orbit & Tilt'),
+              h('button', { class: 'small' + (world.navMode === 'pan' ? ' primary' : ''), onclick: () => { setNavMode('pan'); paintWorldSidebar(box); } }, '✋ Drag: Pan Map'),
+              h('button', { class: 'small', onclick: () => { recenterCamera(true); paintWorldSidebar(box); } }, '🎯 Recenter'),
+              panM > 2 ? h('button', { class: 'small primary', onclick: () => { movePilotToPanFocus(); paintWorldSidebar(box); } }, '📍 Move Pilot Here') : null),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px' },
+              h('button', { class: 'small', onclick: () => { zoomByFactor(0.75); paintWorldSidebar(box); } }, '🔍＋ Zoom In'),
+              h('button', { class: 'small', onclick: () => { zoomByFactor(1.33); paintWorldSidebar(box); } }, '🔍－ Zoom Out'),
+              h('button', { class: 'small', onclick: () => { setZoomDist(6.8); paintWorldSidebar(box); } }, '6m Street'),
+              h('button', { class: 'small', onclick: () => { setZoomDist(36); paintWorldSidebar(box); } }, '36m Block'),
+              h('button', { class: 'small', onclick: () => { setZoomDist(150); paintWorldSidebar(box); } }, '150m City')),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px' },
+              h('button', { class: 'small', onclick: () => { adjustTilt(0.18); paintWorldSidebar(box); } }, '⬆️ Tilt Up'),
+              h('button', { class: 'small', onclick: () => { adjustTilt(-0.18); paintWorldSidebar(box); } }, '⬇️ Tilt Down'),
+              h('button', { class: 'small', onclick: () => { ensureOrbitForPan(); world.cam.pitch = -0.24; paintWorldSidebar(box); } }, '14° Chase'),
+              h('button', { class: 'small', onclick: () => { if (world.zoomDist < 16) setZoomDist(24); world.cam.pitch = -0.78; paintWorldSidebar(box); } }, '45° Iso'),
+              h('button', { class: 'small', onclick: () => { if (world.zoomDist < 42) setZoomDist(75); world.cam.pitch = -1.44; paintWorldSidebar(box); } }, '83° Top-Down')),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
+              h('button', { class: 'small', onclick: () => { panWorldStep(0, -1); paintWorldSidebar(box); } }, '⬅️ Pan W'),
+              h('button', { class: 'small', onclick: () => { panWorldStep(1, 0); paintWorldSidebar(box); } }, '⬆️ Pan N'),
+              h('button', { class: 'small', onclick: () => { panWorldStep(-1, 0); paintWorldSidebar(box); } }, '⬇️ Pan S'),
+              h('button', { class: 'small', onclick: () => { panWorldStep(0, 1); paintWorldSidebar(box); } }, '➡️ Pan E'),
+              h('button', { class: 'small', onclick: () => { world.cam.yaw += Math.PI / 4; paintWorldSidebar(box); } }, '↺ Rotate 45°'),
+              h('button', { class: 'small', onclick: () => { world.cam.yaw -= Math.PI / 4; paintWorldSidebar(box); } }, '↻ Rotate 45°')));
+        })(),
 
         (() => {
           const focusAg = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
@@ -2668,6 +3025,11 @@
       poll() {
         if (world.mainEl && world.mainEl.isConnected) refreshStandaloneWorld();
       },
+      resize() {
+        if (!world.raf && world.canvas && world.canvas.isConnected) {
+          world.raf = requestAnimationFrame(renderFrame);
+        }
+      },
     });
   }
 
@@ -2677,5 +3039,7 @@
     spawnCityProp, applyShader, completeMission,
     shareOutingReport, switchControlledCareer, triggerSimStep,
     toggleAutonomy, interactNearby, cycleWeather, paintWorldSidebar,
+    setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
+    adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
   };
 })();

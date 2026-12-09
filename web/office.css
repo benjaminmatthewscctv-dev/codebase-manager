@@ -4,7 +4,7 @@
 @media (max-width: 1100px) { #layout.modal:has(.of-wrap) { grid-template-columns: minmax(0, 1fr) 270px; } }
 .of-wrap { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 24px; overflow: auto; height: 100%; }
 .of-wrap:has(.of-world-stage) { gap: 6px; padding: 6px 8px 8px; overflow: hidden; }
-.of-world-stage { flex: 1 1 auto !important; min-height: 0 !important; height: 100%; width: 100%; }
+.of-world-stage { flex: 1 1 auto !important; min-height: 0 !important; height: 100% !important; max-height: 100% !important; width: 100% !important; border-radius: 0 !important; border: 0 !important; }
 
 /* Top Claude Code command + telemetry strip */
 .of-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
@@ -212,6 +212,7 @@
   .of-mission-bar { flex-wrap: wrap; padding: 7px 8px; }
   .of-mission-bar input { flex: 1 1 100%; min-height: 36px; font-size: 13px; }
   .of-stage { min-height: 380px; }
+  .of-stage.of-world-stage { min-height: 0 !important; height: 100% !important; }
   .of-canvas { min-height: 300px; height: 48vh; }
   .of-stage-head { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
   .of-stage-acts { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }

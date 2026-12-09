@@ -1425,7 +1425,9 @@ function afterPoll() {
 function loadModules() {
   const names = (S.ws && S.ws.modules) || [];
   return Promise.all(names.map((n) => new Promise((done) => {
-    document.head.append(h('link', { rel: 'stylesheet', href: `/${n}.css` }));
+    if (!document.querySelector(`link[href="/${n}.css"]`)) {
+      document.head.append(h('link', { rel: 'stylesheet', href: `/${n}.css` }));
+    }
     const tag = h('script', { src: `/${n}.js` });
     tag.onload = done; tag.onerror = done;
     document.body.append(tag);
