@@ -1406,9 +1406,11 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
-                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60)):
+                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
+                        if isinstance(raw["world"].get("damage_map"), dict):
+                            base_w["damage_map"] = raw["world"]["damage_map"]
                         if isinstance(raw["world"].get("geo_anchor"), dict) and raw["world"]["geo_anchor"].get("origin_lat"):
                             base_w["geo_anchor"] = raw["world"]["geo_anchor"]
                         if isinstance(raw["world"].get("parcel_claims"), dict):
@@ -3535,6 +3537,32 @@ def lounge_action(app, body, ctx):
             mode = world_sim.set_weather(w, str(b.get("weather") or ""))
         _save_lounge()
         return {"ok": True, "weather": mode, "world": _lounge["world"]}
+    if action == "world_collision":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            ev = world_sim.record_world_collision(
+                w,
+                pets=_lounge["pets"],
+                driver=str(b.get("driver") or b.get("agent") or "Owner"),
+                vehicle_id=str(b.get("vehicle_id") or ""),
+                target_kind=str(b.get("target_kind") or "guardrail"),
+                target_id=str(b.get("target_id") or ""),
+                target_label=str(b.get("target_label") or "Obstacle"),
+                speed_mph=b.get("speed_mph") or 20.0,
+                impact_damage=b.get("impact_damage") or 12,
+                x=b.get("x") or 0.0,
+                z=b.get("z") or 0.0,
+                knocked_down_agent=str(b.get("knocked_down_agent") or ""),
+            )
+        _save_lounge()
+        return {"ok": True, "collision": ev, "world": _lounge["world"]}
+    if action == "world_repair":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            rep = world_sim.repair_world_damage(w)
+        _save_lounge()
+        return {"ok": True, **rep, "world": _lounge["world"]}
     if action == "world_prop":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
         builder = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")

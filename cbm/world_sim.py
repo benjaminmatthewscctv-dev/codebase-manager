@@ -473,6 +473,8 @@ def ensure_sim_state(world, pets, roster):
     world.setdefault("autonomy", True)
     world.setdefault("decisions", [])
     world.setdefault("interiors", {})
+    world.setdefault("collision_log", [])
+    world.setdefault("damage_map", {})
     if not isinstance(world.get("rulesets"), dict) or not world["rulesets"].get("city_name"):
         world["rulesets"] = default_rulesets()
     if not isinstance(world.get("geo_anchor"), dict) or not world["geo_anchor"].get("origin_lat"):
@@ -531,6 +533,11 @@ def ensure_sim_state(world, pets, roster):
             {"id": "car-4", "label": "MetroCruiser PD", "color": "#1e293b", "x": 96.0, "z": -112.5, "yaw": 1.57, "police": True, "owner": "Atlas"},
             {"id": "car-5", "label": "Bayfront Touring V12", "color": "#f472b6", "x": -18.0, "z": 120.5, "yaw": 1.57, "owner": "Social Hub"},
         ]
+    for c in (world.get("cars") or []):
+        if isinstance(c, dict):
+            c.setdefault("health", 100)
+            c.setdefault("damage", 0)
+
     for nm in names:
         p = pets.get(nm)
         if isinstance(p, dict):
@@ -612,6 +619,130 @@ def ensure_sim_state(world, pets, roster):
     except Exception:
         pass
     return world
+
+
+def record_world_collision(
+    world,
+    pets=None,
+    driver="Owner",
+    vehicle_id="",
+    target_kind="guardrail",
+    target_id="",
+    target_label="Guardrail",
+    speed_mph=25.0,
+    impact_damage=15,
+    x=0.0,
+    z=0.0,
+    knocked_down_agent="",
+):
+    """Record a 3D physics collision in the world: applies vehicle hull damage, prop/house/tree/guardrail structural
+    damage, and knocks down any walking agent/visitor struck by a vehicle!"""
+    now = time.time()
+    spd = round(max(0.0, float(speed_mph or 0.0)), 1)
+    dmg = max(1, min(100, int(round(float(impact_damage or max(4.0, spd * 0.55))))))
+    dmap = world.setdefault("damage_map", {})
+
+    # 1. Apply damage to active vehicle if driving
+    car_rec = None
+    if vehicle_id:
+        car_rec = next((c for c in (world.get("cars") or []) if c.get("id") == vehicle_id), None)
+        if car_rec is not None:
+            car_dmg = max(2, int(round(dmg * (0.45 if target_kind in ("agent", "tree", "hydrant") else 0.75))))
+            car_rec["health"] = max(0, int(car_rec.get("health", 100)) - car_dmg)
+            car_rec["damage"] = 100 - car_rec["health"]
+
+    # 2. Apply structural damage to struck world object (car, guardrail, house, building, tree, hydrant, prop)
+    t_key = str(target_id or f"{target_kind}:{round(float(x),1)}_{round(float(z),1)}")[:64]
+    obj_state = None
+    if target_kind == "car" and target_id:
+        other_car = next((c for c in (world.get("cars") or []) if c.get("id") == target_id), None)
+        if other_car is not None:
+            other_car["health"] = max(0, int(other_car.get("health", 100)) - dmg)
+            other_car["damage"] = 100 - other_car["health"]
+    if target_kind != "agent":
+        cur = dmap.get(t_key) or {"id": t_key, "kind": target_kind, "label": str(target_label)[:48], "hp": 100, "hits": 0, "x": round(float(x), 1), "z": round(float(z), 1)}
+        cur["hp"] = max(0, int(cur.get("hp", 100)) - dmg)
+        cur["damage"] = 100 - cur["hp"]
+        cur["destroyed"] = cur["hp"] <= 0
+        cur["hits"] = int(cur.get("hits", 0)) + 1
+        cur["last_hit_at"] = now
+        dmap[t_key] = cur
+        if len(dmap) > 200:
+            oldest_k = min(dmap.keys(), key=lambda k: dmap[k].get("last_hit_at", 0))
+            dmap.pop(oldest_k, None)
+        obj_state = cur
+
+    # 3. Knock down struck walking agent or visitor!
+    kd_name = str(knocked_down_agent or (target_label if target_kind == "agent" else "")).strip()
+    kd_info = None
+    if kd_name:
+        ag_st = (world.get("agents") or {}).get(kd_name)
+        knock_dur = min(6.5, max(3.2, 2.6 + spd * 0.06))
+        if isinstance(ag_st, dict):
+            ag_st["knocked_down_until"] = now + knock_dur
+            ag_st["knockdowns"] = int(ag_st.get("knockdowns") or 0) + 1
+            ag_st["health"] = max(10, int(ag_st.get("health", 100)) - dmg)
+            ag_st["activity"] = f"💫 Knocked down by {driver} ({int(spd)} MPH)!"
+            ag_st["route"] = []
+            if isinstance(pets, dict) and isinstance(pets.get(kd_name), dict):
+                pets[kd_name]["energy"] = max(15, int(pets[kd_name].get("energy", 85)) - 8)
+            kd_info = {"agent": kd_name, "is_visitor": False, "knocked_down_until": ag_st["knocked_down_until"], "health": ag_st["health"], "knockdowns": ag_st["knockdowns"]}
+        else:
+            vis = next((v for v in (world.get("visitors") or []) if str(v.get("name") or "").lower() == kd_name.lower()), None)
+            if isinstance(vis, dict):
+                vis["knocked_down_until"] = now + knock_dur
+                vis["knockdowns"] = int(vis.get("knockdowns") or 0) + 1
+                vis["health"] = max(10, int(vis.get("health", 100)) - dmg)
+                vis["activity"] = f"💫 Knocked down in traffic ({int(spd)} MPH)!"
+                kd_info = {"agent": vis["name"], "is_visitor": True, "knocked_down_until": vis["knocked_down_until"], "health": vis["health"], "knockdowns": vis["knockdowns"]}
+        if kd_info:
+            post_social(
+                world, kd_info["agent"],
+                is_visitor=kd_info["is_visitor"],
+                text=f"😵 Hey watch the road! Just got knocked flat at {int(spd)} MPH by {driver} — brushing off the asphalt!",
+                location=f"💥 Street Impact ({int(x)}, {int(z)})",
+                tag="#TrafficKnockdown",
+                emoji="💫",
+            )
+
+    ev = {
+        "id": "col-" + uuid.uuid4().hex[:7],
+        "at": now,
+        "driver": str(driver or "Owner")[:28],
+        "vehicle_id": str(vehicle_id or ""),
+        "vehicle_health": car_rec["health"] if car_rec else None,
+        "target_kind": target_kind,
+        "target_id": t_key,
+        "target_label": str(target_label)[:48],
+        "speed_mph": spd,
+        "impact_damage": dmg,
+        "knocked_down": kd_info,
+        "object_state": obj_state,
+        "x": round(float(x), 1),
+        "z": round(float(z), 1),
+    }
+    clog = world.setdefault("collision_log", [])
+    clog.append(ev)
+    del clog[:-40]
+    return ev
+
+
+def repair_world_damage(world):
+    """Restore all vehicle hulls, damaged roadside props/houses/trees/guardrails, and agent health to 100%."""
+    for c in (world.get("cars") or []):
+        if isinstance(c, dict):
+            c["health"] = 100
+            c["damage"] = 0
+    for ag_st in (world.get("agents") or {}).values():
+        if isinstance(ag_st, dict):
+            ag_st["health"] = 100
+            ag_st["knocked_down_until"] = 0
+    for vis in (world.get("visitors") or []):
+        if isinstance(vis, dict):
+            vis["health"] = 100
+            vis["knocked_down_until"] = 0
+    world["damage_map"] = {}
+    return {"ok": True, "repaired_at": time.time()}
 
 
 def resolve_venue(loc_key, agent_name="", custom_buildings=None):

@@ -367,7 +367,10 @@
     browserCacheStats: { supported: true, chunks: 0, tiles: 0, bytes: 0, hits: 0, lastStreamMs: 0, unchangedHits: 0 },
     renderStats: { drawCalls: 0, triangles: 0, lod0Chunks: 0, lod1Chunks: 0, culledChunks: 0 },
     streamInFlight: false,
-    viceColliders: [], earthColliders: [],
+    viceColliders: [], earthColliders: [], dynamicColliders: [],
+    impactGroup: null, impactPool: [], impactBanner: null,
+    camShake: 0, impactFlash: 0, playerKnockTimer: 0, playerKnockVx: 0, playerKnockVz: 0,
+    collisionLog: [], damageMap: {}, lastCollisionSyncMs: 0,
     realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], awareness: {},
     sentinelCourt: { venue: {}, waiting_docket: [], recent_verdicts: [], stats: {} },
     sentinelJail: { venue: {}, active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} },
@@ -406,36 +409,224 @@
       route: [], yaw: 0, walking: false, in_car: false,
       location: 'office', activity: 'At Office HQ', busy: false,
       level: 1, mood: 'focused', energy: 85, happiness: 82, spark: 80, hunger: 82, social: 78, hygiene: 86, credits: 250,
+      health: 100, knockdownTimer: 0, knockVx: 0, knockVz: 0, knockY: 0, knockVy: 0, knockSide: 1, knockdowns: 0,
       emoji: '✨', career: null, mesh: null, carMesh: null,
     })),
     ownerMesh: null,
     cars: [
-      { id: 'car-1', label: 'CyberCoupe GT', color: '#d97757', x: -18, z: 40.5, yaw: Math.PI / 2, police: false, mesh: null },
-      { id: 'car-2', label: 'NeonGT EV', color: '#38bdf8', x: 18, z: 40.5, yaw: Math.PI / 2, police: false, mesh: null },
-      { id: 'car-3', label: 'Emerald Roadster', color: '#3fb950', x: -318, z: 40.5, yaw: Math.PI / 2, police: false, mesh: null },
-      { id: 'car-4', label: 'MetroCruiser PD', color: '#1e293b', x: 96, z: -112.5, yaw: Math.PI / 2, police: true, mesh: null },
-      { id: 'car-5', label: 'Bayfront Touring V12', color: '#f472b6', x: -18, z: 120.5, yaw: Math.PI / 2, police: false, mesh: null },
+      { id: 'car-1', label: 'CyberCoupe GT', color: '#d97757', x: -18, z: 40.5, yaw: Math.PI / 2, police: false, health: 100, knockVx: 0, knockVz: 0, mesh: null },
+      { id: 'car-2', label: 'NeonGT EV', color: '#38bdf8', x: 18, z: 40.5, yaw: Math.PI / 2, police: false, health: 100, knockVx: 0, knockVz: 0, mesh: null },
+      { id: 'car-3', label: 'Emerald Roadster', color: '#3fb950', x: -318, z: 40.5, yaw: Math.PI / 2, police: false, health: 100, knockVx: 0, knockVz: 0, mesh: null },
+      { id: 'car-4', label: 'MetroCruiser PD', color: '#1e293b', x: 96, z: -112.5, yaw: Math.PI / 2, police: true, health: 100, knockVx: 0, knockVz: 0, mesh: null },
+      { id: 'car-5', label: 'Bayfront Touring V12', color: '#f472b6', x: -18, z: 120.5, yaw: Math.PI / 2, police: false, health: 100, knockVx: 0, knockVz: 0, mesh: null },
     ],
     npcTraffic: [],
     lastZoneId: '', doorCooldown: 0, syncTimer: 0, pollTimer: 0,
   };
 
-  function addCollider(cx, cz, w, d, bucket) {
-    const box = { minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 };
+  function _pushColliderBucket(box, bucket) {
     if (bucket === 'earth') world.earthColliders.push(box);
     else if (bucket === 'vice') world.viceColliders.push(box);
+    else if (bucket === 'dynamic') world.dynamicColliders.push(box);
     else world.colliders.push(box);
+    return box;
   }
-  function isBlocked(x, z, r) {
-    const lists = world.earthFlyActive ? [world.earthColliders, world.colliders] : [world.viceColliders, world.colliders, world.earthColliders];
+  function addCollider(cx, cz, w, d, bucket, meta) {
+    const m = meta || {};
+    const box = {
+      shape: 'aabb',
+      cx, cz,
+      minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
+      kind: m.kind || 'building',
+      label: m.label || 'Structure',
+      id: m.id || `${m.kind || 'bldg'}:${Math.round(cx)}_${Math.round(cz)}`,
+      chunkKey: m.chunkKey || '',
+      hp: m.hp || 100,
+      maxHp: m.hp || 100,
+      damage: 0,
+      destroyed: false,
+      passWhenDestroyed: !!m.passWhenDestroyed,
+      onHit: m.onHit || null,
+    };
+    return _pushColliderBucket(box, bucket);
+  }
+  function addSegmentCollider(x0, z0, x1, z1, radius, bucket, meta) {
+    const m = meta || {};
+    const r = Math.max(0.25, Number(radius) || 0.45);
+    const seg = {
+      shape: 'segment',
+      x0, z0, x1, z1, r,
+      cx: (x0 + x1) * 0.5, cz: (z0 + z1) * 0.5,
+      minX: Math.min(x0, x1) - r, maxX: Math.max(x0, x1) + r,
+      minZ: Math.min(z0, z1) - r, maxZ: Math.max(z0, z1) + r,
+      kind: m.kind || 'guardrail',
+      label: m.label || 'Steel Guardrail',
+      id: m.id || `rail:${Math.round((x0 + x1) * 0.5)}_${Math.round((z0 + z1) * 0.5)}`,
+      chunkKey: m.chunkKey || '',
+      hp: m.hp || 100,
+      maxHp: m.hp || 100,
+      damage: 0,
+      destroyed: false,
+      passWhenDestroyed: !!m.passWhenDestroyed,
+      onHit: m.onHit || null,
+    };
+    return _pushColliderBucket(seg, bucket);
+  }
+  function queryObstacleHit(x, z, r) {
+    const lists = world.earthFlyActive
+      ? [world.earthColliders, world.dynamicColliders, world.colliders]
+      : [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders];
     for (let li = 0; li < lists.length; li++) {
       const arr = lists[li] || [];
       for (let i = 0; i < arr.length; i++) {
         const c = arr[i];
-        if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return true;
+        if (c.destroyed && c.passWhenDestroyed) continue;
+        if (x + r <= c.minX || x - r >= c.maxX || z + r <= c.minZ || z - r >= c.maxZ) continue;
+        if (c.shape === 'segment') {
+          const vx = c.x1 - c.x0, vz = c.z1 - c.z0;
+          const len2 = vx * vx + vz * vz;
+          const t = len2 > 0.0001 ? Math.max(0, Math.min(1, ((x - c.x0) * vx + (z - c.z0) * vz) / len2)) : 0;
+          const px = c.x0 + vx * t, pz = c.z0 + vz * t;
+          const dx = x - px, dz = z - pz;
+          const dist = Math.hypot(dx, dz);
+          if (dist < r + c.r) {
+            const inv = dist > 0.001 ? 1 / dist : 1;
+            return { collider: c, nx: dx * inv, nz: dz * inv, hitX: px, hitZ: pz };
+          }
+        } else {
+          const cx = Math.max(c.minX, Math.min(c.maxX, x));
+          const cz = Math.max(c.minZ, Math.min(c.maxZ, z));
+          let dx = x - cx, dz = z - cz;
+          let dist = Math.hypot(dx, dz);
+          if (dist < 0.001) {
+            dx = x - (c.cx || cx); dz = z - (c.cz || cz);
+            dist = Math.max(0.001, Math.hypot(dx, dz));
+          }
+          return { collider: c, nx: dx / dist, nz: dz / dist, hitX: cx, hitZ: cz };
+        }
       }
     }
-    return false;
+    return null;
+  }
+  function isBlocked(x, z, r) {
+    return Boolean(queryObstacleHit(x, z, r));
+  }
+
+  function spawnImpactParticles(wx, wy, wz, hexColor, count, upwardBias) {
+    if (!world.scene) return;
+    if (!world.impactGroup) {
+      world.impactGroup = new THREE.Group();
+      world.scene.add(world.impactGroup);
+      const pGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+      for (let i = 0; i < 36; i++) {
+        const pMat = new THREE.MeshBasicMaterial({ color: '#fbbf24' });
+        const m = new THREE.Mesh(pGeo, pMat);
+        m.visible = false;
+        world.impactGroup.add(m);
+        world.impactPool.push({ mesh: m, life: 0, maxLife: 0.6, vx: 0, vy: 0, vz: 0, gravity: 15 });
+      }
+    }
+    const n = Math.min(14, count || 8);
+    let spawned = 0;
+    for (let i = 0; i < world.impactPool.length && spawned < n; i++) {
+      const p = world.impactPool[i];
+      if (p.life > 0) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.4 + Math.random() * 6.2;
+      p.mesh.position.set(wx + (Math.random() - 0.5) * 0.5, wy, wz + (Math.random() - 0.5) * 0.5);
+      p.mesh.material.color.set(hexColor || '#fbbf24');
+      p.mesh.scale.setScalar(0.75 + Math.random() * 0.9);
+      p.mesh.visible = true;
+      p.vx = Math.cos(ang) * spd;
+      p.vz = Math.sin(ang) * spd;
+      p.vy = (upwardBias || 3.5) + Math.random() * 4.2;
+      p.gravity = hexColor === '#475569' ? -1.8 : 16.5;
+      p.maxLife = 0.45 + Math.random() * 0.45;
+      p.life = p.maxLife;
+      spawned++;
+    }
+  }
+
+  function applyVehicleDamageVisuals(car) {
+    if (!car || !car.mesh || !car.mesh.userData) return;
+    const hp = Math.max(0, Math.min(100, Number(car.health ?? 100)));
+    const dmgFrac = (100 - hp) / 100;
+    const u = car.mesh.userData;
+    if (u.body) {
+      u.body.rotation.z = Math.sin(car.x || 1) * dmgFrac * 0.11;
+      u.body.rotation.x = dmgFrac * 0.07;
+      u.body.scale.z = 1 - dmgFrac * 0.08;
+    }
+    if (u.paint && u.origColor) {
+      const c = new THREE.Color(u.origColor);
+      c.lerp(new THREE.Color('#1f242d'), dmgFrac * 0.62);
+      u.paint.color.copy(c);
+      u.paint.roughness = Math.min(0.88, 0.22 + dmgFrac * 0.55);
+    }
+    if (u.head) {
+      u.head.visible = hp > 18;
+    }
+  }
+
+  function syncCollisionToBackend(payload) {
+    const nowMs = Date.now();
+    if (!payload.knocked_down_agent && nowMs - (world.lastCollisionSyncMs || 0) < 750) return;
+    world.lastCollisionSyncMs = nowMs;
+    CBM.api('/api/office/lounge', Object.assign({ action: 'world_collision' }, payload)).catch(() => {});
+  }
+
+  function knockAgentDown(target, dirX, dirZ, speedMph, driverName) {
+    if (!target || (target.knockdownTimer || 0) > 1.6) return;
+    const len = Math.max(0.01, Math.hypot(dirX, dirZ));
+    const nx = dirX / len, nz = dirZ / len;
+    const mph = Math.max(8, Math.round(speedMph || 18));
+    const dmg = Math.max(8, Math.min(55, Math.round(mph * 0.65)));
+    const pushSpd = Math.min(15.5, 4.8 + mph * 0.22);
+    target.knockdownTimer = Math.min(5.2, 3.3 + mph * 0.04);
+    target.knockVx = nx * pushSpd;
+    target.knockVz = nz * pushSpd;
+    target.knockVy = Math.min(6.4, 3.2 + mph * 0.07);
+    target.knockY = 0.05;
+    target.knockSide = (Math.random() < 0.5 ? -1 : 1);
+    target.health = Math.max(10, Number(target.health ?? 100) - dmg);
+    target.knockdowns = Number(target.knockdowns || 0) + 1;
+    target.walking = false;
+    if (Array.isArray(target.route)) target.route = [];
+    target.bark = `💫 OUCH! Knocked down at ${mph} MPH by ${driverName || 'a car'}!`;
+    spawnImpactParticles(target.x || 0, 1.1, target.z || 0, '#f43f5e', 12, 4.2);
+    world.camShake = Math.max(world.camShake || 0, 0.38);
+    world.impactFlash = Math.max(world.impactFlash || 0, 0.45);
+    world.impactBanner = {
+      until: performance.now() / 1000 + 2.8,
+      text: `💫 ${target.name} KNOCKED DOWN! (${mph} MPH · -${dmg} HP)`,
+      color: '#fda4af',
+    };
+    syncCollisionToBackend({
+      driver: driverName || world.controlWho,
+      vehicle_id: world.inCarId || '',
+      target_kind: 'agent',
+      target_id: target.id || target.name,
+      target_label: target.name,
+      speed_mph: mph,
+      impact_damage: dmg,
+      x: target.x || 0,
+      z: target.z || 0,
+      knocked_down_agent: target.name,
+    });
+  }
+
+  async function repairAllWorldDamage() {
+    world.cars.forEach((c) => { c.health = 100; c.damage = 0; applyVehicleDamageVisuals(c); });
+    (world.streamedCars || []).forEach((c) => { c.health = 100; c.damage = 0; applyVehicleDamageVisuals(c); });
+    (world.chunkTraffic || []).forEach((c) => { c.health = 100; applyVehicleDamageVisuals(c); });
+    world.agents.forEach((a) => { a.health = 100; a.knockdownTimer = 0; a.knockY = 0; });
+    (world.visitors || []).forEach((v) => { v.health = 100; v.knockdownTimer = 0; v.knockY = 0; });
+    [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders].forEach((arr) => {
+      (arr || []).forEach((c) => { c.hp = c.maxHp || 100; c.damage = 0; c.destroyed = false; });
+    });
+    world.damageMap = {};
+    try { await CBM.api('/api/office/lounge', { action: 'world_repair' }); } catch (e) {}
+    CBM.toast('🔧 Repaired all vehicles, roadside props & agent health to 100%!');
   }
 
   function buildVehicleMesh(hexColor, isPolice, classId) {
@@ -507,6 +698,10 @@
     const tail = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.82, 0.18, 0.12), new THREE.MeshBasicMaterial({ color: '#ff2a2a' }));
     tail.position.set(0, 0.68, -len / 2 - 0.02); g.add(tail);
     g.userData.wheels = wheels;
+    g.userData.body = body;
+    g.userData.paint = paint;
+    g.userData.origColor = hexColor || '#38bdf8';
+    g.userData.head = head;
     return g;
   }
 
@@ -864,7 +1059,7 @@
   }
 
   // GPU-Instanced W-Beam Steel Guardrails, Steel I-Posts & Concrete Jersey Highway Barriers (3 draw calls per chunk!)
-  function addInstancedGuardrails(grp, guardrails) {
+  function addInstancedGuardrails(grp, guardrails, chunkKey) {
     const list = guardrails || [];
     if (!list.length) return;
     const wBeams = list.filter((g) => g.kind !== 'jersey_barrier');
@@ -913,6 +1108,33 @@
           dummy.updateMatrix();
           postMesh.setMatrixAt(pIdx++, dummy.matrix);
         }
+        const halfL = len * 0.48;
+        addSegmentCollider(
+          gr.x - ux * halfL, gr.z - uz * halfL,
+          gr.x + ux * halfL, gr.z + uz * halfL,
+          0.42, 'earth',
+          {
+            kind: 'guardrail',
+            label: 'W-Beam Steel Guardrail',
+            chunkKey,
+            hp: 85,
+            passWhenDestroyed: true,
+            onHit(col, pushX, pushZ) {
+              const bend = Math.min(1.0, col.damage / 85);
+              const dObj = new THREE.Object3D();
+              dObj.position.set(gr.x + pushX * 0.45 * bend, 0.54 - 0.24 * bend, gr.z + pushZ * 0.45 * bend);
+              dObj.rotation.set(pushZ * 0.55 * bend, yaw + 0.14 * bend, -pushX * 0.55 * bend);
+              dObj.scale.set(1 + 0.35 * bend, 1 - 0.25 * bend, len * (1 - 0.06 * bend));
+              dObj.updateMatrix();
+              railLower.setMatrixAt(idx, dObj.matrix);
+              dObj.position.y = 0.71 - 0.30 * bend;
+              dObj.updateMatrix();
+              railUpper.setMatrixAt(idx, dObj.matrix);
+              railLower.instanceMatrix.needsUpdate = true;
+              railUpper.instanceMatrix.needsUpdate = true;
+            },
+          }
+        );
       });
       railLower.castShadow = true; railUpper.castShadow = true;
       railLower.instanceMatrix.needsUpdate = true;
@@ -929,6 +1151,7 @@
       jerseys.forEach((jb, idx) => {
         const len = Math.max(4.0, Number(jb.length_m) || 14.0);
         const yaw = ((Number(jb.yaw_deg) || 0) * Math.PI) / 180;
+        const ux = Math.sin(yaw), uz = Math.cos(yaw);
         dummy.position.set(jb.x, 0.17, jb.z);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.set(1, 1, len);
@@ -938,6 +1161,32 @@
         dummy.position.set(jb.x, 0.60, jb.z);
         dummy.updateMatrix();
         topBar.setMatrixAt(idx, dummy.matrix);
+        const halfL = len * 0.48;
+        addSegmentCollider(
+          jb.x - ux * halfL, jb.z - uz * halfL,
+          jb.x + ux * halfL, jb.z + uz * halfL,
+          0.52, 'earth',
+          {
+            kind: 'jersey_barrier',
+            label: 'Concrete Jersey Barrier',
+            chunkKey,
+            hp: 160,
+            onHit(col, pushX, pushZ) {
+              const shift = Math.min(0.6, (col.damage / 160) * 0.45);
+              const dObj = new THREE.Object3D();
+              dObj.position.set(jb.x + pushX * shift, 0.17, jb.z + pushZ * shift);
+              dObj.rotation.set(0, yaw + shift * 0.12, 0);
+              dObj.scale.set(1, 1, len);
+              dObj.updateMatrix();
+              baseBar.setMatrixAt(idx, dObj.matrix);
+              dObj.position.y = 0.60;
+              dObj.updateMatrix();
+              topBar.setMatrixAt(idx, dObj.matrix);
+              baseBar.instanceMatrix.needsUpdate = true;
+              topBar.instanceMatrix.needsUpdate = true;
+            },
+          }
+        );
       });
       baseBar.castShadow = true; topBar.castShadow = true;
       baseBar.instanceMatrix.needsUpdate = true;
@@ -977,7 +1226,7 @@
   }
 
   // GPU-Instanced Native US Regional Flora (Palms, Conifers, Oaks/Maples/Aspens, Saguaro Cacti, Hedges & Boulders!)
-  function addInstancedFlora(grp, floraList) {
+  function addInstancedFlora(grp, floraList, chunkKey) {
     const list = floraList || [];
     if (!list.length) return;
     const dummy = new THREE.Object3D();
@@ -1016,6 +1265,25 @@
           frondMesh.setColorAt(fi, col);
           fi++;
         }
+        const frondBase = i * 6;
+        addCollider(p.x, p.z, 0.85, 0.85, 'earth', {
+          kind: 'tree', label: 'Palm Tree', chunkKey, hp: 70, passWhenDestroyed: true,
+          onHit(c, px, pz) {
+            const tilt = Math.min(1.38, (c.damage / 70) * 1.38);
+            const dObj = new THREE.Object3D();
+            dObj.position.set(p.x + px * tilt * 1.4, Math.max(0.35, 2.65 * sc * Math.cos(tilt)), p.z + pz * tilt * 1.4);
+            dObj.rotation.set(pz * tilt, p.rot || 0, -px * tilt);
+            dObj.scale.set(sc, sc, sc);
+            dObj.updateMatrix();
+            trunkMesh.setMatrixAt(i, dObj.matrix);
+            trunkMesh.instanceMatrix.needsUpdate = true;
+            if (c.destroyed) {
+              dObj.scale.set(0.01, 0.01, 0.01); dObj.updateMatrix();
+              for (let fk = 0; fk < 6; fk++) frondMesh.setMatrixAt(frondBase + fk, dObj.matrix);
+              frondMesh.instanceMatrix.needsUpdate = true;
+            }
+          },
+        });
       });
       trunkMesh.castShadow = true; frondMesh.castShadow = true;
       trunkMesh.instanceMatrix.needsUpdate = true;
@@ -1039,6 +1307,19 @@
         dummy.position.set(c.x, 3.2 * sc, c.z); dummy.updateMatrix(); tier1.setMatrixAt(i, dummy.matrix); tier1.setColorAt(i, col);
         dummy.position.set(c.x, 4.9 * sc, c.z); dummy.updateMatrix(); tier2.setMatrixAt(i, dummy.matrix); tier2.setColorAt(i, col);
         dummy.position.set(c.x, 6.4 * sc, c.z); dummy.updateMatrix(); tier3.setMatrixAt(i, dummy.matrix); tier3.setColorAt(i, col);
+        addCollider(c.x, c.z, 0.95, 0.95, 'earth', {
+          kind: 'tree', label: 'Pine Tree', chunkKey, hp: 85, passWhenDestroyed: true,
+          onHit(colObj, px, pz) {
+            const tilt = Math.min(1.35, (colObj.damage / 85) * 1.35);
+            const dObj = new THREE.Object3D();
+            dObj.rotation.set(pz * tilt, c.rot || 0, -px * tilt);
+            dObj.scale.set(sc, sc, sc);
+            [[trMesh, 1.3], [tier1, 3.2], [tier2, 4.9], [tier3, 6.4]].forEach(([m, h0]) => {
+              dObj.position.set(c.x + px * Math.sin(tilt) * h0 * sc, Math.max(0.35, Math.cos(tilt) * h0 * sc), c.z + pz * Math.sin(tilt) * h0 * sc);
+              dObj.updateMatrix(); m.setMatrixAt(i, dObj.matrix); m.instanceMatrix.needsUpdate = true;
+            });
+          },
+        });
       });
       tier1.castShadow = true; tier2.castShadow = true;
       [trMesh, tier1, tier2, tier3].forEach((m) => {
@@ -1076,6 +1357,20 @@
         dummy.scale.set(sc, sc * 0.85, sc);
         dummy.updateMatrix();
         crSub.setMatrixAt(i, dummy.matrix); crSub.setColorAt(i, col.set(leafHex));
+        addCollider(t.x, t.z, 0.95, 0.95, 'earth', {
+          kind: 'tree', label: (t.species || 'Oak Tree').replace(/_/g, ' '), chunkKey, hp: 90, passWhenDestroyed: true,
+          onHit(colObj, px, pz) {
+            const tilt = Math.min(1.32, (colObj.damage / 90) * 1.32);
+            const dObj = new THREE.Object3D();
+            dObj.rotation.set(pz * tilt, t.rot || 0, -px * tilt);
+            dObj.scale.set(sc, sc, sc);
+            dObj.position.set(t.x + px * Math.sin(tilt) * 1.35 * sc, Math.max(0.35, Math.cos(tilt) * 1.35 * sc), t.z + pz * Math.sin(tilt) * 1.35 * sc);
+            dObj.updateMatrix(); trMesh.setMatrixAt(i, dObj.matrix); trMesh.instanceMatrix.needsUpdate = true;
+            dObj.position.set(t.x + px * Math.sin(tilt) * 3.55 * sc, Math.max(0.75, Math.cos(tilt) * 3.55 * sc), t.z + pz * Math.sin(tilt) * 3.55 * sc);
+            dObj.updateMatrix(); crMain.setMatrixAt(i, dObj.matrix); crSub.setMatrixAt(i, dObj.matrix);
+            crMain.instanceMatrix.needsUpdate = true; crSub.instanceMatrix.needsUpdate = true;
+          },
+        });
       });
       crMain.castShadow = true;
       [trMesh, crMain, crSub].forEach((m) => {
@@ -1108,6 +1403,7 @@
         dummy.rotation.set(0, r, 0.22);
         dummy.updateMatrix();
         armR.setMatrixAt(i, dummy.matrix);
+        addCollider(s.x, s.z, 0.85, 0.85, 'earth', { kind: 'tree', label: 'Saguaro Cactus', chunkKey, hp: 65, passWhenDestroyed: true });
       });
       stem.castShadow = true;
       [stem, armL, armR].forEach((m) => { m.instanceMatrix.needsUpdate = true; grp.add(m); });
@@ -1143,6 +1439,7 @@
         dummy.updateMatrix();
         rkMesh.setMatrixAt(i, dummy.matrix);
         rkMesh.setColorAt(i, col.set(hex));
+        addCollider(rk.x, rk.z, 1.45 * sc, 1.35 * sc, 'earth', { kind: 'boulder', label: 'Roadside Boulder', chunkKey, hp: 180 });
       });
       rkMesh.castShadow = true;
       rkMesh.instanceMatrix.needsUpdate = true;
@@ -1157,6 +1454,7 @@
       world.earthGroup.remove(oldGrp);
     }
     delete world.loadedChunks[chunkKey];
+    world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
     world.chunkTraffic = (world.chunkTraffic || []).filter((t) => !String(t.id).startsWith(chunkKey + '_'));
   }
@@ -1416,7 +1714,12 @@
           cap.position.set(tx, bh + 4.2, tz); detailGrp.add(cap);
         }
       }
-      addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth');
+      addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth', {
+        kind: bh <= 8.5 ? 'house' : 'building',
+        label: b.name || (bh <= 8.5 ? 'Residential House' : 'Urban Building'),
+        chunkKey: chunk.chunk_key,
+        hp: bh <= 8.5 ? 160 : 250,
+      });
     });
 
     // Parks & Water Zones (layered cleanly at y = 0.058 above lot aprons & ortho overlay)
@@ -1474,16 +1777,16 @@
     });
 
     // GPU-Instanced W-Beam Steel Guardrails, Concrete Jersey Barriers, MUTCD Crosswalks & Regional Native Plants!
-    addInstancedGuardrails(grp, chunk.guardrails);
+    addInstancedGuardrails(grp, chunk.guardrails, chunk.chunk_key);
     addInstancedCrosswalks(grp, chunk.crosswalks);
-    addInstancedFlora(grp, chunk.flora);
+    addInstancedFlora(grp, chunk.flora, chunk.chunk_key);
 
     // GPU-Instanced Streetlights & Fire Hydrants + Detailed Signals/Shelters
     const lamps = (chunk.world_objects || []).filter((w) => w.kind === 'streetlight');
     const hyds = (chunk.world_objects || []).filter((w) => w.kind === 'fire_hydrant');
     const legacyTrees = (chunk.world_objects || []).filter((w) => w.kind === 'tree');
     if (legacyTrees.length && !(chunk.flora && chunk.flora.length)) {
-      addInstancedFlora(grp, legacyTrees.map((t) => ({ species: 'live_oak', x: t.x, z: t.z, scale: t.scale || 1.0, rot: 0 })));
+      addInstancedFlora(grp, legacyTrees.map((t) => ({ species: 'live_oak', x: t.x, z: t.z, scale: t.scale || 1.0, rot: 0 })), chunk.chunk_key);
     }
     if (lamps.length) {
       const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.65, roughness: 0.32 });
@@ -1502,6 +1805,17 @@
         dummy.updateMatrix(); armInst.setMatrixAt(i, dummy.matrix);
         dummy.position.set(lp.x + nx * 0.92, 5.46, lp.z + nz * 0.92);
         dummy.updateMatrix(); headInst.setMatrixAt(i, dummy.matrix);
+        addCollider(lp.x, lp.z, 0.65, 0.65, 'earth', {
+          kind: 'streetlight', label: 'Streetlight Pole', chunkKey: chunk.chunk_key, hp: 55, passWhenDestroyed: true,
+          onHit(c, px, pz) {
+            const tilt = Math.min(1.48, (c.damage / 55) * 1.48);
+            const dObj = new THREE.Object3D();
+            dObj.position.set(lp.x + px * Math.sin(tilt) * 2.4, Math.max(0.25, Math.cos(tilt) * 2.8), lp.z + pz * Math.sin(tilt) * 2.4);
+            dObj.rotation.set(pz * tilt, yaw, -px * tilt);
+            dObj.scale.set(1, 1, 1);
+            dObj.updateMatrix(); poleInst.setMatrixAt(i, dObj.matrix); poleInst.instanceMatrix.needsUpdate = true;
+          },
+        });
       });
       poleInst.instanceMatrix.needsUpdate = true;
       armInst.instanceMatrix.needsUpdate = true;
@@ -1515,6 +1829,17 @@
       hyds.forEach((hy, i) => {
         dummy.position.set(hy.x, 0.39, hy.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); hydInst.setMatrixAt(i, dummy.matrix);
+        addCollider(hy.x, hy.z, 0.65, 0.65, 'earth', {
+          kind: 'hydrant', label: 'Fire Hydrant', chunkKey: chunk.chunk_key, hp: 40, passWhenDestroyed: true,
+          onHit(c, px, pz) {
+            const dObj = new THREE.Object3D();
+            dObj.position.set(hy.x + px * 0.6, 0.18, hy.z + pz * 0.6);
+            dObj.rotation.set(pz * 1.35, 0, -px * 1.35);
+            dObj.scale.set(1, 1, 1);
+            dObj.updateMatrix(); hydInst.setMatrixAt(i, dObj.matrix); hydInst.instanceMatrix.needsUpdate = true;
+            spawnImpactParticles(hy.x, 0.6, hy.z, '#38bdf8', 14, 7.2);
+          },
+        });
       });
       hydInst.instanceMatrix.needsUpdate = true;
       grp.add(hydInst);
@@ -1555,9 +1880,9 @@
         x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: hmDoor,
         wall: hm.wall_color || '#e2d5c3', col: hm.trim_color || '#38bdf8', style: 'home',
       }, false);
-      addCollider(hm.x - hw / 2, hm.z, 0.6, hd, 'earth');
-      addCollider(hm.x + hw / 2, hm.z, 0.6, hd, 'earth');
-      addCollider(hm.x, hm.z - hd / 2, hw, 0.6, 'earth');
+      addCollider(hm.x - hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
+      addCollider(hm.x + hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
+      addCollider(hm.x, hm.z - hd / 2, hw, 0.6, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
       if (hm.roof_style !== 'flat_modern') {
         const rCone = new THREE.Mesh(
           new THREE.ConeGeometry(Math.max(hw, hd) * 0.72, 2.9, 4),
@@ -1990,10 +2315,11 @@
       addWalkInBuilding(world.viceBackdropGroup, v, false);
       // Register outer wall colliders with open doorway gap so characters walk smoothly in & out
       const hw = v.w / 2, hd = v.d / 2;
-      if (v.door !== 'west') addCollider(v.x - hw, v.z, 0.6, v.d, 'vice');
-      if (v.door !== 'east') addCollider(v.x + hw, v.z, 0.6, v.d, 'vice');
-      if (v.door !== 'north') addCollider(v.x, v.z - hd, v.w, 0.6, 'vice');
-      if (v.door !== 'south') addCollider(v.x, v.z + hd, v.w, 0.6, 'vice');
+      const vMeta = { kind: (v.zone === 'residential' || v.style === 'home') ? 'house' : 'building', label: v.short || v.label, hp: 220 };
+      if (v.door !== 'west') addCollider(v.x - hw, v.z, 0.6, v.d, 'vice', vMeta);
+      if (v.door !== 'east') addCollider(v.x + hw, v.z, 0.6, v.d, 'vice', vMeta);
+      if (v.door !== 'north') addCollider(v.x, v.z - hd, v.w, 0.6, 'vice', vMeta);
+      if (v.door !== 'south') addCollider(v.x, v.z + hd, v.w, 0.6, 'vice', vMeta);
 
       if (v.zone === 'residential' || v.style === 'home') {
         // True-to-life Residential Neighborhood pitched roof & concrete driveway connecting to the residential street
@@ -2044,7 +2370,8 @@
 
     world.renderer = renderer; world.scene = scene; world.camera = camera;
     world.sunLight = sun; world.hemiLight = hemi;
-    world.colliders = []; world.viceColliders = []; world.earthColliders = [];
+    world.colliders = []; world.viceColliders = []; world.earthColliders = []; world.dynamicColliders = [];
+    world.impactGroup = null; world.impactPool = [];
     world.trafficLights = []; world.beacons = []; world.roadMaterials = [];
 
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(9600, 9600), new THREE.MeshStandardMaterial({ map: makeBiomeGroundTex(world.activeBiome, 420, 420), roughness: 0.92 }));
@@ -2095,6 +2422,8 @@
   function rebuildDynamicSceneObjects() {
     if (!world.scene) return;
     const bSig = JSON.stringify((world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door]));
+    const pSig = JSON.stringify((world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status]));
+    const needDynColliders = (bSig !== world.dynamicSig) || (pSig !== world.propsSig);
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
       while (world.dynamicGroup.children.length) world.dynamicGroup.remove(world.dynamicGroup.children[0]);
@@ -2116,11 +2445,39 @@
         }
       });
     }
-    const pSig = JSON.stringify((world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status]));
     if (pSig !== world.propsSig && world.propsGroup) {
       world.propsSig = pSig;
       while (world.propsGroup.children.length) world.propsGroup.remove(world.propsGroup.children[0]);
       (world.cityProps || []).forEach((p) => world.propsGroup.add(buildCityPropMesh(p)));
+    }
+    if (needDynColliders) {
+      world.dynamicColliders = [];
+      (world.buildings || []).forEach((b) => {
+        const bw = b.w || 14, bd = b.d || 12, door = b.door || 'south';
+        const isRes = b.zone === 'residential' || Boolean(b.owner);
+        const bm = { kind: isRes ? 'house' : 'building', label: b.label || 'Building', id: b.id || b.label, hp: 190 };
+        if (door !== 'west') addCollider(b.x - bw / 2, b.z, 0.6, bd, 'dynamic', bm);
+        if (door !== 'east') addCollider(b.x + bw / 2, b.z, 0.6, bd, 'dynamic', bm);
+        if (door !== 'north') addCollider(b.x, b.z - bd / 2, bw, 0.6, 'dynamic', bm);
+        if (door !== 'south') addCollider(b.x, b.z + bd / 2, bw, 0.6, 'dynamic', bm);
+      });
+      (world.cityProps || []).forEach((p) => {
+        const k = p.kind || 'osm_building';
+        if (k === 'helipad' || k === 'basketball_court') return;
+        if (k === 'neon_arch') {
+          addCollider((p.x || 0) - 4.8, p.z || 0, 1.0, 1.0, 'dynamic', { kind: 'city_prop', label: p.label || 'Neon Arch Pillar', id: p.id, hp: 95 });
+          addCollider((p.x || 0) + 4.8, p.z || 0, 1.0, 1.0, 'dynamic', { kind: 'city_prop', label: p.label || 'Neon Arch Pillar', id: p.id, hp: 95 });
+          return;
+        }
+        const pw = Number(p.width_m) || (k === 'osm_building' ? 12 : k === 'food_truck' ? 3.0 : k === 'street_stage' ? 9.2 : 1.6);
+        const pd = Number(p.depth_m) || (k === 'osm_building' ? 10 : k === 'food_truck' ? 5.8 : k === 'street_stage' ? 5.8 : 1.6);
+        addCollider(p.x || 0, p.z || 0, pw, pd, 'dynamic', {
+          kind: k === 'osm_building' ? 'building' : 'city_prop',
+          label: p.label || k.replace(/_/g, ' '),
+          id: p.id,
+          hp: k === 'osm_building' ? 200 : 85,
+        });
+      });
     }
     const bpSig = JSON.stringify((world.explorerBlueprints || []).map((bp) => [bp.ref, bp.x, bp.z]));
     if (bpSig !== world.blueprintSig && world.blueprintGroup) {
@@ -2301,6 +2658,17 @@
       if (officeData.awareness) world.awareness = officeData.awareness;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
+      if (Array.isArray(wData.collision_log)) world.collisionLog = wData.collision_log;
+      if (wData.damage_map && typeof wData.damage_map === 'object') world.damageMap = wData.damage_map;
+      if (Array.isArray(wData.cars)) {
+        wData.cars.forEach((sc) => {
+          const lc = world.cars.find((c) => c.id === sc.id);
+          if (lc && typeof sc.health === 'number' && world.inCarId !== lc.id) {
+            lc.health = sc.health;
+            applyVehicleDamageVisuals(lc);
+          }
+        });
+      }
       if (wData.graphics) world.graphics = wData.graphics;
       if (wData.live_weather) {
         world.liveWeather = wData.live_weather;
@@ -3632,23 +4000,194 @@
     const inRight = Math.max(-1, Math.min(1, keyRight + world.joyVec.x));
 
     const roamBound = world.earthMode ? 14000 : HALF_MAP;
+    if (world.camShake > 0) world.camShake = Math.max(0, world.camShake - dt * 1.35);
+    if (world.impactFlash > 0) world.impactFlash = Math.max(0, world.impactFlash - dt * 1.65);
+
+    // Step 3D pooled impact sparks, debris & vehicle smoke particles
+    for (let pi = 0; pi < world.impactPool.length; pi++) {
+      const p = world.impactPool[pi];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) { p.mesh.visible = false; continue; }
+      p.vy -= p.gravity * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y = Math.max(0.08, p.mesh.position.y + p.vy * dt);
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.rotation.x += 5.5 * dt;
+      p.mesh.rotation.y += 4.2 * dt;
+      p.mesh.scale.setScalar(Math.max(0.15, (p.life / p.maxLife)));
+    }
+
     if (world.inCarId) {
-      cam.speed += inFwd * 38.0 * dt;
+      const car = world.cars.find((c) => c.id === world.inCarId) || (world.streamedCars || []).find((c) => c.id === world.inCarId);
+      const carHp = car ? Number(car.health ?? 100) : 100;
+      const enginePerf = carHp <= 10 ? 0.42 : (carHp < 40 ? 0.74 : 1.0);
+      cam.speed += inFwd * 38.0 * enginePerf * dt;
       cam.speed *= Math.pow(0.28, dt);
-      const maxSpd = ((world.rulesets && world.rulesets.speed_limit_mph) || 125) / 2.23;
+      const maxSpd = (((world.rulesets && world.rulesets.speed_limit_mph) || 125) / 2.23) * enginePerf;
       cam.speed = Math.max(-18, Math.min(maxSpd, cam.speed));
       if (Math.abs(cam.speed) > 0.4) cam.yaw -= inRight * (cam.speed > 0 ? 1 : -1) * 1.95 * dt;
-      const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + Math.sin(cam.yaw) * cam.speed * dt));
-      const nz = Math.max(-roamBound, Math.min(world.earthFlyActive ? roamBound : 350, cam.z + Math.cos(cam.yaw) * cam.speed * dt));
-      if (!isBlocked(nx, nz, 1.4)) { cam.x = nx; cam.z = nz; } else { cam.speed *= -0.35; }
+      const fwdX = Math.sin(cam.yaw), fwdZ = Math.cos(cam.yaw);
+      const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + fwdX * cam.speed * dt));
+      const nz = Math.max(-roamBound, Math.min(world.earthFlyActive ? roamBound : 350, cam.z + fwdZ * cam.speed * dt));
+      const obsHit = queryObstacleHit(nx, nz, 1.42);
+      if (!obsHit) {
+        cam.x = nx; cam.z = nz;
+      } else {
+        const impMph = Math.round(Math.abs(cam.speed) * 2.23);
+        const colObj = obsHit.collider;
+        if (impMph >= 4) {
+          const objDmg = Math.max(4, Math.round(impMph * (colObj.kind === 'hydrant' || colObj.kind === 'streetlight' ? 1.45 : colObj.kind === 'guardrail' || colObj.kind === 'tree' ? 0.92 : 0.55)));
+          const hullDmg = Math.max(2, Math.round(impMph * (colObj.kind === 'building' || colObj.kind === 'house' || colObj.kind === 'boulder' ? 0.52 : 0.28)));
+          colObj.hp = Math.max(0, Number(colObj.hp ?? 100) - objDmg);
+          colObj.damage = (colObj.maxHp || 100) - colObj.hp;
+          if (colObj.hp <= 0) colObj.destroyed = true;
+          if (typeof colObj.onHit === 'function') {
+            colObj.onHit(colObj, fwdX * (cam.speed >= 0 ? 1 : -1), fwdZ * (cam.speed >= 0 ? 1 : -1), objDmg);
+          }
+          if (car) {
+            car.health = Math.max(0, Number(car.health ?? 100) - hullDmg);
+            car.damage = 100 - car.health;
+            applyVehicleDamageVisuals(car);
+          }
+          const fxCol = colObj.kind === 'tree' ? '#4ade80' : colObj.kind === 'hydrant' ? '#38bdf8' : colObj.kind === 'house' || colObj.kind === 'building' ? '#e2e8f0' : '#fbbf24';
+          spawnImpactParticles(obsHit.hitX, 0.75, obsHit.hitZ, fxCol, Math.min(14, 5 + Math.floor(impMph / 6)), 3.8);
+          world.camShake = Math.min(0.65, 0.14 + impMph * 0.01);
+          world.impactFlash = Math.min(0.55, 0.16 + impMph * 0.008);
+          world.impactBanner = {
+            until: nowSec + 2.4,
+            text: `💥 HIT ${colObj.label.toUpperCase()} (${impMph} MPH) · Object ${Math.round((colObj.hp / (colObj.maxHp || 100)) * 100)}% · Car Hull ${car ? car.health : 100}%`,
+            color: '#fbbf24',
+          };
+          syncCollisionToBackend({
+            driver: world.controlWho,
+            vehicle_id: world.inCarId,
+            target_kind: colObj.kind,
+            target_id: colObj.id,
+            target_label: colObj.label,
+            speed_mph: impMph,
+            impact_damage: objDmg,
+            x: obsHit.hitX,
+            z: obsHit.hitZ,
+          });
+        }
+        if (colObj.destroyed && colObj.passWhenDestroyed) {
+          cam.x = nx; cam.z = nz;
+          cam.speed *= 0.58;
+        } else {
+          cam.x += obsHit.nx * 0.36;
+          cam.z += obsHit.nz * 0.36;
+          cam.speed *= -0.34;
+        }
+      }
+
+      // Vehicle-to-Vehicle Collisions (Parked Cars, Fleet Cars & Moving OSM Street Traffic!)
+      const allOtherCars = [
+        ...world.cars.filter((c) => c.id !== world.inCarId),
+        ...(world.streamedCars || []).filter((c) => c.id !== world.inCarId),
+      ];
+      allOtherCars.forEach((oc) => {
+        const dxC = cam.x - oc.x, dzC = cam.z - oc.z;
+        const distC = Math.hypot(dxC, dzC);
+        if (distC < 2.65 && distC > 0.001) {
+          const nxC = dxC / distC, nzC = dzC / distC;
+          const relMph = Math.max(5, Math.round(Math.abs(cam.speed) * 2.23));
+          const overlap = 2.68 - distC;
+          cam.x += nxC * overlap * 0.55; cam.z += nzC * overlap * 0.55;
+          oc.knockVx = (oc.knockVx || 0) - nxC * Math.min(16, 3.5 + Math.abs(cam.speed) * 0.65);
+          oc.knockVz = (oc.knockVz || 0) - nzC * Math.min(16, 3.5 + Math.abs(cam.speed) * 0.65);
+          if (relMph >= 6) {
+            const vDmg = Math.max(4, Math.round(relMph * 0.48));
+            oc.health = Math.max(0, Number(oc.health ?? 100) - vDmg);
+            applyVehicleDamageVisuals(oc);
+            if (car) {
+              car.health = Math.max(0, Number(car.health ?? 100) - Math.round(vDmg * 0.72));
+              applyVehicleDamageVisuals(car);
+            }
+            spawnImpactParticles((cam.x + oc.x) * 0.5, 0.85, (cam.z + oc.z) * 0.5, '#fb923c', 11, 4.0);
+            world.camShake = Math.max(world.camShake, 0.36);
+            world.impactFlash = Math.max(world.impactFlash, 0.35);
+            world.impactBanner = {
+              until: nowSec + 2.5,
+              text: `🚗💥 RAMMED ${(oc.label || 'Vehicle').toUpperCase()} (${relMph} MPH) · Target ${oc.health}% · Hull ${car ? car.health : 100}%`,
+              color: '#fb923c',
+            };
+            syncCollisionToBackend({
+              driver: world.controlWho, vehicle_id: world.inCarId,
+              target_kind: 'car', target_id: oc.id, target_label: oc.label || 'Street Vehicle',
+              speed_mph: relMph, impact_damage: vDmg, x: oc.x, z: oc.z,
+            });
+          }
+          cam.speed *= -0.32;
+        }
+      });
+
+      (world.chunkTraffic || []).forEach((tc) => {
+        if (!tc.mesh) return;
+        const tx = tc.mesh.position.x, tz = tc.mesh.position.z;
+        const dxT = cam.x - tx, dzT = cam.z - tz;
+        const distT = Math.hypot(dxT, dzT);
+        if (distT < 2.75 && distT > 0.001) {
+          const nxT = dxT / distT, nzT = dzT / distT;
+          const relMph = Math.round((Math.abs(cam.speed) + (tc.speed || 8)) * 2.23);
+          cam.x += nxT * (2.8 - distT); cam.z += nzT * (2.8 - distT);
+          tc.knockTimer = 1.6;
+          tc.mesh.position.x -= nxT * 1.4; tc.mesh.position.z -= nzT * 1.4;
+          tc.health = Math.max(0, Number(tc.health ?? 100) - Math.round(relMph * 0.45));
+          applyVehicleDamageVisuals(tc);
+          if (car) {
+            car.health = Math.max(0, Number(car.health ?? 100) - Math.round(relMph * 0.38));
+            applyVehicleDamageVisuals(car);
+          }
+          spawnImpactParticles((cam.x + tx) * 0.5, 0.9, (cam.z + tz) * 0.5, '#f97316', 12, 4.4);
+          world.camShake = Math.max(world.camShake, 0.45);
+          world.impactFlash = Math.max(world.impactFlash, 0.42);
+          world.impactBanner = {
+            until: nowSec + 2.6,
+            text: `🚕💥 TRAFFIC COLLISION (${relMph} MPH) · Hull ${car ? car.health : 100}%`,
+            color: '#f87171',
+          };
+          cam.speed *= -0.4;
+        }
+      });
+
       world.speedMph = Math.round(Math.abs(cam.speed) * 2.23);
-      const car = world.cars.find((c) => c.id === world.inCarId) || (world.streamedCars || []).find((c) => c.id === world.inCarId);
       if (car && car.mesh) {
         car.x = cam.x; car.z = cam.z; car.yaw = cam.yaw;
         car.mesh.position.set(car.x, 0, car.z); car.mesh.rotation.y = car.yaw;
         (car.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += cam.speed * dt * 2.4; });
+        if (Number(car.health ?? 100) < 52 && Math.random() < dt * 9) {
+          spawnImpactParticles(car.x + fwdX * 1.7, 1.05, car.z + fwdZ * 1.7, '#475569', 1, 1.6);
+        }
+      }
+
+      // Driving Car Hits Walking Pedestrian Agents or External Visitors -> Knockdown!
+      if (Math.abs(cam.speed) >= 2.2) {
+        const hitDirX = fwdX * (cam.speed >= 0 ? 1 : -1), hitDirZ = fwdZ * (cam.speed >= 0 ? 1 : -1);
+        world.agents.forEach((a) => {
+          if (world.controlWho === a.name || a.in_car) return;
+          if (Math.hypot(a.x - cam.x, a.z - cam.z) < 1.95) {
+            knockAgentDown(a, (a.x - cam.x) + hitDirX, (a.z - cam.z) + hitDirZ, world.speedMph, world.controlWho);
+          }
+        });
+        (world.visitors || []).forEach((v) => {
+          if (v.in_jail || v.in_court) return;
+          const vx0 = v.x || 0, vz0 = v.z || 140;
+          if (Math.hypot(vx0 - cam.x, vz0 - cam.z) < 1.95) {
+            knockAgentDown(v, (vx0 - cam.x) + hitDirX, (vz0 - cam.z) + hitDirZ, world.speedMph, world.controlWho);
+          }
+        });
       }
       cam.y = 1.5;
+    } else if (world.playerKnockTimer > 0) {
+      // On-foot player / piloted agent knocked down by moving street traffic!
+      world.playerKnockTimer = Math.max(0, world.playerKnockTimer - dt);
+      cam.x = Math.max(-roamBound, Math.min(roamBound, cam.x + world.playerKnockVx * dt));
+      cam.z = Math.max(-roamBound, Math.min(roamBound, cam.z + world.playerKnockVz * dt));
+      const drag = Math.pow(0.06, dt);
+      world.playerKnockVx *= drag; world.playerKnockVz *= drag;
+      cam.y = world.playerKnockTimer > 0.55 ? 0.58 : (1.75 - (world.playerKnockTimer / 0.55) * 1.17);
+      world.speedMph = 0;
     } else {
       const spd = world.camMode === 'explorer' ? 42.0 : (world.keys['shift'] ? 18.0 : 10.5);
       const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
@@ -3670,6 +4209,18 @@
       cam.vy -= 18.0 * dt; cam.y += cam.vy * dt;
       if (cam.y < 1.75) { cam.y = 1.75; cam.vy = 0; }
     }
+
+    // Step jolted parked/fleet cars after vehicle-to-vehicle impacts
+    [...world.cars, ...(world.streamedCars || [])].forEach((vc) => {
+      if (vc.id === world.inCarId) return;
+      if (Math.abs(vc.knockVx || 0) > 0.05 || Math.abs(vc.knockVz || 0) > 0.05) {
+        const tx = vc.x + vc.knockVx * dt, tz = vc.z + vc.knockVz * dt;
+        if (!isBlocked(tx, tz, 1.2)) { vc.x = tx; vc.z = tz; }
+        const damp = Math.pow(0.03, dt);
+        vc.knockVx *= damp; vc.knockVz *= damp;
+        if (vc.mesh) vc.mesh.position.set(vc.x, 0, vc.z);
+      }
+    });
     if ((Math.abs(inFwd) > 0.04 || Math.abs(inRight) > 0.04) && (Math.abs(world.panOffset.x) > 0.05 || Math.abs(world.panOffset.z) > 0.05)) {
       const ease = Math.pow(0.015, dt);
       world.panOffset.x *= ease; world.panOffset.z *= ease;
@@ -3740,9 +4291,45 @@
         return;
       }
       const frac = ct.dist / segLen;
-      ct.mesh.position.set(p0[0] + (p1[0] - p0[0]) * frac, 0, p0[1] + (p1[1] - p0[1]) * frac);
-      ct.mesh.rotation.y = Math.atan2(p1[0] - p0[0], p1[1] - p0[1]);
+      const tx = p0[0] + (p1[0] - p0[0]) * frac, tz = p0[1] + (p1[1] - p0[1]) * frac;
+      const tyaw = Math.atan2(p1[0] - p0[0], p1[1] - p0[1]);
+      if ((ct.knockTimer || 0) > 0) {
+        ct.knockTimer = Math.max(0, ct.knockTimer - dt);
+      } else {
+        ct.mesh.position.set(tx, 0, tz);
+        ct.mesh.rotation.y = tyaw;
+      }
       (ct.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += ct.speed * dt * 2.2; });
+      const tMph = Math.round((ct.speed || 10) * 2.23);
+      const tDirX = Math.sin(tyaw), tDirZ = Math.cos(tyaw);
+      // Moving street traffic can knock down jaywalking agents, visitors, or on-foot player!
+      world.agents.forEach((a) => {
+        if (world.controlWho === a.name || a.in_car) return;
+        if (Math.hypot(a.x - ct.mesh.position.x, a.z - ct.mesh.position.z) < 1.8) {
+          knockAgentDown(a, (a.x - ct.mesh.position.x) + tDirX, (a.z - ct.mesh.position.z) + tDirZ, tMph, 'Street Traffic');
+        }
+      });
+      (world.visitors || []).forEach((v) => {
+        if (v.in_jail || v.in_court) return;
+        const vx0 = v.x || 0, vz0 = v.z || 140;
+        if (Math.hypot(vx0 - ct.mesh.position.x, vz0 - ct.mesh.position.z) < 1.8) {
+          knockAgentDown(v, (vx0 - ct.mesh.position.x) + tDirX, (vz0 - ct.mesh.position.z) + tDirZ, tMph, 'Street Traffic');
+        }
+      });
+      if (!world.inCarId && world.camMode !== 'explorer' && world.playerKnockTimer <= 0) {
+        if (Math.hypot(cam.x - ct.mesh.position.x, cam.z - ct.mesh.position.z) < 1.75) {
+          world.playerKnockTimer = 2.0;
+          world.playerKnockVx = tDirX * 8.5 + (cam.x - ct.mesh.position.x) * 3.0;
+          world.playerKnockVz = tDirZ * 8.5 + (cam.z - ct.mesh.position.z) * 3.0;
+          world.camShake = 0.45;
+          world.impactFlash = 0.5;
+          world.impactBanner = { until: nowSec + 2.5, text: `💫 KNOCKED DOWN BY STREET TRAFFIC (${tMph} MPH)!`, color: '#fda4af' };
+          if (world.controlWho !== 'Owner') {
+            const pAg = world.agents.find((a) => a.name === world.controlWho);
+            if (pAg) knockAgentDown(pAg, tDirX, tDirZ, tMph, 'Street Traffic');
+          }
+        }
+      }
     });
 
     // Broadcast GTA-Online Global Free-Roam Presence every 4.5s while moving
@@ -3762,6 +4349,19 @@
     }
 
     world.agents.forEach((a) => {
+      if ((a.knockdownTimer || 0) > 0) {
+        a.knockdownTimer = Math.max(0, a.knockdownTimer - dt);
+        const kx = a.x + (a.knockVx || 0) * dt, kz = a.z + (a.knockVz || 0) * dt;
+        if (!isBlocked(kx, kz, 0.55)) { a.x = kx; a.z = kz; }
+        const drag = Math.pow(0.05, dt);
+        a.knockVx = (a.knockVx || 0) * drag;
+        a.knockVz = (a.knockVz || 0) * drag;
+        a.knockVy = (a.knockVy || 0) - 18.0 * dt;
+        a.knockY = Math.max(0, (a.knockY || 0) + a.knockVy * dt);
+        if (a.knockY <= 0 && a.knockVy < -1.5) a.knockVy *= -0.28;
+        a.walking = false;
+        return;
+      }
       if (world.controlWho === a.name && !a.busy) return;
       let gx = a.tx, gz = a.tz;
       if (a.route && a.route.length) {
@@ -3774,7 +4374,27 @@
         a.x += (dx / dist) * Math.min(dist, sp * dt);
         a.z += (dz / dist) * Math.min(dist, sp * dt);
         a.yaw = Math.atan2(dx, dz); a.walking = true;
+        // Autonomous driving agent can knock down other walking agents in its path
+        if (a.in_car && !a.busy) {
+          world.agents.forEach((other) => {
+            if (other.name !== a.name && !other.in_car && Math.hypot(other.x - a.x, other.z - a.z) < 1.8) {
+              knockAgentDown(other, other.x - a.x, other.z - a.z, 32, a.name);
+            }
+          });
+        }
       } else { a.walking = false; }
+    });
+    (world.visitors || []).forEach((v) => {
+      if ((v.knockdownTimer || 0) > 0) {
+        v.knockdownTimer = Math.max(0, v.knockdownTimer - dt);
+        const kx = (v.x || 0) + (v.knockVx || 0) * dt, kz = (v.z || 140) + (v.knockVz || 0) * dt;
+        if (!isBlocked(kx, kz, 0.55)) { v.x = kx; v.z = kz; }
+        const drag = Math.pow(0.05, dt);
+        v.knockVx = (v.knockVx || 0) * drag;
+        v.knockVz = (v.knockVz || 0) * drag;
+        v.knockVy = (v.knockVy || 0) - 18.0 * dt;
+        v.knockY = Math.max(0, (v.knockY || 0) + v.knockVy * dt);
+      }
     });
 
     world.pollTimer += dt;
@@ -3838,16 +4458,33 @@
     world.agents.forEach((a, i) => {
       const isMe = world.controlWho === a.name;
       const showAvatar = !isMe || (isOrbitCamera && !world.inCarId);
+      const kd = a.knockdownTimer || 0;
       if (a.carMesh) {
-        a.carMesh.visible = !isMe && a.in_car && a.walking;
+        a.carMesh.visible = !isMe && a.in_car && a.walking && kd <= 0;
         if (a.carMesh.visible) { a.carMesh.position.set(a.x, 0, a.z); a.carMesh.rotation.y = a.yaw || 0; }
       }
       if (a.mesh) {
         a.mesh.visible = showAvatar && !(a.carMesh && a.carMesh.visible);
         if (a.mesh.visible) {
-          a.mesh.position.set(a.x, 0, a.z); a.mesh.rotation.y = a.yaw || 0;
-          const u = a.mesh.userData, sw = a.walking ? Math.sin(nowSec * 10 + i) * 0.45 : 0;
-          u.lLeg.rotation.x = sw; u.rLeg.rotation.x = -sw; u.lArm.rotation.x = -sw * 0.8; u.rArm.rotation.x = sw * 0.8;
+          const u = a.mesh.userData;
+          if (kd > 0) {
+            // 3D Ragdoll Tumble & Stand-Up Recovery Pose!
+            const standBlend = kd < 0.85 ? (kd / 0.85) : 1.0;
+            const side = a.knockSide || 1;
+            a.mesh.position.set(a.x, (0.24 * standBlend) + (a.knockY || 0), a.z);
+            a.mesh.rotation.set(-Math.PI * 0.48 * standBlend, a.yaw || 0, side * 0.28 * standBlend);
+            u.lArm.rotation.set(-0.4 * standBlend, 0, -1.05 * standBlend);
+            u.rArm.rotation.set(-0.4 * standBlend, 0, 1.05 * standBlend);
+            u.lLeg.rotation.set(-0.32 * standBlend, 0, -0.22 * standBlend);
+            u.rLeg.rotation.set(0.26 * standBlend, 0, 0.22 * standBlend);
+            if (u.plumbMat) { u.plumbMat.color.set('#ef4444'); u.plumbMat.emissive.set('#ef4444'); }
+          } else {
+            a.mesh.position.set(a.x, 0, a.z); a.mesh.rotation.set(0, a.yaw || 0, 0);
+            const sw = a.walking ? Math.sin(nowSec * 10 + i) * 0.45 : 0;
+            u.lLeg.rotation.set(sw, 0, 0); u.rLeg.rotation.set(-sw, 0, 0);
+            u.lArm.rotation.set(-sw * 0.8, 0, 0); u.rArm.rotation.set(sw * 0.8, 0, 0);
+            if (u.plumbMat) { u.plumbMat.color.set('#22c55e'); u.plumbMat.emissive.set('#22c55e'); }
+          }
           u.plumbob.rotation.y = nowSec * 2.0 + i; u.plumbob.position.y = 2.68 + Math.sin(nowSec * 3.5 + i) * 0.08;
         }
       }
@@ -3855,9 +4492,22 @@
     (world.visitors || []).forEach((v, vi) => {
       const vm = world.visitorMeshes[v.id];
       if (vm) {
-        vm.position.set(v.x || 0, 0, v.z || 140);
-        vm.userData.plumbob.rotation.y = nowSec * 2.2 + vi;
-        vm.userData.plumbob.position.y = 2.68 + Math.sin(nowSec * 3.2 + vi) * 0.08;
+        const kd = v.knockdownTimer || 0;
+        const u = vm.userData;
+        if (kd > 0) {
+          const standBlend = kd < 0.85 ? (kd / 0.85) : 1.0;
+          vm.position.set(v.x || 0, (0.24 * standBlend) + (v.knockY || 0), v.z || 140);
+          vm.rotation.set(-Math.PI * 0.48 * standBlend, 0, (v.knockSide || 1) * 0.25 * standBlend);
+          u.lArm.rotation.set(0, 0, -1.0 * standBlend); u.rArm.rotation.set(0, 0, 1.0 * standBlend);
+          if (u.plumbMat) { u.plumbMat.color.set('#ef4444'); u.plumbMat.emissive.set('#ef4444'); }
+        } else {
+          vm.position.set(v.x || 0, 0, v.z || 140);
+          vm.rotation.set(0, 0, 0);
+          u.lArm.rotation.set(0, 0, 0); u.rArm.rotation.set(0, 0, 0);
+          if (u.plumbMat && !v.in_jail) { u.plumbMat.color.set('#f472b6'); u.plumbMat.emissive.set('#f472b6'); }
+        }
+        u.plumbob.rotation.y = nowSec * 2.2 + vi;
+        u.plumbob.position.y = 2.68 + Math.sin(nowSec * 3.2 + vi) * 0.08;
       }
     });
     if (world.ownerMesh) {
@@ -3869,21 +4519,23 @@
     world.cars.forEach((c) => { if (c.mesh) c.mesh.visible = !(world.inCarId === c.id && !isOrbitCamera); });
 
     let eyeX = focusX, eyeY = world.cam.y, eyeZ = focusZ;
+    const shkX = world.camShake > 0 ? (Math.sin(nowSec * 52) * world.camShake * 0.42) : 0;
+    const shkY = world.camShake > 0 ? (Math.cos(nowSec * 47) * world.camShake * 0.28) : 0;
     if (isOrbitCamera) {
       const dist = Math.max(1.6, world.zoomDist || (world.camMode === 'explorer' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
-      const targetY = world.inCarId ? 1.15 : 1.45;
+      const targetY = world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45);
       const elevAngle = Math.max(-0.34, Math.min(1.49, -world.cam.pitch));
       const horiz = dist * Math.cos(elevAngle);
-      eyeX = focusX - Math.sin(world.cam.yaw) * horiz;
+      eyeX = focusX - Math.sin(world.cam.yaw) * horiz + shkX;
       eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
-      eyeY = Math.max(0.62, targetY + dist * Math.sin(elevAngle));
+      eyeY = Math.max(0.45, targetY + dist * Math.sin(elevAngle) + shkY);
       const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
       world.camera.lookAt(focusX, targetY + lookUpOffset, focusZ);
     } else {
-      const lookPitch = clampPitch(world.cam.pitch);
+      const lookPitch = clampPitch(world.cam.pitch + (world.playerKnockTimer > 0.5 ? 0.45 : 0));
       if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(0.62, world.cam.y - 1.13);
-      world.camera.position.set(eyeX, eyeY, eyeZ);
+      world.camera.position.set(eyeX + shkX, eyeY + shkY, eyeZ);
       world.camera.lookAt(
         eyeX + Math.sin(world.cam.yaw) * Math.cos(lookPitch) * 20,
         eyeY + Math.sin(lookPitch) * 20,
@@ -3991,13 +4643,16 @@
       // Local & Visiting Agent Nametags + Style-True Situational Speech Bubbles!
       ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
       world.agents.forEach((a, i) => {
-        if (world.controlWho === a.name) return;
-        const pt = proj2d(a.x, 3.25, a.z);
-        if (!pt || pt.d > 68 || pt.d < 2.0) return;
-        const lbl = `${a.emoji} ${a.name}·L${a.level}`;
+        if (world.controlWho === a.name && !(a.knockdownTimer > 0)) return;
+        const isDown = (a.knockdownTimer || 0) > 0;
+        const pt = proj2d(a.x, isDown ? 1.45 : 3.25, a.z);
+        if (!pt || pt.d > 68 || pt.d < 1.2) return;
+        const lbl = isDown ? `💫 ${a.name} KNOCKED DOWN! (${a.health ?? 100}% HP)` : `${a.emoji} ${a.name}·L${a.level}`;
         const tw = ctx.measureText(lbl).width + 10 * dpr;
-        ctx.fillStyle = 'rgba(13,17,23,0.84)'; ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
-        ctx.fillStyle = a.busy ? '#4ade80' : AGENT_HEX[i]; ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+        ctx.fillStyle = isDown ? 'rgba(127,29,29,0.92)' : 'rgba(13,17,23,0.84)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
+        ctx.fillStyle = isDown ? '#fecdd3' : (a.busy ? '#4ade80' : AGENT_HEX[i]);
+        ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
         if (a.bark && pt.d < 44) {
           ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
           const bTxt = a.bark.length > 52 ? a.bark.slice(0, 50) + '…' : a.bark;
@@ -4034,11 +4689,38 @@
       ctx.textAlign = 'left';
       const curD = DISTRICTS.reduce((best, d) => Math.hypot(d.x - world.cam.x, d.z - world.cam.z) < Math.hypot(best.x - world.cam.x, best.z - world.cam.z) ? d : best, DISTRICTS[0]);
       const me = world.agents.find((a) => a.name === world.controlWho);
-      const stTxt = `${curD.short} · ${world.controlWho}${me ? ' $' + (me.credits || 250) : ''}${world.inCarId ? ' · ' + world.speedMph + ' MPH' : ''}`;
+      const activeCarHud = world.inCarId ? ([...world.cars, ...(world.streamedCars || [])].find((c) => c.id === world.inCarId)) : null;
+      const hullTag = activeCarHud ? ` · Hull ${activeCarHud.health ?? 100}%` : '';
+      const stTxt = `${curD.short} · ${world.controlWho}${me ? ' $' + (me.credits || 250) : ''}${world.inCarId ? ' · ' + world.speedMph + ' MPH' + hullTag : ''}`;
       ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
       const sbw = ctx.measureText(stTxt).width + 14 * dpr;
       ctx.fillStyle = 'rgba(13,17,23,0.80)'; ctx.fillRect(8 * dpr, 8 * dpr, sbw, 18 * dpr);
-      ctx.fillStyle = '#38bdf8'; ctx.fillText(stTxt, 15 * dpr, 20 * dpr);
+      ctx.fillStyle = (activeCarHud && (activeCarHud.health ?? 100) < 45) ? '#fb7185' : '#38bdf8';
+      ctx.fillText(stTxt, 15 * dpr, 20 * dpr);
+
+      if (world.impactFlash > 0.02) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(244, 63, 94, ${Math.min(0.75, world.impactFlash)})`;
+        ctx.lineWidth = 8 * dpr;
+        ctx.strokeRect(0, 0, HW, HH);
+        ctx.restore();
+      }
+      if (world.impactBanner && nowSec < world.impactBanner.until) {
+        ctx.save();
+        ctx.font = `800 ${Math.round(9.5 * dpr)}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        const ibTxt = world.impactBanner.text;
+        const ibW = Math.min(HW - 20 * dpr, ctx.measureText(ibTxt).width + 18 * dpr);
+        ctx.fillStyle = 'rgba(15, 10, 18, 0.90)';
+        ctx.fillRect(HW / 2 - ibW / 2, 34 * dpr, ibW, 20 * dpr);
+        ctx.strokeStyle = world.impactBanner.color || '#fbbf24';
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.strokeRect(HW / 2 - ibW / 2, 34 * dpr, ibW, 20 * dpr);
+        ctx.fillStyle = world.impactBanner.color || '#fbbf24';
+        ctx.fillText(ibTxt, HW / 2, 47.5 * dpr);
+        ctx.restore();
+        ctx.textAlign = 'left';
+      }
 
       const cgHud = world.commonGoal;
       let nextHudY = 29 * dpr;
@@ -4518,6 +5200,7 @@
             camBtn('explorer', '🧭 Explorer')),
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
             h('button', { class: 'small', onclick: () => { toggleCar(); paintWorldSidebar(box); } }, world.inCarId ? '🚶 Exit Car' : '🚗 Drive Car'),
+            h('button', { class: 'small', onclick: () => { repairAllWorldDamage(); paintWorldSidebar(box); } }, '🔧 Repair Damage'),
             h('button', { class: 'small', onclick: interactNearby }, '✨ Interact'),
             h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),

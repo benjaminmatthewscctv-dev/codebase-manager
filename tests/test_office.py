@@ -980,6 +980,55 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertGreater(m_done["common_goal"]["progress_xp"], 0)
                 self.assertTrue(any("Zephyr" in k for k in m_done["common_goal"]["contributors"]))
 
+                # 10. 3D World Collisions, Roadside Prop/Vehicle Hull Damage, & Pedestrian Agent Knockdowns + Repair
+                hit_rail = office.lounge_action(
+                    _App,
+                    {
+                        "action": "world_collision",
+                        "driver": "Owner",
+                        "vehicle_id": "car-1",
+                        "target_kind": "guardrail",
+                        "target_id": "rail-42",
+                        "target_label": "W-Beam Steel Guardrail",
+                        "speed_mph": 38.0,
+                        "impact_damage": 35,
+                        "x": -12.0,
+                        "z": 40.0,
+                    },
+                    {"actor": "local"},
+                )
+                self.assertTrue(hit_rail["ok"])
+                self.assertLess(hit_rail["collision"]["vehicle_health"], 100)
+                self.assertEqual(hit_rail["collision"]["object_state"]["hp"], 65)
+
+                kd_agent = office.lounge_action(
+                    _App,
+                    {
+                        "action": "world_collision",
+                        "driver": "Owner",
+                        "vehicle_id": "car-1",
+                        "target_kind": "agent",
+                        "target_label": "Atlas",
+                        "speed_mph": 28.0,
+                        "impact_damage": 20,
+                        "x": -15.0,
+                        "z": 38.0,
+                        "knocked_down_agent": "Atlas",
+                    },
+                    {"actor": "local"},
+                )
+                self.assertTrue(kd_agent["ok"])
+                self.assertIsNotNone(kd_agent["collision"]["knocked_down"])
+                self.assertEqual(kd_agent["collision"]["knocked_down"]["agent"], "Atlas")
+                self.assertEqual(kd_agent["collision"]["knocked_down"]["health"], 80)
+                self.assertGreater(kd_agent["world"]["agents"]["Atlas"]["knocked_down_until"], 0)
+
+                rep_res = office.lounge_action(_App, {"action": "world_repair"}, {"actor": "local"})
+                self.assertTrue(rep_res["ok"])
+                self.assertEqual(rep_res["world"]["agents"]["Atlas"]["health"], 100)
+                self.assertEqual(rep_res["world"]["cars"][0]["health"], 100)
+                self.assertEqual(rep_res["world"]["damage_map"], {})
+
 
 if __name__ == "__main__":
     unittest.main()
