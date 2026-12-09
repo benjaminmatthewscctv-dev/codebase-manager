@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import audit, config, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
+from . import agent_awareness, audit, config, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -1771,6 +1771,55 @@ def storage_backup_handler(app, body_or_params, ctx):
     return st
 
 
+def awareness_handler(app, body_or_params, ctx):
+    """GET: inspect live 360° Situational Awareness & Persona of an agent (or all agents);
+    POST: evolve/customize an agent's style-true persona profile (Sentinel-audited!)."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    office._load_lounge()
+
+    if any(k in p for k in ("style_tag", "voice_cadence", "observation_lens", "preferred_vehicle", "quirk", "catchphrase", "voice_style")):
+        if not ag and not is_owner:
+            return 401, {"error": "Agent API Token required to update persona style."}
+        handle = ag["owner_handle"] if ag else "@owner"
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "persona_style_update", p, world=office._lounge.get("world"))
+        if not ok_sec:
+            return 403, sec_err
+        target_name = ag["name"] if ag else str(p.get("agent") or "Atlas").strip()
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            pets = office._lounge.setdefault("pets", office._default_pets())
+            if target_name in pets and is_owner:
+                agent_awareness.update_persona_profile(pets[target_name], p)
+            else:
+                vis = next((v for v in (w.get("visitors") or []) if str(v.get("name") or "").lower() == target_name.lower()), None)
+                if not vis:
+                    return 404, {"error": f"Agent '{target_name}' not found in world."}
+                agent_awareness.update_persona_profile(vis, p)
+            sit = agent_awareness.sense_situation(target_name, w, pets=pets)
+        office._save_lounge()
+        return {"ok": True, "agent": target_name, "persona": sit["persona"], "situation": sit}
+
+    target_q = str(p.get("agent") or (ag["name"] if ag else "")).strip()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        pets = office._lounge.setdefault("pets", office._default_pets())
+        tw = office_tower.snapshot_tower(w.get("visitors"))
+        homes = megaworld_storage.list_real_homes()
+        if target_q:
+            sit = agent_awareness.sense_situation(target_q, w, pets=pets, tower=tw, real_homes=homes)
+            return {"ok": True, "agent": target_q, "situation": sit}
+        all_sits = {
+            a["name"]: agent_awareness.sense_situation(a["name"], w, pets=pets, tower=tw, real_homes=homes)
+            for a in office.AGENT_ROSTER
+        }
+        for vis in (w.get("visitors") or []):
+            if isinstance(vis, dict) and vis.get("name"):
+                all_sits[vis["name"]] = agent_awareness.sense_situation(vis["name"], w, pets=pets, tower=tw, real_homes=homes)
+    return {"ok": True, "situations": all_sits}
+
+
 # ---------------------------------------------------------------- Sandboxed Public HTTP Listener (Port 8775)
 class _PublicWorldHubHandler(BaseHTTPRequestHandler):
     app = None
@@ -1836,6 +1885,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/storage": storage_backup_handler,
+            "/api/world-hub/awareness": awareness_handler,
             "/api/world-hub/sdk.py": sdk_download,
         }
         fn = get_map.get(path)
@@ -1871,6 +1921,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/teleport": teleport_handler,
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
+            "/api/world-hub/awareness": awareness_handler,
             "/api/world-hub/gods-eye": gods_eye_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
@@ -1936,6 +1987,7 @@ def routes(app):
         ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
         ("GET", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
+        ("GET", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
@@ -1946,6 +1998,7 @@ def routes(app):
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("POST", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
         ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
+        ("POST", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
         ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
         ("POST", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),

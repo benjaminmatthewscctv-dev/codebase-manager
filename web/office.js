@@ -2412,11 +2412,35 @@
               })))) : null,
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
             pet.gifts.map((g) => h('span', { class: 'of-gift-chip', text: `🎁 ${g}` }))) : null,
-          (pet.voice_style || pet.persona_note || pet.curiosity) ? h('div', { class: 'of-persona-box', style: 'margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);font-size:11.5px;line-height:1.4' },
-            pet.vibe ? h('div', { style: 'color:var(--accent);font-weight:650;margin-bottom:2px', text: `🕊 Vibe: ${pet.vibe}` }) : null,
-            pet.voice_style ? h('div', { style: 'color:var(--text)', text: `Style: ${pet.voice_style}` }) : null,
-            pet.persona_note ? h('div', { style: 'color:var(--muted);margin-top:2px', text: pet.persona_note }) : null,
-            pet.curiosity ? h('div', { style: 'color:#58a6ff;margin-top:3px', text: `✦ Exploring: ${pet.curiosity}` }) : null) : null,
+          (() => {
+            const sit = (st.data && st.data.awareness && st.data.awareness[agent.name]) || null;
+            const prof = (sit && sit.persona) || {};
+            const styleInp = h('input', {
+              placeholder: 'Tune persona style or catchphrase (Enter to save)…',
+              style: 'flex:1 1 150px;font-size:11px;padding:4px 7px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)',
+              onkeydown: async (e) => {
+                if (e.key === 'Enter' && styleInp.value.trim()) {
+                  const v = styleInp.value.trim();
+                  styleInp.value = '';
+                  await CBM.api('/api/office/lounge', { action: 'persona_update', agent: agent.name, voice_style: v, catchphrase: v });
+                  CBM.toast(`🎭 Updated ${agent.name}'s persona style!`);
+                  fetchOffice();
+                }
+              },
+            });
+            return h('div', { class: 'of-persona-box', style: 'margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(56,189,248,.05);border:1px solid rgba(56,189,248,.24);font-size:11.5px;line-height:1.45' },
+              h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap' },
+                h('b', { style: 'color:#7dd3fc', text: `🎭 ${prof.archetype || agent.role}` }),
+                prof.style_tag ? h('span', { class: 'of-pill accent', text: prof.style_tag }) : null),
+              h('div', { style: 'color:var(--text)', text: `Voice: ${pet.voice_style || prof.voice_cadence || ''}` }),
+              prof.preferred_vehicle_label ? h('div', { style: 'color:var(--muted);margin-top:2px', text: `Signature Ride: ${prof.preferred_vehicle_label} · Quirk: ${prof.quirk || ''}` }) : null,
+              sit ? h('div', { style: 'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)' },
+                h('div', { style: 'font-weight:700;color:#4ade80;margin-bottom:2px', text: `📡 Live 360° Situational Awareness (${sit.time_label || 'Live'} · ${(sit.weather || 'clear').toUpperCase()})` }),
+                h('div', { style: 'color:#cbd5e1;font-size:11px', text: `📍 ${sit.inside_space ? sit.inside_space.label : sit.city_label} (${sit.coords ? sit.coords.lat + ', ' + sit.coords.lon : ''}) · 🏢 ${sit.office_floor_summary || 'Floor 1'}` }),
+                (sit.nearby_entities || []).length ? h('div', { style: 'color:#94a3b8;font-size:10.5px;margin-top:2px', text: `👀 Nearby Radar: ${sit.nearby_entities.map((e) => e.name + ' (' + e.dist_m + 'm)').join(', ')}` }) : null,
+                sit.thought ? h('div', { style: 'color:#fde68a;font-style:italic;margin-top:4px', text: `💭 "${sit.thought}"` }) : null) : null,
+              h('div', { style: 'display:flex;gap:5px;margin-top:6px' }, styleInp));
+          })(),
           h('div', { class: 'of-card-title', style: 'margin-top:8px', text: s.title }),
           h('div', { class: 'of-card-sub', text: s.status + (s.started ? ` · ${elapsed(s.started)}` : '') }),
           s.project ? h('div', { class: 'of-card-sub mono', text: 'project: ' + s.project }) : null,

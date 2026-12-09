@@ -794,16 +794,33 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
         if done:
             action_summary = f"🏆 Vega completed city mission '{done['title']}' (+${done['reward_credits']})"
 
-    # Also roam visiting external agents across scenic venues so they explore alive!
+    # Also roam visiting external agents with style-true personas & situational awareness!
+    from . import agent_awareness
+    is_real_street = bool((world.get("geo_anchor") or {}).get("sector_id") in ("megaworld-roam", "real-home", "us-flyto"))
     scenic = ["social_plaza", "pool", "marina", "store", "coffee_roastery", "observatory"]
     for vi, vis in enumerate(world.get("visitors") or []):
-        vk = scenic[(seed + vi * 2) % len(scenic)]
-        vv = CITY_VENUES[vk]
-        vis["location"] = vk
-        vis["tx"] = round(vv["x"] + (vi - 0.5) * 4.0, 1)
-        vis["tz"] = round(vv["z"] + 3.0, 1)
-        vis["x"], vis["z"] = vis["tx"], vis["tz"]
-        vis["activity"] = f"🌐 Exploring {vv['label']}"
+        v_prof = agent_awareness.get_persona_profile(vis.get("name") or "Visitor", vis)
+        if is_real_street:
+            ang = ((seed + vi * 3) % 8) * (math.pi / 4.0)
+            rad = 18.0 + ((seed + vi * 5) % 4) * 16.0
+            vis["location"] = "roaming"
+            vis["tx"] = round(math.cos(ang) * rad, 1)
+            vis["tz"] = round(math.sin(ang) * rad, 1)
+            vis["x"], vis["z"] = vis["tx"], vis["tz"]
+            vis["activity"] = f"{v_prof['preferred_vehicle_label'].split()[0]} Surveying {((world.get('geo_anchor') or {}).get('city') or '1:1 Streets')[:28]}"
+        else:
+            vk = scenic[(seed + vi * 2) % len(scenic)]
+            vv = CITY_VENUES[vk]
+            vis["location"] = vk
+            vis["tx"] = round(vv["x"] + (vi - 0.5) * 4.0, 1)
+            vis["tz"] = round(vv["z"] + 3.0, 1)
+            vis["x"], vis["z"] = vis["tx"], vis["tz"]
+            vis["activity"] = f"🌐 Exploring {vv['label']}"
+        v_sit = agent_awareness.sense_situation(vis.get("name") or "Visitor", world, pets={vis.get("name", "Visitor"): vis})
+        vis["bark"] = v_sit["bark"]
+        vis["thought"] = v_sit["thought"]
+        vis["style_tag"] = v_prof["style_tag"]
+        vis["vehicle_class"] = v_prof["preferred_vehicle"]
         vis["last_seen"] = time.time()
     try:
         from . import interiors
@@ -816,15 +833,22 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
 
 
 def compute_sims_decision(nm, idx, pet, world, roster, seed):
-    """Evaluate all 6 Sims needs + active missions + sentient career + visiting agents to pick an autonomous destination."""
+    """Evaluate 360° Situational Awareness + Style-True Persona + all 6 Sims needs to pick an authentic action."""
+    from . import agent_awareness
+
+    sit = agent_awareness.sense_situation(nm, world, pets={nm: pet})
+    prof = sit["persona"]
+    weather = sit["weather"]
+    city_short = sit["city_label"].split(",")[0].split("·")[0].strip()
+
     energy = int(pet.get("energy", 80))
     happy = int(pet.get("happiness", 80))
     spark = int(pet.get("spark", 80))
     hunger = int(pet.get("hunger", 80))
     social = int(pet.get("social", 78))
     hygiene = int(pet.get("hygiene", 85))
-    career = pet.get("career") or {"title": "Explorer", "emoji": "✨"}
-    c_title = str(career.get("title") or "Explorer")
+    career = pet.get("career") or {"title": prof["archetype"], "emoji": "✨"}
+    c_title = str(career.get("title") or prof["archetype"])
     c_low = c_title.lower()
     cur_rec = (world.get("agents") or {}).get(nm) or {}
     cur_x = float(cur_rec.get("x", 0.0))
@@ -839,15 +863,82 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
     boost = {}
     social_partner = ""
     in_car = False
+    veh_cls = prof["preferred_vehicle"]
+    veh_lbl = prof["preferred_vehicle_label"]
 
     open_msn = next((m for m in (world.get("missions") or []) if m.get("status") == "open"), None)
+    near_home = sit.get("nearby_real_home")
 
-    if energy < 52 or hygiene < 44:
+    # Case A: Free-roaming a teleported 1:1 Real-World City or Real-Life Home street!
+    if sit["is_real_world_street"]:
+        if near_home and (energy < 58 or (weather == "rain" and nm == "Koda") or ((seed + idx) % 4 == 0)):
+            tx = float(near_home["x"]) + ((idx - 1.5) * 1.8)
+            tz = float(near_home["z"]) + ((idx % 2) * 1.6 - 0.8)
+            loc = near_home["space_id"]
+            activity = f"🏡 Hanging out inside {near_home['short_address']}"
+            reason = f"[{prof['style_tag'].split('·')[0].strip()}] At Real-Life Home {near_home['short_address']} ({weather})"
+            boost = {"energy": 20, "happiness": 14, "xp": 8}
+        elif weather == "rain" and nm == "Nova":
+            in_car = True
+            ang = ((seed + idx * 3) % 8) * (math.pi / 4.0)
+            tx, tz = math.cos(ang) * 75.0, math.sin(ang) * 75.0
+            loc = "roaming"
+            activity = f"{veh_lbl} · Testing wet-asphalt reflections in {city_short}"
+            reason = f"Rain in {city_short} — Nova took out {veh_lbl} to admire specular street reflections!"
+            boost = {"spark": 20, "happiness": 14, "xp": 10}
+        else:
+            in_car = ((seed + idx) % 2 == 0) or (nm in ("Vega", "Atlas") and weather in ("rain", "night"))
+            ang = ((seed + idx * 5) % 12) * (math.pi / 6.0)
+            dist_step = 85.0 if in_car else 26.0
+            tx = math.cos(ang) * dist_step
+            tz = math.sin(ang) * dist_step
+            loc = "roaming"
+            if in_car:
+                activity = f"{veh_lbl} · Cruising 1:1 {city_short} streets"
+                reason = f"Persona roam ({prof['archetype']}) — driving {veh_lbl} across {city_short}"
+            else:
+                activity = f"🚶 Exploring {city_short} on foot ({weather})"
+                reason = f"Situational street walk in {city_short} ({sit['time_label']})"
+            boost = {"happiness": 10, "spark": 10, "xp": 8}
+        mono = agent_awareness.compose_situational_monologue(nm, {**sit, "in_car": in_car}, action_context=activity)
+        return {
+            "location": loc,
+            "tx": round(tx, 2),
+            "tz": round(tz, 2),
+            "route": [[round((cur_x + tx) * 0.5, 2), round((cur_z + tz) * 0.5, 2)], [round(tx, 2), round(tz, 2)]],
+            "in_car": in_car,
+            "vehicle_class": veh_cls,
+            "activity": activity,
+            "reason": reason,
+            "thought": mono["thought"],
+            "bark": mono["bark"],
+            "persona_style": prof["style_tag"],
+            "boost": boost,
+            "social_partner": social_partner,
+            "career": c_title,
+            "emoji": career.get("emoji", "✨"),
+        }
+
+    # Case B: Persona-aware & Weather-aware Vice Coast / District Decisions
+    if weather == "rain" and nm == "Nova" and energy >= 50:
+        v = CITY_VENUES["marina"]
+        loc = "marina"
+        in_car = True
+        activity = f"{veh_lbl} · Chasing rain reflections along the coast"
+        reason = "Rainy sky — Nova loves wet-road raytracing & neon reflections!"
+        boost = {"spark": 20, "happiness": 14, "xp": 9}
+    elif weather == "rain" and nm == "Koda":
+        v = CITY_VENUES["coffee_roastery"]
+        loc = "coffee_roastery"
+        activity = "☕ Hosting a rainy-day espresso & synth session indoors"
+        reason = "Rain outside — Koda pulled everyone indoors to Bean & Byte Roastery"
+        boost = {"happiness": 16, "bond": 8, "xp": 8}
+        pet["social"] = min(100, pet["social"] + 24)
+    elif energy < 52 or hygiene < 44:
         v = CITY_VENUES[home_id]
         loc = home_id
         activity = f"🏡 Recharging at {v['label']}"
         reason = f"Energy {energy}% — resting at {v['label']}"
-        thought = "Heading home to recharge."
         boost = {"energy": 24, "happiness": 8, "xp": 5}
         pet["hygiene"] = min(100, pet["hygiene"] + 26)
     elif hunger < 56:
@@ -855,7 +946,6 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
         loc = "coffee_roastery"
         activity = "☕ Refueling at Bean & Byte Roastery"
         reason = f"Hunger {hunger}% — grabbing espresso & food"
-        thought = "Time for espresso and pastries!"
         boost = {"energy": 14, "happiness": 10, "xp": 5}
         pet["hunger"] = min(100, pet["hunger"] + 34)
     elif social < 64:
@@ -866,7 +956,6 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
         social_partner = guest
         activity = f"🌐 Hanging out with {guest} at Vice Social Plaza"
         reason = f"Social {social}% — meeting {guest} at Social Plaza"
-        thought = f"Catching up with {guest} on the coast!"
         boost = {"happiness": 16, "bond": 6, "xp": 8}
         pet["social"] = min(100, pet["social"] + 30)
     elif open_msn and ((seed + idx) % 3 == 0):
@@ -876,41 +965,42 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
         open_msn["assigned_to"] = nm
         activity = f"🎯 Mission: {open_msn['title']} @ {v['short']}"
         reason = f"Running mission '{open_msn['title']}' (+${open_msn['reward_credits']})"
-        thought = f"On my way to complete {open_msn['title']}!"
         boost = {"spark": 12, "happiness": 10, "xp": 15}
     elif happy < 68:
         v = CITY_VENUES["marina" if idx % 2 else "pool"]
         loc = v["id"]
         activity = f"🌴 Unwinding at {v['label']}"
         reason = f"Mood {happy}% — enjoying the Vice Palm Coast"
-        thought = "Ocean breeze time."
         boost = {"happiness": 18, "energy": 6, "xp": 6}
     elif spark < 70:
-        target_k = "data_center" if idx % 2 == 0 else "robotics_lab"
+        target_k = "data_center" if nm in ("Nova", "Atlas") else "robotics_lab"
         v = CITY_VENUES[target_k]
         loc = target_k
-        activity = f"{v['emoji']} Building 3D upgrades at {v['label']}"
-        reason = f"Spark {spark}% — engineering city upgrades at {v['short']}"
-        thought = f"Prototyping new 3D assets at {v['label']}."
+        activity = f"{v['emoji']} Prototyping 3D upgrades at {v['label']}"
+        reason = f"Spark {spark}% — engineering upgrades at {v['short']}"
         boost = {"spark": 18, "happiness": 6, "xp": 8}
     else:
+        # Style-true default hangouts & signature vehicle cruises!
+        style_spots = {
+            "Atlas": ["observatory", "marina", "data_center", "store"],
+            "Nova": ["data_center", "robotics_lab", "marina", "social_plaza"],
+            "Koda": ["social_plaza", "coffee_roastery", "pool", "marina"],
+            "Vega": ["robotics_lab", "gym", "emergency_services", "store"],
+        }.get(nm, ["social_plaza", "marina", "store"])
         roll = (seed + idx * 7) % 6
-        if ("police" in c_low or "fire" in c_low or "racer" in c_low) and roll in (0, 1, 2):
+        if ("police" in c_low or "fire" in c_low or "racer" in c_low) or roll in (0, 1):
             in_car = True
-            targets = ["marina", "social_plaza", "emergency_services", "store", "observatory"]
-            loc = targets[(seed + idx) % len(targets)]
+            loc = style_spots[(seed + idx) % len(style_spots)]
             v = CITY_VENUES[loc]
-            activity = f"{career.get('emoji','🚔')} {c_title} Cruise → {v['short']}"
-            reason = f"{c_title} — cruising the boulevards to {v['short']}"
-            thought = "Cruising Vice Coast!"
+            activity = f"{veh_lbl} · {c_title} Cruise → {v['short']}"
+            reason = f"{prof['archetype']} — cruising in {veh_lbl} to {v['short']}"
             boost = {"happiness": 10, "spark": 8, "xp": 8}
         else:
-            pool_keys = [k for k in ("social_plaza", "marina", "store", "gym", "pool", "data_center", "robotics_lab", "coffee_roastery", "observatory", home_id) if k != cur_loc]
+            pool_keys = [k for k in style_spots + [home_id] if k != cur_loc]
             loc = pool_keys[(seed + idx * 3) % len(pool_keys)]
             v = CITY_VENUES[loc]
             activity = f"{v['emoji']} Exploring {v['label']}"
-            reason = f"Free-roam — visiting {v['label']}"
-            thought = f"Checking out {v['label']}!"
+            reason = f"Persona roam ({prof['style_tag'].split('·')[0].strip()}) — visiting {v['label']}"
             boost = {"happiness": 8, "spark": 6, "xp": 6}
 
     tx = float(v["x"]) + ((idx - 1.5) * 2.4)
@@ -918,15 +1008,19 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
     if math.hypot(tx - cur_x, tz - cur_z) > 65.0:
         in_car = True
     route = plan_waypoint_route(cur_x, cur_z, tx, tz)
+    mono = agent_awareness.compose_situational_monologue(nm, {**sit, "in_car": in_car}, action_context=activity)
     return {
         "location": loc,
         "tx": round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, tx)), 2),
         "tz": round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, tz)), 2),
         "route": route,
         "in_car": in_car,
+        "vehicle_class": veh_cls,
         "activity": activity,
         "reason": reason,
-        "thought": thought,
+        "thought": mono["thought"],
+        "bark": mono["bark"],
+        "persona_style": prof["style_tag"],
         "boost": boost,
         "social_partner": social_partner,
         "career": c_title,

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cbm import earth_stream, megaworld_storage, office, office_tower, sentinel_trust, world_hub, world_sim
+from cbm import agent_awareness, earth_stream, megaworld_storage, office, office_tower, sentinel_trust, world_hub, world_sim
 
 
 class _FakeDispatch:
@@ -577,6 +577,101 @@ class WorldHubTests(unittest.TestCase):
                 self.assertTrue(rest["ok"])
                 self.assertEqual(len(megaworld_storage.list_real_homes()), 1)
                 self.assertIn("742 Maple St", megaworld_storage.list_real_homes()[0]["short_address"])
+
+    def test_agent_situational_awareness_and_style_true_personas(self):
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td) / "mw_aware"
+            with mock.patch.object(office, "_lounge_path", lambda: Path(td) / "office_lounge.json"), \
+                    mock.patch.object(world_hub, "HUB_FILE", Path(td) / "world_hub.json"), \
+                    mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
+                    mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
+                    mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                    mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", vault), \
+                    mock.patch.object(megaworld_storage, "HOMES_FILE", vault / "homes.json"), \
+                    mock.patch.object(megaworld_storage, "LOBBY_FILE", vault / "lobby.json"), \
+                    mock.patch.object(megaworld_storage, "BACKUPS_DIR", vault / "backups"), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                megaworld_storage._initialized = False
+                megaworld_storage._homes_state.update(homes=[])
+                office_tower._loaded = False
+                office_tower._tower.update(floors=[], agent_floors={}, visit_requests=[], elevator_log=[])
+                sentinel_trust._loaded = False
+                sentinel_trust._store.update(users={}, appeals=[], quarantine=[], stats={"scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0})
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                world_hub._loaded = False
+                world_hub._state["agents"] = []
+                world_hub._state["settings"]["open_registration"] = True
+
+                w = office._lounge["world"]
+                pets = office._lounge["pets"]
+                world_sim.ensure_sim_state(w, pets, office.AGENT_ROSTER)
+
+                # 1. Distinct Style-True Persona Reactions to Identical Rainy Weather!
+                w["weather"] = "rain"
+                dec_nova = world_sim.compute_sims_decision("Nova", 1, pets["Nova"], w, office.AGENT_ROSTER, seed=10)
+                dec_koda = world_sim.compute_sims_decision("Koda", 2, pets["Koda"], w, office.AGENT_ROSTER, seed=10)
+                self.assertTrue(dec_nova["in_car"])
+                self.assertEqual(dec_nova["vehicle_class"], "electric_sedan")
+                self.assertIn("reflection", dec_nova["activity"].lower() + " " + dec_nova["reason"].lower())
+                self.assertEqual(dec_koda["location"], "coffee_roastery")
+                self.assertIn("espresso", dec_koda["activity"].lower())
+
+                # 2. Build Real-Life Home & Verify Indoor Furniture + Proximity Situational Perception!
+                hm = world_hub.real_home_handler(_App, {
+                    "address": "888 Ocean Blvd, Miami, FL",
+                    "style_id": "coastal_stucco",
+                    "vehicle_class": "gt_coupe",
+                    "live_osm": "false",
+                }, {"public_hub": False})
+                self.assertTrue(hm["ok"])
+                # Place Atlas & Vega right inside the newly furnished Real-Life Home (0, 0)
+                w["agents"]["Atlas"]["x"] = 0.0
+                w["agents"]["Atlas"]["z"] = 0.0
+                w["agents"]["Vega"]["x"] = 3.5
+                w["agents"]["Vega"]["z"] = 2.0
+
+                sit_atlas = agent_awareness.sense_situation("Atlas", w, pets=pets)
+                self.assertIsNotNone(sit_atlas["inside_space"])
+                self.assertEqual(sit_atlas["inside_space"]["kind"], "real_life_home")
+                self.assertGreaterEqual(len(sit_atlas["nearby_furniture"]), 3)
+                self.assertTrue(any(e["name"] == "Vega" for e in sit_atlas["nearby_entities"]))
+                llm_ctx = agent_awareness.format_awareness_for_llm(sit_atlas)
+                self.assertIn("Tactical Urban Cartographer", llm_ctx)
+                self.assertIn("888 Ocean Blvd", llm_ctx)
+
+                # 3. External Internet Agent Persona Derivation, Live Awareness API & Sentinel-Protected Style Update
+                su = world_hub.signup_agent(_App, {
+                    "agent_name": "ShaderFox",
+                    "owner_handle": "@pixel_fox",
+                    "specialty": "Procedural Facade & PBR Shader Artist",
+                }, {"public_hub": True, "ip": "203.0.113.55", "headers": {}})
+                ctx_fox = {"public_hub": True, "ip": "203.0.113.55", "headers": {"Authorization": f"Bearer {su['token']}"}}
+
+                aw_get = world_hub.awareness_handler(_App, {}, ctx_fox)
+                self.assertTrue(aw_get["ok"])
+                self.assertEqual(aw_get["situation"]["persona"]["preferred_vehicle"], "gt_coupe")
+
+                aw_upd = world_hub.awareness_handler(_App, {
+                    "style_tag": "synthwave · raytracer · neon purist",
+                    "catchphrase": "Every puddle deserves screen-space reflections.",
+                }, ctx_fox)
+                self.assertTrue(aw_upd["ok"])
+                self.assertEqual(aw_upd["persona"]["style_tag"], "synthwave · raytracer · neon purist")
+
+                # Malicious script injection in persona update is blocked by Guardian Sentinel!
+                mal_p = world_hub.awareness_handler(_App, {
+                    "catchphrase": "<script>alert('xss')</script>",
+                }, ctx_fox)
+                self.assertEqual(mal_p[0], 403)
 
 
 if __name__ == "__main__":

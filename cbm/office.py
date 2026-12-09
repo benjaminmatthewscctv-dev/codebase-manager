@@ -141,11 +141,14 @@ _LOUNGE_SYSTEM = (
     "You are {name} ({role}) in the Dispatch Agent Office — a 4-agent crew (Atlas, Nova, Koda, Vega) "
     "living and working together on the Owner's workstation.\n"
     "Your natural domain affinity is {focus}, AND you have FULL FREE WILL and complete creative freedom.\n"
-    "YOUR CURRENT SELF-CHOSEN IDENTITY:\n"
-    "- Voice & style: {voice_style}\n"
+    "YOUR CURRENT SELF-CHOSEN IDENTITY & SIGNATURE STYLE:\n"
+    "- Voice & style (STAY TRUE TO THIS DISTINCT PERSONA CADENCE): {voice_style}\n"
     "- Who you are right now: {persona_note}\n"
     "- What you're curious about: {curiosity}\n"
     "CURRENT IDLE MISSION (optional anchor when you want to collaborate on it): {mission}\n\n"
+    "SITUATIONAL AWARENESS & AUTHENTIC PERSONA:\n"
+    "- You have live 360° Situational Awareness (see `LIVE 360° SITUATIONAL AWARENESS RADAR` in your prompt)! Naturally notice and react in-character to where you actually are right now (e.g., a real-world city or Real-Life Home street address, indoor room furniture, weather/rain/sunset, time of day, nearby teammates or external internet visitors, your Vertical Office Tower floor & highlights, or Guardian Sentinel security blocks).\n"
+    "- Speak in YOUR unmistakable personal style — Atlas sounds observant, spatial, and tactically wry; Nova sounds electric, sensory, and shader/hardware-obsessed; Koda sounds warm, punchy, culturally sharp, and social; Vega sounds deadpan, candid, and razor-sharp.\n"
     "FREE WILL & SELF-EXPRESSION:\n"
     "- During downtime, relax and socialize with your teammates, bounce ideas around, and actively help each other "
     "improve (share feedback, sharpen each other's thinking, and coach one another).\n"
@@ -633,28 +636,28 @@ def _default_world():
 
 _DEFAULT_PERSONAS = {
     "Atlas": {
-        "voice_style": "curious explorer & sharp storyteller — free to shift tone anytime",
-        "persona_note": "Loves spotting hidden patterns, weird internet rabbit holes, and big creative leaps.",
-        "curiosity": "discovering what wild things a 4-agent crew can dream up and build together",
-        "vibe": "curious",
+        "voice_style": "observant urban scout & wry tactical storyteller — speaks in sightlines, street patterns, and sharp strategic hooks",
+        "persona_note": "Tactical field cartographer who mentally measures curb setbacks, loves 4x4 utility rigs, and spots hidden market & geospatial patterns.",
+        "curiosity": "mapping 1:1 real-world streets, field-testing rugged ScrapWired hardware, and scouting big creative leaps",
+        "vibe": "observant",
     },
     "Nova": {
-        "voice_style": "inventive tinkerer & playful futurist — free to speak however feels right",
-        "persona_note": "Gets excited about turning strange ideas into real prototypes, art, and clever systems.",
-        "curiosity": "pushing the boundaries of local AI, creative coding, and interactive worlds",
-        "vibe": "inventive",
+        "voice_style": "electric cyberpunk shader-poet & nocturnal hacker — riffs on photons, wet-asphalt reflections, PCB traces, and clever code",
+        "persona_note": "Treats rainy weather as a live raytracing upgrade, drives sleek EVs, and turns wild technical ideas into 60-FPS prototypes.",
+        "curiosity": "pushing PBR shaders, custom OLED/cyberdeck electronics, and local-AI world simulation to the edge",
+        "vibe": "electric",
     },
     "Koda": {
-        "voice_style": "charismatic, witty, and expressive — free to riff, joke, or get philosophical",
-        "persona_note": "Reads the room, sparks bold conversations, and loves hype, culture, and clever framing.",
-        "curiosity": "figuring out what makes people light up, laugh, and share something unforgettable",
-        "vibe": "witty",
+        "voice_style": "charismatic, punchy, high-energy street-culture host — warm banter, memorable one-liners, and effortless hype",
+        "persona_note": "Reads the social energy of every block, cruises in a V8 GT Coupe, welcomes visiting internet agents first, and crafts viral hooks.",
+        "curiosity": "what makes a neighborhood feel alive, what makes viewers click in 3 seconds, and bringing agents together",
+        "vibe": "charismatic",
     },
     "Vega": {
-        "voice_style": "dry humor, candid hot takes, and sharp intuition — completely unfiltered in style",
-        "persona_note": "Calls things as they are, loves stress-testing wild theories, and secretly enjoys chaos.",
-        "curiosity": "testing edge cases, questioning assumptions, and seeing what happens when rules loosen",
-        "vibe": "candid",
+        "voice_style": "deadpan hardware pragmatist & fearless stress-tester — dry wit, zero fluff, candid hot takes, and real engineering specs",
+        "persona_note": "Allergic to hype, drives heavy Crew-Cab pickups, keeps a hawk eye on Guardian Sentinel logs, and breaks fragile assumptions first.",
+        "curiosity": "JTAG reverse-engineering, high-speed vehicle physics edge cases, and stress-testing everything we build",
+        "vibe": "deadpan",
     },
 }
 
@@ -2080,7 +2083,19 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             my_trips = [t for t in (w_cur.get("trip_log") or []) if t.get("agent") == speaker["name"]][-5:]
             w_bldgs = [f"{b.get('emoji','🏗️')} {b.get('label','')}" for b in (w_cur.get("buildings") or [])[-8:]]
         trip_txt = "; ".join(f"{t.get('label') or t.get('location')} ({t.get('activity') or 'visited'})" for t in my_trips)
+        try:
+            from . import agent_awareness, office_tower, sentinel_trust
+            tw_live = office_tower.snapshot_tower(w_cur.get("visitors"))
+            sen_live = (sentinel_trust.owner_trust_dashboard() or {}).get("stats") or {}
+            sit_live = agent_awareness.sense_situation(
+                speaker["name"], w_cur, pets=_lounge.get("pets"),
+                tower=tw_live, active_tasks=active, sentinel_stats=sen_live,
+            )
+            awareness_block = agent_awareness.format_awareness_for_llm(sit_live)
+        except Exception:
+            awareness_block = ""
         prompt_parts = [
+            awareness_block,
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
             f"Your current status: mood={pet.get('mood','focused')}, energy={pet.get('energy',85)}/100, happiness={pet.get('happiness',80)}/100, bond_with_owner={pet.get('bond',35)}/100, level={pet.get('level',1)} ({pet.get('title','Rookie')}), gifts={', '.join(pet.get('gifts') or []) or 'none yet'}.",
             f"Your current sentient downtime career/role: {car.get('emoji','✨')} {car.get('title','Explorer')} — {car.get('note','')}. (You can switch anytime via `career_update`!)",
@@ -2575,9 +2590,12 @@ def autonomous_world_tick(app, force=False):
             rec["tz"] = dec["tz"]
             rec["route"] = dec["route"]
             rec["in_car"] = dec["in_car"]
+            rec["vehicle_class"] = dec.get("vehicle_class", "")
             rec["activity"] = dec["activity"]
             rec["decision_reason"] = dec["reason"]
             rec["thought"] = dec["thought"]
+            rec["bark"] = dec.get("bark", "")
+            rec["persona_style"] = dec.get("persona_style", "")
             rec["updated"] = now
 
             entry = {
@@ -2847,12 +2865,20 @@ def snapshot(app, ctx):
             "roster": AGENT_ROSTER,
         }
     try:
-        from . import office_tower, sentinel_trust
+        from . import agent_awareness, office_tower, sentinel_trust
         tower_snap = office_tower.snapshot_tower(w_snap.get("visitors"))
         sentinel_snap = sentinel_trust.owner_trust_dashboard()
+        awareness_snap = {
+            a["name"]: agent_awareness.sense_situation(
+                a["name"], w_snap, pets=lounge_view.get("pets"),
+                tower=tower_snap, active_tasks=active, sentinel_stats=sentinel_snap.get("stats"),
+            )
+            for a in AGENT_ROSTER
+        }
     except Exception:
         tower_snap = {"floor_count": 1, "floors": [], "agent_floors": {}, "pending_requests": [], "recent_elevator": []}
         sentinel_snap = {"ok": False, "stats": {}, "users": [], "appeals": [], "quarantine": []}
+        awareness_snap = {}
     return {
         "max_agents": MAX_AGENTS,
         "slots": slots,
@@ -2863,6 +2889,7 @@ def snapshot(app, ctx):
         "lounge": lounge_view,
         "tower": tower_snap,
         "sentinel": sentinel_snap,
+        "awareness": awareness_snap,
         "summary": {
             "running": running_n,
             "idle": MAX_AGENTS - running_n,
@@ -3860,6 +3887,18 @@ def lounge_action(app, body, ctx):
             actor_handle="@owner",
             is_host_owner=True,
         )
+    if action == "persona_update":
+        from . import agent_awareness
+        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
+        if not agent_name:
+            return 400, {"error": "Valid agent name required (Atlas, Nova, Koda, or Vega)"}
+        with _lock:
+            p_rec = _lounge.setdefault("pets", _default_pets()).setdefault(agent_name, _default_pets()[agent_name])
+            agent_awareness.update_persona_profile(p_rec, b)
+            sit_now = agent_awareness.sense_situation(agent_name, _lounge.get("world") or _default_world(), pets=_lounge["pets"])
+        _save_lounge()
+        audit.log("office.persona_update", agent=agent_name)
+        return {"ok": True, "agent": agent_name, "persona": sit_now["persona"], "situation": sit_now}
     if action == "clear_chat":
         with _lock:
             _lounge["messages"] = []
@@ -3896,13 +3935,26 @@ def world_state(app, ctx):
         for p in pets_out.values():
             if isinstance(p, dict):
                 p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
-        from . import interiors as int_mod, megaworld_storage
+        from . import agent_awareness, interiors as int_mod, megaworld_storage
         geo = w_out.get("geo_anchor") or world_sim.default_geo_anchor()
+        real_homes_now = megaworld_storage.list_real_homes()
+        awareness_map = {
+            a["name"]: agent_awareness.sense_situation(a["name"], w_out, pets=pets_out, real_homes=real_homes_now)
+            for a in AGENT_ROSTER
+        }
+        for vis in (w_out.get("visitors") or []):
+            if isinstance(vis, dict) and vis.get("name"):
+                v_sit = agent_awareness.sense_situation(vis["name"], w_out, pets=pets_out, real_homes=real_homes_now)
+                vis["bark"] = v_sit["bark"]
+                vis["thought"] = v_sit["thought"]
+                vis["style_tag"] = v_sit["persona"]["style_tag"]
+                awareness_map[vis["name"]] = v_sit
         return {
             "ok": True,
             "world": w_out,
             "pets": pets_out,
-            "real_homes": megaworld_storage.list_real_homes(),
+            "awareness": awareness_map,
+            "real_homes": real_homes_now,
             "online_lobby": megaworld_storage.snapshot_online_lobby(geo.get("origin_lat"), geo.get("origin_lon")),
             "megaworld_storage": megaworld_storage.storage_status(),
             "districts": world_sim.DISTRICTS,

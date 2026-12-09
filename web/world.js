@@ -115,7 +115,7 @@
     earthGroup: null, aerialGroup: null, viceBackdropGroup: null, groundMesh: null,
     earthMode: true, earthFlyActive: false, earthAlt: 82.0, loadedChunks: {}, loadedAerials: {}, earthStreamKey: '',
     viceColliders: [], earthColliders: [],
-    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [],
+    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], awareness: {},
     onlineLobby: { online_count: 0, players: [], recent_teleports: [] }, storageInfo: null,
     topTeleportDraft: '', homeAddrDraft: '', homeStylePick: 'modern_craftsman', homeCarPick: 'electric_sedan', homeStoriesPick: '2', homePoolPick: false,
     roamBroadcastTimer: 0,
@@ -1030,9 +1030,10 @@
 
     world.cars.forEach((c) => { c.mesh = buildVehicleMesh(c.color, c.police); c.mesh.position.set(c.x, 0, c.z); c.mesh.rotation.y = c.yaw; scene.add(c.mesh); });
     world.npcTraffic.forEach((nc) => { nc.mesh = buildVehicleMesh(nc.color, false); scene.add(nc.mesh); });
+    const defaultRide = { Atlas: 'offroad_suv', Nova: 'electric_sedan', Koda: 'gt_coupe', Vega: 'pickup_truck' };
     world.agents.forEach((a) => {
       a.mesh = buildHumanoidMesh(a.color, false); a.mesh.position.set(a.x, 0, a.z); scene.add(a.mesh);
-      a.carMesh = buildVehicleMesh(a.color, a.name === 'Atlas'); a.carMesh.visible = false; scene.add(a.carMesh);
+      a.carMesh = buildVehicleMesh(a.color, a.name === 'Atlas', defaultRide[a.name] || 'electric_sedan'); a.carMesh.visible = false; scene.add(a.carMesh);
     });
     world.ownerMesh = buildHumanoidMesh('#f59e0b', false); world.ownerMesh.visible = false; scene.add(world.ownerMesh);
 
@@ -1212,6 +1213,7 @@
       if (Array.isArray(officeData.real_homes)) world.realHomes = officeData.real_homes;
       if (officeData.online_lobby) world.onlineLobby = officeData.online_lobby;
       if (officeData.megaworld_storage) world.storageInfo = officeData.megaworld_storage;
+      if (officeData.awareness) world.awareness = officeData.awareness;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
       if (wData.graphics) world.graphics = wData.graphics;
@@ -1240,6 +1242,14 @@
         const ntx = typeof wa.tx === 'number' ? wa.tx : a.tx, ntz = typeof wa.tz === 'number' ? wa.tz : a.tz;
         if (Math.hypot(ntx - a.tx, ntz - a.tz) > 1.5 && Array.isArray(wa.route) && wa.route.length) a.route = wa.route.map((pt) => [pt[0], pt[1]]);
         a.tx = ntx; a.tz = ntz; a.activity = wa.activity || 'Exploring';
+        if (wa.bark) a.bark = wa.bark;
+        if (wa.thought) a.thought = wa.thought;
+      }
+      const sitAg = world.awareness && world.awareness[nm];
+      if (sitAg) {
+        a.bark = sitAg.bark || a.bark || '';
+        a.thought = sitAg.thought || a.thought || '';
+        a.styleTag = (sitAg.persona && sitAg.persona.style_tag) || '';
       }
     });
   }
@@ -2178,16 +2188,25 @@
         ctx.fillText(geTxt, HW / 2, HH - 16 * dpr);
         ctx.restore();
       }
-      // Local & Visiting Agent Nametags
+      // Local & Visiting Agent Nametags + Style-True Situational Speech Bubbles!
       ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
       world.agents.forEach((a, i) => {
         if (world.controlWho === a.name) return;
         const pt = proj2d(a.x, 3.25, a.z);
-        if (!pt || pt.d > 62 || pt.d < 2.2) return;
+        if (!pt || pt.d > 68 || pt.d < 2.0) return;
         const lbl = `${a.emoji} ${a.name}·L${a.level}`;
         const tw = ctx.measureText(lbl).width + 10 * dpr;
         ctx.fillStyle = 'rgba(13,17,23,0.84)'; ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
         ctx.fillStyle = a.busy ? '#4ade80' : AGENT_HEX[i]; ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+        if (a.bark && pt.d < 44) {
+          ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
+          const bTxt = a.bark.length > 52 ? a.bark.slice(0, 50) + '…' : a.bark;
+          const bw = Math.min(HW * 0.44, ctx.measureText(bTxt).width + 12 * dpr);
+          ctx.fillStyle = 'rgba(11,17,29,0.90)'; ctx.fillRect(pt.x - bw / 2, pt.y - 25 * dpr, bw, 15 * dpr);
+          ctx.strokeStyle = AGENT_HEX[i]; ctx.lineWidth = 1 * dpr; ctx.strokeRect(pt.x - bw / 2, pt.y - 25 * dpr, bw, 15 * dpr);
+          ctx.fillStyle = '#fef3c7'; ctx.fillText(bTxt, pt.x, pt.y - 14.5 * dpr);
+          ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
+        }
       });
       (world.visitors || []).forEach((v) => {
         const pt = proj2d(v.x || 0, 3.25, v.z || 140);
@@ -2197,6 +2216,14 @@
         const tw = Math.min(HW * 0.34, ctx.measureText(lbl).width + 10 * dpr);
         ctx.fillStyle = 'rgba(24,14,38,0.88)'; ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
         ctx.fillStyle = '#f472b6'; ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+        if (v.bark && pt.d < 44) {
+          ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
+          const vbTxt = v.bark.length > 52 ? v.bark.slice(0, 50) + '…' : v.bark;
+          const vbw = Math.min(HW * 0.44, ctx.measureText(vbTxt).width + 12 * dpr);
+          ctx.fillStyle = 'rgba(24,14,38,0.92)'; ctx.fillRect(pt.x - vbw / 2, pt.y - 25 * dpr, vbw, 15 * dpr);
+          ctx.fillStyle = '#fbcfe8'; ctx.fillText(vbTxt, pt.x, pt.y - 14.5 * dpr);
+          ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
+        }
       });
 
       // Compact Top-Left Status Pill + Shared Common Goal Progress Pill
@@ -2552,6 +2579,21 @@
             h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
             h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'))),
+
+        (() => {
+          const focusAg = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+          const sit = (world.awareness && world.awareness[focusAg]) || null;
+          if (!sit) return null;
+          const prof = sit.persona || {};
+          return h('div', { style: cardS + ';border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.04)' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px' },
+              h('b', { style: 'color:#86efac', text: `📡 ${focusAg} · Live Awareness` }),
+              h('span', { class: 'muted', style: 'font-size:10.5px', text: `${sit.time_label || ''} · ${(sit.weather || '').toUpperCase()}` })),
+            h('div', { style: 'font-size:11px;color:#7dd3fc;font-weight:600;margin-bottom:3px', text: `🎭 ${prof.archetype || ''} (${prof.style_tag || ''})` }),
+            h('div', { style: 'font-size:11px;color:#cbd5e1', text: `📍 ${sit.inside_space ? sit.inside_space.label : sit.city_label}` }),
+            (sit.nearby_entities || []).length ? h('div', { style: 'font-size:10.5px;color:#94a3b8;margin-top:2px', text: `👀 Radar: ${sit.nearby_entities.map((e) => e.name + ' (' + e.dist_m + 'm)').join(', ')}` }) : null,
+            sit.thought ? h('div', { style: 'font-size:11px;color:#fde68a;font-style:italic;margin-top:4px', text: `💭 "${sit.thought}"` }) : null);
+        })(),
 
         h('div', { style: cardS },
           h('div', { style: 'font-weight:700;margin-bottom:5px;color:#38bdf8', text: '🌎 1:1 City / Street Address Teleport & Real Home' }),
