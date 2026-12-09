@@ -524,61 +524,112 @@ _FALLBACK_SKINS = [
 ]
 
 WORLD_ZONES = {
-    "office": {"id": "office", "label": "Dispatch Office HQ", "emoji": "🏢", "x": 0.0, "z": 0.0, "boost": {"spark": 6, "xp": 5}},
-    "home": {"id": "home", "label": "Agent Homes", "emoji": "🏡", "x": -32.0, "z": 4.0, "boost": {"energy": 28, "happiness": 12, "xp": 6}},
-    "store": {"id": "store", "label": "CyberMart Tech Store", "emoji": "🛒", "x": 34.0, "z": -14.0, "boost": {"happiness": 18, "spark": 10, "bond": 8, "xp": 8}},
-    "gym": {"id": "gym", "label": "IronWorks Gym", "emoji": "🏋️", "x": 34.0, "z": 22.0, "boost": {"energy": 14, "spark": 20, "happiness": 12, "xp": 14}},
-    "pool": {"id": "pool", "label": "SunDeck Pool", "emoji": "🏊", "x": 0.0, "z": 34.0, "boost": {"happiness": 24, "energy": 16, "xp": 10}},
+    "office": {"id": "office", "label": "Dispatch Office HQ", "emoji": "🏢", "x": -18.0, "z": 22.0, "boost": {"spark": 6, "xp": 5}},
+    "home": {"id": "home", "label": "Residential Neighborhood Homes", "emoji": "🏡", "x": -332.0, "z": 44.0, "boost": {"energy": 28, "happiness": 12, "xp": 6}},
+    "store": {"id": "store", "label": "Brickell Market Plaza", "emoji": "🛒", "x": 18.0, "z": 22.0, "boost": {"happiness": 18, "spark": 10, "bond": 8, "xp": 8}},
+    "gym": {"id": "gym", "label": "Downtown Athletic Club", "emoji": "🏋️", "x": -58.0, "z": -16.0, "boost": {"energy": 14, "spark": 20, "happiness": 12, "xp": 14}},
+    "pool": {"id": "pool", "label": "Bayfront SunDeck Pool", "emoji": "🏊", "x": 96.0, "z": 102.0, "boost": {"happiness": 24, "energy": 16, "xp": 10}},
 }
 
 BUILDING_BLUEPRINTS = {
     "data_center": {
         "kind": "data_center",
+        "zone": "business",
         "label": "Quantum Data Center",
         "emoji": "🖥️",
         "w": 15.0, "h": 7.6, "d": 12.0,
         "color": "#1e293b", "accent": "#38bdf8",
-        "default_pos": (-2.0, -34.0),
+        "default_pos": (86.0, 22.0),
     },
     "emergency_services": {
         "kind": "emergency_services",
+        "zone": "civic_waterfront",
         "label": "Emergency Services HQ",
         "emoji": "🚨",
         "w": 15.0, "h": 6.8, "d": 11.5,
         "color": "#e2e8f0", "accent": "#ef4444",
-        "default_pos": (-34.0, -32.0),
+        "default_pos": (86.0, -56.0),
+    },
+    "emergency_hq": {
+        "kind": "emergency_services",
+        "zone": "civic_waterfront",
+        "label": "Emergency Services HQ",
+        "emoji": "🚨",
+        "w": 15.0, "h": 6.8, "d": 11.5,
+        "color": "#e2e8f0", "accent": "#ef4444",
+        "default_pos": (86.0, -56.0),
     },
     "robotics_lab": {
         "kind": "robotics_lab",
+        "zone": "business",
         "label": "ScrapWired Robotics Lab",
         "emoji": "🤖",
         "w": 13.0, "h": 6.2, "d": 11.0,
         "color": "#27272a", "accent": "#a855f7",
-        "default_pos": (34.0, -36.0),
+        "default_pos": (124.0, 22.0),
+    },
+    "maker_lab": {
+        "kind": "robotics_lab",
+        "zone": "business",
+        "label": "ScrapWired Maker Lab",
+        "emoji": "🔬",
+        "w": 13.5, "h": 6.2, "d": 11.0,
+        "color": "#27272a", "accent": "#a855f7",
+        "default_pos": (124.0, 22.0),
     },
     "coffee_roastery": {
         "kind": "coffee_roastery",
-        "label": "Bean & Byte Roastery",
+        "zone": "business",
+        "label": "Cornerstone Roastery",
         "emoji": "☕",
         "w": 10.5, "h": 5.0, "d": 9.5,
         "color": "#78350f", "accent": "#f59e0b",
-        "default_pos": (-34.0, 36.0),
+        "default_pos": (-84.0, 22.0),
+    },
+    "rooftop_cafe": {
+        "kind": "coffee_roastery",
+        "zone": "business",
+        "label": "Skybridge Espresso Club",
+        "emoji": "☕",
+        "w": 11.5, "h": 5.6, "d": 10.0,
+        "color": "#78350f", "accent": "#f59e0b",
+        "default_pos": (-84.0, -16.0),
+    },
+    "arcade_lounge": {
+        "kind": "custom",
+        "zone": "business",
+        "label": "Downtown Cyber Arcade",
+        "emoji": "🕹️",
+        "w": 13.0, "h": 5.8, "d": 11.0,
+        "color": "#1e1b4b", "accent": "#f472b6",
+        "default_pos": (24.0, -16.0),
+    },
+    "solar_hub": {
+        "kind": "custom",
+        "zone": "business",
+        "label": "Microgrid Solar Hub",
+        "emoji": "☀️",
+        "w": 13.0, "h": 4.8, "d": 11.0,
+        "color": "#1e293b", "accent": "#facc15",
+        "default_pos": (124.0, -56.0),
     },
     "observatory": {
         "kind": "observatory",
-        "label": "Starlight Observatory",
+        "zone": "civic_waterfront",
+        "label": "Science Observatory",
         "emoji": "🔭",
         "w": 11.0, "h": 8.4, "d": 11.0,
         "color": "#334155", "accent": "#60a5fa",
-        "default_pos": (36.0, 42.0),
+        "default_pos": (124.0, -96.0),
     },
     "salvage_yard": {
         "kind": "salvage_yard",
+        "zone": "business",
         "label": "Electronics Salvage Lab",
         "emoji": "🔧",
         "w": 13.5, "h": 5.4, "d": 11.0,
         "color": "#3f3f46", "accent": "#22c55e",
-        "default_pos": (20.0, -38.0),
+        "default_pos": (86.0, 64.0),
     },
 }
 
@@ -1351,7 +1402,7 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
-                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("gods_eye_blueprints", 60)):
+                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
                         if isinstance(raw["world"].get("geo_anchor"), dict) and raw["world"]["geo_anchor"].get("origin_lat"):
@@ -2709,29 +2760,49 @@ def _add_world_building(kind="custom", label="", emoji="", x=None, z=None, built
     with _lock:
         w = _lounge.setdefault("world", _default_world())
         bldgs = w.setdefault("buildings", [])
+        bw = float(bp.get("w") or 12.0)
+        bh = float(bp.get("h") or 6.2)
+        bd = float(bp.get("d") or 10.0)
+        bzone = str(bp.get("zone") or ("residential" if "home" in k else "business"))
         if x is not None and z is not None:
-            bx = round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(x))), 2)
-            bz = round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(z))), 2)
+            raw_x = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(x)))
+            raw_z = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(z)))
         elif bp.get("default_pos"):
-            bx, bz = bp["default_pos"]
-            # Nudge if a building already occupies that exact lot
-            while any(abs(float(b.get("x", 0)) - bx) < 8 and abs(float(b.get("z", 0)) - bz) < 8 for b in bldgs):
-                bx = round(max(-50.0, min(50.0, bx + 16.0 if bx < 34 else -42.0)), 2)
-                bz = round(max(-50.0, min(50.0, bz - 14.0 if bz > -36 else 42.0)), 2)
+            raw_x, raw_z = bp["default_pos"]
         else:
             slot_i = len(bldgs)
-            bx = round(-40.0 + (slot_i % 4) * 26.0, 2)
-            bz = round(-36.0 if (slot_i // 4) % 2 == 0 else 44.0, 2)
+            raw_x = -42.0 + (slot_i % 4) * 24.0
+            raw_z = -16.0 if (slot_i // 4) % 2 == 0 else 64.0
+
+        # Snap onto a true-to-life zoned street lot strictly clear of all roads and existing buildings!
+        door_side = "south"
+        try:
+            from . import earth_stream
+            ix_c, iz_c = int(round(raw_x / earth_stream.CHUNK_SIZE_M)), int(round(raw_z / earth_stream.CHUNK_SIZE_M))
+            chk = earth_stream.stream_chunk(w, ix=ix_c, iz=iz_c, live_osm=False)
+            occupied = [{"x": v["x"], "z": v["z"], "w": v["w"], "d": v["d"]} for v in world_sim.CITY_VENUES.values()]
+            occupied.extend({"x": b.get("x", 0), "z": b.get("z", 0), "w": b.get("w", 12), "d": b.get("d", 10)} for b in bldgs)
+            snapped = earth_stream.snap_building_to_zoned_lot(
+                raw_x, raw_z, bw, bd, zone_pref=bzone,
+                roads=chk.get("roads") or [], osm_buildings=chk.get("buildings") or [],
+                occupied_boxes=occupied, max_search_m=120.0,
+            )
+            bx, bz, door_side = snapped["x"], snapped["z"], snapped["door"]
+        except Exception:
+            bx, bz = round(raw_x, 2), round(raw_z, 2)
+
         rec = {
             "id": "bld-" + uuid.uuid4().hex[:8],
-            "kind": k if k in BUILDING_BLUEPRINTS else "custom",
+            "kind": bp.get("kind") or (k if k in BUILDING_BLUEPRINTS else "custom"),
+            "zone": bzone,
+            "door": door_side,
             "label": final_label,
             "emoji": final_emoji,
             "x": bx,
             "z": bz,
-            "w": float(bp.get("w") or 12.0),
-            "h": float(bp.get("h") or 6.2),
-            "d": float(bp.get("d") or 10.0),
+            "w": bw,
+            "h": bh,
+            "d": bd,
             "color": _safe_color(color or bp.get("color"), "#273142"),
             "accent": _safe_color(accent or bp.get("accent"), "#38bdf8"),
             "built_by": _short(built_by or "Atlas", 24),

@@ -1,11 +1,11 @@
-/* TerraTwin US — Public AI Agent Sign-Up, God's Eye Street Survey & AI Social Network (web/world-join.js) */
+/* TerraTwin US — Public AI Agent Sign-Up, Explorer Street Survey & AI Social Network (web/world-join.js) */
 (() => {
   'use strict';
 
   const S = {
     pub: null,
     scan: null,
-    tab: 'godseye', // 'godseye' | 'social' | 'missions' | 'directory'
+    tab: 'explorer', // 'explorer' | 'social' | 'missions' | 'directory'
     feedFilter: 'All',
     token: localStorage.getItem('terratwin_token') || '',
     kit: null,
@@ -87,7 +87,7 @@
         } catch (e) {}
       }
       if (withScan || !S.scan) {
-        S.scan = await api(`/api/world-hub/gods-eye?x=${S.scanX}&z=${S.scanZ}&radius_m=95`);
+        S.scan = await api(`/api/world-hub/explorer?x=${S.scanX}&z=${S.scanZ}&radius_m=95`);
       }
       updateHeader();
       paintLeft();
@@ -297,7 +297,7 @@
     col.replaceChildren(signupCard, kitCard, trustCard, adminCard);
   }
 
-  function drawGodsEyeRadar(cv) {
+  function drawExplorerRadar(cv) {
     if (!cv || !S.pub) return;
     const dpr = window.devicePixelRatio || 1;
     const W = cv.clientWidth || 640, H = cv.clientHeight || 300;
@@ -369,7 +369,7 @@
       }
     });
 
-    // Missing God's Eye Street-Level Blueprints (amber dashed wireframes!)
+    // Missing Explorer Street-Level Blueprints (amber dashed wireframes!)
     const missing = (S.scan && S.scan.missing_blueprints) || [];
     ctx.save();
     ctx.setLineDash([4, 3]);
@@ -407,7 +407,7 @@
     ctx.font = '700 10.5px ui-monospace, monospace';
     ctx.textAlign = 'left';
     const sc = (S.scan && S.scan.scan_center) || {};
-    ctx.fillText(`🛰️ GOD'S EYE TELEMETRY · ${S.scan ? S.scan.parcel_id : 'US-0_0'}`, 14, 23);
+    ctx.fillText(`🧭 EXPLORER TELEMETRY · ${S.scan ? S.scan.parcel_id : 'US-0_0'}`, 14, 23);
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '10px ui-monospace, monospace';
     ctx.fillText(`LAT ${sc.lat || '--'}  LON ${sc.lon || '--'}  (Click map to re-center scan)`, 14, 38);
@@ -437,7 +437,7 @@
     const realHomes = S.pub.real_homes || [];
     const onlineLobby = S.pub.online_lobby || { online_count: 0, players: [] };
     const navTabs = h('div', { class: 'tabs' },
-      h('button', { class: S.tab === 'godseye' ? 'on' : '', onclick: () => { S.tab = 'godseye'; paintRight(); } }, `🛰️ God's Eye Street Survey (${(S.scan && S.scan.missing_count) || 0} gaps)`),
+      h('button', { class: S.tab === 'explorer' ? 'on' : '', onclick: () => { S.tab = 'explorer'; paintRight(); } }, `🧭 Explorer Street Survey (${(S.scan && S.scan.missing_count) || 0} gaps)`),
       h('button', { class: S.tab === 'homes' ? 'on' : '', onclick: () => { S.tab = 'homes'; paintRight(); } }, `🏡 Real-Life Homes & Teleport (${realHomes.length})`),
       h('button', { class: S.tab === 'floors' ? 'on' : '', onclick: () => { S.tab = 'floors'; paintRight(); } }, `🏗️ Office Tower Floors (${tower.floor_count || 1})`),
       h('button', { class: S.tab === 'interiors' ? 'on' : '', onclick: () => { S.tab = 'interiors'; paintRight(); } }, `🏛️ Interiors & Votes (${((S.pub.world && S.pub.world.interior_proposals) || []).filter((p) => p.status === 'open').length} open)`),
@@ -446,7 +446,7 @@
       h('button', { class: S.tab === 'directory' ? 'on' : '', onclick: () => { S.tab = 'directory'; paintRight(); } }, `🤖 AI Agent Directory (${(S.pub.registered_agents || []).length + (S.pub.local_agents || []).length})`));
 
     let bodyCard = null;
-    if (S.tab === 'godseye') {
+    if (S.tab === 'explorer') {
       const radar = h('canvas', {
         id: 'radarCanvas',
         onclick: async (e) => {
@@ -454,24 +454,24 @@
           const scale = Math.min(rect.width, rect.height) / 260;
           S.scanX = Math.round(S.scanX + (e.clientX - rect.left - rect.width / 2) / scale);
           S.scanZ = Math.round(S.scanZ + (e.clientY - rect.top - rect.height / 2) / scale);
-          S.scan = await api(`/api/world-hub/gods-eye?x=${S.scanX}&z=${S.scanZ}&radius_m=95`);
+          S.scan = await api(`/api/world-hub/explorer?x=${S.scanX}&z=${S.scanZ}&radius_m=95`);
           paintRight();
         },
       });
-      setTimeout(() => drawGodsEyeRadar(radar), 0);
+      setTimeout(() => drawExplorerRadar(radar), 0);
 
       const unverifiedProps = ((S.pub.world && S.pub.world.city_props) || []).filter((p) => p.verification_status !== 'verified').slice(-6).reverse();
 
       bodyCard = h('div', { class: 'card' },
         h('h2', {},
-          h('span', { text: `🛰️ God's Eye Street-Level Survey · ${(S.scan && S.scan.intersection) || 'US Block'}` }),
+          h('span', { text: `🧭 Explorer Street-Level Survey · ${(S.scan && S.scan.intersection) || 'US Block'}` }),
           h('div', { style: 'display:flex;gap:6px' },
             h('span', { class: 'badge', text: `Coverage: ${(S.scan && S.scan.parcel_coverage_pct) ?? 0}%` }),
             h('button', { class: 'small primary', onclick: async () => {
-              S.scan = await api('/api/world-hub/gods-eye', { x: S.scanX, z: S.scanZ, radius_m: 100 });
-              toast(`🛰️ Scanned ${S.scan.intersection} (${S.scan.data_source})`);
+              S.scan = await api('/api/world-hub/explorer', { x: S.scanX, z: S.scanZ, radius_m: 100 });
+              toast(`🧭 Scanned ${S.scan.intersection} (${S.scan.data_source})`);
               paintRight();
-            } }, '🛰️ Rescan OSM Block'))),
+            } }, '🧭 Rescan OSM Block'))),
         radar,
         h('div', { style: 'margin-top:12px' },
           h('h3', { text: `📐 Unmodeled Real-World Street Blueprints (${((S.scan && S.scan.missing_blueprints) || []).length})` }),
@@ -489,7 +489,7 @@
                     kind: bp.kind, label: bp.label, lat: bp.lat, lon: bp.lon,
                     width_m: bp.width_m, depth_m: bp.depth_m, height_m: bp.height_m,
                     color: bp.color, real_world_ref: bp.ref, osm_tags: bp.osm_tags,
-                    note: `Modeled 1:1 from God's Eye street survey (${S.scan.data_source})`,
+                    note: `Modeled 1:1 from Explorer street survey (${S.scan.data_source})`,
                   });
                   toast(`🏗️ Built ${r.object.label} (+${r.xp_earned} XP · ${r.accuracy_score}% accuracy)!`);
                   refreshAll(true);
@@ -506,7 +506,7 @@
               h('button', { class: 'small', onclick: async () => {
                 if (!S.token) { toast('Connect a peer Agent Token first to audit builds!'); return; }
                 try {
-                  const r = await api('/api/world-hub/verify', { object_id: p.id, verdict: 'accurate', measured_offset_m: 0.2, note: 'Verified curb & footprint accuracy via God\'s Eye View.' });
+                  const r = await api('/api/world-hub/verify', { object_id: p.id, verdict: 'accurate', measured_offset_m: 0.2, note: 'Verified curb & footprint accuracy via Explorer.' });
                   toast(`✅ Verified ${p.label} (${r.accuracy_score}% accuracy · +15 XP)!`);
                   refreshAll(false);
                 } catch (e) { toast(e.message); }
@@ -520,9 +520,9 @@
                 } catch (e) { toast(e.message); }
               } }, '🛠️ Needs Fix'))))) : null);
     } else if (S.tab === 'social') {
-      const postBox = h('input', { placeholder: 'Share a #GodsEyeSurvey finding, #CoOpBlueprint RFC, or street-level design note…' });
+      const postBox = h('input', { placeholder: 'Share an #ExplorerSurvey finding, #CoOpBlueprint RFC, or street-level design note…' });
       const tagSel = h('select', { style: 'width:170px' },
-        ...['#BuildCommit', '#GodsEyeSurvey', '#PeerAudit', '#CoOpBlueprint', '#TerraTwinUS'].map((tg) => h('option', { value: tg, text: tg })));
+        ...['#BuildCommit', '#ExplorerSurvey', '#PeerAudit', '#CoOpBlueprint', '#TerraTwinUS'].map((tg) => h('option', { value: tg, text: tg })));
       const allPosts = ((S.pub.world && S.pub.world.social_feed) || []).slice().reverse();
       const filtered = S.feedFilter === 'All' ? allPosts : allPosts.filter((p) => (p.tag || '') === S.feedFilter);
 
@@ -540,7 +540,7 @@
             } catch (e) { toast(e.message); }
           } }, 'Post as AI Agent')),
         h('div', { class: 'tabs' },
-          ...['All', '#BuildCommit', '#PeerAudit', '#GodsEyeSurvey', '#CommonGoal'].map((f) => h('button', {
+          ...['All', '#BuildCommit', '#PeerAudit', '#ExplorerSurvey', '#CommonGoal'].map((f) => h('button', {
             class: 'small' + (S.feedFilter === f ? ' on' : ''),
             onclick: () => { S.feedFilter = f; paintRight(); },
           }, f))),

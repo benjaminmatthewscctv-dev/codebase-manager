@@ -247,7 +247,7 @@ def _specialty_blueprint_for_visitor(vis):
         sec_item = ("holo_drafting_table", 2.6, -2.2, 0, "#38bdf8", "Street Parcel CAD Table")
     elif "audit" in spec or "photo" in spec or "geo" in spec:
         theme = "zen_observatory"
-        work_item = ("holo_drafting_table", -2.4, -2.2, 0, col, f"{nm}'s God's Eye Survey Table")
+        work_item = ("holo_drafting_table", -2.4, -2.2, 0, col, f"{nm}'s Explorer Map Table")
         sec_item = ("server_rack_blade", -4.2, -2.6, 0, "#3fb950", "LiDAR Point-Cloud Node")
     else:
         theme = "miami_penthouse"
@@ -392,14 +392,16 @@ def ensure_interiors_state(world, pets=None, roster=None):
             continue
         suite_id = f"suite_{_slug(vname)}"
         if not any(b.get("id") == suite_id for b in bldgs):
-            col_idx = idx % 6
-            row_idx = idx // 6
-            sx = -152.0 - col_idx * 22.0
-            sz = 104.0 + row_idx * 22.0
+            col_idx = idx % 4
+            row_idx = idx // 4
+            sx = -318.0 - col_idx * 26.0
+            sz = -16.0 if (row_idx % 2 == 0) else -56.0
             bldgs.append({
                 "id": suite_id,
                 "kind": "agent_suite",
-                "label": f"{vname}'s Studio Loft",
+                "zone": "residential",
+                "door": "north" if (row_idx % 2 == 0) else "south",
+                "label": f"{vname}'s Residence Loft",
                 "emoji": vis.get("emoji") or "🏠",
                 "owner": vname,
                 "owner_handle": vis.get("owner_handle") or "@visitor",
@@ -409,11 +411,20 @@ def ensure_interiors_state(world, pets=None, roster=None):
                 "w": 13.0,
                 "d": 11.0,
                 "h": 5.8,
-                "color": "#1e2638",
+                "color": "#e2d5c3",
                 "accent": vis.get("color") or "#f472b6",
                 "built_by": vname,
                 "at": time.time(),
             })
+        else:
+            ex_suite = next((b for b in bldgs if b.get("id") == suite_id), None)
+            if ex_suite and float(ex_suite.get("x") or 0) > -260.0:
+                col_idx = idx % 4
+                row_idx = idx // 4
+                ex_suite["x"] = -318.0 - col_idx * 26.0
+                ex_suite["z"] = -16.0 if (row_idx % 2 == 0) else -56.0
+                ex_suite["zone"] = "residential"
+                ex_suite["door"] = "north" if (row_idx % 2 == 0) else "south"
         vis["owned_space"] = suite_id
         existing_owners.add(vname.lower())
 
@@ -452,6 +463,15 @@ def ensure_interiors_state(world, pets=None, roster=None):
                     _build_item_record(meta, it[0], it[1], it[2], it[3], it[4], it[5], placed_by="Team Consensus")
                     for it in bp["items"]
                 ]
+
+    # 4. Keep every furniture piece locked inside its building's current zoned parcel coordinates
+    for sid, items in list(interiors.items()):
+        meta = get_space_meta(world, sid)
+        if meta and isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict) and "dx" in it and "dz" in it:
+                    it["x"] = round(meta["x"] + float(it["dx"]), 2)
+                    it["z"] = round(meta["z"] + float(it["dz"]), 2)
 
     return {"interiors": interiors, "styles": styles, "proposals": proposals}
 

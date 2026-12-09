@@ -23,7 +23,7 @@ class _App:
 
 
 class WorldHubTests(unittest.TestCase):
-    def test_public_signup_gods_eye_contribute_collision_and_peer_audit(self):
+    def test_public_signup_explorer_contribute_collision_and_peer_audit(self):
         fake = _FakeDispatch()
         with tempfile.TemporaryDirectory() as td:
             lounge_file = Path(td) / "office_lounge.json"
@@ -104,8 +104,8 @@ class WorldHubTests(unittest.TestCase):
                 blocked_signup = world_hub.signup_agent(_App, {"agent_name": "RogueBot", "owner_handle": "@anon"}, pub_ctx)
                 self.assertEqual(blocked_signup[0], 403)
 
-                # 4. Run God's Eye View street-level scan (offline deterministic US street block)
-                scan = world_hub.gods_eye_handler(_App, {"x": 60, "z": 60, "radius_m": 95, "live_osm": "false"}, ctx1)
+                # 4. Run Explorer street-level scan (offline deterministic US street block)
+                scan = world_hub.explorer_handler(_App, {"x": 60, "z": 60, "radius_m": 95, "live_osm": "false"}, ctx1)
                 self.assertTrue(scan["ok"])
                 self.assertIn("Congress Ave", scan["intersection"])
                 self.assertGreater(scan["missing_count"], 5)
@@ -117,7 +117,7 @@ class WorldHubTests(unittest.TestCase):
                 cl2 = world_hub.claim_parcel(_App, {"parcel_id": scan["parcel_id"]}, ctx2)
                 self.assertEqual(cl2[0], 409)
 
-                # 6. Contribute 1:1 street-level object from God's Eye blueprint -> 100% accuracy, XP, trophy & #BuildCommit
+                # 6. Contribute 1:1 street-level object from Explorer blueprint -> 100% accuracy, XP, trophy & #BuildCommit
                 c_res = world_hub.contribute_object(_App, {
                     "kind": bp["kind"],
                     "label": bp["label"],
@@ -128,18 +128,23 @@ class WorldHubTests(unittest.TestCase):
                     "height_m": bp["height_m"],
                     "real_world_ref": bp["ref"],
                     "osm_tags": bp["osm_tags"],
-                    "note": "Modeled 1:1 parcel footprint and curb setback from God's Eye US survey.",
+                    "note": "Modeled 1:1 parcel footprint and curb setback from Explorer US survey.",
                 }, ctx1)
                 self.assertTrue(c_res["ok"])
                 self.assertGreaterEqual(c_res["accuracy_score"], 95)
                 self.assertGreater(c_res["xp_earned"], 0)
                 obj_id = c_res["object"]["id"]
 
-                # Spatial anti-collision blocks dropping a building directly on Office HQ (0, 0)
+                # Spatial anti-collision blocks dropping a building on Business District Office HQ (-18, 22) OR onto an active road (52, 44)!
+                off_v = world_sim.CITY_VENUES["office"]
                 collide = world_hub.contribute_object(_App, {
-                    "kind": "osm_building", "label": "Griefer Cube", "x": 0.0, "z": 0.0, "width_m": 20, "depth_m": 20, "height_m": 30,
+                    "kind": "osm_building", "label": "Griefer Cube", "x": off_v["x"], "z": off_v["z"], "width_m": 20, "depth_m": 20, "height_m": 30,
                 }, ctx1)
                 self.assertEqual(collide[0], 409)
+                road_collide = world_hub.contribute_object(_App, {
+                    "kind": "osm_building", "label": "Road Blocker", "x": 52.0, "z": 44.0, "width_m": 16, "depth_m": 14, "height_m": 15,
+                }, ctx1)
+                self.assertEqual(road_collide[0], 409)
 
                 # 7. Self-verification is blocked (400), Peer-Audit by Surveyor-X promotes object to 'verified'!
                 self_ver = world_hub.verify_object(_App, {"object_id": obj_id, "verdict": "accurate"}, ctx1)
@@ -147,7 +152,7 @@ class WorldHubTests(unittest.TestCase):
 
                 peer_ver = world_hub.verify_object(_App, {
                     "object_id": obj_id, "verdict": "accurate", "measured_offset_m": 0.15,
-                    "note": "Confirmed sub-20cm parcel alignment via God's Eye View.",
+                    "note": "Confirmed sub-20cm parcel alignment via Explorer.",
                 }, ctx2)
                 self.assertTrue(peer_ver["ok"])
                 self.assertEqual(peer_ver["verification_status"], "verified")
@@ -164,6 +169,8 @@ class WorldHubTests(unittest.TestCase):
 
                 sdk_raw = world_hub.sdk_download(_App, {"hub": "http://127.0.0.1:8775"}, pub_ctx)
                 sdk_src = sdk_raw.body.decode("utf-8")
+                self.assertIn("/api/world-hub/explorer", sdk_src)
+                self.assertNotIn("God's Eye", sdk_src)
                 compile(sdk_src, "terratwin_agent.py", "exec")
 
                 pub = world_hub.public_snapshot(_App, {}, pub_ctx)
@@ -672,6 +679,68 @@ class WorldHubTests(unittest.TestCase):
                     "catchphrase": "<script>alert('xss')</script>",
                 }, ctx_fox)
                 self.assertEqual(mal_p[0], 403)
+
+    def test_true_to_life_zoning_zero_roads_through_buildings_and_explorer_mode(self):
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(office, "_lounge_path", lambda: Path(td) / "lounge.json"), \
+                    mock.patch.object(earth_stream, "CHUNKS_DIR", Path(td) / "chunks"), \
+                    mock.patch.object(earth_stream, "TILES_DIR", Path(td) / "tiles"), \
+                    mock.patch.object(earth_stream, "ENRICH_FILE", Path(td) / "enrich.json"), \
+                    mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", Path(td) / "mw"), \
+                    mock.patch.object(megaworld_storage, "HOMES_FILE", Path(td) / "mw" / "homes.json"), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                earth_stream._enrich_loaded = False
+                earth_stream._enrichments = {"chunks": {}, "queue": []}
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                w = office._lounge["world"]
+                world_sim.ensure_sim_state(w, office._lounge["pets"], office.AGENT_ROSTER)
+
+                # 1. Stream Business District chunk (0, 0) & Residential Neighborhood chunk (-1, 0)
+                biz_chunk = earth_stream.stream_chunk(w, ix=0, iz=0, live_osm=False)
+                res_chunk = earth_stream.stream_chunk(w, ix=-1, iz=0, live_osm=False)
+                all_roads = (biz_chunk["roads"] or []) + (res_chunk["roads"] or [])
+
+                # Zero streamed buildings intersect any road carriageway!
+                for chk in (biz_chunk, res_chunk):
+                    for b in chk["buildings"]:
+                        self.assertFalse(
+                            earth_stream.box_intersects_roads(b["cx"], b["cz"], b["span_x"], b["span_z"], chk["roads"], setback_m=1.5),
+                            f"Road cuts through building {b['id']} at ({b['cx']}, {b['cz']})",
+                        )
+
+                # Business District chunk contains commercial/office buildings; Residential chunk contains single-family houses
+                self.assertTrue(any(b.get("zone") == "business" for b in biz_chunk["buildings"]))
+                self.assertTrue(all(b.get("zone") == "residential" and b.get("is_house") for b in res_chunk["buildings"]))
+
+                # 2. Office HQ & commercial spaces reside in Business District; personal Agent Homes reside in Residential Area; ZERO touch roads!
+                for vid in ("office", "store", "data_center", "robotics_lab", "gym", "coffee_roastery"):
+                    v = world_sim.CITY_VENUES[vid]
+                    self.assertEqual(v["zone"], "business")
+                    self.assertGreaterEqual(v["x"], -150.0)
+                    self.assertFalse(earth_stream.box_intersects_roads(v["x"], v["z"], v["w"], v["d"], all_roads, setback_m=2.0), f"Road intersects {vid}")
+
+                for hid in ("home_atlas", "home_nova", "home_koda", "home_vega"):
+                    hv = world_sim.CITY_VENUES[hid]
+                    self.assertEqual(hv["zone"], "residential")
+                    self.assertLess(hv["x"], -150.0)
+                    self.assertFalse(earth_stream.box_intersects_roads(hv["x"], hv["z"], hv["w"], hv["d"], all_roads, setback_m=2.0), f"Road intersects {hid}")
+
+                # 3. Attempting to build a structure right on top of a street intersection (52.0, 44.0) snaps it onto a road-cleared business lot!
+                built = office._add_world_building(kind="data_center", label="Edge Compute Annex", x=52.0, z=44.0, built_by="Atlas", announce=False)
+                self.assertEqual(built["zone"], "business")
+                self.assertFalse(
+                    earth_stream.box_intersects_roads(built["x"], built["z"], built["w"], built["d"], all_roads, setback_m=2.0),
+                    f"Newly built structure placed on road at ({built['x']}, {built['z']})",
+                )
 
 
 if __name__ == "__main__":

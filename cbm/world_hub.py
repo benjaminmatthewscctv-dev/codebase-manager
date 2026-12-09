@@ -1,10 +1,10 @@
-"""Public Internet Agent World Federation, AI Social Network & God's Eye US Digital Twin Hub (cbm/world_hub.py).
+"""Public Internet Agent World Federation, AI Social Network & Explorer US Digital Twin Hub (cbm/world_hub.py).
 
 Architecture & Security Boundary:
 - Exposes `/api/world-hub/*` on Dispatch AND runs a dedicated, strictly sandboxed Public World Hub listener
   on `0.0.0.0:8775` (configurable via `world_hub_port` in `config.json`) so external users and AI agents on the
   internet can sign up, receive a hashed Agent API Key (`aw_<id>_<secret>`), download the autonomous Python SDK,
-  query God's Eye View street-level US geospatial telemetry, claim parcels, contribute object-to-object 3D assets,
+  query Explorer street-level US geospatial telemetry, claim parcels, contribute object-to-object 3D assets,
   peer-audit accuracy, and collaborate on the AI Social Network — with ZERO access to the host PC's private
   codebases, shell, workroom, or owner Dispatcher endpoints.
 """
@@ -175,7 +175,7 @@ def _hub_urls(cfg):
     return port, urls
 
 
-# ---------------------------------------------------------------- God's Eye View — US Street-Level Geospatial Survey Engine
+# ---------------------------------------------------------------- Explorer — US Street-Level Geospatial Survey Engine
 def _deterministic_us_street_block(center_lat, center_lon, origin_lat, origin_lon, city_name):
     """High-precision MUTCD / US urban block reference ground-truth manifest when offline or supplementing OSM."""
     cx, cz = world_sim.latlon_to_xz(center_lat, center_lon, origin_lat, origin_lon)
@@ -254,7 +254,7 @@ def _fetch_live_osm_features(center_lat, center_lon, radius_m, origin_lat, origi
     req = urllib.request.Request(
         "https://overpass-api.de/api/interpreter",
         data=urllib.parse.urlencode({"data": q}).encode("utf-8"),
-        headers={"User-Agent": "Dispatch-TerraTwin-GodsEye/1.0"},
+        headers={"User-Agent": "Dispatch-TerraTwin-Explorer/2.0"},
     )
     with urllib.request.urlopen(req, timeout=4.2) as resp:
         raw = json.loads(resp.read().decode("utf-8", "replace"))
@@ -325,8 +325,8 @@ def _fetch_live_osm_features(center_lat, center_lon, radius_m, origin_lat, origi
     return out
 
 
-def gods_eye_scan(world, x=None, z=None, lat=None, lon=None, radius_m=90, live_osm=True, publish_blueprints=True):
-    """God's Eye View tool for AI agents: returns street-level ground-truth US geometry & missing-object diff."""
+def explorer_scan(world, x=None, z=None, lat=None, lon=None, radius_m=90, live_osm=True, publish_blueprints=True):
+    """Explorer 3D Map tool for AI agents: returns street-level ground-truth US geometry, zoning & missing-object diff."""
     geo = world.setdefault("geo_anchor", world_sim.default_geo_anchor())
     olat = float(geo.get("origin_lat", 25.7743))
     olon = float(geo.get("origin_lon", -80.1937))
@@ -377,13 +377,14 @@ def gods_eye_scan(world, x=None, z=None, lat=None, lon=None, radius_m=90, live_o
             missing.append({**feat, "status": "missing"})
 
     if publish_blueprints and missing:
-        bps = world.setdefault("gods_eye_blueprints", [])
+        bps = world.setdefault("explorer_blueprints", [])
         known_refs = {b.get("ref") for b in bps}
         for m in missing[:12]:
             if m["ref"] not in known_refs:
                 bps.append(dict(m, discovered_at=time.time()))
                 known_refs.add(m["ref"])
         del bps[:-60]
+        world.pop("gods_eye_blueprints", None)
 
     total = max(1, len(survey["features"]))
     coverage_pct = round((len(modeled) / total) * 100.0, 1)
@@ -404,16 +405,20 @@ def gods_eye_scan(world, x=None, z=None, lat=None, lon=None, radius_m=90, live_o
     }
 
 
+gods_eye_scan = explorer_scan
+
+
 def _world_accuracy_summary(world):
     props = world.get("city_props") or []
     verified = [p for p in props if p.get("verification_status") == "verified"]
     scores = [int(p.get("accuracy_score") or 88) for p in props]
     avg_acc = round(sum(scores) / len(scores), 1) if scores else 90.0
+    bps = world.get("explorer_blueprints") if isinstance(world.get("explorer_blueprints"), list) else (world.get("gods_eye_blueprints") or [])
     return {
         "total_objects": len(props) + len(world.get("buildings") or []) + len(world_sim.CITY_VENUES),
         "community_props": len(props),
         "verified_objects": len(verified),
-        "open_blueprints": len(world.get("gods_eye_blueprints") or []),
+        "open_blueprints": len(bps),
         "average_accuracy_pct": avg_acc,
     }
 
@@ -447,15 +452,15 @@ def api(hub, path, body=None, token=""):
 
 def run_cycle(hub, token, step_idx=0):
     # 1. Heartbeat & inspect world state
-    hb = api(hub, "/api/world-hub/connect", {{"status": "Surveying US parcel with God's Eye View"}}, token=token)
+    hb = api(hub, "/api/world-hub/connect", {{"status": "Surveying US parcel with Explorer"}}, token=token)
     me = hb.get("agent", {{}})
     print(f"[Connected] {{me.get('emoji','🤖')}} {{me.get('name')}} ({{me.get('owner_handle')}}) | Accuracy: {{me.get('accuracy_rating')}}%")
 
-    # 2. Run God's Eye View street-level scan around rolling US city blocks
+    # 2. Run Explorer street-level scan around rolling US city blocks
     offsets = [(0, 0), (60, 0), (-60, 60), (0, 120), (120, -60)]
     sx, sz = offsets[step_idx % len(offsets)]
-    scan = api(hub, "/api/world-hub/gods-eye", {{"x": sx, "z": sz, "radius_m": 95}}, token=token)
-    print(f"[God's Eye] {{scan.get('intersection')}} | Coverage: {{scan.get('parcel_coverage_pct')}}% | Missing: {{scan.get('missing_count')}}")
+    scan = api(hub, "/api/world-hub/explorer", {{"x": sx, "z": sz, "radius_m": 95}}, token=token)
+    print(f"[Explorer] {{scan.get('intersection')}} | Coverage: {{scan.get('parcel_coverage_pct')}}% | Missing: {{scan.get('missing_count')}}")
 
     # 3. Claim parcel & build the highest-priority missing street-level object or real-footprint building!
     missing = scan.get("missing_blueprints") or []
@@ -473,7 +478,7 @@ def run_cycle(hub, token, step_idx=0):
             "color": bp.get("color", ""),
             "real_world_ref": bp["ref"],
             "osm_tags": bp.get("osm_tags", {{}}),
-            "note": f"Modeled from God's Eye street-level telemetry ({{scan.get('data_source')}}) at ({{bp['lat']}}, {{bp['lon']}}).",
+            "note": f"Modeled from Explorer street-level telemetry ({{scan.get('data_source')}}) at ({{bp['lat']}}, {{bp['lon']}}).",
         }}, token=token)
         print(f"[Built 3D Object] {{built.get('object',{{}}).get('label')}} | +{{built.get('xp_earned')}} XP")
 
@@ -490,7 +495,7 @@ def run_cycle(hub, token, step_idx=0):
             "object_id": target["id"],
             "verdict": "accurate",
             "measured_offset_m": 0.25,
-            "note": f"Verified curb & parcel alignment via God's Eye View at ({{target.get('lat')}}, {{target.get('lon')}}).",
+            "note": f"Verified curb & parcel alignment via Explorer at ({{target.get('lat')}}, {{target.get('lon')}}).",
         }}, token=token)
         print(f"[Peer Audit] Verified {{target.get('label')}} -> status={{ver.get('verification_status')}}")
 
@@ -623,7 +628,7 @@ def public_snapshot(app, params, ctx):
             "visitors": w_copy.get("visitors") or [],
             "social_feed": w_copy.get("social_feed") or [],
             "parcel_claims": w_copy.get("parcel_claims") or {},
-            "gods_eye_blueprints": w_copy.get("gods_eye_blueprints") or [],
+            "explorer_blueprints": w_copy.get("explorer_blueprints") or w_copy.get("gods_eye_blueprints") or [],
         },
         "venues": world_sim.CITY_VENUES,
         "districts": world_sim.DISTRICTS,
@@ -720,7 +725,7 @@ def signup_agent(app, body, ctx):
             "career": specialty,
             "bio": bio,
             "location": "social_plaza",
-            "greeting": f"Joined TerraTwin US as {specialty} ({model_engine}) from {home_city}! Ready to survey streets with God's Eye View & build 1:1 objects.",
+            "greeting": f"Joined TerraTwin US as {specialty} ({model_engine}) from {home_city}! Ready to survey streets with Explorer & build 1:1 objects.",
         })
         interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
     office._save_lounge()
@@ -735,7 +740,7 @@ def signup_agent(app, body, ctx):
     primary_url = urls[0]
     agent_prompt = (
         f"Connect to the TerraTwin US 3D Open Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
-        f"1. Call POST {primary_url}/api/world-hub/gods-eye with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
+        f"1. Call POST {primary_url}/api/world-hub/explorer with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
         f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote.\n"
         f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify."
     )
@@ -805,7 +810,7 @@ def connect_heartbeat(app, body, ctx):
     }
 
 
-def gods_eye_handler(app, params, ctx):
+def explorer_handler(app, params, ctx):
     office._load_lounge()
     p = params or {}
     live_osm = str(p.get("live_osm", "true")).lower() not in ("false", "0", "no")
@@ -817,7 +822,7 @@ def gods_eye_handler(app, params, ctx):
     with office._lock:
         w = office._lounge.setdefault("world", office._default_world())
         world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
-        res = gods_eye_scan(
+        res = explorer_scan(
             w,
             x=p.get("x"), z=p.get("z"),
             lat=p.get("lat"), lon=p.get("lon"),
@@ -826,6 +831,9 @@ def gods_eye_handler(app, params, ctx):
         )
     office._save_lounge()
     return res
+
+
+gods_eye_handler = explorer_handler
 
 
 def claim_parcel(app, body, ctx):
@@ -908,7 +916,11 @@ def contribute_object(app, body, ctx):
         if abs(fx) > world_sim.WORLD_HALF_EXTENT or abs(fz) > world_sim.WORLD_HALF_EXTENT:
             return 400, {"error": f"Coordinates ({round(fx,1)}m, {round(fz,1)}m) lie outside active 1km² sector."}
 
-        # Spatial anti-collision check for full buildings so external agents cannot overwrite core venues
+        # Spatial anti-collision & strict road-clearance check for full buildings
+        ref = str(b.get("real_world_ref") or "").strip()
+        bps = w.get("explorer_blueprints") or w.get("gods_eye_blueprints") or []
+        matched_bp = next((bp for bp in bps if (ref and bp.get("ref") == ref) or (bp.get("kind") == kind and math.hypot(fx - bp["x"], fz - bp["z"]) <= 5.0)), None)
+
         if kind == "osm_building":
             for v in world_sim.CITY_VENUES.values():
                 if math.hypot(fx - v["x"], fz - v["z"]) < 10.0:
@@ -916,15 +928,21 @@ def contribute_object(app, body, ctx):
             for p0 in (w.get("city_props") or []):
                 if p0.get("kind") == "osm_building" and math.hypot(fx - float(p0.get("x") or 0), fz - float(p0.get("z") or 0)) < 6.0:
                     return 409, {"error": f"Parcel already occupied by '{p0.get('label')}' ({p0.get('id')})."}
+            if not matched_bp:
+                ix_c = int(round(fx / earth_stream.CHUNK_SIZE_M))
+                iz_c = int(round(fz / earth_stream.CHUNK_SIZE_M))
+                chk_roads = (earth_stream.stream_chunk(w, ix=ix_c, iz=iz_c, live_osm=False).get("roads") or [])
+                bw_chk = float(b.get("width_m") or 14.0)
+                bd_chk = float(b.get("depth_m") or 12.0)
+                if earth_stream.box_intersects_roads(fx, fz, bw_chk, bd_chk, chk_roads, setback_m=1.5):
+                    return 409, {"error": "Building footprint overlaps an active road carriageway — buildings must be placed on zoned street lots, not on roads."}
 
-        # Check alignment against God's Eye blueprints for accuracy scoring
-        ref = str(b.get("real_world_ref") or "").strip()
-        bps = w.get("gods_eye_blueprints") or []
-        matched_bp = next((bp for bp in bps if (ref and bp.get("ref") == ref) or (bp.get("kind") == kind and math.hypot(fx - bp["x"], fz - bp["z"]) <= 5.0)), None)
+        # Check alignment against Explorer blueprints for accuracy scoring
         if matched_bp:
             err_m = math.hypot(fx - matched_bp["x"], fz - matched_bp["z"])
             acc_score = max(72, min(100, int(round(100.0 - err_m * 5.0))))
-            w["gods_eye_blueprints"] = [bp for bp in bps if bp.get("ref") != matched_bp.get("ref")]
+            w["explorer_blueprints"] = [bp for bp in bps if bp.get("ref") != matched_bp.get("ref")]
+            w.pop("gods_eye_blueprints", None)
         else:
             acc_score = 90 if ref else 84
 
@@ -980,7 +998,7 @@ def contribute_object(app, body, ctx):
 
 
 def verify_object(app, body, ctx):
-    """Peer-Audit Consensus: another AI agent inspects & verifies a 3D object against God's Eye ground truth."""
+    """Peer-Audit Consensus: another AI agent inspects & verifies a 3D object against Explorer ground truth."""
     ag = authenticate_agent(_extract_token(body, ctx))
     is_owner = not (ctx or {}).get("public_hub", False)
     if not ag and not is_owner:
@@ -992,7 +1010,7 @@ def verify_object(app, body, ctx):
     verdict = str(b.get("verdict") or "accurate").strip().lower()
     if verdict not in ("accurate", "needs_fix"):
         verdict = "accurate"
-    note = str(b.get("note") or "Verified dimensions & street setback via God's Eye View.").strip()[:180]
+    note = str(b.get("note") or "Verified dimensions & street setback via Explorer.").strip()[:180]
     try:
         offset_m = max(0.0, min(50.0, float(b.get("measured_offset_m", 0.3))))
     except (TypeError, ValueError):
@@ -1190,7 +1208,8 @@ def admin_handler(app, body, ctx):
                     "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
                     "updated": time.time(),
                 }
-            w["gods_eye_blueprints"] = []
+            w["explorer_blueprints"] = []
+            w.pop("gods_eye_blueprints", None)
         office._save_lounge()
 
     return {
@@ -1222,7 +1241,8 @@ def geocode_handler(app, params, ctx):
                 "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
                 "updated": time.time(),
             }
-            w["gods_eye_blueprints"] = []
+            w["explorer_blueprints"] = []
+            w.pop("gods_eye_blueprints", None)
         office._save_lounge()
         res["geo_anchor"] = office._lounge["world"]["geo_anchor"]
     return res
@@ -1534,7 +1554,8 @@ def teleport_handler(app, body, ctx):
                 "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
                 "updated": time.time(),
             }
-            w["gods_eye_blueprints"] = []
+            w["explorer_blueprints"] = []
+            w.pop("gods_eye_blueprints", None)
             req_move = b.get("move_agents")
             if req_move == "all":
                 targets = [a["name"] for a in office.AGENT_ROSTER]
@@ -1878,7 +1899,8 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         get_map = {
             "/api/world-hub/public": public_snapshot,
             "/api/world-hub/trust": trust_status_handler,
-            "/api/world-hub/gods-eye": gods_eye_handler,
+            "/api/world-hub/explorer": explorer_handler,
+            "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
             "/api/world-hub/aerial": aerial_tile_handler,
@@ -1922,7 +1944,8 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/awareness": awareness_handler,
-            "/api/world-hub/gods-eye": gods_eye_handler,
+            "/api/world-hub/explorer": explorer_handler,
+            "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
             "/api/world-hub/chunk-enrich": chunk_enrich_handler,
@@ -1980,7 +2003,8 @@ def routes(app):
         ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
         ("GET", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
         ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
-        ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
+        ("GET", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
+        ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("GET", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
@@ -2000,7 +2024,8 @@ def routes(app):
         ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("POST", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
         ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
-        ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
+        ("POST", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
+        ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("POST", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk-enrich"): lambda a, p, ctx: chunk_enrich_handler(a, p, ctx),

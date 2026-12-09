@@ -18,29 +18,32 @@
   const HALF_MAP = 460;
 
   const DISTRICTS = [
-    { id: 'downtown', label: '🏙️ Downtown Core', short: '🏙️ Downtown', x: 0, z: 22, col: '#d97757' },
-    { id: 'coast', label: '🌴 Vice Palm Coast', short: '🌴 Coast', x: 0, z: 162, col: '#f472b6' },
-    { id: 'suburbs', label: '🏡 Sunset Suburbs', short: '🏡 Suburbs', x: -212, z: 20, col: '#f59e0b' },
-    { id: 'tech_park', label: '🖥️ ScrapWired Tech Park', short: '🖥️ Tech Park', x: 205, z: -110, col: '#38bdf8' },
-    { id: 'hills', label: '🔭 Vista Hills & Park', short: '🔭 Hills', x: -176, z: -192, col: '#3fb950' },
+    { id: 'downtown', zone: 'business', label: '🏙️ Downtown Business District', short: '🏙️ Business Dist.', x: -18, z: 34, col: '#d97757' },
+    { id: 'tech_park', zone: 'business', label: '🖥️ Metro Tech & Enterprise Corridor', short: '🖥️ Tech Corridor', x: 114, z: -28, col: '#38bdf8' },
+    { id: 'suburbs', zone: 'residential', label: '🏡 Shenandoah Residential Area', short: '🏡 Residential', x: -332, z: 40, col: '#f59e0b' },
+    { id: 'coast', zone: 'civic_waterfront', label: '🌊 Bayfront & Harbor Promenade', short: '🌊 Bayfront', x: -18, z: 116, col: '#22d3ee' },
+    { id: 'hills', zone: 'civic_waterfront', label: '🏛️ Civic Center & Museum Park', short: '🏛️ Civic Park', x: 118, z: -110, col: '#3fb950' },
   ];
 
   const VENUES = [
-    { id: 'office', label: '🏢 Dispatch Office HQ', short: '🏢 Office', x: 0, z: 0, w: 18, h: 7.2, d: 15, door: 'south', col: '#d97757', wall: '#283040', style: 'office' },
-    { id: 'store', label: '🛒 CyberMart Plaza', short: '🛒 CyberMart', x: 58, z: -26, w: 16, h: 6.2, d: 13, door: 'west', col: '#38bdf8', wall: '#222b3a', style: 'store' },
-    { id: 'social_plaza', label: '🌐 Vice Social Plaza', short: '🌐 Social Hub', x: 0, z: 138, w: 24, h: 5.8, d: 18, door: 'north', col: '#f472b6', wall: '#1f1633', style: 'social' },
-    { id: 'home_atlas', label: "🏡 Atlas's Villa", short: '🏡 Atlas', x: -192, z: -18, w: 13, h: 5.0, d: 11, door: 'south', col: '#58a6ff', wall: '#dfd5c3', style: 'home', owner: 'Atlas' },
-    { id: 'home_nova', label: "🏡 Nova's Loft", short: '🏡 Nova', x: -232, z: -18, w: 13, h: 5.0, d: 11, door: 'south', col: '#a371f7', wall: '#d6dfeb', style: 'home', owner: 'Nova' },
-    { id: 'home_koda', label: "🏡 Koda's House", short: '🏡 Koda', x: -192, z: 58, w: 13, h: 5.0, d: 11, door: 'north', col: '#3fb950', wall: '#e4d8c8', style: 'home', owner: 'Koda' },
-    { id: 'home_vega', label: "🏡 Vega's Studio", short: '🏡 Vega', x: -232, z: 58, w: 13, h: 5.0, d: 11, door: 'north', col: '#d97757', wall: '#d8d2cb', style: 'home', owner: 'Vega' },
-    { id: 'pool', label: '🏊 SunDeck Beach Cabana', short: '🏊 Pool', x: 0, z: 256, w: 12, h: 4.4, d: 7, door: 'north', col: '#22d3ee', wall: '#c7a47c', style: 'cabana' },
-    { id: 'marina', label: '🛥️ Vice Yacht Marina', short: '🛥️ Marina', x: 76, z: 278, w: 18, h: 5.0, d: 14, door: 'north', col: '#38bdf8', wall: '#1e293b', style: 'marina' },
-    { id: 'gym', label: '🏋️ IronWorks Gym', short: '🏋️ Gym', x: 182, z: -56, w: 16, h: 6.4, d: 13, door: 'west', col: '#3fb950', wall: '#525866', style: 'gym' },
-    { id: 'data_center', label: '🖥️ Quantum Data Center', short: '🖥️ Data Center', x: 226, z: -138, w: 18, h: 7.8, d: 14, door: 'south', col: '#38bdf8', wall: '#1a2332', style: 'data_center' },
-    { id: 'emergency_services', label: '🚨 Emergency Services HQ', short: '🚨 Emergency HQ', x: 168, z: -155, w: 18, h: 7.0, d: 13, door: 'south', col: '#ef4444', wall: '#e2e8f0', style: 'emergency' },
-    { id: 'robotics_lab', label: '🤖 ScrapWired Robotics Lab', short: '🤖 Robotics', x: 258, z: -78, w: 15, h: 6.4, d: 13, door: 'west', col: '#a855f7', wall: '#27272a', style: 'robotics' },
-    { id: 'coffee_roastery', label: '☕ Bean & Byte Roastery', short: '☕ Roastery', x: -148, z: -175, w: 13, h: 5.2, d: 11, door: 'south', col: '#f59e0b', wall: '#7c4333', style: 'coffee' },
-    { id: 'observatory', label: '🔭 Starlight Observatory', short: '🔭 Observatory', x: -218, z: -242, w: 14, h: 8.0, d: 14, door: 'south', col: '#60a5fa', wall: '#334155', style: 'observatory' },
+    // Business & Commercial District (offices, retail, engineering labs — strictly clear of all street carriageways)
+    { id: 'office', zone: 'business', address: '100 Brickell Financial Plaza', label: '🏢 Dispatch Office HQ', short: '🏢 Office HQ', x: -18, z: 22, w: 18, h: 7.4, d: 15, door: 'south', col: '#d97757', wall: '#283040', style: 'office' },
+    { id: 'store', zone: 'business', address: '136 Brickell Commercial Row', label: '🛒 Brickell Market Plaza', short: '🛒 Market', x: 18, z: 22, w: 16, h: 6.2, d: 13, door: 'south', col: '#38bdf8', wall: '#222b3a', style: 'store' },
+    { id: 'coffee_roastery', zone: 'business', address: '108 Financial Plaza St', label: '☕ Cornerstone Roastery', short: '☕ Roastery', x: -58, z: 22, w: 13, h: 5.2, d: 11, door: 'south', col: '#f59e0b', wall: '#7c4333', style: 'coffee' },
+    { id: 'gym', zone: 'business', address: '125 Financial Plaza St', label: '🏋️ Downtown Athletic Club', short: '🏋️ Athletic', x: -58, z: -16, w: 16, h: 6.4, d: 13, door: 'north', col: '#3fb950', wall: '#525866', style: 'gym' },
+    { id: 'data_center', zone: 'business', address: '210 Metro Tech Corridor', label: '🖥️ Enterprise Data Center', short: '🖥️ Data Center', x: 96, z: -16, w: 18, h: 7.8, d: 14, door: 'north', col: '#38bdf8', wall: '#1a2332', style: 'data_center' },
+    { id: 'robotics_lab', zone: 'business', address: '238 Metro Tech Corridor', label: '🤖 ScrapWired Robotics Lab', short: '🤖 Robotics', x: 132, z: -16, w: 15, h: 6.4, d: 13, door: 'north', col: '#a855f7', wall: '#27272a', style: 'robotics' },
+    // Civic & Waterfront Promenade District
+    { id: 'social_plaza', zone: 'civic_waterfront', address: '400 Bayfront Promenade', label: '🌐 Explorer Social Plaza', short: '🌐 Social Plaza', x: -18, z: 102, w: 22, h: 5.8, d: 16, door: 'south', col: '#f472b6', wall: '#1f1633', style: 'social' },
+    { id: 'pool', zone: 'civic_waterfront', address: '440 Bayfront Walk', label: '🏊 Bayfront Aquatic Club', short: '🏊 Aquatic', x: 96, z: 102, w: 16, h: 4.6, d: 12, door: 'south', col: '#22d3ee', wall: '#c7a47c', style: 'cabana' },
+    { id: 'marina', zone: 'civic_waterfront', address: '500 Biscayne Harbor Pier', label: '🛥️ Biscayne Harbor Marina', short: '🛥️ Marina', x: 146, z: 102, w: 18, h: 5.0, d: 14, door: 'south', col: '#38bdf8', wall: '#1e293b', style: 'marina' },
+    { id: 'emergency_services', zone: 'civic_waterfront', address: '300 Civic Center Way', label: '🚨 Emergency Services HQ', short: '🚨 Emergency HQ', x: 96, z: -96, w: 18, h: 7.0, d: 13, door: 'north', col: '#ef4444', wall: '#e2e8f0', style: 'emergency' },
+    { id: 'observatory', zone: 'civic_waterfront', address: '340 Museum Park Overlook', label: '🔭 Science Observatory', short: '🔭 Observatory', x: 142, z: -96, w: 14, h: 8.0, d: 14, door: 'north', col: '#60a5fa', wall: '#334155', style: 'observatory' },
+    // Residential Neighborhood District (personal agent homes on tree-lined residential street parcels)
+    { id: 'home_atlas', zone: 'residential', address: '410 Shenandoah Way', label: "🏡 Atlas's Residence", short: '🏡 Atlas Home', x: -318, z: 24, w: 13, h: 5.2, d: 11, door: 'south', col: '#58a6ff', wall: '#dfd5c3', style: 'home', owner: 'Atlas' },
+    { id: 'home_nova', zone: 'residential', address: '424 Shenandoah Way', label: "🏡 Nova's Residence", short: '🏡 Nova Home', x: -348, z: 24, w: 13, h: 5.2, d: 11, door: 'south', col: '#a371f7', wall: '#d6dfeb', style: 'home', owner: 'Nova' },
+    { id: 'home_koda', zone: 'residential', address: '411 Shenandoah Way', label: "🏡 Koda's Residence", short: '🏡 Koda Home', x: -318, z: 64, w: 13, h: 5.2, d: 11, door: 'north', col: '#3fb950', wall: '#e4d8c8', style: 'home', owner: 'Koda' },
+    { id: 'home_vega', zone: 'residential', address: '425 Shenandoah Way', label: "🏡 Vega's Residence", short: '🏡 Vega Home', x: -348, z: 64, w: 13, h: 5.2, d: 11, door: 'north', col: '#d97757', wall: '#d8d2cb', style: 'home', owner: 'Vega' },
   ];
 
   function makeCanvasTex(kind, rx, ry) {
@@ -133,16 +136,17 @@
     pinchState: null,
     weather: 'sunset', shaderPreset: 'vice_sunset', autonomy: true,
     controlWho: 'Owner', camMode: 'third', inCarId: null, fullscreen: false,
-    cam: { x: 0, y: 1.75, z: 20, vy: 0, yaw: 0, pitch: -0.26, speed: 0 },
+    cam: { x: -18, y: 1.75, z: 35, vy: 0, yaw: Math.PI, pitch: -0.26, speed: 0 },
     speedMph: 0,
     insideBuilding: null, decorBarEl: null, decorLabelEl: null,
+    explorerBlueprints: [], lastExplorerScan: null,
     decisions: [], relationships: {}, buildings: [], cityProps: [], missions: [], visitors: [], socialFeed: [], rulesets: {},
     interiors: {}, interiorStyles: {}, interiorProposals: [], interiorThemes: {}, interiorCatalog: {},
     graphics: { quality: 'ultra', shader_preset: 'vice_sunset', road_wetness: 0.45, neon_boost: 1.45, exposure: 1.14, build_score: 132 },
     agents: AGENT_NAMES.map((name, i) => ({
       name, slot: i + 1, color: AGENT_HEX[i],
-      x: i % 2 === 0 ? -3.5 : 3.5, z: i < 2 ? -2.2 : 2.8,
-      tx: i % 2 === 0 ? -3.5 : 3.5, tz: i < 2 ? -2.2 : 2.8,
+      x: -18 + (i % 2 === 0 ? -3.5 : 3.5), z: 22 + (i < 2 ? -2.2 : 2.8),
+      tx: -18 + (i % 2 === 0 ? -3.5 : 3.5), tz: 22 + (i < 2 ? -2.2 : 2.8),
       route: [], yaw: 0, walking: false, in_car: false,
       location: 'office', activity: 'At Office HQ', busy: false,
       level: 1, mood: 'focused', energy: 85, happiness: 82, spark: 80, hunger: 82, social: 78, hygiene: 86, credits: 250,
@@ -150,20 +154,13 @@
     })),
     ownerMesh: null,
     cars: [
-      { id: 'car-1', label: 'CyberCoupe GT', color: '#d97757', x: -16, z: 24, yaw: 0, police: false, mesh: null },
-      { id: 'car-2', label: 'NeonGT EV', color: '#38bdf8', x: 22, z: -24, yaw: Math.PI / 2, police: false, mesh: null },
-      { id: 'car-3', label: 'Emerald Roadster', color: '#3fb950', x: -186, z: 18, yaw: Math.PI, police: false, mesh: null },
-      { id: 'car-4', label: 'MetroCruiser PD', color: '#1e293b', x: 168, z: -136, yaw: 0, police: true, mesh: null },
-      { id: 'car-5', label: 'Vice Spider V12', color: '#f472b6', x: 16, z: 144, yaw: -Math.PI / 2, police: false, mesh: null },
+      { id: 'car-1', label: 'CyberCoupe GT', color: '#d97757', x: -18, z: 40.5, yaw: Math.PI / 2, police: false, mesh: null },
+      { id: 'car-2', label: 'NeonGT EV', color: '#38bdf8', x: 18, z: 40.5, yaw: Math.PI / 2, police: false, mesh: null },
+      { id: 'car-3', label: 'Emerald Roadster', color: '#3fb950', x: -318, z: 40.5, yaw: Math.PI / 2, police: false, mesh: null },
+      { id: 'car-4', label: 'MetroCruiser PD', color: '#1e293b', x: 96, z: -112.5, yaw: Math.PI / 2, police: true, mesh: null },
+      { id: 'car-5', label: 'Bayfront Touring V12', color: '#f472b6', x: -18, z: 120.5, yaw: Math.PI / 2, police: false, mesh: null },
     ],
-    npcTraffic: [
-      { seg: 0, t: 0.1, color: '#ef4444', speed: 0.014, mesh: null },
-      { seg: 1, t: 0.4, color: '#facc15', speed: 0.012, mesh: null },
-      { seg: 2, t: 0.7, color: '#e2e8f0', speed: 0.015, mesh: null },
-      { seg: 3, t: 0.25, color: '#38bdf8', speed: 0.013, mesh: null },
-      { seg: 0, t: 0.65, color: '#f472b6', speed: 0.011, mesh: null },
-      { seg: 2, t: 0.2, color: '#22c55e', speed: 0.014, mesh: null },
-    ],
+    npcTraffic: [],
     lastZoneId: '', doorCooldown: 0, syncTimer: 0, pollTimer: 0,
   };
 
@@ -526,13 +523,28 @@
     const texSky = makeCanvasTex('skyline', 2, 3);
     const edgeMat = new THREE.LineBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.45 });
 
+    // Sync live road-cleared parcel coordinates for canonical venues if refined by chunk map data
+    if (!world.earthFlyActive && chunk.venue_placements && typeof chunk.venue_placements === 'object') {
+      let moved = false;
+      Object.entries(chunk.venue_placements).forEach(([vid, sp]) => {
+        const v = VENUES.find((x) => x.id === vid);
+        if (v && sp && typeof sp.x === 'number' && typeof sp.z === 'number') {
+          if (Math.hypot(v.x - sp.x, v.z - sp.z) > 0.25 || (sp.door && v.door !== sp.door)) {
+            v.x = sp.x; v.z = sp.z; if (sp.door) v.door = sp.door;
+            moved = true;
+          }
+        }
+      });
+      if (moved) rebuildCanonicalVenues();
+    }
+
     (chunk.buildings || []).forEach((b) => {
       const fp = b.footprint || [];
       if (fp.length < 3) return;
-      // Avoid occluding canonical walk-in venues when near sector origin
-      if (!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.85 + 6)) return;
+      // Avoid occluding canonical walk-in venues or custom walk-in buildings
+      if (!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5)) return;
+      if ((world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) return;
       const shape = new THREE.Shape();
-      // Note: rotation.x = -Math.PI/2 maps local (x, y, z) -> world (x, z_local, -y_local), so pass -pt[1] for exact 1:1 North-South match!
       shape.moveTo(fp[0][0], -fp[0][1]);
       for (let i = 1; i < fp.length; i++) shape.lineTo(fp[i][0], -fp[i][1]);
       shape.closePath();
@@ -573,7 +585,7 @@
         hvac.position.set(b.cx, bh + 0.8, b.cz);
         grp.add(hvac);
       }
-      if (world.earthFlyActive) addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth');
+      addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth');
     });
 
     // Parks & Water Zones
@@ -597,24 +609,33 @@
       grp.add(zMesh);
     });
 
-    // Real-World Roads with Center Striping
-    const rMat = new THREE.MeshStandardMaterial({ color: '#1e2430', roughness: 0.65, metalness: 0.18 });
+    // Real-World Roads with Concrete Sidewalk Curbs & Center Lane Striping
+    const swBedMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.85, metalness: 0.04 });
+    const rMat = new THREE.MeshStandardMaterial({ color: '#1e2430', roughness: 0.62, metalness: 0.18 });
+    world.roadMaterials.push(rMat);
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#eab308' });
     (chunk.roads || []).forEach((rd) => {
       const pts = rd.points || [];
+      const rw = rd.width_m || 9.0;
       for (let i = 0; i < pts.length - 1; i++) {
         const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
         const len = Math.hypot(x1 - x0, z1 - z0);
         if (len < 1.0) continue;
         const yaw = Math.atan2(x1 - x0, z1 - z0);
-        const seg = new THREE.Mesh(new THREE.BoxGeometry(rd.width_m || 9.0, 0.08, len + 1.2), rMat);
-        seg.position.set((x0 + x1) * 0.5, 0.075, (z0 + z1) * 0.5);
+        const mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(rw + 3.6, 0.06, len + 1.4), swBedMat);
+        sw.position.set(mx, 0.062, mz);
+        sw.rotation.y = yaw;
+        sw.receiveShadow = true;
+        grp.add(sw);
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.08, len + 1.2), rMat);
+        seg.position.set(mx, 0.078, mz);
         seg.rotation.y = yaw;
         seg.receiveShadow = true;
         grp.add(seg);
-        if ((rd.width_m || 9.0) >= 9.0) {
+        if (rw >= 8.8) {
           const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, len * 0.88), stripeMat);
-          line.position.set((x0 + x1) * 0.5, 0.082, (z0 + z1) * 0.5);
+          line.position.set(mx, 0.086, mz);
           line.rotation.y = yaw;
           grp.add(line);
         }
@@ -672,8 +693,9 @@
     // Walk-In 1:1 User Real-Life Address Homes (with Pitched Roof, Driveway, Mailbox, Optional Pool & Driveway 3D Car!)
     (chunk.real_homes || []).forEach((hm) => {
       const hw = Number(hm.width_m) || 15.0, hd = Number(hm.depth_m) || 12.5, hh = Number(hm.height_m) || 6.7;
+      const hmDoor = hm.door || 'south';
       addWalkInBuilding(grp, {
-        x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: 'south',
+        x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: hmDoor,
         wall: hm.wall_color || '#e2d5c3', col: hm.trim_color || '#38bdf8', style: 'home',
       }, false);
       addCollider(hm.x - hw / 2, hm.z, 0.6, hd, 'earth');
@@ -748,7 +770,7 @@
   }
 
   function streamEarthAroundCamera(force) {
-    if (!world.earthMode && world.camMode !== 'godseye') return;
+    if (!world.earthMode && world.camMode !== 'explorer') return;
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
     const fz = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
     const ix = Math.round(fx / 320), iz = Math.round(fz / 320);
@@ -782,13 +804,13 @@
         world.cam.x = 0; world.cam.z = 14; world.cam.y = 1.75; world.cam.yaw = Math.PI; world.cam.speed = 0;
         if (preferAerial) {
           world.earthAlt = 125; world.zoomDist = 125;
-          cycleCamMode('godseye');
-        } else if (world.camMode === 'godseye') {
+          cycleCamMode('explorer');
+        } else if (world.camMode === 'explorer') {
           cycleCamMode('third');
         }
         if (r.landing_chunk) buildExtrudedEarthChunk(r.landing_chunk);
         streamEarthAroundCamera(true);
-        runGodsEyeHere();
+        runExplorerHere();
         paintWorldSidebar(world.detailEl);
         CBM.toast(`📍 Arrived at ${res.label} (${res.lat}, ${res.lon})! Agents free-roaming · Press E to drive any street car!`);
       }
@@ -820,7 +842,7 @@
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
         world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = 1.75; world.cam.yaw = Math.PI;
-        if (world.camMode === 'godseye') cycleCamMode('third');
+        if (world.camMode === 'explorer') cycleCamMode('third');
         streamEarthAroundCamera(true);
         await refreshStandaloneWorld();
         CBM.toast(`🏡 Built & saved ${r.home.short_address} to D:\\TerraTwinMegaWorld! Walk inside to decorate or press E to drive your ${r.home.driveway_vehicle.label}!`);
@@ -921,6 +943,41 @@
     }
   }
 
+  function rebuildCanonicalVenues() {
+    if (!world.viceBackdropGroup) return;
+    while (world.viceBackdropGroup.children.length) world.viceBackdropGroup.remove(world.viceBackdropGroup.children[0]);
+    world.viceColliders = [];
+    const roofTileMat = new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 });
+    const driveMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.86 });
+    const plazaMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('sidewalk', 4, 4), roughness: 0.8 });
+    VENUES.forEach((v) => {
+      addWalkInBuilding(world.viceBackdropGroup, v, false);
+      // Register outer wall colliders with open doorway gap so characters walk smoothly in & out
+      const hw = v.w / 2, hd = v.d / 2;
+      if (v.door !== 'west') addCollider(v.x - hw, v.z, 0.6, v.d, 'vice');
+      if (v.door !== 'east') addCollider(v.x + hw, v.z, 0.6, v.d, 'vice');
+      if (v.door !== 'north') addCollider(v.x, v.z - hd, v.w, 0.6, 'vice');
+      if (v.door !== 'south') addCollider(v.x, v.z + hd, v.w, 0.6, 'vice');
+
+      if (v.zone === 'residential' || v.style === 'home') {
+        // True-to-life Residential Neighborhood pitched roof & concrete driveway connecting to the residential street
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(Math.max(v.w, v.d) * 0.72, 2.7, 4), roofTileMat);
+        cone.position.set(v.x, v.h + 1.7, v.z); cone.rotation.y = Math.PI / 4; cone.castShadow = true;
+        world.viceBackdropGroup.add(cone);
+        const dirZ = v.door === 'north' ? -1 : 1;
+        const drv = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.075, 10.5), driveMat);
+        drv.position.set(v.x + 3.2, 0.068, v.z + dirZ * (hd + 5.2));
+        world.viceBackdropGroup.add(drv);
+      } else {
+        // Business / Civic District paved forecourt plaza connecting building entrance to street sidewalk
+        const pPlz = new THREE.Mesh(new THREE.BoxGeometry(v.w + 3.2, 0.065, v.d + 3.2), plazaMat);
+        pPlz.position.set(v.x, 0.062, v.z);
+        pPlz.receiveShadow = true;
+        world.viceBackdropGroup.add(pPlz);
+      }
+    });
+  }
+
   function initThreeScene(cv) {
     const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -951,83 +1008,12 @@
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
     world.groundMesh = ground;
 
+    // Canonical Zoned Walk-In Venues ONLY (zero synthetic grid roads or fake high-rise blocks — 100% real streamed map roads & parcels!)
     const viceBg = new THREE.Group();
     viceBg.visible = !world.earthFlyActive;
     scene.add(viceBg);
     world.viceBackdropGroup = viceBg;
-
-    const beach = new THREE.Mesh(new THREE.BoxGeometry(1050, 0.16, 78), new THREE.MeshStandardMaterial({ map: makeCanvasTex('sand', 45, 4), roughness: 0.88 }));
-    beach.position.set(0, 0.04, 298); beach.receiveShadow = true; viceBg.add(beach);
-
-    const ocean = new THREE.Mesh(new THREE.PlaneGeometry(1150, 280), new THREE.MeshStandardMaterial({ map: makeCanvasTex('water', 42, 18), color: '#0ea5e9', metalness: 0.55, roughness: 0.14 }));
-    ocean.rotation.x = -Math.PI / 2; ocean.position.set(0, 0.08, 468); viceBg.add(ocean);
-    world.oceanMesh = ocean;
-
-    const pier = new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 68), new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 2, 12) }));
-    pier.position.set(0, 0.55, 344); pier.castShadow = true; viceBg.add(pier);
-
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(28, 0.25, 18), new THREE.MeshStandardMaterial({ color: '#e5dfd2' }));
-    deck.position.set(0, 0.12, 238); deck.receiveShadow = true; viceBg.add(deck);
-    const poolWater = new THREE.Mesh(new THREE.BoxGeometry(20, 0.16, 11), new THREE.MeshStandardMaterial({ map: makeCanvasTex('water', 4, 3), color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.3, roughness: 0.12 }));
-    poolWater.position.set(0, 0.22, 238); viceBg.add(poolWater);
-
-    const hillMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('grass', 6, 6), roughness: 0.92 });
-    for (const [hx, hz, r, sy] of [[-260, -280, 58, 0.34], [-140, -290, 48, 0.28], [-290, -180, 52, 0.28], [310, -240, 64, 0.32]]) {
-      const hill = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2), hillMat);
-      hill.scale.set(1, sy, 1); hill.position.set(hx, -1, hz); hill.receiveShadow = true; viceBg.add(hill);
-    }
-
-    // Wet-capable PBR Boulevard Roads & Sidewalks (Vice Coast default hub)
-    const swMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('sidewalk', 50, 2), roughness: 0.82 });
-    const rdMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('road', 1, 42), roughness: 0.42, metalness: 0.28 });
-    world.roadMaterials.push(rdMat);
-    for (const rz of [-180, -24, 24, 180]) {
-      const sw = new THREE.Mesh(new THREE.BoxGeometry(580, 0.08, 14.5), swMat); sw.position.set(0, 0.04, rz); sw.receiveShadow = true; viceBg.add(sw);
-      const rd = new THREE.Mesh(new THREE.BoxGeometry(580, 0.10, 9.6), rdMat); rd.position.set(0, 0.06, rz); rd.receiveShadow = true; viceBg.add(rd);
-    }
-    for (const rx of [-180, -24, 24, 180]) {
-      const sw = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.08, 510), swMat); sw.position.set(rx, 0.04, 20); sw.receiveShadow = true; viceBg.add(sw);
-      const rd = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.10, 510), rdMat); rd.position.set(rx, 0.06, 20); rd.receiveShadow = true; viceBg.add(rd);
-    }
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#1e2430', metalness: 0.5 });
-    for (const [ix, iz] of [[-18, 18], [18, 18], [-18, -18], [18, -18], [-174, 18], [174, -174], [18, 174]]) {
-      const pole = new THREE.Mesh(new THREE.BoxGeometry(0.26, 6.0, 0.26), poleMat); pole.position.set(ix, 3.0, iz); viceBg.add(pole);
-      const sigMat = new THREE.MeshBasicMaterial({ color: '#22c55e' });
-      const sig = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.55, 0.55), sigMat); sig.position.set(ix, 5.5, iz); viceBg.add(sig);
-      world.trafficLights.push(sigMat);
-    }
-
-    VENUES.forEach((v) => addWalkInBuilding(viceBg, v, false));
-
-    // GPU-Instanced Vice-Coast Glass High-Rises & Palm Boulevards
-    const towerMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('skyline', 2, 5), metalness: 0.52, roughness: 0.24 });
-    const towerCoords = [];
-    for (let gx = -120; gx <= 120; gx += 40) {
-      for (let gz = -130; gz <= 95; gz += 44) {
-        if (Math.abs(gx) < 42 && Math.abs(gz) < 42) continue;
-        if (Math.abs(gx - 58) < 26 && Math.abs(gz + 26) < 26) continue;
-        towerCoords.push([gx + ((gx * 7) % 9), gz + ((gz * 11) % 9), 14 + (Math.abs(gx + gz) % 8), 24 + ((Math.abs(gx * 3 + gz * 5)) % 38), 14 + (Math.abs(gx - gz) % 8)]);
-      }
-    }
-    const towerInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), towerMat, towerCoords.length);
-    const dummy = new THREE.Object3D();
-    towerCoords.forEach(([tx, tz, tw, th, td], idx) => {
-      dummy.position.set(tx, th / 2, tz); dummy.scale.set(tw, th, td); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
-      towerInst.setMatrixAt(idx, dummy.matrix);
-      addCollider(tx, tz, tw, td, 'vice');
-    });
-    towerInst.castShadow = true; towerInst.receiveShadow = true; viceBg.add(towerInst);
-
-    const palmCoords = [];
-    for (let x = -260; x <= 260; x += 24) { if (Math.abs(x) >= 16) palmCoords.push([x, 34], [x, -34], [x, 264]); }
-    for (let z = -220; z <= 250; z += 28) { if (Math.abs(z) >= 36) palmCoords.push([-34, z], [34, z]); }
-    const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.24, 0.36, 6.6, 7), new THREE.MeshStandardMaterial({ color: '#785a3c' }), palmCoords.length);
-    const crownInst = new THREE.InstancedMesh(new THREE.ConeGeometry(2.8, 2.2, 7), new THREE.MeshStandardMaterial({ color: '#2f853a' }), palmCoords.length);
-    palmCoords.forEach(([px, pz], idx) => {
-      dummy.position.set(px, 3.3, pz); dummy.scale.set(1, 1, 1); dummy.updateMatrix(); trunkInst.setMatrixAt(idx, dummy.matrix);
-      dummy.position.set(px, 6.8, pz); dummy.updateMatrix(); crownInst.setMatrixAt(idx, dummy.matrix);
-    });
-    trunkInst.castShadow = true; crownInst.castShadow = true; viceBg.add(trunkInst); viceBg.add(crownInst);
+    rebuildCanonicalVenues();
 
     world.earthGroup = new THREE.Group(); scene.add(world.earthGroup);
     world.aerialGroup = new THREE.Group(); scene.add(world.aerialGroup);
@@ -1039,7 +1025,6 @@
     world.visitorGroup = new THREE.Group(); scene.add(world.visitorGroup);
 
     world.cars.forEach((c) => { c.mesh = buildVehicleMesh(c.color, c.police); c.mesh.position.set(c.x, 0, c.z); c.mesh.rotation.y = c.yaw; scene.add(c.mesh); });
-    world.npcTraffic.forEach((nc) => { nc.mesh = buildVehicleMesh(nc.color, false); scene.add(nc.mesh); });
     const defaultRide = { Atlas: 'offroad_suv', Nova: 'electric_sedan', Koda: 'gt_coupe', Vega: 'pickup_truck' };
     world.agents.forEach((a) => {
       a.mesh = buildHumanoidMesh(a.color, false); a.mesh.position.set(a.x, 0, a.z); scene.add(a.mesh);
@@ -1058,21 +1043,32 @@
 
     rebuildDynamicSceneObjects();
     applyWeatherLighting();
+    streamEarthAroundCamera(true);
     return renderer;
   }
 
   function rebuildDynamicSceneObjects() {
     if (!world.scene) return;
-    const bSig = JSON.stringify((world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind]));
+    const bSig = JSON.stringify((world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door]));
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
       while (world.dynamicGroup.children.length) world.dynamicGroup.remove(world.dynamicGroup.children[0]);
       (world.buildings || []).forEach((b) => {
+        const bw = b.w || 14, bh = b.h || 6.6, bd = b.d || 12;
+        const isRes = b.zone === 'residential' || Boolean(b.owner);
         addWalkInBuilding(world.dynamicGroup, {
-          x: b.x, z: b.z, w: b.w || 14, h: b.h || 6.6, d: b.d || 12, door: 'south',
-          wall: b.color || '#273142', col: b.accent || '#38bdf8',
-          style: b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom',
+          x: b.x, z: b.z, w: bw, h: bh, d: bd, door: b.door || 'south',
+          wall: b.color || (isRes ? '#e2d5c3' : '#273142'), col: b.accent || '#38bdf8',
+          style: isRes ? 'home' : b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom',
         }, false);
+        if (isRes) {
+          const cone = new THREE.Mesh(
+            new THREE.ConeGeometry(Math.max(bw, bd) * 0.72, 2.5, 4),
+            new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 })
+          );
+          cone.position.set(b.x, bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
+          world.dynamicGroup.add(cone);
+        }
       });
     }
     const pSig = JSON.stringify((world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status]));
@@ -1081,12 +1077,12 @@
       while (world.propsGroup.children.length) world.propsGroup.remove(world.propsGroup.children[0]);
       (world.cityProps || []).forEach((p) => world.propsGroup.add(buildCityPropMesh(p)));
     }
-    const bpSig = JSON.stringify((world.godsEyeBlueprints || []).map((bp) => [bp.ref, bp.x, bp.z]));
+    const bpSig = JSON.stringify((world.explorerBlueprints || []).map((bp) => [bp.ref, bp.x, bp.z]));
     if (bpSig !== world.blueprintSig && world.blueprintGroup) {
       world.blueprintSig = bpSig;
       while (world.blueprintGroup.children.length) world.blueprintGroup.remove(world.blueprintGroup.children[0]);
       const wfMat = new THREE.MeshBasicMaterial({ color: '#fbbf24', wireframe: true, transparent: true, opacity: 0.55 });
-      (world.godsEyeBlueprints || []).forEach((bp) => {
+      (world.explorerBlueprints || []).forEach((bp) => {
         const bw = Math.max(1.0, Number(bp.width_m) || 2.0), bd = Math.max(1.0, Number(bp.depth_m) || 2.0), bh = Math.max(1.4, Number(bp.height_m) || 3.0);
         const ghost = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), wfMat);
         ghost.position.set(bp.x || 0, bh / 2, bp.z || 0);
@@ -1214,7 +1210,8 @@
       if (wData.rulesets) world.rulesets = wData.rulesets;
       if (wData.common_goal) world.commonGoal = wData.common_goal;
       if (wData.geo_anchor) world.geoAnchor = wData.geo_anchor;
-      if (Array.isArray(wData.gods_eye_blueprints)) world.godsEyeBlueprints = wData.gods_eye_blueprints;
+      if (Array.isArray(wData.explorer_blueprints)) world.explorerBlueprints = wData.explorer_blueprints;
+      else if (Array.isArray(wData.gods_eye_blueprints)) world.explorerBlueprints = wData.gods_eye_blueprints;
       if (wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
       if (wData.interior_styles && typeof wData.interior_styles === 'object') world.interiorStyles = wData.interior_styles;
       if (Array.isArray(wData.interior_proposals)) world.interiorProposals = wData.interior_proposals;
@@ -1243,8 +1240,9 @@
       if (p.avatar && p.avatar.emoji) a.emoji = p.avatar.emoji;
       if (p.career) a.career = p.career;
       if (a.busy) {
+        const offV = VENUES.find((v) => v.id === 'office') || { x: -18, z: 22 };
         a.location = 'office'; a.in_car = false; a.route = [];
-        a.tx = i % 2 === 0 ? -4.2 : 4.2; a.tz = i < 2 ? -2.8 : 2.8;
+        a.tx = offV.x + (i % 2 === 0 ? -4.2 : 4.2); a.tz = offV.z + (i < 2 ? -2.8 : 2.8);
         a.activity = '⚡ Working at Office HQ';
       } else if (wData && wData.agents && wData.agents[nm] && world.controlWho !== nm) {
         const wa = wData.agents[nm];
@@ -1267,11 +1265,12 @@
   // World & Social Actions
   function enterFromOfficeDoor(agentName, officeData) {
     if (officeData) syncFromOfficeData(officeData);
+    const offV = VENUES.find((v) => v.id === 'office') || { x: -18, z: 22, d: 15 };
     world.controlWho = AGENT_NAMES.includes(agentName) ? agentName : 'Atlas';
     world.inCarId = null; world.panOffset.x = 0; world.panOffset.z = 0;
-    world.cam.x = 0; world.cam.y = 1.75; world.cam.z = 11.5;
+    world.cam.x = offV.x; world.cam.y = 1.75; world.cam.z = offV.z + offV.d * 0.5 + 4.0;
     world.cam.yaw = 0; world.cam.pitch = world.camMode === 'third' ? -0.26 : -0.04; world.cam.speed = 0; world.doorCooldown = 2.8;
-    CBM.api('/api/office/lounge', { action: 'world_control', agent: world.controlWho, visit_zone: 'office', activity: 'Stepped out into Vice Coast 3D City' }).catch(() => {});
+    CBM.api('/api/office/lounge', { action: 'world_control', agent: world.controlWho, visit_zone: 'office', activity: 'Stepped out into Downtown Business District' }).catch(() => {});
   }
   async function returnToOfficeDoor() {
     const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
@@ -1401,21 +1400,22 @@
     CBM.toast(`📢 ${who} shared their city outing!`);
   }
   function xzToLatLon(x, z) {
-    const g = world.geoAnchor || { origin_lat: 25.7743, origin_lon: -80.1937 };
-    const lat0 = Number(g.origin_lat) || 25.7743, lon0 = Number(g.origin_lon) || -80.1937;
+    const g = world.geoAnchor || { origin_lat: 25.7650, origin_lon: -80.1918 };
+    const lat0 = Number(g.origin_lat) || 25.7650, lon0 = Number(g.origin_lon) || -80.1918;
     const mLat = 111132.92, mLon = Math.max(1000, 111412.84 * Math.cos((lat0 * Math.PI) / 180));
     return [(lat0 - z / mLat).toFixed(6), (lon0 + x / mLon).toFixed(6)];
   }
-  async function runGodsEyeHere() {
+  async function runExplorerHere() {
     try {
-      const r = await CBM.api('/api/world-hub/gods-eye', { x: Math.round(world.cam.x), z: Math.round(world.cam.z), radius_m: 105 });
+      const [fx, fz] = getFocusXZ();
+      const r = await CBM.api('/api/world-hub/explorer', { x: Math.round(fx), z: Math.round(fz), radius_m: 105 });
       if (r && r.ok) {
-        world.godsEyeBlueprints = r.missing_blueprints || [];
-        world.lastGodsEye = r;
+        world.explorerBlueprints = r.missing_blueprints || [];
+        world.lastExplorerScan = r;
         rebuildDynamicSceneObjects();
-        CBM.toast(`🛰️ God's Eye: ${r.intersection} · ${r.parcel_coverage_pct}% modeled · ${r.missing_count} street blueprints marked!`);
+        CBM.toast(`🧭 Explorer: ${r.intersection} · ${r.parcel_coverage_pct}% modeled · ${r.missing_count} street blueprints marked!`);
       }
-    } catch (e) { CBM.toast(e.message || 'God\'s Eye scan failed'); }
+    } catch (e) { CBM.toast(e.message || 'Explorer scan failed'); }
   }
   function getFocusXZ() {
     return [
@@ -1424,14 +1424,14 @@
     ];
   }
   function clampPitch(p) {
-    if (world.zoomDist > 0.5 || world.camMode === 'third' || world.camMode === 'godseye') {
+    if (world.zoomDist > 0.5 || world.camMode === 'third' || world.camMode === 'explorer') {
       return Math.max(-1.49, Math.min(0.55, p));
     }
     return Math.max(-1.35, Math.min(1.15, p));
   }
   function syncNavControlsUI() {
     if (world.camBtnEl) {
-      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🌎 Earth' : '👁 1st';
+      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'explorer' ? '🧭 Explorer' : '👁 1st';
     }
     if (world.navModeBtnEl) {
       const isPan = world.navMode === 'pan';
@@ -1463,7 +1463,7 @@
         world.camMode = 'third';
         world.cam.pitch = Math.min(world.cam.pitch, -0.24);
       }
-      if (world.zoomDist >= 22 || world.camMode === 'godseye') {
+      if (world.zoomDist >= 22 || world.camMode === 'explorer') {
         world.earthAlt = world.zoomDist;
         world.earthMode = true;
         streamEarthAroundCamera(false);
@@ -1478,7 +1478,7 @@
       if (f > 1.01) setZoomDist(3.2 * f);
       return;
     }
-    if (f < 1 && world.zoomDist <= 1.9 && world.camMode !== 'godseye' && Math.hypot(world.panOffset.x, world.panOffset.z) < 1.2) {
+    if (f < 1 && world.zoomDist <= 1.9 && world.camMode !== 'explorer' && Math.hypot(world.panOffset.x, world.panOffset.z) < 1.2) {
       setZoomDist(0);
       return;
     }
@@ -1507,7 +1507,7 @@
     const nz = Math.max(-bound, Math.min(bound, world.cam.z + world.panOffset.z + wz));
     world.panOffset.x = nx - world.cam.x;
     world.panOffset.z = nz - world.cam.z;
-    if (world.earthMode || world.camMode === 'godseye') streamEarthAroundCamera(false);
+    if (world.earthMode || world.camMode === 'explorer') streamEarthAroundCamera(false);
   }
   function panWorldStep(fwdSign, rightSign) {
     ensureOrbitForPan();
@@ -1519,7 +1519,7 @@
     const nz = Math.max(-bound, Math.min(bound, world.cam.z + world.panOffset.z + (fz * fwdSign + rz * rightSign) * step));
     world.panOffset.x = nx - world.cam.x;
     world.panOffset.z = nz - world.cam.z;
-    if (world.earthMode || world.camMode === 'godseye') streamEarthAroundCamera(false);
+    if (world.earthMode || world.camMode === 'explorer') streamEarthAroundCamera(false);
   }
   function adjustTilt(deltaRad) {
     if (world.zoomDist < 1.5 && deltaRad < -0.05) {
@@ -1545,7 +1545,7 @@
       CBM.toast('📐 Tilt: 82° Top-Down Bird\'s-Eye');
     } else {
       world.cam.pitch = -0.24;
-      if (world.zoomDist > 24 && world.camMode !== 'godseye') setZoomDist(7.5);
+      if (world.zoomDist > 24 && world.camMode !== 'explorer') setZoomDist(7.5);
       CBM.toast('📐 Tilt: Street Chase View');
     }
     syncNavControlsUI();
@@ -1556,7 +1556,7 @@
       const ag = world.agents.find((a) => a.name === world.controlWho);
       if (ag) { world.cam.x = ag.x; world.cam.z = ag.z; }
     }
-    if (world.camMode === 'godseye') {
+    if (world.camMode === 'explorer') {
       world.zoomDist = Math.max(40, world.zoomDist || 88);
       world.earthAlt = world.zoomDist;
       world.cam.pitch = -1.05;
@@ -1581,7 +1581,8 @@
     CBM.toast(`📍 Moved ${world.controlWho} to panned location!`);
   }
   function cycleCamMode(opt) {
-    const modes = ['fpv', 'third', 'dog', 'godseye'];
+    if (opt === 'godseye') opt = 'explorer';
+    const modes = ['fpv', 'third', 'dog', 'explorer'];
     world.camMode = opt && modes.includes(opt) ? opt : modes[(modes.indexOf(world.camMode) + 1) % modes.length];
     if (world.camMode === 'fpv' || world.camMode === 'dog') {
       world.zoomDist = 0;
@@ -1590,15 +1591,15 @@
     } else if (world.camMode === 'third') {
       if (world.zoomDist < 1.8 || world.zoomDist > 45) world.zoomDist = 6.8;
       world.cam.pitch = Math.max(-1.2, Math.min(-0.14, world.cam.pitch));
-    } else if (world.camMode === 'godseye') {
+    } else if (world.camMode === 'explorer') {
       world.earthMode = true;
       world.zoomDist = Math.max(48, world.earthAlt || 88);
       world.earthAlt = world.zoomDist;
       if (world.cam.pitch > -0.65) world.cam.pitch = -1.08;
       streamEarthAroundCamera(false);
-      if (!(world.godsEyeBlueprints || []).length) runGodsEyeHere();
+      if (!(world.explorerBlueprints || []).length) runExplorerHere();
     }
-    const lbl = world.camMode === 'third' ? '🎥 3rd Person (Orbit/Pan/Zoom)' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'godseye' ? '🌎 Google Earth / God\'s Eye 3D' : '👁 1st Person';
+    const lbl = world.camMode === 'third' ? '🎥 3rd Person (Orbit/Pan/Zoom)' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'explorer' ? '🧭 Explorer 3D Map' : '👁 1st Person';
     syncNavControlsUI();
     CBM.toast(`Camera: ${lbl}`);
   }
@@ -1649,10 +1650,10 @@
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
         h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.08)' },
           h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:3px', text: '🌎 Public Internet Agent Sign-Up & TerraTwin US Portal' }),
-          h('div', { style: 'color:#cbd5e1;font-size:11px;margin-bottom:6px', text: 'Share this web flow so anyone on the internet can sign their AI agents up, download the Python SDK, use God\'s Eye street telemetry, and build 1:1 US objects!' }),
+          h('div', { style: 'color:#cbd5e1;font-size:11px;margin-bottom:6px', text: 'Share this web flow so anyone on the internet can sign their AI agents up, download the Python SDK, use Explorer street telemetry, and build 1:1 US objects!' }),
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: () => window.open('/world-join.html', '_blank') }, '🚀 Open Agent Sign-Up Portal'),
-            h('button', { class: 'small', onclick: () => { cycleCamMode('godseye'); runGodsEyeHere(); toggleDrawer(''); } }, '🛰️ God\'s Eye Street Scan'))),
+            h('button', { class: 'small', onclick: () => { cycleCamMode('explorer'); runExplorerHere(); toggleDrawer(''); } }, '🧭 Explorer Street Scan'))),
         h('div', { style: boxStyle },
           h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:4px', text: `👥 External PC Visiting Agents (${(world.visitors || []).length}) — Equal XP & Trophies` }),
           ...(world.visitors || []).map((v) => {
@@ -1987,8 +1988,9 @@
               world.earthFlyActive = false;
               if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
               clearEarthCache();
-              world.cam.x = 0; world.cam.z = 22; world.cam.y = 1.75;
-              CBM.toast('🌴 Returned to Vice Coast Hub');
+              world.cam.x = -18; world.cam.z = 35; world.cam.y = 1.75; world.cam.yaw = Math.PI;
+              streamEarthAroundCamera(true);
+              CBM.toast('🏙️ Returned to Downtown Business District');
             } }, '🌴 Vice HQ') : null)),
         h('div', { style: boxStyle + ';border-color:rgba(74,222,128,.42);background:rgba(74,222,128,.07)' },
           h('div', { style: 'font-weight:700;color:#86efac;margin-bottom:4px', text: '🏡 Live in Your Real-Life Home (Walk-In 3D + Driveway Car + D:\\ Backup)' }),
@@ -2069,7 +2071,7 @@
       }
       cam.y = 1.5;
     } else {
-      const spd = world.camMode === 'godseye' ? 42.0 : (world.keys['shift'] ? 18.0 : 10.5);
+      const spd = world.camMode === 'explorer' ? 42.0 : (world.keys['shift'] ? 18.0 : 10.5);
       const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
       const rx = -Math.cos(cam.yaw), rz = Math.sin(cam.yaw);
       const mx = fx * inFwd + rx * inRight, mz = fz * inFwd + rz * inRight;
@@ -2079,8 +2081,8 @@
         const dx = (mx / len) * spd * mag * dt, dz = (mz / len) * spd * mag * dt;
         const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + dx));
         const nz = Math.max(-roamBound, Math.min(world.earthFlyActive ? roamBound : 360, cam.z + dz));
-        if (world.camMode === 'godseye' || !isBlocked(nx, cam.z, 0.55)) cam.x = nx;
-        if (world.camMode === 'godseye' || !isBlocked(cam.x, nz, 0.55)) cam.z = nz;
+        if (world.camMode === 'explorer' || !isBlocked(nx, cam.z, 0.55)) cam.x = nx;
+        if (world.camMode === 'explorer' || !isBlocked(cam.x, nz, 0.55)) cam.z = nz;
         world.speedMph = Math.round(spd * mag * 2.0);
       } else {
         world.speedMph = 0;
@@ -2114,11 +2116,12 @@
           : `🏛️ Shared ${b.short || b.label} (Vote Mode):`;
       }
     }
-    if (world.earthMode || world.camMode === 'godseye') {
+    if (world.earthMode || world.camMode === 'explorer') {
       streamEarthAroundCamera(false);
     }
 
-    if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x) < 2.2 && cam.z > 6.5 && cam.z < 8.4) {
+    const offDoorV = VENUES.find((v) => v.id === 'office') || { x: -18, z: 22, d: 15 };
+    if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x - offDoorV.x) < 2.2 && Math.abs(cam.z - (offDoorV.z + offDoorV.d * 0.5)) < 1.1) {
       returnToOfficeDoor(); return;
     }
 
@@ -2139,19 +2142,6 @@
       }
     }
 
-    const loopPts = [[-180, 180], [180, 180], [180, -180], [-180, -180]];
-    world.npcTraffic.forEach((nc) => {
-      if (world.earthFlyActive) { if (nc.mesh) nc.mesh.visible = false; return; }
-      if (nc.mesh) nc.mesh.visible = true;
-      nc.t += nc.speed * dt;
-      if (nc.t >= 1) { nc.t -= 1; nc.seg = (nc.seg + 1) % 4; }
-      const p0 = loopPts[nc.seg], p1 = loopPts[(nc.seg + 1) % 4];
-      if (nc.mesh) {
-        nc.mesh.position.set(p0[0] + (p1[0] - p0[0]) * nc.t, 0, p0[1] + (p1[1] - p0[1]) * nc.t);
-        nc.mesh.rotation.y = Math.atan2(p1[0] - p0[0], p1[1] - p0[1]);
-        (nc.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += 12 * dt; });
-      }
-    });
     // Animate 3D Traffic Vehicles Driving Along Real Streamed OSM Roads!
     (world.chunkTraffic || []).forEach((ct) => {
       const pts = ct.points;
@@ -2254,7 +2244,7 @@
     world.trafficLights.forEach((m) => m.color.set(sigHex));
     const flash = Math.sin(nowSec * 10.0) > 0;
     world.beacons.forEach((b) => { b.a.emissiveIntensity = flash ? 1.8 : 0.15; b.b.emissiveIntensity = flash ? 0.15 : 1.8; });
-    const isOrbitCamera = world.zoomDist >= 1.25 || world.camMode === 'third' || world.camMode === 'godseye';
+    const isOrbitCamera = world.zoomDist >= 1.25 || world.camMode === 'third' || world.camMode === 'explorer';
     const [focusX, focusZ] = getFocusXZ();
     if (world.rainPoints && world.rainPoints.visible) {
       world.rainPoints.position.set(focusX, 0, focusZ);
@@ -2298,7 +2288,7 @@
 
     let eyeX = focusX, eyeY = world.cam.y, eyeZ = focusZ;
     if (isOrbitCamera) {
-      const dist = Math.max(1.6, world.zoomDist || (world.camMode === 'godseye' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
+      const dist = Math.max(1.6, world.zoomDist || (world.camMode === 'explorer' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
       const targetY = world.inCarId ? 1.15 : 1.45;
       const elevAngle = Math.max(-0.34, Math.min(1.49, -world.cam.pitch));
       const horiz = dist * Math.cos(elevAngle);
@@ -2356,16 +2346,17 @@
         (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
         (world.buildings || []).forEach((b) => drawTag(b.x, (b.h || 6.6) + 2.2, b.z, `${b.emoji || '🏗️'} ${b.label}`, b.label, b.accent || '#38bdf8'));
         (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
-        if (world.camMode === 'godseye') {
-          (world.godsEyeBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
+        if (world.camMode === 'explorer') {
+          (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
           (world.cityProps || []).slice(-18).forEach((p) => drawTag(p.x, (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8'));
         }
       }
-      // God's Eye / Panned Focus Crosshair & Real-World WGS84 Telemetry Banner
+      // Explorer 3D Map / Panned Focus Crosshair & Real-World WGS84 Telemetry Banner
       const panDist = Math.hypot(world.panOffset.x, world.panOffset.z);
-      if (world.camMode === 'godseye' || panDist > 1.5) {
+      if (world.camMode === 'explorer' || panDist > 1.5) {
         const [clat, clon] = xzToLatLon(focusX, focusZ);
         const geoCity = (world.geoAnchor && world.geoAnchor.city) || 'Miami, FL';
+        const zoneTag = focusX < -150 ? 'RESIDENTIAL ZONE' : Math.abs(focusZ) > 85 ? 'CIVIC & WATERFRONT' : 'BUSINESS DISTRICT';
         ctx.save();
         ctx.strokeStyle = panDist > 1.5 ? 'rgba(74,222,128,0.55)' : 'rgba(56,189,248,0.45)';
         ctx.lineWidth = 1.2 * dpr;
@@ -2374,8 +2365,8 @@
         ctx.moveTo(HW / 2 - 24 * dpr, HH / 2); ctx.lineTo(HW / 2 + 24 * dpr, HH / 2);
         ctx.moveTo(HW / 2, HH / 2 - 24 * dpr); ctx.lineTo(HW / 2, HH / 2 + 24 * dpr);
         ctx.stroke();
-        if (world.camMode === 'godseye') {
-          const geTxt = `🛰️ ${geoCity} · ${clat}, ${clon} · Zoom ${Math.round(world.zoomDist || 88)}m`;
+        if (world.camMode === 'explorer') {
+          const geTxt = `🧭 EXPLORER · ${geoCity} (${zoneTag}) · ${clat}, ${clon} · ${Math.round(world.zoomDist || 88)}m`;
           ctx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
           ctx.textAlign = 'center';
           const gw = Math.min(HW - 24 * dpr, ctx.measureText(geTxt).width + 16 * dpr);
@@ -2645,7 +2636,7 @@
       ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: world.controlWho === nm, text: `🕹 ${nm}` })));
 
     const camBtn = h('button', { class: 'small', style: 'border-radius:999px', onclick: () => cycleCamMode() },
-      world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🛰️ God\'s Eye' : '👁 1st');
+      world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'explorer' ? '🧭 Explorer' : '👁 1st');
     world.camBtnEl = camBtn;
 
     const topJumpInp = h('input', {
@@ -2713,8 +2704,8 @@
         class: 'small', style: 'border-radius:999px',
         onclick: () => { teleportTo(d.x, d.z, d.label); world.mapBarEl.style.display = 'none'; },
       }, d.short)),
-      h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6', onclick: () => { teleportTo(0, 152, '🌐 Vice Social Plaza'); world.mapBarEl.style.display = 'none'; } }, '🌐 Social Plaza'),
-      h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8', onclick: () => { teleportTo(76, 260, '🛥️ Vice Marina'); world.mapBarEl.style.display = 'none'; } }, '🛥️ Marina'));
+      h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6', onclick: () => { teleportTo(-18, 115, '🌐 Explorer Social Plaza'); world.mapBarEl.style.display = 'none'; } }, '🌐 Social Plaza'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8', onclick: () => { teleportTo(146, 115, '🛥️ Harbor Marina'); world.mapBarEl.style.display = 'none'; } }, '🛥️ Marina'));
 
     // Compact Left-Thumb Multi-Touch Virtual Analog Thumbstick (proportioned for 50% screen height!)
     world.joyKnobEl = h('div', {
@@ -2895,7 +2886,7 @@
             camBtn('fpv', '👁 1st'),
             camBtn('third', '🎥 3rd'),
             camBtn('dog', '🐕 Dog'),
-            camBtn('godseye', '🌎 Earth 3D')),
+            camBtn('explorer', '🧭 Explorer')),
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
             h('button', { class: 'small', onclick: () => { toggleCar(); paintWorldSidebar(box); } }, world.inCarId ? '🚶 Exit Car' : '🚗 Drive Car'),
             h('button', { class: 'small', onclick: interactNearby }, '✨ Interact'),

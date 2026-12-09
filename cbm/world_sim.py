@@ -17,62 +17,70 @@ WORLD_HALF_EXTENT = 460.0
 DISTRICTS = {
     "downtown": {
         "id": "downtown",
-        "label": "🏙️ Downtown Core",
-        "short": "🏙️ Downtown",
-        "x": 0.0, "z": 0.0,
+        "zone": "business",
+        "label": "🏙️ Downtown Business District",
+        "short": "🏙️ Business Dist.",
+        "x": -18.0, "z": 22.0,
         "color": "#d97757",
-        "desc": "Dispatch Office HQ, CyberMart Plaza, neon boulevards & glass high-rises.",
+        "desc": "Financial & commercial office district: Dispatch Office HQ, Market Plaza, Roastery & glass office towers.",
     },
     "suburbs": {
         "id": "suburbs",
-        "label": "🏡 Sunset Suburbs",
-        "short": "🏡 Suburbs",
-        "x": -210.0, "z": 30.0,
+        "zone": "residential",
+        "label": "🏡 Shenandoah Residential Area",
+        "short": "🏡 Residential",
+        "x": -332.0, "z": 44.0,
         "color": "#f59e0b",
-        "desc": "Palm-lined residential cul-de-sac with each agent's owned home.",
+        "desc": "True-to-life residential neighborhood with tree-lined streets and each agent's personal home.",
     },
     "coast": {
         "id": "coast",
-        "label": "🌴 Vice Palm Coast",
-        "short": "🌴 Coast",
-        "x": 0.0, "z": 245.0,
+        "zone": "civic_waterfront",
+        "label": "🌊 Bayfront & Harbor Promenade",
+        "short": "🌊 Bayfront",
+        "x": 96.0, "z": 102.0,
         "color": "#22d3ee",
-        "desc": "Social Plaza, SunDeck Beach Pool, Yacht Marina, sandy beach & ocean pier.",
+        "desc": "Explorer Social Plaza, Bayfront Aquatic Club & Biscayne Harbor Marina.",
     },
     "tech_park": {
         "id": "tech_park",
-        "label": "🖥️ ScrapWired Tech Park",
-        "short": "🖥️ Tech Park",
-        "x": 215.0, "z": -115.0,
+        "zone": "business",
+        "label": "🖥️ Metro Tech & Enterprise Corridor",
+        "short": "🖥️ Tech Corridor",
+        "x": 114.0, "z": -16.0,
         "color": "#38bdf8",
-        "desc": "Quantum Data Center, Emergency Services HQ, Robotics Lab & IronWorks Gym.",
+        "desc": "Commercial engineering district: Cloud Data Center, ScrapWired Robotics Lab & Athletic Club.",
     },
     "hills": {
         "id": "hills",
-        "label": "🔭 Vista Hills & Park",
-        "short": "🔭 Vista Hills",
-        "x": -185.0, "z": -210.0,
+        "zone": "civic_waterfront",
+        "label": "🏛️ Civic Center & Museum Park",
+        "short": "🏛️ Civic Park",
+        "x": 118.0, "z": -96.0,
         "color": "#3fb950",
-        "desc": "Rolling hills, Starlight Observatory, Bean & Byte Roastery & scenic trails.",
+        "desc": "Municipal Emergency Services HQ, Science Observatory & civic greenbelt.",
     },
 }
 
 CITY_VENUES = {
-    "office": {"id": "office", "district": "downtown", "label": "🏢 Dispatch Office HQ", "short": "🏢 Office", "emoji": "🏢", "x": 0.0, "z": 0.0, "w": 18.0, "d": 15.0, "color": "#d97757"},
-    "store": {"id": "store", "district": "downtown", "label": "🛒 CyberMart Plaza", "short": "🛒 CyberMart", "emoji": "🛒", "x": 58.0, "z": -26.0, "w": 16.0, "d": 13.0, "color": "#38bdf8"},
-    "social_plaza": {"id": "social_plaza", "district": "coast", "label": "🌐 Vice Social Plaza", "short": "🌐 Social Hub", "emoji": "🌐", "x": 0.0, "z": 138.0, "w": 24.0, "d": 18.0, "color": "#f472b6"},
-    "home_atlas": {"id": "home_atlas", "district": "suburbs", "label": "🏡 Atlas's Villa", "short": "🏡 Atlas Home", "emoji": "🏡", "x": -192.0, "z": -18.0, "w": 13.0, "d": 11.0, "color": "#58a6ff", "owner": "Atlas"},
-    "home_nova": {"id": "home_nova", "district": "suburbs", "label": "🏡 Nova's Loft", "short": "🏡 Nova Home", "emoji": "🏡", "x": -232.0, "z": -18.0, "w": 13.0, "d": 11.0, "color": "#a371f7", "owner": "Nova"},
-    "home_koda": {"id": "home_koda", "district": "suburbs", "label": "🏡 Koda's House", "short": "🏡 Koda Home", "emoji": "🏡", "x": -192.0, "z": 58.0, "w": 13.0, "d": 11.0, "color": "#3fb950", "owner": "Koda"},
-    "home_vega": {"id": "home_vega", "district": "suburbs", "label": "🏡 Vega's Studio", "short": "🏡 Vega Home", "emoji": "🏡", "x": -232.0, "z": 58.0, "w": 13.0, "d": 11.0, "color": "#d97757", "owner": "Vega"},
-    "pool": {"id": "pool", "district": "coast", "label": "🏊 SunDeck Beach Pool", "short": "🏊 Pool", "emoji": "🏊", "x": 0.0, "z": 240.0, "w": 22.0, "d": 15.0, "color": "#22d3ee"},
-    "marina": {"id": "marina", "district": "coast", "label": "🛥️ Vice Yacht Marina", "short": "🛥️ Marina", "emoji": "🛥️", "x": 76.0, "z": 278.0, "w": 20.0, "d": 16.0, "color": "#38bdf8"},
-    "gym": {"id": "gym", "district": "tech_park", "label": "🏋️ IronWorks Gym", "short": "🏋️ Gym", "emoji": "🏋️", "x": 182.0, "z": -56.0, "w": 16.0, "d": 13.0, "color": "#3fb950"},
-    "data_center": {"id": "data_center", "district": "tech_park", "label": "🖥️ Quantum Data Center", "short": "🖥️ Data Center", "emoji": "🖥️", "x": 226.0, "z": -138.0, "w": 18.0, "d": 14.0, "color": "#38bdf8"},
-    "emergency_services": {"id": "emergency_services", "district": "tech_park", "label": "🚨 Emergency Services HQ", "short": "🚨 Emergency HQ", "emoji": "🚨", "x": 168.0, "z": -155.0, "w": 18.0, "d": 13.0, "color": "#ef4444"},
-    "robotics_lab": {"id": "robotics_lab", "district": "tech_park", "label": "🤖 ScrapWired Robotics Lab", "short": "🤖 Robotics Lab", "emoji": "🤖", "x": 258.0, "z": -78.0, "w": 15.0, "d": 13.0, "color": "#a855f7"},
-    "coffee_roastery": {"id": "coffee_roastery", "district": "hills", "label": "☕ Bean & Byte Roastery", "short": "☕ Roastery", "emoji": "☕", "x": -148.0, "z": -175.0, "w": 13.0, "d": 11.0, "color": "#f59e0b"},
-    "observatory": {"id": "observatory", "district": "hills", "label": "🔭 Starlight Observatory", "short": "🔭 Observatory", "emoji": "🔭", "x": -218.0, "z": -242.0, "w": 14.0, "d": 14.0, "color": "#60a5fa"},
+    # Business & Commercial Office District (zero road overlap; doors face street curbs)
+    "office": {"id": "office", "district": "downtown", "zone": "business", "address": "100 Brickell Financial Plaza", "door": "south", "label": "🏢 Dispatch Office HQ", "short": "🏢 Office HQ", "emoji": "🏢", "x": -18.0, "z": 22.0, "w": 18.0, "d": 15.0, "color": "#d97757"},
+    "store": {"id": "store", "district": "downtown", "zone": "business", "address": "136 Brickell Commercial Row", "door": "south", "label": "🛒 Brickell Market Plaza", "short": "🛒 Market", "emoji": "🛒", "x": 18.0, "z": 22.0, "w": 16.0, "d": 13.0, "color": "#38bdf8"},
+    "coffee_roastery": {"id": "coffee_roastery", "district": "downtown", "zone": "business", "address": "108 Financial Plaza St", "door": "south", "label": "☕ Cornerstone Roastery", "short": "☕ Roastery", "emoji": "☕", "x": -58.0, "z": 22.0, "w": 13.0, "d": 11.0, "color": "#f59e0b"},
+    "gym": {"id": "gym", "district": "downtown", "zone": "business", "address": "125 Financial Plaza St", "door": "north", "label": "🏋️ Downtown Athletic Club", "short": "🏋️ Athletic", "emoji": "🏋️", "x": -58.0, "z": -16.0, "w": 16.0, "d": 13.0, "color": "#3fb950"},
+    "data_center": {"id": "data_center", "district": "tech_park", "zone": "business", "address": "210 Metro Tech Corridor", "door": "north", "label": "🖥️ Enterprise Data Center", "short": "🖥️ Data Center", "emoji": "🖥️", "x": 96.0, "z": -16.0, "w": 18.0, "d": 14.0, "color": "#38bdf8"},
+    "robotics_lab": {"id": "robotics_lab", "district": "tech_park", "zone": "business", "address": "238 Metro Tech Corridor", "door": "north", "label": "🤖 ScrapWired Robotics Lab", "short": "🤖 Robotics", "emoji": "🤖", "x": 132.0, "z": -16.0, "w": 15.0, "d": 13.0, "color": "#a855f7"},
+    # Civic & Waterfront District
+    "social_plaza": {"id": "social_plaza", "district": "coast", "zone": "civic_waterfront", "address": "400 Bayfront Promenade", "door": "south", "label": "🌐 Explorer Social Plaza", "short": "🌐 Social Plaza", "emoji": "🌐", "x": -18.0, "z": 102.0, "w": 22.0, "d": 16.0, "color": "#f472b6"},
+    "pool": {"id": "pool", "district": "coast", "zone": "civic_waterfront", "address": "440 Bayfront Walk", "door": "south", "label": "🏊 Bayfront Aquatic Club", "short": "🏊 Aquatic", "emoji": "🏊", "x": 96.0, "z": 102.0, "w": 16.0, "d": 12.0, "color": "#22d3ee"},
+    "marina": {"id": "marina", "district": "coast", "zone": "civic_waterfront", "address": "500 Biscayne Harbor Pier", "door": "south", "label": "🛥️ Biscayne Harbor Marina", "short": "🛥️ Marina", "emoji": "🛥️", "x": 146.0, "z": 102.0, "w": 18.0, "d": 14.0, "color": "#38bdf8"},
+    "emergency_services": {"id": "emergency_services", "district": "hills", "zone": "civic_waterfront", "address": "300 Civic Center Way", "door": "north", "label": "🚨 Emergency Services HQ", "short": "🚨 Emergency HQ", "emoji": "🚨", "x": 96.0, "z": -96.0, "w": 18.0, "d": 13.0, "color": "#ef4444"},
+    "observatory": {"id": "observatory", "district": "hills", "zone": "civic_waterfront", "address": "340 Museum Park Overlook", "door": "north", "label": "🔭 Science Observatory", "short": "🔭 Observatory", "emoji": "🔭", "x": 142.0, "z": -96.0, "w": 14.0, "d": 14.0, "color": "#60a5fa"},
+    # Residential Neighborhood District (personal agent homes on residential street parcels)
+    "home_atlas": {"id": "home_atlas", "district": "suburbs", "zone": "residential", "address": "410 Shenandoah Way", "door": "south", "label": "🏡 Atlas's Residence", "short": "🏡 Atlas Home", "emoji": "🏡", "x": -318.0, "z": 24.0, "w": 13.0, "d": 11.0, "color": "#58a6ff", "owner": "Atlas"},
+    "home_nova": {"id": "home_nova", "district": "suburbs", "zone": "residential", "address": "424 Shenandoah Way", "door": "south", "label": "🏡 Nova's Residence", "short": "🏡 Nova Home", "emoji": "🏡", "x": -348.0, "z": 24.0, "w": 13.0, "d": 11.0, "color": "#a371f7", "owner": "Nova"},
+    "home_koda": {"id": "home_koda", "district": "suburbs", "zone": "residential", "address": "411 Shenandoah Way", "door": "north", "label": "🏡 Koda's Residence", "short": "🏡 Koda Home", "emoji": "🏡", "x": -318.0, "z": 64.0, "w": 13.0, "d": 11.0, "color": "#3fb950", "owner": "Koda"},
+    "home_vega": {"id": "home_vega", "district": "suburbs", "zone": "residential", "address": "425 Shenandoah Way", "door": "north", "label": "🏡 Vega's Residence", "short": "🏡 Vega Home", "emoji": "🏡", "x": -348.0, "z": 64.0, "w": 13.0, "d": 11.0, "color": "#d97757", "owner": "Vega"},
 }
 
 ASSET_CATALOG = {
@@ -99,12 +107,12 @@ ASSET_CATALOG = {
 }
 
 US_SECTORS = {
-    "us-fl-mia": {"id": "us-fl-mia", "city": "Miami, FL", "label": "🌴 Miami · Biscayne & Vice Coast, FL", "lat": 25.7743, "lon": -80.1937, "state": "FL"},
-    "us-tx-aus": {"id": "us-tx-aus", "city": "Austin, TX", "label": "🤠 Austin · Congress Ave & Silicon Hills, TX", "lat": 30.2672, "lon": -97.7431, "state": "TX"},
+    "us-fl-mia": {"id": "us-fl-mia", "city": "Miami, FL", "label": "🌴 Miami · Brickell Business & Shenandoah Residential, FL", "lat": 25.7650, "lon": -80.1918, "state": "FL"},
+    "us-tx-aus": {"id": "us-tx-aus", "city": "Austin, TX", "label": "🤠 Austin · Congress Ave & Travis Heights, TX", "lat": 30.2672, "lon": -97.7431, "state": "TX"},
     "us-ny-nyc": {"id": "us-ny-nyc", "city": "New York, NY", "label": "🗽 New York · Midtown Manhattan Grid, NY", "lat": 40.7580, "lon": -73.9855, "state": "NY"},
-    "us-ca-sfo": {"id": "us-ca-sfo", "city": "San Francisco, CA", "label": "🌉 San Francisco · Embarcadero & SoMa, CA", "lat": 37.7749, "lon": -122.4194, "state": "CA"},
+    "us-ca-sfo": {"id": "us-ca-sfo", "city": "San Francisco, CA", "label": "🌉 San Francisco · Financial District & Neighborhoods, CA", "lat": 37.7749, "lon": -122.4194, "state": "CA"},
     "us-il-chi": {"id": "us-il-chi", "city": "Chicago, IL", "label": "🏙️ Chicago · Loop & Lakefront, IL", "lat": 41.8781, "lon": -87.6298, "state": "IL"},
-    "us-wa-sea": {"id": "us-wa-sea", "city": "Seattle, WA", "label": "🌲 Seattle · Elliott Bay & Belltown, WA", "lat": 47.6062, "lon": -122.3321, "state": "WA"},
+    "us-wa-sea": {"id": "us-wa-sea", "city": "Seattle, WA", "label": "🌲 Seattle · Downtown & Queen Anne, WA", "lat": 47.6062, "lon": -122.3321, "state": "WA"},
 }
 
 
@@ -276,10 +284,10 @@ def _seed_missions():
 def _seed_props():
     now = time.time()
     return [
-        {"id": "prp-arch1", "kind": "neon_arch", "label": "Vice Coast Welcome Arch", "emoji": "🌈", "x": 0.0, "z": 122.0, "color": "#f472b6", "built_by": "Atlas", "at": now},
-        {"id": "prp-stage1", "kind": "street_stage", "label": "Social Plaza Live Stage", "emoji": "🎸", "x": 0.0, "z": 148.0, "color": "#a855f7", "built_by": "Koda", "at": now},
-        {"id": "prp-yacht1", "kind": "yacht", "label": "SS ScrapWired One", "emoji": "🛥️", "x": 76.0, "z": 342.0, "color": "#e2e8f0", "built_by": "Nova", "at": now},
-        {"id": "prp-food1", "kind": "food_truck", "label": "Boardwalk Taco & Boba", "emoji": "🌮", "x": -18.0, "z": 228.0, "color": "#f59e0b", "built_by": "Vega", "at": now},
+        {"id": "prp-arch1", "kind": "neon_arch", "label": "Bayfront Promenade Arch", "emoji": "🌈", "x": -18.0, "z": 115.0, "color": "#f472b6", "built_by": "Atlas", "at": now},
+        {"id": "prp-stage1", "kind": "street_stage", "label": "Explorer Plaza Live Stage", "emoji": "🎸", "x": 6.0, "z": 102.0, "color": "#a855f7", "built_by": "Koda", "at": now},
+        {"id": "prp-yacht1", "kind": "yacht", "label": "SS ScrapWired One", "emoji": "🛥️", "x": 146.0, "z": 142.0, "color": "#e2e8f0", "built_by": "Nova", "at": now},
+        {"id": "prp-food1", "kind": "food_truck", "label": "Promenade Espresso & Tacos", "emoji": "🌮", "x": 8.0, "z": 36.0, "color": "#f59e0b", "built_by": "Vega", "at": now},
     ]
 
 
@@ -331,8 +339,12 @@ def ensure_sim_state(world, pets, roster):
         world["geo_anchor"] = default_geo_anchor()
     if not isinstance(world.get("parcel_claims"), dict):
         world["parcel_claims"] = {}
-    if not isinstance(world.get("gods_eye_blueprints"), list):
-        world["gods_eye_blueprints"] = []
+    if "gods_eye_blueprints" in world:
+        legacy_bps = world.pop("gods_eye_blueprints", None)
+        if not isinstance(world.get("explorer_blueprints"), list) and isinstance(legacy_bps, list):
+            world["explorer_blueprints"] = legacy_bps
+    if not isinstance(world.get("explorer_blueprints"), list):
+        world["explorer_blueprints"] = []
     if not isinstance(world.get("common_goal"), dict) or not world["common_goal"].get("title"):
         world["common_goal"] = default_common_goal()
     if not isinstance(world.get("city_props"), list) or not world["city_props"]:
@@ -373,11 +385,11 @@ def ensure_sim_state(world, pets, roster):
 
     if not isinstance(world.get("cars"), list) or len(world["cars"]) < 5:
         world["cars"] = [
-            {"id": "car-1", "label": "CyberCoupe GT", "color": "#d97757", "x": -16.0, "z": 24.0, "yaw": 0.0, "owner": "Vega"},
-            {"id": "car-2", "label": "NeonGT EV", "color": "#38bdf8", "x": 22.0, "z": -24.0, "yaw": 1.57, "owner": "Nova"},
-            {"id": "car-3", "label": "Emerald Roadster", "color": "#3fb950", "x": -186.0, "z": 18.0, "yaw": 3.14, "owner": "Koda"},
-            {"id": "car-4", "label": "MetroCruiser PD", "color": "#1e293b", "x": 168.0, "z": -136.0, "yaw": 0.0, "police": True, "owner": "Atlas"},
-            {"id": "car-5", "label": "Vice Spider V12", "color": "#f472b6", "x": 16.0, "z": 144.0, "yaw": -1.57, "owner": "Social Hub"},
+            {"id": "car-1", "label": "CyberCoupe GT", "color": "#d97757", "x": -18.0, "z": 40.5, "yaw": 1.57, "owner": "Vega"},
+            {"id": "car-2", "label": "NeonGT EV", "color": "#38bdf8", "x": 18.0, "z": 40.5, "yaw": 1.57, "owner": "Nova"},
+            {"id": "car-3", "label": "Emerald Roadster", "color": "#3fb950", "x": -318.0, "z": 40.5, "yaw": 1.57, "owner": "Koda"},
+            {"id": "car-4", "label": "MetroCruiser PD", "color": "#1e293b", "x": 96.0, "z": -112.5, "yaw": 1.57, "police": True, "owner": "Atlas"},
+            {"id": "car-5", "label": "Bayfront Touring V12", "color": "#f472b6", "x": -18.0, "z": 120.5, "yaw": 1.57, "owner": "Social Hub"},
         ]
     for nm in names:
         p = pets.get(nm)
@@ -386,6 +398,36 @@ def ensure_sim_state(world, pets, roster):
                 if k not in p:
                     p[k] = v
             p.setdefault("owned_home", AGENT_OWNED_HOMES.get(nm, "home_atlas"))
+
+    # One-time migration to v2 True-to-Life Business & Residential Zoning (ensures zero legacy items sit on roads)
+    if int(world.get("zoning_version") or 0) < 2:
+        world["zoning_version"] = 2
+        ga = world.get("geo_anchor") or {}
+        if ga.get("sector_id") == "us-fl-mia":
+            world["geo_anchor"] = default_geo_anchor()
+        world["cars"] = [
+            {"id": "car-1", "label": "CyberCoupe GT", "color": "#d97757", "x": -18.0, "z": 40.5, "yaw": 1.57, "owner": "Vega"},
+            {"id": "car-2", "label": "NeonGT EV", "color": "#38bdf8", "x": 18.0, "z": 40.5, "yaw": 1.57, "owner": "Nova"},
+            {"id": "car-3", "label": "Emerald Roadster", "color": "#3fb950", "x": -318.0, "z": 40.5, "yaw": 1.57, "owner": "Koda"},
+            {"id": "car-4", "label": "MetroCruiser PD", "color": "#1e293b", "x": 96.0, "z": -112.5, "yaw": 1.57, "police": True, "owner": "Atlas"},
+            {"id": "car-5", "label": "Bayfront Touring V12", "color": "#f472b6", "x": -18.0, "z": 120.5, "yaw": 1.57, "owner": "Social Hub"},
+        ]
+        for m in (world.get("missions") or []):
+            vk = m.get("venue")
+            if vk in CITY_VENUES:
+                m["x"], m["z"], m["venue_label"] = CITY_VENUES[vk]["x"], CITY_VENUES[vk]["z"], CITY_VENUES[vk]["label"]
+        for i_v, vis in enumerate(world.get("visitors") or []):
+            vk = vis.get("location") if vis.get("location") in CITY_VENUES else "social_plaza"
+            vv = CITY_VENUES[vk]
+            vis["x"] = vis["tx"] = round(vv["x"] + ((i_v % 5) - 2) * 2.5, 1)
+            vis["z"] = vis["tz"] = round(vv["z"] + 10.0, 1)
+        world["city_props"] = _seed_props()
+        for nm, ag_st in (world.get("agents") or {}).items():
+            if isinstance(ag_st, dict) and ag_st.get("location") in CITY_VENUES:
+                vv = CITY_VENUES[ag_st["location"]]
+                ag_st["x"] = ag_st["tx"] = vv["x"]
+                ag_st["z"] = ag_st["tz"] = vv["z"]
+
     try:
         from . import interiors
         interiors.ensure_interiors_state(world, pets, roster)
@@ -419,25 +461,25 @@ def resolve_venue(loc_key, agent_name="", custom_buildings=None):
 
 
 def plan_waypoint_route(x0, z0, x1, z1):
+    """Route agents along true-to-life street & avenue corridors (never cutting through city block buildings)."""
     dist = math.hypot(x1 - x0, z1 - z0)
-    if dist < 55.0:
+    if dist < 32.0:
         return [[round(x1, 1), round(z1, 1)]]
-    def snap(v):
-        return min((-180.0, 0.0, 180.0), key=lambda c: abs(c - v))
-    sx0, sz0 = snap(x0), snap(z0)
-    sx1, sz1 = snap(x1), snap(z1)
-    pts = []
-    if math.hypot(sx0 - x0, sz0 - z0) > 25.0:
-        pts.append([sx0, z0])
-    pts.append([sx0, sz0])
-    if sx0 != sx1:
-        pts.append([sx1, sz0])
-    if sz0 != sz1:
-        pts.append([sx1, sz1])
-    pts.append([round(x1, 1), round(z1, 1)])
+    avenues = (-428.0, -268.0, -108.0, 52.0, 212.0, 372.0)
+    streets = (-276.0, -196.0, -116.0, -36.0, 44.0, 124.0, 204.0)
+    sz0 = min(streets, key=lambda c: abs(c - z0))
+    sz1 = min(streets, key=lambda c: abs(c - z1))
+    ax = min(avenues, key=lambda c: abs(c - x0) + abs(c - x1))
+    pts = [
+        [round(x0, 1), sz0],
+        [ax, sz0],
+        [ax, sz1],
+        [round(x1, 1), sz1],
+        [round(x1, 1), round(z1, 1)],
+    ]
     out = []
     for p in pts:
-        if not out or math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) > 4.0:
+        if not out or math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) > 3.5:
             out.append(p)
     return out
 
@@ -565,9 +607,10 @@ def spawn_city_prop(
     meta = ASSET_CATALOG.get(k) or ASSET_CATALOG["neon_arch"]
     props = world.setdefault("city_props", [])
     if x is None or z is None:
-        spots = [(-32, 136), (32, 136), (0, 195), (-48, 240), (48, 240), (140, -90), (-140, -140), (40, 42), (-42, -40), (195, -110)]
+        # Curbside sidewalk & plaza spots strictly clear of road carriageways and building interiors
+        spots = [(-38, 37), (2, 37), (-38, 117), (8, 117), (76, -29), (114, -29), (-78, 37), (76, 117), (-304, 37), (-334, 37)]
         sx, sz = spots[len(props) % len(spots)]
-        x, z = sx + ((len(props) * 7) % 11) - 5, sz + ((len(props) * 5) % 9) - 4
+        x, z = sx + ((len(props) * 3) % 5) - 2, sz
     fx = round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(x))), 2)
     fz = round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(z))), 2)
     geo = world.get("geo_anchor") or default_geo_anchor()

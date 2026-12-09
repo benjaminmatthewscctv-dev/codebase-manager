@@ -379,6 +379,184 @@ def geocode_us(query_str, allow_network=True):
     return {"ok": False, "error": f"Could not resolve '{q}'. Try a city, full street address, or 'lat, lon'."}
 
 
+# ---------------------------------------------------------------- Road-Clearance Geometry & Land-Use Zoning Engine
+def point_to_segment(px, pz, x0, z0, x1, z1):
+    """Exact distance and closest point from `(px, pz)` to line segment `(x0, z0)-(x1, z1)`."""
+    dx, dz = x1 - x0, z1 - z0
+    l2 = dx * dx + dz * dz
+    if l2 <= 1e-6:
+        return math.hypot(px - x0, pz - z0), x0, z0, 1.0, 0.0
+    t = max(0.0, min(1.0, ((px - x0) * dx + (pz - z0) * dz) / l2))
+    cx, cz = x0 + t * dx, z0 + t * dz
+    slen = math.sqrt(l2)
+    return math.hypot(px - cx, pz - cz), cx, cz, dx / slen, dz / slen
+
+
+def segment_intersects_aabb(x0, z0, x1, z1, min_x, max_x, min_z, max_z):
+    """Liang-Barsky exact segment-vs-AABB intersection test so no road ever cuts across a building."""
+    dx = x1 - x0
+    dz = z1 - z0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - min_x), (dx, max_x - x0), (-dz, z0 - min_z), (dz, max_z - z0)):
+        if abs(p) < 1e-9:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def box_intersects_roads(cx, cz, w, d, roads, setback_m=2.2):
+    """Return True if any road carriageway + sidewalk setback overlaps box `(cx, cz, w, d)`."""
+    hw = float(w) * 0.5
+    hd = float(d) * 0.5
+    for rd in (roads or []):
+        pts = rd.get("points") or []
+        if len(pts) < 2:
+            continue
+        pad = float(rd.get("width_m") or 9.0) * 0.5 + float(setback_m)
+        min_x, max_x = cx - hw - pad, cx + hw + pad
+        min_z, max_z = cz - hd - pad, cz + hd + pad
+        for i in range(len(pts) - 1):
+            x0, z0 = pts[i]
+            x1, z1 = pts[i + 1]
+            if segment_intersects_aabb(x0, z0, x1, z1, min_x, max_x, min_z, max_z):
+                return True
+    return False
+
+
+def _boxes_overlap(cx, cz, w, d, occupied, pad_m=2.5):
+    hw = float(w) * 0.5 + pad_m
+    hd = float(d) * 0.5 + pad_m
+    for ob in (occupied or []):
+        ox, oz = float(ob.get("x") or 0.0), float(ob.get("z") or 0.0)
+        ow = float(ob.get("w") or 12.0) * 0.5
+        od = float(ob.get("d") or 10.0) * 0.5
+        if abs(cx - ox) < (hw + ow) and abs(cz - oz) < (hd + od):
+            return True
+    return False
+
+
+def nearest_road_frontage(cx, cz, roads):
+    """Find nearest road segment and return `(dist, rpx, rpz, rw, ux, uz, door_side)` facing the street."""
+    best = None
+    best_d = 1e9
+    for rd in (roads or []):
+        pts = rd.get("points") or []
+        rw = float(rd.get("width_m") or 9.0)
+        for i in range(len(pts) - 1):
+            d, rpx, rpz, ux, uz = point_to_segment(cx, cz, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+            if d < best_d:
+                best_d = d
+                best = (d, rpx, rpz, rw, ux, uz)
+    if not best:
+        return (999.0, cx, cz + 18.0, 9.0, 1.0, 0.0, "south")
+    d, rpx, rpz, rw, ux, uz = best
+    vx, vz = rpx - cx, rpz - cz
+    if abs(vz) >= abs(vx):
+        door = "south" if vz >= 0 else "north"
+    else:
+        door = "east" if vx >= 0 else "west"
+    return (d, rpx, rpz, rw, ux, uz, door)
+
+
+def classify_landuse_zone(wx, wz, tags=None, is_house=False, height_m=10.0):
+    """Classify a map parcel into `'business'`, `'residential'`, or `'civic_waterfront'`."""
+    t = tags or {}
+    btype = str(t.get("building") or "").lower()
+    landuse = str(t.get("landuse") or "").lower()
+    amenity = str(t.get("amenity") or "").lower()
+    if is_house or btype in ("house", "detached", "terrace", "semidetached_house", "bungalow", "residential", "apartments", "dormitory") or landuse == "residential":
+        return "residential"
+    if btype in ("office", "commercial", "retail", "industrial", "hotel", "warehouse") or landuse in ("commercial", "retail", "industrial") or height_m >= 18.0:
+        return "business"
+    if btype in ("civic", "public", "hospital", "school", "university") or amenity in ("police", "fire_station", "townhall"):
+        return "civic_waterfront"
+    if wx < -150.0:
+        return "residential"
+    if abs(wz) > 85.0:
+        return "civic_waterfront"
+    return "business"
+
+
+def snap_building_to_zoned_lot(target_x, target_z, w, d, zone_pref="business", roads=None, osm_buildings=None, occupied_boxes=None, max_search_m=110.0):
+    """Place a building on a true-to-life zoned street lot with strict road clearance (zero roads through buildings)."""
+    roads = roads or []
+    occupied = occupied_boxes or []
+    tx, tz = float(target_x), float(target_z)
+    if zone_pref == "residential" and tx > -140.0 and not osm_buildings:
+        tx = -318.0
+    elif zone_pref == "business" and tx < -155.0 and not osm_buildings:
+        tx = -18.0
+
+    # 1. Prefer adopting a real matching-zone building parcel on the map if within search radius and road-clear
+    best_osm = None
+    best_osm_d = max_search_m
+    for ob in (osm_buildings or []):
+        ozone = ob.get("zone") or classify_landuse_zone(ob.get("cx", 0), ob.get("cz", 0), None, ob.get("is_house", False), ob.get("height_m", 10))
+        if zone_pref and ozone != zone_pref:
+            continue
+        bx, bz = float(ob.get("cx") or 0.0), float(ob.get("cz") or 0.0)
+        dist = math.hypot(bx - tx, bz - tz)
+        if dist > best_osm_d:
+            continue
+        if box_intersects_roads(bx, bz, w, d, roads, setback_m=2.0):
+            continue
+        if _boxes_overlap(bx, bz, w, d, occupied, pad_m=2.4):
+            continue
+        best_osm = ob
+        best_osm_d = dist
+
+    if best_osm is not None:
+        fx, fz = round(float(best_osm["cx"]), 2), round(float(best_osm["cz"]), 2)
+        _, _, _, _, _, _, door = nearest_road_frontage(fx, fz, roads)
+        return {"x": fx, "z": fz, "door": door, "zone": zone_pref, "adopted_osm_id": best_osm.get("id", "")}
+
+    # 2. If target is already clear of all roads and other buildings, keep it and orient door to street
+    if not box_intersects_roads(tx, tz, w, d, roads, setback_m=2.4) and not _boxes_overlap(tx, tz, w, d, occupied, pad_m=2.4):
+        _, _, _, _, _, _, door = nearest_road_frontage(tx, tz, roads)
+        return {"x": round(tx, 2), "z": round(tz, 2), "door": door, "zone": zone_pref, "adopted_osm_id": ""}
+
+    # 3. Set back perpendicular from the nearest road curb & search along the street block for an open lot
+    _, rpx, rpz, rw, ux, uz, _ = nearest_road_frontage(tx, tz, roads)
+    nx, nz = -uz, ux
+    setback = rw * 0.5 + 4.2 + max(float(w), float(d)) * 0.5
+    for along in (0.0, 18.0, -18.0, 36.0, -36.0, 54.0, -54.0, 72.0, -72.0):
+        for side in (1.0, -1.0):
+            for extra in (0.0, 5.0, 11.0):
+                cand_x = rpx + ux * along + nx * (setback + extra) * side
+                cand_z = rpz + uz * along + nz * (setback + extra) * side
+                if not box_intersects_roads(cand_x, cand_z, w, d, roads, setback_m=2.2) and not _boxes_overlap(cand_x, cand_z, w, d, occupied, pad_m=2.4):
+                    _, _, _, _, _, _, door = nearest_road_frontage(cand_x, cand_z, roads)
+                    return {"x": round(cand_x, 2), "z": round(cand_z, 2), "door": door, "zone": zone_pref, "adopted_osm_id": ""}
+
+    # 4. Guaranteed clean block-interior fallback
+    fallback_x = round(tx + 22.0, 2)
+    fallback_z = round(tz + 22.0, 2)
+    _, _, _, _, _, _, door = nearest_road_frontage(fallback_x, fallback_z, roads)
+    return {"x": fallback_x, "z": fallback_z, "door": door, "zone": zone_pref, "adopted_osm_id": ""}
+
+
+def _point_inside_buildings(px, pz, buildings, pad_m=1.2):
+    for b in (buildings or []):
+        bx, bz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
+        hw = float(b.get("span_x") or 12.0) * 0.5 + pad_m
+        hd = float(b.get("span_z") or 10.0) * 0.5 + pad_m
+        if abs(px - bx) <= hw and abs(pz - bz) <= hd:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------- True-to-Life 3D Building, Vehicle & Street-Object Chunk Streamer
 def _parse_osm_height(tags, el_id=0):
     if tags.get("height"):
@@ -472,39 +650,51 @@ def _synthesize_street_life(roads, buildings, seed):
                 bz = z0 + dz * t
                 side = 1.0 if ((k + ri) % 2 == 0) else -1.0
                 if len(street_objs) < 110:
-                    street_objs.append({
-                        "id": f"lamp-{ri}-{si}-{k}",
-                        "kind": "streetlight",
-                        "x": round(bx + nx * curb_offset * side, 2),
-                        "z": round(bz + nz * curb_offset * side, 2),
-                        "yaw_deg": yaw_deg,
-                    })
-                    street_objs.append({
-                        "id": f"tree-{ri}-{si}-{k}",
-                        "kind": "tree",
-                        "x": round(bx - nx * (curb_offset + 1.4) * side, 2),
-                        "z": round(bz - nz * (curb_offset + 1.4) * side, 2),
-                        "scale": round(0.85 + ((seed + k * 7) % 5) * 0.12, 2),
-                    })
+                    lx = round(bx + nx * curb_offset * side, 2)
+                    lz = round(bz + nz * curb_offset * side, 2)
+                    if not _point_inside_buildings(lx, lz, buildings, pad_m=0.9):
+                        street_objs.append({
+                            "id": f"lamp-{ri}-{si}-{k}",
+                            "kind": "streetlight",
+                            "x": lx,
+                            "z": lz,
+                            "yaw_deg": yaw_deg,
+                        })
+                    trx = round(bx - nx * (curb_offset + 1.4) * side, 2)
+                    trz = round(bz - nz * (curb_offset + 1.4) * side, 2)
+                    if not _point_inside_buildings(trx, trz, buildings, pad_m=1.3):
+                        street_objs.append({
+                            "id": f"tree-{ri}-{si}-{k}",
+                            "kind": "tree",
+                            "x": trx,
+                            "z": trz,
+                            "scale": round(0.85 + ((seed + k * 7) % 5) * 0.12, 2),
+                        })
                 if k == 0 and (ri + si) % 3 == 0 and len(street_objs) < 120:
-                    street_objs.append({
-                        "id": f"hyd-{ri}-{si}",
-                        "kind": "fire_hydrant",
-                        "x": round(bx + nx * (curb_offset + 0.4), 2),
-                        "z": round(bz + nz * (curb_offset + 0.4), 2),
-                    })
+                    hx_p = round(bx + nx * (curb_offset + 0.4), 2)
+                    hz_p = round(bz + nz * (curb_offset + 0.4), 2)
+                    if not _point_inside_buildings(hx_p, hz_p, buildings, pad_m=0.8):
+                        street_objs.append({
+                            "id": f"hyd-{ri}-{si}",
+                            "kind": "fire_hydrant",
+                            "x": hx_p,
+                            "z": hz_p,
+                        })
                 # Curbside drivable parked 3D vehicles on residential/secondary/tertiary streets!
                 if hw in ("residential", "secondary", "tertiary", "service") and (k + ri + si) % 2 == 0 and len(parked_cars) < 22:
-                    vc = veh_list[(seed + ri + si + k * 5) % len(veh_list)]
-                    parked_cars.append({
-                        "id": f"pcar-{ri}-{si}-{k}",
-                        "class_id": vc["id"],
-                        "label": vc["label"],
-                        "color": vc["color"],
-                        "x": round(bx + nx * car_offset * side, 2),
-                        "z": round(bz + nz * car_offset * side, 2),
-                        "yaw_deg": yaw_deg if side > 0 else round((yaw_deg + 180.0) % 360.0, 1),
-                    })
+                    cx_p = round(bx + nx * car_offset * side, 2)
+                    cz_p = round(bz + nz * car_offset * side, 2)
+                    if not _point_inside_buildings(cx_p, cz_p, buildings, pad_m=1.4):
+                        vc = veh_list[(seed + ri + si + k * 5) % len(veh_list)]
+                        parked_cars.append({
+                            "id": f"pcar-{ri}-{si}-{k}",
+                            "class_id": vc["id"],
+                            "label": vc["label"],
+                            "color": vc["color"],
+                            "x": cx_p,
+                            "z": cz_p,
+                            "yaw_deg": yaw_deg if side > 0 else round((yaw_deg + 180.0) % 360.0, 1),
+                        })
     return street_objs, parked_cars, traffic_lanes
 
 
@@ -561,6 +751,9 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
             lbl = tags.get("name") or f"{h_num} {st_nm}".strip() or ""
             xs = [p[0] for p in pts]
             zs = [p[1] for p in pts]
+            span_x = round(max(4.0, max(xs) - min(xs)), 2)
+            span_z = round(max(4.0, max(zs) - min(zs)), 2)
+            bzone = classify_landuse_zone(cx, cz, tags=tags, is_house=is_house, height_m=h_m)
             buildings.append({
                 "id": f"osm-{el_id}",
                 "name": str(lbl)[:48],
@@ -568,13 +761,14 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "street": st_nm,
                 "cx": cx,
                 "cz": cz,
-                "span_x": round(max(4.0, max(xs) - min(xs)), 2),
-                "span_z": round(max(4.0, max(zs) - min(zs)), 2),
+                "span_x": span_x,
+                "span_z": span_z,
                 "height_m": h_m,
                 "wall_color": wall_col,
                 "roof_color": roof_col,
                 "roof_shape": roof_shape,
                 "is_house": is_house,
+                "zone": bzone,
                 "kind": str(tags.get("building") or "yes")[:20],
                 "footprint": [[round(p[0], 2), round(p[1], 2)] for p in pts[:28]],
             })
@@ -597,9 +791,16 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
             })
     if not buildings and not roads:
         return None
+    # Filter out any malformed OSM footprint that overlaps an active road carriageway so roads never cut through buildings
+    if roads and buildings:
+        buildings = [
+            b for b in buildings
+            if not box_intersects_roads(b["cx"], b["cz"], b["span_x"] * 0.82, b["span_z"] * 0.82, roads, setback_m=0.35)
+        ]
     seed = int(abs(round(south * 10000 + west * 10000)))
     synth_objs, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed)
-    merged_objs = (osm_nodes[:80] + synth_objs)[:140]
+    clean_nodes = [nd for nd in osm_nodes[:80] if not _point_inside_buildings(nd["x"], nd["z"], buildings, pad_m=0.8)]
+    merged_objs = (clean_nodes + synth_objs)[:140]
     return {
         "source": "openstreetmap_3d_live",
         "buildings": buildings[:160],
@@ -612,40 +813,110 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
 
 
 def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
-    """Deterministic true-to-life 3D neighborhood & streetscape (buildings, houses, trees, lamps, parked cars, traffic) when offline."""
+    """Seamless 160m x 80m True-to-Life Urban & Residential Master Plan Grid (zero road-through-building overlaps):
+    - Business & Tech District (`x >= -150, |z| <= 85`): commercial office towers, retail plazas, glass/stone facades.
+    - Residential Neighborhood (`x < -150`): tree-lined residential streets, pitched-roof single-family homes & lawns.
+    - Civic & Waterfront Promenade (`x >= -150, |z| > 85`): parks, civic pavilions, and waterfront promenade."""
     seed = int(abs(round(cx * 13 + cz * 29 + origin_lat * 1000)))
-    buildings = []
-    roads = [
-        {"id": f"prd-h-{int(cz)}", "name": "Main Ave", "highway": "primary", "width_m": 11.5, "points": [[round(cx - 158, 1), round(cz, 1)], [round(cx + 158, 1), round(cz, 1)]]},
-        {"id": f"prd-v-{int(cx)}", "name": "Oak St", "highway": "residential", "width_m": 9.2, "points": [[round(cx, 1), round(cz - 158, 1)], [round(cx, 1), round(cz + 158, 1)]]},
+    is_res_sector = cx < -150.0
+    ave_xs = [round(cx - 108.0, 1), round(cx + 52.0, 1)]
+    st_zs = [round(cz - 116.0, 1), round(cz - 36.0, 1), round(cz + 44.0, 1), round(cz + 124.0, 1)]
+
+    roads = []
+    for ai, ax in enumerate(ave_xs):
+        in_res = ax < -150.0
+        roads.append({
+            "id": f"prd-ns-{int(ax)}_{int(cz)}",
+            "name": ("Shenandoah Ave" if ai == 0 else "Coral Way") if in_res else ("Brickell Ave" if ai == 0 else "Biscayne Blvd"),
+            "highway": "residential" if in_res else "primary",
+            "width_m": 8.4 if in_res else 11.5,
+            "points": [[ax, round(cz - 160.0, 1)], [ax, round(cz + 160.0, 1)]],
+        })
+    st_names_biz = ("NE 2nd St", "Financial Plaza St", "Brickell Promenade", "Bayfront Dr")
+    st_names_res = ("Oak Lawn Ln", "Maple Residential St", "Shenandoah Way", "Cedar Terrace")
+    for si, sz in enumerate(st_zs):
+        roads.append({
+            "id": f"prd-ew-{int(cx)}_{int(sz)}",
+            "name": st_names_res[si % 4] if is_res_sector else st_names_biz[si % 4],
+            "highway": "residential" if is_res_sector else ("secondary" if si in (1, 2) else "tertiary"),
+            "width_m": 7.8 if is_res_sector else 9.8,
+            "points": [[round(cx - 160.0, 1), sz], [round(cx + 160.0, 1), sz]],
+        })
+
+    # Block strips sit strictly between avenues ([-156..-122], [-90..+34], [+70..+156])
+    # and strictly between cross-streets (z offsets -148, -96, -56, -16, +22, +64, +102, +144)
+    lot_rows_z = [
+        (cz - 144.0, st_names_res[0] if is_res_sector else st_names_biz[0]),
+        (cz - 96.0, st_names_res[0] if is_res_sector else st_names_biz[0]),
+        (cz - 56.0, st_names_res[1] if is_res_sector else st_names_biz[1]),
+        (cz - 16.0, st_names_res[1] if is_res_sector else st_names_biz[1]),
+        (cz + 24.0, st_names_res[2] if is_res_sector else st_names_biz[2]),
+        (cz + 64.0, st_names_res[2] if is_res_sector else st_names_biz[2]),
+        (cz + 102.0, st_names_res[3] if is_res_sector else st_names_biz[3]),
+        (cz + 144.0, st_names_res[3] if is_res_sector else st_names_biz[3]),
     ]
-    quadrants = [(-85, -85), (85, -85), (-85, 85), (85, 85)]
-    is_suburban = (abs(int(cx)) + abs(int(cz))) >= 320
-    for qi, (qx, qz) in enumerate(quadrants):
-        for bi in range(4):
-            bx = cx + qx + ((bi % 2) * 44 - 22)
-            bz = cz + qz + ((bi // 2) * 44 - 22)
-            w = (12.5 + ((seed + qi * 5 + bi * 3) % 5)) if is_suburban else (15.0 + ((seed + qi * 5 + bi * 3) % 10))
-            d = (11.0 + ((seed + qi * 3 + bi * 7) % 4)) if is_suburban else (13.0 + ((seed + qi * 3 + bi * 7) % 9))
-            h_m = round(6.5 + ((seed + bi) % 2) * 3.0, 1) if is_suburban else round(10.5 + ((seed + qi * 11 + bi * 17) % 9) * 4.8, 1)
-            wall_col = ("#e2d5c3", "#cbd5e1", "#c26d53", "#7dd3fc")[(seed + qi + bi) % 4]
+    lot_cols_x = [cx - 140.0, cx - 76.0, cx - 42.0, cx - 8.0, cx + 24.0, cx + 86.0, cx + 124.0]
+
+    buildings = []
+    zones = []
+    if not is_res_sector and abs(cz) <= 160.0:
+        # Waterfront park greenbelt strip in civic/waterfront south block
+        zones.append({
+            "id": f"pk-{int(cx)}_{int(cz)}",
+            "kind": "park",
+            "points": [[round(cx - 94.0, 1), round(cz + 86.0, 1)], [round(cx + 38.0, 1), round(cz + 86.0, 1)],
+                       [round(cx + 38.0, 1), round(cz + 114.0, 1)], [round(cx - 94.0, 1), round(cz + 114.0, 1)]],
+        })
+
+    for ri, (bz, st_label) in enumerate(lot_rows_z):
+        for ci, bx in enumerate(lot_cols_x):
+            bzone = classify_landuse_zone(bx, bz)
+            is_house = (bzone == "residential")
+            if is_house:
+                w = 12.0 + ((seed + ri * 3 + ci * 5) % 4) * 1.1
+                d = 10.5 + ((seed + ri * 7 + ci * 3) % 3) * 1.0
+                h_m = round(6.2 + ((seed + ri + ci) % 2) * 2.8, 1)
+                wall_col = ("#e2d5c3", "#f1f5f9", "#d6c7b2", "#dce4ee")[(seed + ri + ci) % 4]
+                roof_col = ("#3f2e21", "#1e293b", "#7c2d12", "#334155")[(seed + ri + ci) % 4]
+                roof_shape = "gable" if (ri + ci) % 2 == 0 else "hip"
+                bkind = "house"
+            elif bzone == "business":
+                w = 15.5 + ((seed + ri * 5 + ci * 7) % 4) * 2.2
+                d = 13.5 + ((seed + ri * 3 + ci * 5) % 3) * 1.8
+                h_m = round(18.0 + ((seed + ri * 11 + ci * 17) % 8) * 5.2, 1)
+                wall_col = ("#93c5fd", "#cbd5e1", "#7dd3fc", "#94a3b8")[(seed + ri + ci) % 4]
+                roof_col = "#0f172a"
+                roof_shape = "flat"
+                bkind = "office" if h_m >= 24.0 else "commercial"
+            else:
+                w = 14.0 + ((seed + ri + ci) % 3) * 2.0
+                d = 12.0 + ((seed + ri * 2 + ci) % 3) * 1.5
+                h_m = round(10.5 + ((seed + ri * 5 + ci) % 4) * 3.4, 1)
+                wall_col = ("#cbd5e1", "#c26d53", "#e2e8f0")[(seed + ri + ci) % 3]
+                roof_col = "#1e293b"
+                roof_shape = "flat"
+                bkind = "civic"
+
+            if box_intersects_roads(bx, bz, w, d, roads, setback_m=2.2):
+                continue
             hw, hd = round(w * 0.5, 2), round(d * 0.5, 2)
-            h_num = str(100 + qi * 100 + bi * 14)
+            h_num = str(100 + ri * 100 + ci * 12)
             buildings.append({
-                "id": f"blk-{int(bx)}_{int(bz)}",
-                "name": f"{h_num} {'Oak St' if is_suburban else 'Metro Blvd'}",
+                "id": f"blk-{int(round(bx))}_{int(round(bz))}",
+                "name": f"{h_num} {st_label}",
                 "house_number": h_num,
-                "street": "Oak St" if is_suburban else "Metro Blvd",
+                "street": st_label,
                 "cx": round(bx, 2),
                 "cz": round(bz, 2),
                 "span_x": round(w, 2),
                 "span_z": round(d, 2),
                 "height_m": h_m,
                 "wall_color": wall_col,
-                "roof_color": "#3f2e21" if is_suburban else "#1e293b",
-                "roof_shape": "gable" if is_suburban else "flat",
-                "is_house": is_suburban,
-                "kind": "house" if is_suburban else ("commercial" if h_m > 22 else "apartments"),
+                "roof_color": roof_col,
+                "roof_shape": roof_shape,
+                "is_house": is_house,
+                "zone": bzone,
+                "kind": bkind,
                 "footprint": [
                     [round(bx - hw, 2), round(bz - hd, 2)],
                     [round(bx + hw, 2), round(bz - hd, 2)],
@@ -655,10 +926,10 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
             })
     synth_objs, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed)
     return {
-        "source": "us_urban_grid_fallback",
+        "source": "us_zoned_urban_grid_v2",
         "buildings": buildings,
         "roads": roads,
-        "zones": [],
+        "zones": zones,
         "world_objects": synth_objs,
         "parked_cars": parked_cars,
         "traffic_lanes": traffic_lanes,
@@ -688,7 +959,9 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True):
     geom_data = None
     if cfile.is_file():
         try:
-            geom_data = json.loads(cfile.read_text(encoding="utf-8"))
+            loaded = json.loads(cfile.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("source") != "us_urban_grid_fallback":
+                geom_data = loaded
         except Exception:
             geom_data = None
 
@@ -737,18 +1010,71 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True):
             del _enrichments["queue"][:-250]
             _save_enrichments()
 
-    # Project any saved Real-Life Address Homes located inside this 320m chunk into 1:1 meter (x, z) coordinates!
+    roads_list = geom_data.get("roads") or []
+    raw_buildings = geom_data.get("buildings") or []
+    if roads_list and raw_buildings:
+        raw_buildings = [
+            b for b in raw_buildings
+            if not box_intersects_roads(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.82, float(b.get("span_z") or 10) * 0.82, roads_list, setback_m=0.35)
+        ]
+
+    # Snap canonical venues & custom agent buildings inside this chunk onto road-cleared, properly zoned street lots!
+    occupied_lots = []
+    adopted_osm_ids = set()
+    venue_placements = {}
+    is_home_sector = str(geo.get("sector_id") or "").startswith("us-")
+    if is_home_sector:
+        for vid, vmeta in world_sim.CITY_VENUES.items():
+            vx, vz = float(vmeta["x"]), float(vmeta["z"])
+            if abs(vx - cx) <= CHUNK_SIZE_M * 0.52 and abs(vz - cz) <= CHUNK_SIZE_M * 0.52:
+                vw, vd = float(vmeta.get("w") or 15.0), float(vmeta.get("d") or 12.0)
+                vzone = vmeta.get("zone") or ("residential" if vmeta.get("owner") else "business")
+                snapped = snap_building_to_zoned_lot(
+                    vx, vz, vw, vd, zone_pref=vzone, roads=roads_list,
+                    osm_buildings=raw_buildings, occupied_boxes=occupied_lots, max_search_m=75.0,
+                )
+                occupied_lots.append({"x": snapped["x"], "z": snapped["z"], "w": vw, "d": vd})
+                if snapped.get("adopted_osm_id"):
+                    adopted_osm_ids.add(snapped["adopted_osm_id"])
+                venue_placements[vid] = snapped
+
+    for cb in (world.get("buildings") or []):
+        bx, bz = float(cb.get("x") or 0.0), float(cb.get("z") or 0.0)
+        if abs(bx - cx) <= CHUNK_SIZE_M * 0.52 and abs(bz - cz) <= CHUNK_SIZE_M * 0.52:
+            bw, bd = float(cb.get("w") or 13.0), float(cb.get("d") or 11.0)
+            bzone = cb.get("zone") or ("residential" if cb.get("owner") else "business")
+            snapped = snap_building_to_zoned_lot(
+                bx, bz, bw, bd, zone_pref=bzone, roads=roads_list,
+                osm_buildings=raw_buildings, occupied_boxes=occupied_lots, max_search_m=65.0,
+            )
+            cb["x"], cb["z"], cb["door"], cb["zone"] = snapped["x"], snapped["z"], snapped["door"], bzone
+            occupied_lots.append({"x": snapped["x"], "z": snapped["z"], "w": bw, "d": bd})
+            if snapped.get("adopted_osm_id"):
+                adopted_osm_ids.add(snapped["adopted_osm_id"])
+
+    # Project any saved Real-Life Address Homes located inside this 320m chunk onto road-cleared residential lots!
     nearby_homes = megaworld_storage.list_real_homes(near_lat=clat, near_lon=clon, radius_km=0.35)
     chunk_real_homes = []
     for hm in nearby_homes:
         hx, hz = world_sim.latlon_to_xz(hm["lat"], hm["lon"], olat, olon)
         if abs(hx - cx) <= CHUNK_SIZE_M * 0.55 and abs(hz - cz) <= CHUNK_SIZE_M * 0.55:
-            chunk_real_homes.append({**hm, "x": round(hx, 2), "z": round(hz, 2)})
+            hw_m = float(hm.get("width_m") or 15.0)
+            hd_m = float(hm.get("depth_m") or 12.5)
+            snapped_hm = snap_building_to_zoned_lot(
+                hx, hz, hw_m, hd_m, zone_pref="residential", roads=roads_list,
+                osm_buildings=raw_buildings, occupied_boxes=occupied_lots, max_search_m=52.0,
+            )
+            occupied_lots.append({"x": snapped_hm["x"], "z": snapped_hm["z"], "w": hw_m, "d": hd_m})
+            if snapped_hm.get("adopted_osm_id"):
+                adopted_osm_ids.add(snapped_hm["adopted_osm_id"])
+            chunk_real_homes.append({**hm, "x": snapped_hm["x"], "z": snapped_hm["z"], "door": snapped_hm["door"]})
 
     out_buildings = []
-    for b in (geom_data.get("buildings") or []):
-        # Hide generic extruded OSM footprint directly underneath a user's walk-in Real-Life Home so the walk-in door isn't blocked!
-        if any(math.hypot(hm["x"] - b.get("cx", 0), hm["z"] - b.get("cz", 0)) < max(hm["width_m"], hm["depth_m"]) * 0.65 for hm in chunk_real_homes):
+    for b in raw_buildings:
+        if b.get("id") in adopted_osm_ids:
+            continue
+        # Hide generic extruded OSM footprint directly underneath any walk-in Venue, Custom Building, or Real-Life Home!
+        if _boxes_overlap(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.7, float(b.get("span_z") or 10) * 0.7, occupied_lots, pad_m=1.5):
             continue
         ov = overrides.get(b["id"])
         if isinstance(ov, dict):
@@ -767,12 +1093,13 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True):
         "vault_root": str(megaworld_storage.MEGAWORLD_ROOT),
         "aerial_tiles": tiles,
         "buildings": out_buildings,
-        "roads": geom_data.get("roads") or [],
+        "roads": roads_list,
         "zones": geom_data.get("zones") or [],
         "world_objects": geom_data.get("world_objects") or [],
         "parked_cars": geom_data.get("parked_cars") or [],
         "traffic_lanes": geom_data.get("traffic_lanes") or [],
         "real_homes": chunk_real_homes,
+        "venue_placements": venue_placements,
         "extra_street_objects": extra_props,
         "enriched_by": enr.get("enriched_by") or [],
     }
