@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from . import assign, audit, config, desk, dispatch, persona, remote, webtools
+from . import assign, audit, config, desk, dispatch, persona, remote, webtools, world_sim
 
 MAX_AGENTS = 4
 LOUNGE_MAX_MESSAGES = 60
@@ -2383,115 +2383,39 @@ def autonomous_world_tick(app, force=False):
 
     with _lock:
         w = _lounge.setdefault("world", _default_world())
-        bldgs = list(w.get("buildings") or [])
+        world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
         decs = w.setdefault("decisions", [])
         for idx, ag in enumerate(AGENT_ROSTER):
             nm = ag["name"]
             if nm in busy_names or nm == ctrl_name:
                 continue
             pet = _lounge["pets"].get(nm) or {}
-            energy = int(pet.get("energy", 80))
-            happy = int(pet.get("happiness", 80))
-            spark = int(pet.get("spark", 80))
-            career = pet.get("career") or _DEFAULT_CAREERS.get(nm, SENTIENT_CAREERS[0])
-            c_title = str(career.get("title") or "Explorer")
-            c_low = c_title.lower()
-            cur_loc = str((w["agents"].get(nm) or {}).get("location") or "office")
-
-            # Sims-style Needs + Sentient Career Decision Tree
-            in_car = False
-            tx, tz = 0.0, 0.0
-            loc = "office"
-            activity = "Hanging out"
-            reason = ""
-            thought = ""
-            boost = {}
-
-            if energy < 54:
-                loc = "home"
-                tx, tz = (-34.0 + (idx % 2) * 2.4, -8.0 if idx % 2 == 0 else 16.0)
-                activity = "🏡 Recharging at Home"
-                reason = f"Energy low ({energy}%) — heading home to rest"
-                thought = "Need a quick recharge at home."
-                boost = {"energy": 18, "happiness": 6, "xp": 4}
-            elif happy < 68:
-                loc = "pool"
-                tx, tz = (-4.0 + idx * 2.6, 35.5)
-                activity = "🏊 Relaxing at SunDeck Pool"
-                reason = f"Mood dip ({happy}%) — hitting SunDeck Pool to unwind"
-                thought = "Poolside sun will boost my mood!"
-                boost = {"happiness": 16, "energy": 6, "xp": 5}
-            elif spark < 70:
-                dc = next((b for b in bldgs if b.get("kind") in ("data_center", "robotics_lab")), None)
-                if dc:
-                    loc = dc.get("kind")
-                    tx, tz = float(dc.get("x", 0.0)), float(dc.get("z", 0.0)) + 2.0
-                    activity = f"{dc.get('emoji','🖥️')} Tinkering at {dc.get('label')}"
-                    reason = f"Spark low ({spark}%) — optimizing systems at {dc.get('label')}"
-                    thought = f"Let's tune {dc.get('label')} for inspiration."
-                else:
-                    loc = "gym"
-                    tx, tz = (33.0 + (idx % 2) * 2.0, 20.0 + idx * 1.4)
-                    activity = "🏋️ Training at IronWorks Gym"
-                    reason = f"Spark low ({spark}%) — getting a pump at IronWorks Gym"
-                    thought = "Time for a quick gym session."
-                boost = {"spark": 15, "happiness": 6, "xp": 6}
-            else:
-                # High vitals: live out sentient career or free-roam the city!
-                roll = (seed + idx * 7) % 5
-                if ("police" in c_low or "racer" in c_low or "fire" in c_low) and roll in (0, 1, 2):
-                    in_car = True
-                    patrol_pts = [(-18.0, 16.0), (18.0, 16.0), (18.0, -16.0), (-18.0, -16.0), (0.0, 16.0)]
-                    tx, tz = patrol_pts[(seed + idx) % len(patrol_pts)]
-                    loc = "roaming"
-                    activity = f"{career.get('emoji','🚔')} {c_title} Street Patrol"
-                    reason = f"Living as {c_title} — cruising the city boulevard"
-                    thought = "Keeping the downtown streets lively!"
-                    boost = {"happiness": 8, "spark": 6, "xp": 7}
-                elif roll == 1 and bldgs:
-                    pick_b = bldgs[(seed + idx) % len(bldgs)]
-                    loc = pick_b.get("kind") or "custom"
-                    tx, tz = float(pick_b.get("x", 0.0)), float(pick_b.get("z", 0.0)) + 1.8
-                    activity = f"{pick_b.get('emoji','🏗️')} Visiting {pick_b.get('label')}"
-                    reason = f"Free-roam curiosity — checking out {pick_b.get('label')}"
-                    thought = f"Checking in on {pick_b.get('label')}."
-                    boost = {"spark": 8, "happiness": 8, "xp": 6}
-                else:
-                    zone_keys = [k for k in ("store", "gym", "pool", "home", "office") if k != cur_loc]
-                    pick_k = zone_keys[(seed + idx * 3) % len(zone_keys)]
-                    z = WORLD_ZONES[pick_k]
-                    loc = pick_k
-                    tx = z["x"] + ((idx - 1.5) * 2.0)
-                    tz = z["z"] + ((idx % 2) * 1.8)
-                    activity = f"{z['emoji']} Hanging out at {z['label']}"
-                    reason = f"Free-roam decision — headed to {z['label']}"
-                    thought = f"Feeling like visiting {z['label']}!"
-                    boost = {"happiness": 7, "spark": 5, "xp": 5}
-
+            dec = world_sim.compute_sims_decision(nm, idx, pet, w, AGENT_ROSTER, seed)
             rec = w["agents"].setdefault(nm, {})
-            rec["location"] = loc
-            rec["tx"] = round(max(-56.0, min(56.0, tx)), 2)
-            rec["tz"] = round(max(-56.0, min(56.0, tz)), 2)
-            rec["in_car"] = in_car
-            rec["activity"] = activity
-            rec["decision_reason"] = reason
-            rec["thought"] = thought
+            rec["location"] = dec["location"]
+            rec["tx"] = dec["tx"]
+            rec["tz"] = dec["tz"]
+            rec["route"] = dec["route"]
+            rec["in_car"] = dec["in_car"]
+            rec["activity"] = dec["activity"]
+            rec["decision_reason"] = dec["reason"]
+            rec["thought"] = dec["thought"]
             rec["updated"] = now
 
             entry = {
                 "id": "dec-" + uuid.uuid4().hex[:8],
                 "at": now,
                 "agent": nm,
-                "emoji": career.get("emoji", "✨"),
-                "career": c_title,
-                "location": loc,
-                "activity": activity,
-                "reason": reason,
-                "in_car": in_car,
+                "emoji": dec["emoji"],
+                "career": dec["career"],
+                "location": dec["location"],
+                "activity": dec["activity"],
+                "reason": dec["reason"],
+                "in_car": dec["in_car"],
             }
             decs.append(entry)
             del decs[:-14]
-            made.append((nm, entry, boost))
+            made.append((nm, entry, dec["boost"]))
 
     for nm, entry, boost in made:
         if boost:
@@ -2548,8 +2472,8 @@ def _add_world_building(kind="custom", label="", emoji="", x=None, z=None, built
         w = _lounge.setdefault("world", _default_world())
         bldgs = w.setdefault("buildings", [])
         if x is not None and z is not None:
-            bx = round(max(-54.0, min(54.0, float(x))), 2)
-            bz = round(max(-54.0, min(54.0, float(z))), 2)
+            bx = round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(x))), 2)
+            bz = round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(z))), 2)
         elif bp.get("default_pos"):
             bx, bz = bp["default_pos"]
             # Nudge if a building already occupies that exact lot
@@ -2652,7 +2576,9 @@ def snapshot(app, ctx):
         if dv.get("active") and time.time() > float(dv.get("until") or 0):
             dv["active"] = False
             _dispatcher_visit["active"] = False
-        w_snap = json.loads(json.dumps(_lounge.get("world") or _default_world()))
+        w_cur = _lounge.setdefault("world", _default_world())
+        world_sim.ensure_sim_state(w_cur, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+        w_snap = json.loads(json.dumps(w_cur))
         # Enforce automatic return to Office HQ whenever an agent has an active Dispatch job!
         for idx, s in enumerate(slots):
             nm = s.get("name")
@@ -2683,6 +2609,8 @@ def snapshot(app, ctx):
             ],
             "world": w_snap,
             "world_zones": WORLD_ZONES,
+            "world_districts": world_sim.DISTRICTS,
+            "world_venues": world_sim.CITY_VENUES,
             "building_blueprints": BUILDING_BLUEPRINTS,
             "sentient_careers": SENTIENT_CAREERS,
             "layout": json.loads(json.dumps(_lounge["layout"])),
@@ -2999,15 +2927,17 @@ def lounge_action(app, body, ctx):
                 if nm in busy_names and loc != "office":
                     continue
                 rec = w["agents"].setdefault(nm, {"location": "office", "x": 0.0, "z": 0.0, "tx": 0.0, "tz": 0.0, "in_car": False, "activity": ""})
-                tx = float(b["x"]) if "x" in b and b["x"] is not None else (zone["x"] + ((idx - 1.5) * 2.2) if zone else 0.0)
-                tz = float(b["z"]) if "z" in b and b["z"] is not None else (zone["z"] + ((idx % 2) * 2.2) if zone else 0.0)
-                tx = round(max(-56.0, min(56.0, tx)), 2)
-                tz = round(max(-56.0, min(56.0, tz)), 2)
-                rec["location"] = loc if zone else "roaming"
+                venue = world_sim.resolve_venue(loc, nm, w.get("buildings"))
+                tx = float(b["x"]) if "x" in b and b["x"] is not None else (venue["x"] + ((idx - 1.5) * 2.2))
+                tz = float(b["z"]) if "z" in b and b["z"] is not None else (venue["z"] + ((idx % 2) * 2.2))
+                tx = round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, tx)), 2)
+                tz = round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, tz)), 2)
+                rec["location"] = loc if (zone or loc in world_sim.CITY_VENUES or loc in world_sim.DISTRICTS) else "roaming"
+                rec["route"] = world_sim.plan_waypoint_route(float(rec.get("x", 0.0)), float(rec.get("z", 0.0)), tx, tz)
                 rec["x"], rec["z"] = tx, tz
                 rec["tx"], rec["tz"] = tx, tz
                 rec["in_car"] = bool(b.get("in_car", False))
-                rec["activity"] = f"{zone['emoji']} {zone['label']}" if zone else "Exploring Town"
+                rec["activity"] = f"{venue.get('emoji','🌍')} {venue.get('label','Exploring Town')}" if loc != "roaming" else "Exploring Town"
                 moved.append(nm)
             if moved and zone:
                 _lounge["messages"].append({
@@ -3137,8 +3067,8 @@ def lounge_action(app, body, ctx):
                 "kind": kind,
                 "label": _short(b.get("label") or lbl, 32),
                 "emoji": _short(b.get("emoji") or em, 4),
-                "x": round(max(-60.0, min(60.0, float(b.get("x") or 0.0))), 2),
-                "z": round(max(-60.0, min(60.0, float(b.get("z") or 0.0))), 2),
+                "x": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("x") or 0.0))), 2),
+                "z": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("z") or 0.0))), 2),
                 "color": _safe_color(b.get("color"), col),
                 "placed_by": decorator,
                 "at": time.time(),
@@ -3159,6 +3089,12 @@ def lounge_action(app, body, ctx):
             on = w["autonomy"]
         _save_lounge()
         return {"ok": True, "autonomy": on, "world": _lounge["world"]}
+    if action == "world_weather":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            mode = world_sim.set_weather(w, str(b.get("weather") or ""))
+        _save_lounge()
+        return {"ok": True, "weather": mode, "world": _lounge["world"]}
     if action == "world_interact":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
         actor_nm = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
@@ -3388,10 +3324,28 @@ def state(app):
         return {"running": 0, "idle": MAX_AGENTS, "max": MAX_AGENTS}
 
 
+def world_state(app, ctx):
+    """Lightweight high-frequency state sync for the 1km² Three.js 3D World."""
+    _load_lounge()
+    _tick_pets()
+    with _lock:
+        w = _lounge.setdefault("world", _default_world())
+        world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+        return {
+            "ok": True,
+            "world": json.loads(json.dumps(w)),
+            "pets": json.loads(json.dumps(_lounge["pets"])),
+            "districts": world_sim.DISTRICTS,
+            "venues": world_sim.CITY_VENUES,
+            "now": time.time(),
+        }
+
+
 def routes(app):
     return {
         ("GET", "/api/office"): lambda a, p, ctx: snapshot(a, ctx),
         ("GET", "/api/office/debrief"): lambda a, p, ctx: debrief(a, ctx),
+        ("GET", "/api/world/state"): lambda a, p, ctx: world_state(a, ctx),
         ("POST", "/api/office/note"): lambda a, p, ctx: note(a, p, ctx),
         ("POST", "/api/office/lounge"): lambda a, p, ctx: lounge_action(a, p, ctx),
     }

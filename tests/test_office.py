@@ -831,7 +831,16 @@ class OfficeSnapshot(unittest.TestCase):
                 sim = office.lounge_action(_App, {"action": "world_sim_tick"}, {"actor": "local"})
                 self.assertTrue(sim["ok"])
                 self.assertGreaterEqual(len(sim["decisions"]), 2)
-                self.assertEqual(office._lounge["world"]["agents"]["Vega"]["location"], "home")
+                self.assertEqual(office._lounge["world"]["agents"]["Vega"]["location"], "home_vega")
+                self.assertTrue(office._lounge["world"]["agents"]["Vega"].get("route"))
+                # Weather cycling & fast /api/world/state endpoint
+                wth = office.lounge_action(_App, {"action": "world_weather", "weather": "rain"}, {"actor": "local"})
+                self.assertTrue(wth["ok"])
+                self.assertEqual(wth["weather"], "rain")
+                ws = office.world_state(_App, {"actor": "local"})
+                self.assertTrue(ws["ok"])
+                self.assertIn("downtown", ws["districts"])
+                self.assertIn("Atlas", ws["world"]["relationships"])
                 # Interactive world activity boosts vitals
                 inter = office.lounge_action(_App, {"action": "world_interact", "agent": "Atlas", "kind": "swim"}, {"actor": "local"})
                 self.assertTrue(inter["ok"])
