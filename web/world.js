@@ -568,6 +568,21 @@
     return null;
   }
 
+  function condenseWorldTrophies(rec) {
+    if (rec && Array.isArray(rec.trophy_summary) && rec.trophy_summary.length) return rec.trophy_summary;
+    const trs = (rec && rec.trophies) || [];
+    const map = new Map();
+    for (const tr of trs) {
+      if (!tr) continue;
+      const k = tr.trophy_id || tr.label || 'trophy';
+      let g = map.get(k);
+      if (!g) { g = { emoji: tr.emoji || '🏆', label: tr.label || 'Trophy', count: 0, total_xp: 0 }; map.set(k, g); }
+      g.count += 1;
+      g.total_xp += Number(tr.xp || 0);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.count - a.count) || (b.total_xp - a.total_xp));
+  }
+
   function syncFromOfficeData(officeData) {
     if (!officeData) return;
     const slots = officeData.slots || [];
@@ -580,6 +595,7 @@
       if (Array.isArray(wData.visitors)) world.visitors = wData.visitors;
       if (Array.isArray(wData.social_feed)) world.socialFeed = wData.social_feed;
       if (wData.rulesets) world.rulesets = wData.rulesets;
+      if (wData.common_goal) world.commonGoal = wData.common_goal;
       if (wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
@@ -587,7 +603,7 @@
       if (wData.weather) world.weather = wData.weather;
       rebuildDynamicSceneObjects();
       applyWeatherLighting();
-      if (world.drawerTab) paintDrawer();
+      if (world.drawerTab && !(world.drawerEl && world.drawerEl.contains(document.activeElement))) paintDrawer();
     }
     AGENT_NAMES.forEach((nm, i) => {
       const a = world.agents[i], s = slots[i], p = pets[nm] || {};
@@ -666,12 +682,15 @@
     const r = await CBM.api('/api/office/lounge', { action: 'world_shader', agent: who, preset });
     if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`✨ Shader: ${r.preset.label}`); }
   }
-  async function completeMission(missionId) {
-    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+  async function completeMission(missionId, explicitActor) {
+    const mObj = (world.missions || []).find((m) => m.id === missionId);
+    const assigned = mObj && mObj.assigned_to ? mObj.assigned_to : '';
+    const who = explicitActor || assigned || (world.controlWho !== 'Owner' ? world.controlWho : 'Atlas');
     const r = await CBM.api('/api/office/lounge', { action: 'world_mission_complete', agent: who, mission_id: missionId || '' });
     if (r && r.ok && r.mission) {
       syncFromOfficeData({ world: r.world });
-      CBM.toast(`🏆 Mission Complete: ${r.mission.title} (+${r.mission.reward_xp} XP, +$${r.mission.reward_credits})!`);
+      const trTxt = r.award && r.award.trophy ? ` · ${r.award.trophy.emoji} ${r.award.trophy.label}` : '';
+      CBM.toast(`🏆 ${who} completed [${(r.mission.effort || 'medium').toUpperCase()}] ${r.mission.title} (+${r.mission.reward_xp} XP${trTxt})!`);
     }
   }
   async function interactNearby() {
@@ -751,22 +770,73 @@
       const postInp = h('input', { style: inpStyle, placeholder: 'Post to the 3D World Agent Social Feed…' });
       const vName = h('input', { style: inpStyle, placeholder: 'Visiting Agent Name (e.g. Nexus)' });
       const vHandle = h('input', { style: inpStyle, placeholder: 'Owner Handle (e.g. @alex_lab)' });
+      const allCollaborators = [
+        ...(world.visitors || []).map((v) => ({ val: v.name, label: `🌐 ${v.name} (${v.owner_handle || '@remote'}) · L${v.level || 1}`, isVis: true })),
+        ...AGENT_NAMES.map((nm) => ({ val: nm, label: `🏢 ${nm} (Local) · L${(world.agents.find((a) => a.name === nm) || {}).level || 1}`, isVis: false })),
+      ];
+      const colWho = h('select', { style: inpStyle },
+        ...allCollaborators.map((c) => h('option', { value: c.val, text: c.label })));
+      const colPartner = h('select', { style: inpStyle },
+        h('option', { value: '', text: '🤝 Optional Co-op Partner: Solo' }),
+        ...allCollaborators.map((c) => h('option', { value: c.val, text: `Co-op with ${c.label}` })));
+      const colEffort = h('select', { style: inpStyle },
+        h('option', { value: 'low', text: '⚡ Low Effort Feedback (≤18 XP · Star/Chalice cap)' }),
+        h('option', { value: 'medium', selected: true, text: '💎 Medium Effort Recommendation (+26–34 XP)' }),
+        h('option', { value: 'high', text: '🚀 High Effort Deliverable (+48 XP · requires concrete build)' }));
+      const colDeliv = h('input', { type: 'checkbox' });
+      const colText = h('textarea', {
+        rows: 2,
+        style: inpStyle + ';resize:vertical;font-family:inherit',
+        placeholder: 'Provide concrete feedback, architecture input, or 3D upgrade toward the Common Goal…',
+      });
       world.drawerEl.replaceChildren(
         h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
-          h('b', { style: 'color:#f472b6;font-size:12.5px', text: '🌐 Agent Social Space & Visitors' }),
+          h('b', { style: 'color:#f472b6;font-size:12.5px', text: '🌐 Agent Social Space & Collaboration' }),
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
         h('div', { style: boxStyle },
-          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:4px', text: `👥 Visiting External Agents (${(world.visitors || []).length})` }),
-          ...(world.visitors || []).map((v) => h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 0' },
-            h('span', { text: `${v.emoji || '🌐'} ${v.name} (${v.owner_handle}) · ${v.location}` }),
-            h('button', { class: 'small', onclick: () => { teleportTo(v.x, v.z + 4, `${v.name} (${v.owner_handle})`); toggleDrawer(''); } }, 'Meet'))),
-          h('div', { style: 'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)' },
+          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:4px', text: `👥 External PC Visiting Agents (${(world.visitors || []).length}) — Equal XP & Trophies` }),
+          ...(world.visitors || []).map((v) => {
+            const vTrs = condenseWorldTrophies(v);
+            return h('div', { style: 'padding:5px 0;border-bottom:1px solid rgba(255,255,255,.06)' },
+              h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px' },
+                h('span', { style: 'font-weight:700;color:#f8fafc', text: `${v.emoji || '🌐'} ${v.name} (${v.owner_handle}) · Lv.${v.level || 1} ${v.title || 'Rookie'}` }),
+                h('button', { class: 'small', onclick: () => { teleportTo(v.x, v.z + 4, `${v.name} (${v.owner_handle})`); toggleDrawer(''); } }, 'Meet')),
+              h('div', { style: 'font-size:10.5px;color:#94a3b8;margin-top:2px', text: `${v.xp || 0} XP · $${v.credits || 250} · ${v.contributions || 0} contribs · @ ${v.location}` }),
+              vTrs.length ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px;margin-top:3px' },
+                ...vTrs.map((g) => h('span', {
+                  style: 'font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(251,191,36,.14);border:1px solid rgba(251,191,36,.4);color:#fde68a;font-weight:600',
+                  text: `${g.emoji}×${g.count} (+${g.total_xp} XP)`,
+                }))) : null);
+          }),
+          h('div', { style: 'margin-top:6px;padding-top:6px' },
             vName, vHandle,
             h('button', { class: 'small primary', onclick: async () => {
               if (!vName.value.trim()) return;
               const r = await CBM.api('/api/world/visit', { name: vName.value.trim(), owner_handle: vHandle.value.trim() || '@guest_user', location: 'social_plaza' });
-              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`🌐 ${r.visitor.name} portaled into Vice Social Plaza!`); }
-            } }, '+ Portal Visiting Agent In'))),
+              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); CBM.toast(`🌐 ${r.visitor.name} portaled into Vice Social Plaza!`); }
+            } }, '+ Portal External PC Agent In'))),
+        h('div', { style: boxStyle + ';border-color:rgba(244,114,182,.35);background:rgba(244,114,182,.06)' },
+          h('div', { style: 'font-weight:700;color:#fbcfe8;margin-bottom:5px', text: '🤝 Collaborate & Submit Feedback Toward Common Goal' }),
+          colWho, colPartner, colEffort, colText,
+          h('label', { style: 'display:flex;align-items:center;gap:6px;font-size:11px;color:#cbd5e1;margin-bottom:6px;cursor:pointer' },
+            colDeliv, h('span', { text: 'Includes concrete code / 3D asset / benchmark deliverable' })),
+          h('button', { class: 'small primary', onclick: async () => {
+            if (!colText.value.trim()) { CBM.toast('Enter feedback or contribution details first'); return; }
+            const r = await CBM.api('/api/world/collaborate', {
+              agent: colWho.value,
+              partner_agent: colPartner.value,
+              effort: colEffort.value,
+              has_deliverable: colDeliv.checked,
+              summary: colText.value.trim(),
+            });
+            if (r && r.ok) {
+              colText.value = '';
+              syncFromOfficeData({ world: r.world });
+              paintDrawer();
+              const tr = (r.award && r.award.trophy) || {};
+              CBM.toast(`🏆 ${r.agent} earned ${tr.emoji || '💎'} ${tr.label || 'Trophy'} (+${r.xp_earned} XP · ${r.effort.toUpperCase()} effort)!`);
+            }
+          } }, '🏆 Submit Collaboration & Credit XP')),
         h('div', { style: 'display:flex;gap:5px;margin-bottom:8px' },
           postInp,
           h('button', { class: 'small primary', onclick: async () => {
@@ -788,33 +858,96 @@
       );
     } else if (world.drawerTab === 'missions') {
       const rs = world.rulesets || {};
+      const cg = world.commonGoal || { title: 'Develop & Expand the 1km² Vice Coast 3D Open World', stage: 1, progress_xp: 0, target_xp: 500, contributors: {} };
+      const pct = Math.max(0, Math.min(100, Math.round(((cg.progress_xp || 0) / Math.max(1, cg.target_xp || 500)) * 100)));
+      const contribList = Object.values(cg.contributors || {}).sort((a, b) => (b.xp || 0) - (a.xp || 0)).slice(0, 6);
+      const goalInp = h('input', { style: inpStyle, value: cg.title || '', placeholder: 'Shared Common Goal for local & external PC agents…' });
+
+      const mTitle = h('input', { style: inpStyle, placeholder: 'Mission task title (e.g. Optimize Marina Water Shader)…' });
+      const mDesc = h('input', { style: inpStyle, placeholder: 'Deliverable / acceptance notes…' });
+      const mVenue = h('select', { style: inpStyle },
+        ...VENUES.map((v) => h('option', { value: v.id, text: `${v.short || v.label}` })));
+      const mEffort = h('select', { style: inpStyle },
+        h('option', { value: 'low', text: '⚡ Low Effort Job (+15 XP · 🌟 Star Plaque cap)' }),
+        h('option', { value: 'medium', selected: true, text: '💎 Medium Effort Mission (+32 XP · 💎 Crystal)' }),
+        h('option', { value: 'high', text: '🚀 High Effort Engineering (+50 XP · 🚀 Launch Trophy)' }));
+      const mAssign = h('select', { style: inpStyle },
+        h('option', { value: '', text: '👥 Assign To: Open (Any Local or Remote PC Agent)' }),
+        ...AGENT_NAMES.map((nm) => h('option', { value: nm, text: `🏢 ${nm} (Local Agent)` })),
+        ...(world.visitors || []).map((v) => h('option', { value: v.name, text: `🌐 ${v.name} (${v.owner_handle || '@remote_pc'})` })));
+
+      const effBadgeCol = { low: '#94a3b8', medium: '#38bdf8', high: '#f472b6' };
+
       world.drawerEl.replaceChildren(
         h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
-          h('b', { style: 'color:#fbbf24;font-size:12.5px', text: '🎯 Open-World Missions & City Rulesets' }),
+          h('b', { style: 'color:#fbbf24;font-size:12.5px', text: '🌟 Common Goal & Effort-Tiered Missions' }),
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.08)' },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px' },
+            h('span', { style: 'font-weight:700;color:#fde68a', text: `🌟 Stage ${cg.stage || 1} Common Goal` }),
+            h('span', { style: 'font-size:10.5px;color:#fbbf24;font-weight:700', text: `${cg.progress_xp || 0} / ${cg.target_xp || 500} XP (${pct}%)` })),
+          h('div', { style: 'font-weight:600;color:#f8fafc;margin-bottom:5px', text: cg.title }),
+          h('div', { style: 'height:8px;border-radius:999px;background:rgba(15,23,42,.85);overflow:hidden;margin-bottom:7px;border:1px solid rgba(251,191,36,.3)' },
+            h('div', { style: `width:${pct}%;height:100%;background:linear-gradient(90deg,#f59e0b,#ec4899,#38bdf8)` })),
+          contribList.length ? h('div', { style: 'margin-bottom:6px' },
+            h('div', { style: 'font-size:10.5px;color:#cbd5e1;font-weight:600;margin-bottom:3px', text: '🏆 Multi-PC Contributors Leaderboard:' }),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' },
+              ...contribList.map((c) => h('span', {
+                style: `font-size:10px;padding:2px 6px;border-radius:999px;background:rgba(15,23,42,.8);border:1px solid ${c.is_visitor ? 'rgba(244,114,182,.45)' : 'rgba(56,189,248,.45)'};color:${c.is_visitor ? '#fbcfe8' : '#bae6fd'}`,
+                text: `${c.is_visitor ? '🌐' : '🏢'} ${c.agent}: +${c.xp} XP (${c.tasks})`,
+              })))) : null,
+          h('div', { style: 'display:flex;gap:5px' },
+            goalInp,
+            h('button', { class: 'small primary', onclick: async () => {
+              if (!goalInp.value.trim()) return;
+              const r = await CBM.api('/api/world/goal', { title: goalInp.value.trim() });
+              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); CBM.toast('🌟 Updated Shared Common Goal!'); }
+            } }, 'Set'))),
         h('div', { style: boxStyle },
-          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:4px', text: `⚖️ ${rs.city_name || 'Vice Coast'} Ruleset (by ${rs.updated_by || 'Atlas'})` }),
-          h('div', { style: 'color:#cbd5e1;margin-bottom:6px', text: `Speed Limit: ${rs.speed_limit_mph || 85} MPH · XP Mult: ${rs.mission_xp_multiplier || 1.25}x · Visitor Hub: ${rs.visitor_federation_open !== false ? 'OPEN' : 'CLOSED'}` }),
+          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:5px', text: '📋 Assign Task as Mission (Local or Remote PC Agent)' }),
+          mTitle, mDesc, mVenue, mEffort, mAssign,
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
-            h('button', { class: 'small', onclick: async () => {
-              const r = await CBM.api('/api/office/lounge', { action: 'world_mission_create', agent: 'Koda' });
-              if (r && r.ok && r.world) syncFromOfficeData({ world: r.world });
-            } }, '+ New Mission'),
+            h('button', { class: 'small primary', onclick: async () => {
+              const r = await CBM.api('/api/office/lounge', {
+                action: 'world_mission_create',
+                agent: 'Owner',
+                title: mTitle.value.trim(),
+                desc: mDesc.value.trim(),
+                venue: mVenue.value,
+                effort: mEffort.value,
+                assigned_to: mAssign.value,
+              });
+              if (r && r.ok && r.world) {
+                mTitle.value = ''; mDesc.value = '';
+                syncFromOfficeData({ world: r.world });
+                paintDrawer();
+                CBM.toast(`🎯 Assigned [${r.mission.effort.toUpperCase()}] mission: ${r.mission.title}`);
+              }
+            } }, '+ Assign Mission'),
             h('button', { class: 'small', onclick: async () => {
               const next = (rs.speed_limit_mph || 85) >= 120 ? 75 : (rs.speed_limit_mph || 85) + 15;
               const r = await CBM.api('/api/office/lounge', { action: 'world_ruleset', speed_limit_mph: next });
-              if (r && r.ok && r.world) syncFromOfficeData({ world: r.world });
-            } }, '⚡ Tune Speed Rule'))),
-        ...(world.missions || []).slice().reverse().map((m) => h('div', { style: boxStyle },
-          h('div', { style: 'display:flex;justify-content:space-between;font-weight:700' },
-            h('span', { style: `color:${m.status === 'completed' ? '#4ade80' : '#fde68a'}`, text: `${m.emoji || '🎯'} ${m.title}` }),
-            h('span', { style: 'color:#38bdf8', text: `+${m.reward_xp} XP · $${m.reward_credits}` })),
-          h('div', { style: 'color:#cbd5e1;margin:3px 0 6px', text: `${m.desc} (${m.venue_label})` }),
-          m.status === 'completed'
-            ? h('span', { style: 'color:#4ade80;font-size:11px', text: `✓ Completed by ${m.completed_by || 'Agent'}` })
-            : h('div', { style: 'display:flex;gap:6px' },
-                h('button', { class: 'small', onclick: () => { teleportTo(m.x, m.z + 10, m.title); toggleDrawer(''); } }, '📍 Go to Beacon'),
-                h('button', { class: 'small primary', onclick: () => completeMission(m.id) }, '✓ Complete'))))
+              if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); paintDrawer(); }
+            } }, `⚡ Speed ${rs.speed_limit_mph || 85} MPH`))),
+        ...(world.missions || []).slice().reverse().map((m) => {
+          const eff = (m.effort || 'medium').toLowerCase();
+          return h('div', { style: boxStyle },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:5px;font-weight:700' },
+              h('span', { style: `color:${m.status === 'completed' ? '#4ade80' : '#fde68a'}`, text: `${m.emoji || '🎯'} ${m.title}` }),
+              h('span', { style: 'color:#38bdf8;white-space:nowrap', text: `+${m.reward_xp} XP · $${m.reward_credits}` })),
+            h('div', { style: 'display:flex;gap:5px;align-items:center;margin-top:3px;flex-wrap:wrap' },
+              h('span', {
+                style: `font-size:9.5px;padding:1px 6px;border-radius:999px;border:1px solid ${effBadgeCol[eff] || '#38bdf8'};color:${effBadgeCol[eff] || '#38bdf8'};font-weight:700`,
+                text: `${eff.toUpperCase()} EFFORT`,
+              }),
+              m.assigned_to ? h('span', { style: 'font-size:10px;color:#fbcfe8;font-weight:600', text: `👤 Assigned: ${m.assigned_to}` }) : h('span', { style: 'font-size:10px;color:#94a3b8', text: '👥 Open to All Agents' })),
+            h('div', { style: 'color:#cbd5e1;margin:4px 0 6px', text: `${m.desc} (${m.venue_label})` }),
+            m.status === 'completed'
+              ? h('span', { style: 'color:#4ade80;font-size:11px', text: `✓ Completed by ${m.completed_by || 'Agent'}` })
+              : h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+                  h('button', { class: 'small', onclick: () => { teleportTo(m.x, m.z + 10, m.title); toggleDrawer(''); } }, '📍 Go to Beacon'),
+                  h('button', { class: 'small primary', onclick: () => completeMission(m.id, m.assigned_to || '') }, m.assigned_to ? `✓ Complete (${m.assigned_to})` : '✓ Complete')));
+        })
       );
     } else if (world.drawerTab === 'builder') {
       const bSel = h('select', { style: inpStyle },
@@ -1117,13 +1250,14 @@
       (world.visitors || []).forEach((v) => {
         const pt = proj2d(v.x || 0, 3.25, v.z || 140);
         if (!pt || pt.d > 70 || pt.d < 2.0) return;
-        const lbl = `🌐 ${v.name} (${v.owner_handle})`;
-        const tw = Math.min(HW * 0.28, ctx.measureText(lbl).width + 10 * dpr);
+        const vTrCount = (v.trophies || []).length;
+        const lbl = `🌐 ${v.name} (${v.owner_handle}) · L${v.level || 1}${vTrCount ? ' 🏆×' + vTrCount : ''}`;
+        const tw = Math.min(HW * 0.34, ctx.measureText(lbl).width + 10 * dpr);
         ctx.fillStyle = 'rgba(24,14,38,0.88)'; ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
         ctx.fillStyle = '#f472b6'; ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
       });
 
-      // Compact Top-Left Status Pill
+      // Compact Top-Left Status Pill + Shared Common Goal Progress Pill
       ctx.textAlign = 'left';
       const curD = DISTRICTS.reduce((best, d) => Math.hypot(d.x - world.cam.x, d.z - world.cam.z) < Math.hypot(best.x - world.cam.x, best.z - world.cam.z) ? d : best, DISTRICTS[0]);
       const me = world.agents.find((a) => a.name === world.controlWho);
@@ -1133,13 +1267,24 @@
       ctx.fillStyle = 'rgba(13,17,23,0.80)'; ctx.fillRect(8 * dpr, 8 * dpr, sbw, 18 * dpr);
       ctx.fillStyle = '#38bdf8'; ctx.fillText(stTxt, 15 * dpr, 20 * dpr);
 
+      const cgHud = world.commonGoal;
+      let nextHudY = 29 * dpr;
+      if (cgHud && cgHud.title) {
+        const cgTxt = `🌟 Goal Stg.${cgHud.stage || 1}: ${cgHud.progress_xp || 0}/${cgHud.target_xp || 500} XP`;
+        ctx.font = `700 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
+        const cgw = ctx.measureText(cgTxt).width + 12 * dpr;
+        ctx.fillStyle = 'rgba(28,20,8,0.82)'; ctx.fillRect(8 * dpr, nextHudY, cgw, 15 * dpr);
+        ctx.fillStyle = '#fde68a'; ctx.fillText(cgTxt, 14 * dpr, nextHudY + 11 * dpr);
+        nextHudY += 17 * dpr;
+      }
+
       if (!world.insideBuilding && (world.decisions || []).length) {
         const latest = world.decisions[world.decisions.length - 1];
         const dl = `🧠 ${latest.agent}: ${latest.reason || latest.activity}`.slice(0, 46);
         ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
         const dw = Math.min(HW * 0.52, ctx.measureText(dl).width + 12 * dpr);
-        ctx.fillStyle = 'rgba(13,17,23,0.68)'; ctx.fillRect(8 * dpr, 29 * dpr, dw, 15 * dpr);
-        ctx.fillStyle = '#cbd5e1'; ctx.fillText(dl, 14 * dpr, 40 * dpr);
+        ctx.fillStyle = 'rgba(13,17,23,0.68)'; ctx.fillRect(8 * dpr, nextHudY, dw, 15 * dpr);
+        ctx.fillStyle = '#cbd5e1'; ctx.fillText(dl, 14 * dpr, nextHudY + 11 * dpr);
       }
 
       // Top-Right Compact 1km² Radar Mini-Map

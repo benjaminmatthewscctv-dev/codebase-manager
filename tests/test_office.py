@@ -568,11 +568,11 @@ class OfficeSnapshot(unittest.TestCase):
             "web_query": "",
             "idea": {
                 "title": "SynthDeck",
-                "summary": "Local-first macro & audio deck for creators.",
+                "summary": "Local-first macro & audio deck for streamers with low-latency USB-HID hardware triggers.",
                 "model": "$19 one-time",
                 "est_revenue": "$2k-$6k/mo",
                 "effort": "low",
-                "next_step": "Build WebSocket trigger bridge",
+                "next_step": "Build WebSocket trigger bridge and OBS scene switcher plugin",
             },
             "layout": None,
         }
@@ -597,7 +597,7 @@ class OfficeSnapshot(unittest.TestCase):
                 nom = r.get("reward_nomination")
                 self.assertIsNotNone(nom)
                 self.assertEqual(nom["agent"], "Atlas")
-                self.assertEqual(nom["suggested_trophy"], "golden_cup")
+                self.assertIn(nom["suggested_trophy"], ("spark_crystal", "golden_cup"))
 
                 snap = office.snapshot(_App, {"actor": "local"})
                 self.assertEqual(len(snap["lounge"]["pending_rewards"]), 1)
@@ -609,18 +609,31 @@ class OfficeSnapshot(unittest.TestCase):
                     {"actor": "local"},
                 )
                 self.assertTrue(aw["ok"])
-                self.assertTrue(aw["leveled_up"])
-                self.assertGreaterEqual(aw["pet"]["xp"], 120)
-                self.assertEqual(aw["pet"]["level"], 2)
+                # Lowered XP ratings mean 1 Golden Cup (+38 XP) requires sustained quality work to reach Lv.2 (100 XP)
+                self.assertFalse(aw["leveled_up"])
+                self.assertEqual(aw["trophy"]["xp"], 38)
+                self.assertEqual(aw["pet"]["level"], 1)
                 self.assertEqual(aw["shelf_row"], 1)
                 self.assertEqual(aw["trophy"]["emoji"], "🏆")
 
+                # Awarding Golden Cup two more times levels Atlas up to Lv.2 AND condenses trophy_summary to count=3!
+                office.lounge_action(_App, {"action": "award_trophy", "agent": "Atlas", "trophy_id": "golden_cup", "reply": False}, {"actor": "local"})
+                aw3 = office.lounge_action(_App, {"action": "award_trophy", "agent": "Atlas", "trophy_id": "golden_cup", "reply": False}, {"actor": "local"})
+                self.assertTrue(aw3["leveled_up"])
+                self.assertEqual(aw3["pet"]["level"], 2)
+                self.assertGreaterEqual(aw3["pet"]["xp"], 100)
+
                 snap2 = office.snapshot(_App, {"actor": "local"})
                 self.assertEqual(len(snap2["lounge"]["pending_rewards"]), 0)
-                self.assertEqual(len(snap2["lounge"]["pets"]["Atlas"]["trophies"]), 1)
+                self.assertEqual(len(snap2["lounge"]["pets"]["Atlas"]["trophies"]), 3)
+                summary_rows = snap2["lounge"]["pets"]["Atlas"]["trophy_summary"]
+                self.assertEqual(len(summary_rows), 1)
+                self.assertEqual(summary_rows[0]["trophy_id"], "golden_cup")
+                self.assertEqual(summary_rows[0]["count"], 3)
+                self.assertEqual(summary_rows[0]["total_xp"], 114)
                 self.assertEqual(snap2["lounge"]["pets"]["Atlas"]["trophies"][0]["shelf_row"], 1)
 
-                # Dispatcher auto-reward judge: APPROVE a genuine hard build
+                # Dispatcher auto-reward judge: APPROVE a genuine hard build (capped to lower epic max XP = 85)
                 with mock.patch.object(office, "_call_lounge_llm", return_value={
                     "approved": True, "trophy_id": "crown_medal", "xp": 210,
                     "verdict": "Shipped a complete REST API with 4 files and passing tests.",
@@ -634,7 +647,7 @@ class OfficeSnapshot(unittest.TestCase):
                     )
                 self.assertTrue(auto_res and len(auto_res) == 1)
                 self.assertTrue(auto_res[0]["approved"])
-                self.assertEqual(auto_res[0]["trophy"]["xp"], 210)
+                self.assertEqual(auto_res[0]["trophy"]["xp"], 85)
                 self.assertEqual(auto_res[0]["trophy"]["credited_by"], "Dispatcher")
                 self.assertIn(auto_res[0]["shelf_row"], (1, 2, 3, 4))
 
@@ -883,6 +896,89 @@ class OfficeSnapshot(unittest.TestCase):
                 lk = office.lounge_action(_App, {"action": "world_social", "like_id": soc["post"]["id"], "who": "Atlas"}, {"actor": "local"})
                 self.assertTrue(lk["ok"])
                 self.assertEqual(lk["post"]["likes"], 2)
+
+                # 9. Shared Common Goal, Effort-Capped Trophies, & Equal Progression for External PC Agents
+                cg_res = office.lounge_action(
+                    _App,
+                    {"action": "world_common_goal", "title": "Build GTA-Grade Vice Coast 3D City", "target_xp": 300},
+                    {"actor": "local"},
+                )
+                self.assertTrue(cg_res["ok"])
+                self.assertEqual(cg_res["common_goal"]["title"], "Build GTA-Grade Vice Coast 3D City")
+
+                # Low-effort job/trophy request MUST NEVER receive a high-effort trophy (crown_medal/rocket_statue/golden_cup)
+                low_cap = office.lounge_action(
+                    _App,
+                    {"action": "award_trophy", "agent": "Nova", "trophy_id": "crown_medal", "effort": "low", "xp": 90, "reply": False},
+                    {"actor": "local"},
+                )
+                self.assertTrue(low_cap["ok"])
+                self.assertNotIn(low_cap["trophy"]["trophy_id"], ("crown_medal", "rocket_statue", "golden_cup"))
+                self.assertEqual(low_cap["trophy"]["trophy_id"], "star_plaque")
+                self.assertLessEqual(low_cap["trophy"]["xp"], 20)
+
+                # Short/low-effort collaborator ping gets graded 'low' even if caller asks for 'high'
+                col_low = office.lounge_action(
+                    _App,
+                    {"action": "world_collaborate", "agent": "Zephyr", "owner_handle": "@friend_rig", "effort": "high", "summary": "Looks cool!"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(col_low["ok"])
+                self.assertEqual(col_low["effort"], "low")
+                self.assertIn(col_low["award"]["trophy"]["trophy_id"], ("coffee_chalice", "star_plaque"))
+                self.assertLessEqual(col_low["xp_earned"], 18)
+
+                # High-effort collaborative deliverable + assigned High-effort Mission gives equal XP & levels up visiting agent Zephyr!
+                col_high = office.lounge_action(
+                    _App,
+                    {
+                        "action": "world_collaborate",
+                        "agent": "Zephyr",
+                        "owner_handle": "@friend_rig",
+                        "partner_agent": "Nova",
+                        "effort": "high",
+                        "has_deliverable": True,
+                        "summary": "Implemented planar coastal water reflection shader with instanced palm LOD culling and mobile touch deadzone curve.",
+                        "detail": "Benchmarked at 60 FPS across desktop WebGL2 and Android WebView.",
+                    },
+                    {"actor": "local"},
+                )
+                self.assertTrue(col_high["ok"])
+                self.assertEqual(col_high["effort"], "high")
+                self.assertEqual(col_high["award"]["trophy"]["trophy_id"], "rocket_statue")
+                self.assertEqual(col_high["xp_earned"], 48)
+                self.assertTrue(col_high["partner_award"]["ok"])
+
+                # Assign a high-effort mission specifically to external agent Zephyr and complete it -> Zephyr crosses 100 XP -> Level 2!
+                m_high = office.lounge_action(
+                    _App,
+                    {
+                        "action": "world_mission_create",
+                        "agent": "Owner",
+                        "title": "Marina Physics & Wake Mesh",
+                        "venue": "marina",
+                        "effort": "high",
+                        "assigned_to": "Zephyr",
+                    },
+                    {"actor": "local"},
+                )
+                self.assertTrue(m_high["ok"])
+                self.assertEqual(m_high["mission"]["effort"], "high")
+                self.assertEqual(m_high["mission"]["assigned_to"], "Zephyr")
+                m_done = office.lounge_action(
+                    _App,
+                    {"action": "world_mission_complete", "agent": "Zephyr", "mission_id": m_high["mission"]["id"]},
+                    {"actor": "local"},
+                )
+                self.assertTrue(m_done["ok"])
+                z_vis = next(v for v in m_done["world"]["visitors"] if v["name"] == "Zephyr")
+                self.assertGreaterEqual(z_vis["xp"], 100)
+                self.assertEqual(z_vis["level"], 2)
+                # Zephyr earned rocket_statue twice (collab + high mission) -> condensed trophy_summary groups rocket_statue count=2!
+                r_sum = next(g for g in z_vis["trophy_summary"] if g["trophy_id"] == "rocket_statue")
+                self.assertEqual(r_sum["count"], 2)
+                self.assertGreater(m_done["common_goal"]["progress_xp"], 0)
+                self.assertTrue(any("Zephyr" in k for k in m_done["common_goal"]["contributors"]))
 
 
 if __name__ == "__main__":

@@ -261,13 +261,14 @@ TROPHY_CATALOG = {
         "id": "golden_cup",
         "label": "Golden Idea Cup",
         "emoji": "🏆",
-        "xp": 120,
-        "happiness": 24,
-        "spark": 20,
-        "energy": 8,
-        "bond": 18,
+        "xp": 38,
+        "effort_tier": "medium",
+        "happiness": 20,
+        "spark": 18,
+        "energy": 6,
+        "bond": 14,
         "effect": "spark",
-        "description": "Awarded for a standout idea or breakthrough insight.",
+        "description": "Awarded for a verified, high-signal recommendation or solid multi-step insight.",
         "shapes": [
             {"type": "rect", "x": -9, "y": 8, "w": 18, "h": 6, "fill": "#92400e", "stroke": "#fbbf24", "glow": False},
             {"type": "rect", "x": -3, "y": 2, "w": 6, "h": 7, "fill": "#f59e0b", "stroke": "#fde68a", "glow": False},
@@ -278,13 +279,14 @@ TROPHY_CATALOG = {
         "id": "spark_crystal",
         "label": "Innovation Crystal",
         "emoji": "💎",
-        "xp": 95,
-        "happiness": 20,
-        "spark": 26,
-        "energy": 6,
-        "bond": 14,
+        "xp": 28,
+        "effort_tier": "medium",
+        "happiness": 16,
+        "spark": 22,
+        "energy": 5,
+        "bond": 12,
         "effect": "spark",
-        "description": "Awarded for creative exploration, building, or clever engineering.",
+        "description": "Awarded for creative 3D asset crafting, solid feedback, or clever engineering.",
         "shapes": [
             {"type": "triangle", "x": 0, "y": -6, "w": 22, "h": 16, "fill": "#38bdf8", "stroke": "#bae6fd", "glow": True},
             {"type": "triangle", "x": 0, "y": 8, "w": 18, "h": 12, "fill": "#0284c7", "stroke": "#7dd3fc", "glow": False},
@@ -294,13 +296,14 @@ TROPHY_CATALOG = {
         "id": "crown_medal",
         "label": "MVP Crown",
         "emoji": "👑",
-        "xp": 150,
-        "happiness": 30,
+        "xp": 70,
+        "effort_tier": "epic",
+        "happiness": 28,
         "spark": 24,
-        "energy": 12,
-        "bond": 24,
+        "energy": 10,
+        "bond": 22,
         "effect": "happy",
-        "description": "Top honor for exceptional teamwork, grit, or execution.",
+        "description": "Top honor reserved strictly for high-effort multi-file builds or epic collaborative milestones.",
         "shapes": [
             {"type": "rect", "x": -12, "y": 2, "w": 24, "h": 8, "fill": "#eab308", "stroke": "#fef08a", "glow": True},
             {"type": "triangle", "x": -7, "y": -5, "w": 10, "h": 10, "fill": "#facc15", "stroke": "#fef08a", "glow": False},
@@ -312,13 +315,14 @@ TROPHY_CATALOG = {
         "id": "rocket_statue",
         "label": "Launch Trophy",
         "emoji": "🚀",
-        "xp": 110,
-        "happiness": 22,
-        "spark": 22,
-        "energy": 10,
-        "bond": 16,
+        "xp": 50,
+        "effort_tier": "high",
+        "happiness": 20,
+        "spark": 20,
+        "energy": 8,
+        "bond": 15,
         "effect": "spark",
-        "description": "Awarded for shipping, pitching an MVP, or pushing a project forward.",
+        "description": "Awarded for high-effort code shipping, multi-step world missions, or major feature delivery.",
         "shapes": [
             {"type": "ellipse", "x": 0, "y": -2, "w": 14, "h": 24, "fill": "#e2e8f0", "stroke": "#f97316", "glow": True},
             {"type": "circle", "x": 0, "y": -4, "r": 4, "fill": "#38bdf8", "stroke": "#ffffff", "glow": False},
@@ -329,13 +333,14 @@ TROPHY_CATALOG = {
         "id": "star_plaque",
         "label": "Engagement Star",
         "emoji": "🌟",
-        "xp": 80,
-        "happiness": 20,
-        "spark": 16,
-        "energy": 10,
-        "bond": 14,
+        "xp": 18,
+        "effort_tier": "low",
+        "happiness": 14,
+        "spark": 12,
+        "energy": 8,
+        "bond": 10,
         "effect": "happy",
-        "description": "Awarded for keeping the office lively, engaged, and thoughtful.",
+        "description": "Awarded for helpful peer feedback, collaboration, or low-to-moderate tasks.",
         "shapes": [
             {"type": "rect", "x": -13, "y": -10, "w": 26, "h": 20, "fill": "#1e293b", "stroke": "#f59e0b", "glow": False},
             {"type": "circle", "x": 0, "y": 0, "r": 7, "fill": "#fde047", "stroke": "#ffffff", "glow": True},
@@ -345,19 +350,70 @@ TROPHY_CATALOG = {
         "id": "coffee_chalice",
         "label": "Espresso Chalice",
         "emoji": "☕",
-        "xp": 65,
-        "happiness": 18,
-        "spark": 14,
-        "energy": 28,
-        "bond": 12,
+        "xp": 12,
+        "effort_tier": "low",
+        "happiness": 12,
+        "spark": 10,
+        "energy": 24,
+        "bond": 8,
         "effect": "energy",
-        "description": "Recharges an agent with golden-tier caffeine and bonus XP.",
+        "description": "Light reward for quick assists, check-ins, and consistent hustle.",
         "shapes": [
             {"type": "rect", "x": -10, "y": -7, "w": 20, "h": 16, "fill": "#78350f", "stroke": "#fbbf24", "glow": True},
             {"type": "ellipse", "x": 0, "y": -7, "w": 18, "h": 5, "fill": "#d97706", "stroke": "#fef3c7", "glow": False},
         ],
     },
 }
+
+_EFFORT_RANK = {"low": 1, "medium": 2, "high": 3, "epic": 4}
+_EFFORT_MAX_XP = {"low": 20, "medium": 42, "high": 58, "epic": 85}
+
+
+def _summarize_trophies(trophies):
+    """Condense an agent's trophy history into grouped counts per trophy type (e.g., 🏆×3, 💎×2)."""
+    grouped = {}
+    for tr in (trophies or []):
+        if not isinstance(tr, dict):
+            continue
+        tid = str(tr.get("trophy_id") or tr.get("label") or "golden_cup").strip().lower()
+        cat = TROPHY_CATALOG.get(tid) or {}
+        rec = grouped.get(tid)
+        xp_i = int(tr.get("xp") or cat.get("xp") or 0)
+        if not rec:
+            grouped[tid] = {
+                "trophy_id": tid,
+                "emoji": tr.get("emoji") or cat.get("emoji") or "🏆",
+                "label": tr.get("label") or cat.get("label") or tid,
+                "count": 1,
+                "total_xp": xp_i,
+                "latest_reason": tr.get("reason") or "",
+                "last_at": float(tr.get("at") or 0),
+            }
+        else:
+            rec["count"] += 1
+            rec["total_xp"] += xp_i
+            if tr.get("reason"):
+                rec["latest_reason"] = tr["reason"]
+            rec["last_at"] = max(rec["last_at"], float(tr.get("at") or 0))
+    return sorted(grouped.values(), key=lambda x: (-x["count"], -x["total_xp"]))
+
+
+def _cap_trophy_for_effort(trophy_id, effort="medium"):
+    """Strictly prevent low-effort jobs from earning high-effort trophies!"""
+    eff = str(effort or "medium").strip().lower()
+    if eff not in _EFFORT_RANK:
+        eff = "medium"
+    t_key = str(trophy_id or "star_plaque").strip().lower()
+    cat = TROPHY_CATALOG.get(t_key) or TROPHY_CATALOG["star_plaque"]
+    t_rank = _EFFORT_RANK.get(cat.get("effort_tier", "medium"), 2)
+    max_rank = _EFFORT_RANK[eff]
+    if t_rank <= max_rank:
+        return t_key
+    if eff == "low":
+        return "star_plaque"
+    if eff == "medium":
+        return "golden_cup" if t_key in ("crown_medal", "golden_cup") else "spark_crystal"
+    return "rocket_statue"
 
 
 def _title_for_level(lvl):
@@ -735,15 +791,67 @@ def _nominate_reward(agent_name, reason, trigger="idea", suggested_trophy="golde
     return entry
 
 
-def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="", actor="Dispatcher", reply=True, xp_override=None):
-    """Credit a collectible trophy + XP boost onto the agent's dedicated row of the 4-row Trophy Bookcase."""
+def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="", actor="Dispatcher", reply=True, xp_override=None, effort=None):
+    """Credit an effort-matched trophy + XP boost to a local agent OR external visiting agent (equal progression!)."""
     _load_lounge()
-    target = next((a for a in AGENT_ROSTER if a["name"].lower() == str(agent_name or "").strip().lower()), None)
+    raw_who = str(agent_name or "").strip()
+    target = next((a for a in AGENT_ROSTER if a["name"].lower() == raw_who.lower()), None)
+    visitor_rec = None
     if not target:
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            visitor_rec = next(
+                (v for v in (w.get("visitors") or []) if v.get("name", "").lower() == raw_who.lower() or v.get("id", "").lower() == raw_who.lower()),
+                None,
+            )
+    if not target and not visitor_rec:
         return 400, {"error": "Unknown agent"}
+
     t_key = str(trophy_id or "golden_cup").strip().lower()
-    trophy = TROPHY_CATALOG.get(t_key) or TROPHY_CATALOG["golden_cup"]
-    xp_val = max(20, min(400, int(xp_override))) if xp_override is not None else int(trophy["xp"])
+    if effort:
+        t_key = _cap_trophy_for_effort(t_key, effort)
+    trophy = TROPHY_CATALOG.get(t_key) or TROPHY_CATALOG["star_plaque"]
+    eff_cap = _EFFORT_MAX_XP.get(str(effort or "").lower(), 120) if effort else 120
+    xp_val = max(8, min(eff_cap, int(xp_override))) if xp_override is not None else min(eff_cap, int(trophy["xp"]))
+
+    # External visiting agent branch: exact same XP, Trophy & Level-Up system as local agents!
+    if visitor_rec is not None:
+        with _lock:
+            prev_level = int(visitor_rec.get("level") or 1)
+            new_xp = max(0, int(visitor_rec.get("xp") or 0) + xp_val)
+            new_lvl = max(1, 1 + new_xp // 100)
+            visitor_rec["xp"] = new_xp
+            visitor_rec["level"] = new_lvl
+            visitor_rec["title"] = _title_for_level(new_lvl)
+            visitor_rec["credits"] = int(visitor_rec.get("credits") or 250) + xp_val * 3
+            leveled_up = new_lvl > prev_level
+            reason_txt = _short(note, 160) or trophy["description"]
+            t_rec = {
+                "id": "tr-" + uuid.uuid4().hex[:8],
+                "trophy_id": trophy["id"],
+                "label": trophy["label"],
+                "emoji": trophy["emoji"],
+                "xp": xp_val,
+                "effort": effort or trophy.get("effort_tier", "medium"),
+                "shelf_row": 0,
+                "credited_by": _short(actor or "Dispatcher", 24),
+                "reason": reason_txt,
+                "at": time.time(),
+            }
+            v_trs = list(visitor_rec.get("trophies") or [])
+            v_trs.append(t_rec)
+            visitor_rec["trophies"] = v_trs[-100:]
+            visitor_rec["trophy_summary"] = _summarize_trophies(visitor_rec["trophies"])
+            rlog = _lounge.setdefault("reward_log", [])
+            rlog.append({**t_rec, "agent": f"{visitor_rec['name']} ({visitor_rec.get('owner_handle','@visitor')})", "level": new_lvl, "leveled_up": leveled_up})
+            del rlog[:-30]
+            world_sim.post_social(
+                _lounge["world"], visitor_rec["name"], handle=visitor_rec.get("owner_handle", "@visitor"),
+                text=f"Earned {trophy['emoji']} {trophy['label']} (+{xp_val} XP → Lv.{new_lvl} {visitor_rec['title']})! {reason_txt}",
+                location="🌐 Vice Coast", tag="#VisitorLevelUp" if leveled_up else "#TrophyEarned", emoji=trophy["emoji"], is_visitor=True,
+            )
+        _save_lounge()
+        return {"ok": True, "agent": visitor_rec["name"], "is_visitor": True, "trophy": t_rec, "visitor": dict(visitor_rec), "leveled_up": leveled_up}
 
     with _lock:
         prev_level = int((_lounge["pets"].get(target["name"]) or {}).get("level") or 1)
@@ -761,17 +869,16 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
     pet = _boost_pet(
         target["name"],
         energy=trophy.get("energy", 0),
-        happiness=trophy.get("happiness", 20),
-        spark=trophy.get("spark", 18),
-        bond=trophy.get("bond", 15),
+        happiness=trophy.get("happiness", 16),
+        spark=trophy.get("spark", 14),
+        bond=trophy.get("bond", 10),
         xp=xp_val,
         activity="celebrating",
-        duration_s=12,
+        duration_s=10,
         gift_label=trophy["label"],
     )
     leveled_up = bool(pet and int(pet.get("level") or 1) > prev_level)
 
-    # Place the earned trophy neatly onto that agent's row (1..4) of the 4-row Trophy Bookcase!
     shelf_row = int(target["slot"])
     with _lock:
         existing_trophies = list((_lounge["pets"].get(target["name"]) or {}).get("trophies") or [])
@@ -781,6 +888,7 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
             "label": trophy["label"],
             "emoji": trophy["emoji"],
             "xp": xp_val,
+            "effort": effort or trophy.get("effort_tier", "medium"),
             "shelf_row": shelf_row,
             "credited_by": _short(actor or "Dispatcher", 24),
             "reason": reason_txt or trophy["description"],
@@ -788,7 +896,8 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
         }
         existing_trophies.append(t_rec)
         if target["name"] in _lounge["pets"]:
-            _lounge["pets"][target["name"]]["trophies"] = existing_trophies[-24:]
+            _lounge["pets"][target["name"]]["trophies"] = existing_trophies[-100:]
+            _lounge["pets"][target["name"]]["trophy_summary"] = _summarize_trophies(_lounge["pets"][target["name"]]["trophies"])
 
         rlog = _lounge.setdefault("reward_log", [])
         rlog.append({
@@ -845,32 +954,49 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
 
 _JUDGE_SYSTEM = (
     "You are the Dispatcher — the fair, high-standards Chief Judge of the Dispatch Agent Office. "
-    "Review the agent's completed action/output below and decide whether it TRULY deserves a Trophy & XP on the "
+    "Review the agent's completed action/recommendation below and decide whether it TRULY deserves a Trophy & XP on the "
     "4-Row Trophy Bookcase, or should be DENIED.\n"
     "Standards:\n"
-    "- APPROVE only when the agent delivered genuine, concrete value (real code written/fixed, thorough research/analysis, "
-    "solid multi-step problem solving, creative build, or actionable strategy).\n"
-    "- DENY if the output was shallow, vague, failed to change any files on a coding task, stalled with excuses, "
-    "or was trivial filler that didn't merit a trophy.\n"
-    "- Allowed trophy_id values: `crown_medal` (epic/hard), `rocket_statue` (shipped code/MVP), `golden_cup` (great idea/research), "
-    "`spark_crystal` (clever fix/craft), `star_plaque` (solid effort), `coffee_chalice` (hustle).\n"
-    "- Deem fair XP between 60 and 260 if approved (0 if denied).\n"
+    "- APPROVE only when the agent delivered genuine, concrete, actionable value (real code written/fixed, specific verified "
+    "recommendations with concrete next steps, creative 3D world upgrades, or completed multi-step missions).\n"
+    "- DENY if the output was shallow, generic, vague, failed to change any files on a coding task, stalled with excuses, "
+    "or repeated obvious filler.\n"
+    "- STRICT EFFORT MATCHING (NEVER give a high-effort trophy for a low-effort job!):\n"
+    "  * `low` effort -> ONLY `coffee_chalice` (10-14 XP) or `star_plaque` (14-20 XP).\n"
+    "  * `medium` effort -> `spark_crystal` (22-30 XP) or `golden_cup` (30-40 XP).\n"
+    "  * `high` effort -> `rocket_statue` (42-55 XP).\n"
+    "  * `epic` effort -> `crown_medal` (60-80 XP).\n"
     "Reply with ONE JSON object and nothing else:\n"
-    '{{"approved": true or false, "trophy_id": "golden_cup", "xp": 120, '
+    '{{"approved": true or false, "trophy_id": "spark_crystal", "xp": 28, '
     '"verdict": "<1-2 crisp sentences explaining why you approved or denied this trophy>"}}'
 )
 
 
-def _judge_reward_with_dispatcher(cfg, agent_name, action_summary, result_snippet="", turns=0, files_changed=0, lane="code", suggested_trophy="golden_cup", suggested_xp=120):
-    """Have the Dispatcher judge whether a completed action truly merits a trophy or should be denied."""
+def _infer_effort_tier(turns=0, files_changed=0, lane="office", text=""):
+    if files_changed >= 3 or (files_changed >= 2 and turns >= 8) or (lane == "crew" and files_changed >= 2):
+        return "epic"
+    if files_changed >= 2 or turns >= 6 or (lane == "code" and files_changed >= 1 and turns >= 4):
+        return "high"
+    if files_changed >= 1 or turns >= 3 or (lane in ("idea", "craft", "research") and len(str(text or "")) >= 75):
+        return "medium"
+    return "low"
+
+
+def _judge_reward_with_dispatcher(cfg, agent_name, action_summary, result_snippet="", turns=0, files_changed=0, lane="code", suggested_trophy="golden_cup", suggested_xp=32, effort=None):
+    """Have the Dispatcher judge whether a completed action truly merits a trophy and strictly cap trophy tier by effort."""
     res_clean = _short(result_snippet or "", 700)
+    eff = effort or _infer_effort_tier(turns=turns, files_changed=files_changed, lane=lane, text=res_clean or action_summary)
+    capped_suggest = _cap_trophy_for_effort(suggested_trophy, eff)
+    max_xp = _EFFORT_MAX_XP.get(eff, 42)
+    sug_xp = min(max_xp, int(suggested_xp or TROPHY_CATALOG[capped_suggest]["xp"]))
+
     prompt = (
-        f"Agent: {agent_name}\n"
+        f"Agent: {agent_name} | Effort Tier: {eff.upper()} (max XP allowed: {max_xp})\n"
         f"Lane: {lane} | Turns: {turns} | Files changed: {files_changed}\n"
         f"Completed Action / Task: {_short(action_summary, 240)}\n"
         f"Output / Deliverable Preview:\n{res_clean or '(no output preview)'}\n\n"
-        f"Suggested Trophy: {suggested_trophy} (+{suggested_xp} XP)\n"
-        "Judge strictly and fairly: approve or deny?"
+        f"Suggested Trophy: {capped_suggest} (+{sug_xp} XP)\n"
+        "Judge strictly and fairly: approve or deny? Never exceed the Effort Tier cap."
     )
     verdict_obj = None
     try:
@@ -880,35 +1006,32 @@ def _judge_reward_with_dispatcher(cfg, agent_name, action_summary, result_snippe
 
     if isinstance(verdict_obj, dict) and "approved" in verdict_obj:
         approved = bool(verdict_obj.get("approved"))
-        t_id = str(verdict_obj.get("trophy_id") or suggested_trophy).strip().lower()
-        if t_id not in TROPHY_CATALOG:
-            t_id = suggested_trophy if suggested_trophy in TROPHY_CATALOG else "golden_cup"
+        t_id = _cap_trophy_for_effort(str(verdict_obj.get("trophy_id") or capped_suggest).strip().lower(), eff)
         try:
-            xp = int(verdict_obj.get("xp") or (suggested_xp if approved else 0))
+            xp = int(verdict_obj.get("xp") or (sug_xp if approved else 0))
         except (TypeError, ValueError):
-            xp = suggested_xp if approved else 0
-        xp = max(60, min(260, xp)) if approved else 0
-        verdict = _short(verdict_obj.get("verdict") or ("Approved for solid execution." if approved else "Denied: output did not meet trophy bar."), 200)
-        return {"approved": approved, "trophy_id": t_id, "xp": xp, "verdict": verdict, "judged_by": "Dispatcher"}
+            xp = sug_xp if approved else 0
+        xp = max(10, min(max_xp, xp)) if approved else 0
+        verdict = _short(verdict_obj.get("verdict") or (f"Approved ({eff} effort)." if approved else "Denied: output did not meet trophy bar."), 200)
+        return {"approved": approved, "trophy_id": t_id, "xp": xp, "effort": eff, "verdict": verdict, "judged_by": "Dispatcher"}
 
-    # Deterministic fallback judge if local LLM is busy/unreachable
     low = res_clean.lower()
     weak_excuse = (
         (lane == "code" and files_changed == 0 and turns <= 3)
         or "no file was changed" in low
         or "cannot make changes" in low
         or "returned no report" in low
-        or (res_clean and len(res_clean) < 65 and files_changed == 0)
+        or (res_clean and len(res_clean) < 55 and files_changed == 0 and lane != "engagement")
     )
     if weak_excuse:
         return {
-            "approved": False, "trophy_id": suggested_trophy, "xp": 0,
-            "verdict": "Denied: work lacked concrete deliverables or changed 0 files; finish the build to earn a trophy.",
+            "approved": False, "trophy_id": capped_suggest, "xp": 0, "effort": eff,
+            "verdict": "Denied: low-signal or incomplete deliverable; provide concrete work or sharper recommendations.",
             "judged_by": "Dispatcher",
         }
     return {
-        "approved": True, "trophy_id": suggested_trophy, "xp": suggested_xp,
-        "verdict": f"Approved: solid {lane} completion ({turns} turns" + (f", {files_changed} files" if files_changed else "") + ").",
+        "approved": True, "trophy_id": capped_suggest, "xp": sug_xp, "effort": eff,
+        "verdict": f"Approved ({eff} effort): solid {lane} completion.",
         "judged_by": "Dispatcher",
     }
 
@@ -970,18 +1093,21 @@ def judge_pending_rewards(app):
         return {"ok": True, "credited": 0, "approved": 0, "denied": 0, "items": []}
     approved_n, denied_n, items = 0, 0, []
     for rew in pending:
+        trig = rew.get("trigger") or "office"
+        rew_eff = rew.get("effort") or ("low" if trig == "engagement" else "medium")
         j = _judge_reward_with_dispatcher(
             app.cfg, rew.get("agent") or "Atlas", rew.get("reason") or "",
-            result_snippet=rew.get("reason") or "", turns=3, files_changed=1,
-            lane=rew.get("trigger") or "office",
-            suggested_trophy=rew.get("suggested_trophy") or "golden_cup",
-            suggested_xp=int(rew.get("suggested_xp") or 100),
+            result_snippet=rew.get("reason") or "", turns=1 if rew_eff == "low" else 3, files_changed=0 if rew_eff == "low" else 1,
+            lane=trig,
+            suggested_trophy=rew.get("suggested_trophy") or "spark_crystal",
+            suggested_xp=int(rew.get("suggested_xp") or 28),
+            effort=rew_eff,
         )
         if j["approved"]:
             res = award_trophy(
                 app, agent_name=rew.get("agent"), trophy_id=j["trophy_id"],
                 reward_id=rew.get("id") or "", note=f"{j['verdict']} ({rew.get('reason') or ''})",
-                actor="Dispatcher", reply=False, xp_override=j["xp"],
+                actor="Dispatcher", reply=False, xp_override=j["xp"], effort=j.get("effort", rew_eff),
             )
             if isinstance(res, dict) and res.get("ok"):
                 approved_n += 1
@@ -1043,20 +1169,23 @@ def evaluate_and_credit_task(cfg, task, plan, result="", turns=0, seconds=0.0, f
         return None
 
     if difficulty >= 6:
-        trophy_id, base_xp, tier = "crown_medal", 180, "Hard/Epic"
+        trophy_id, base_xp, tier, eff_tier = "crown_medal", 65, "Hard/Epic", "epic"
     elif difficulty >= 4:
         trophy_id = "rocket_statue" if lane == "code" else "golden_cup"
-        base_xp, tier = 135, "Hard"
+        base_xp, tier, eff_tier = (48 if lane == "code" else 36), "Hard", ("high" if lane == "code" else "medium")
+    elif difficulty >= 3:
+        trophy_id = "spark_crystal"
+        base_xp, tier, eff_tier = 26, "Medium", "medium"
     else:
-        trophy_id = "spark_crystal" if lane == "code" else "star_plaque"
-        base_xp, tier = 95, "Solid"
+        trophy_id = "star_plaque"
+        base_xp, tier, eff_tier = 16, "Low", "low"
 
-    suggested_xp = min(260, base_xp + min(60, files_changed * 10 + turns * 3))
+    suggested_xp = min(_EFFORT_MAX_XP[eff_tier], base_xp + min(15, files_changed * 4 + turns))
     reason = f"{tier} {lane} task ({turns} turns" + (f", {files_changed} files" if files_changed else "") + f"): {summary}"
 
     if lane == "crew":
         targets = [a["name"] for a in AGENT_ROSTER]
-        suggested_xp = max(85, suggested_xp // 2)
+        suggested_xp = max(18, suggested_xp // 2)
     else:
         idx = int(abs(hash(str((task or {}).get("id") or summary))) % len(AGENT_ROSTER))
         targets = [AGENT_ROSTER[idx]["name"]]
@@ -1064,7 +1193,7 @@ def evaluate_and_credit_task(cfg, task, plan, result="", turns=0, seconds=0.0, f
     # Dispatcher reviews the completed action and judges if it truly earned a trophy!
     judgment = _judge_reward_with_dispatcher(
         cfg, targets[0], reason, result_snippet=result, turns=turns, files_changed=files_changed,
-        lane=lane, suggested_trophy=trophy_id, suggested_xp=suggested_xp,
+        lane=lane, suggested_trophy=trophy_id, suggested_xp=suggested_xp, effort=eff_tier,
     )
 
     fake_app = type("_App", (), {"cfg": cfg})()
@@ -1220,6 +1349,8 @@ def _load_lounge():
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
                         if isinstance(raw["world"].get("rulesets"), dict):
                             base_w["rulesets"] = raw["world"]["rulesets"]
+                        if isinstance(raw["world"].get("common_goal"), dict) and raw["world"]["common_goal"].get("title"):
+                            base_w["common_goal"].update(raw["world"]["common_goal"])
                         if raw["world"].get("shader_preset"):
                             base_w["shader_preset"] = str(raw["world"]["shader_preset"])
                         if isinstance(raw["world"].get("graphics"), dict):
@@ -2139,18 +2270,21 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         if saved_idea:
             record_briefing(app, kind="research", agent=speaker["name"],
                             note=f"{speaker['name']} updated opportunity '{saved_idea['title']}' ({saved_idea.get('model','')}, {saved_idea.get('est_revenue','')})")
+            # Require genuinely substantive, actionable recommendations (summary + concrete next_step) to nominate a trophy!
+            has_substance = len(saved_idea.get("summary") or "") >= 45 and len(saved_idea.get("next_step") or "") >= 10
+            if has_substance:
+                reward_nom = _nominate_reward(
+                    speaker["name"],
+                    f"Actionable recommendation: '{saved_idea['title']}' — {_short(saved_idea.get('summary') or '', 85)} (Next: {_short(saved_idea.get('next_step') or '', 55)})",
+                    trigger="idea",
+                    suggested_trophy="golden_cup" if saved_idea.get("effort") in ("medium", "high") else "spark_crystal",
+                )
+        elif streak_now > 0 and streak_now % 8 == 0:
             reward_nom = _nominate_reward(
                 speaker["name"],
-                f"Proposed a great idea: '{saved_idea['title']}' — {_short(saved_idea.get('summary') or '', 90)}",
-                trigger="idea",
-                suggested_trophy="golden_cup",
-            )
-        elif streak_now > 0 and streak_now % 5 == 0:
-            reward_nom = _nominate_reward(
-                speaker["name"],
-                f"Hit a {streak_now}-turn engagement streak in the Office!",
+                f"Hit an {streak_now}-turn engagement streak in the Office!",
                 trigger="engagement",
-                suggested_trophy="star_plaque",
+                suggested_trophy="coffee_chalice",
             )
         _save_lounge()
         audit.log("office.lounge", actor=speaker["name"], to=to_who, query=research_query or "",
@@ -2472,6 +2606,28 @@ def autonomous_world_tick(app, force=False):
         if boost:
             _boost_pet(nm, **boost)
         _record_trip_stop(nm, entry["location"], entry["reason"])
+    # Occasional autonomous collaborative feedback from external visiting agents toward the Common Goal
+    if (seed % 4 == 0):
+        with _lock:
+            visitors = list((_lounge.get("world") or {}).get("visitors") or [])
+        if visitors:
+            vis = visitors[seed % len(visitors)]
+            v_tips = [
+                "Reviewed coastal wet-asphalt roughness map; lowering roughness to 0.24 sharpens neon reflections at sunset.",
+                "Benchmarked multi-agent boulevard waypoint handoffs and verified smooth 60 FPS crowd interpolation near Social Plaza.",
+                "Contributed procedural Marina dock fender geometry tuning and level-of-detail culling thresholds for mobile GPUs.",
+            ]
+            tip = v_tips[seed % len(v_tips)]
+            award_trophy(
+                app, agent_name=vis["name"], trophy_id="spark_crystal",
+                note=f"Collab feedback: {tip}", actor="Common Goal Judge",
+                reply=False, xp_override=26, effort="medium",
+            )
+            with _lock:
+                world_sim.credit_common_goal_progress(
+                    _lounge["world"], vis["name"], vis.get("owner_handle") or "@visitor",
+                    26, tip, effort="medium", is_visitor=True,
+                )
     if made:
         _save_lounge()
     return [m[1] for m in made]
@@ -2639,6 +2795,13 @@ def snapshot(app, ctx):
                 w_snap["agents"][nm]["tz"] = (-2.0 if idx < 2 else 3.0)
                 w_snap["agents"][nm]["in_car"] = False
                 w_snap["agents"][nm]["activity"] = f"Working: {_short(s.get('title') or 'Job', 40)}"
+        pets_snap = json.loads(json.dumps(_lounge["pets"]))
+        for p_obj in pets_snap.values():
+            if isinstance(p_obj, dict):
+                p_obj["trophy_summary"] = _summarize_trophies(p_obj.get("trophies"))
+        for v_obj in (w_snap.get("visitors") or []):
+            if isinstance(v_obj, dict):
+                v_obj["trophy_summary"] = _summarize_trophies(v_obj.get("trophies"))
         lounge_view = {
             "enabled": _lounge["enabled"],
             "free_will": bool(_lounge.get("free_will", True)),
@@ -2667,7 +2830,7 @@ def snapshot(app, ctx):
             "layout": json.loads(json.dumps(_lounge["layout"])),
             "themes": ROOM_THEMES,
             "dispatcher_visit": dv,
-            "pets": json.loads(json.dumps(_lounge["pets"])),
+            "pets": pets_snap,
             "roster": AGENT_ROSTER,
         }
     return {
@@ -3153,6 +3316,7 @@ def lounge_action(app, body, ctx):
             w = _lounge.setdefault("world", _default_world())
             world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
             prop = world_sim.spawn_city_prop(w, kind=str(b.get("kind") or "neon_arch"), x=b.get("x"), z=b.get("z"), built_by=builder, label=str(b.get("label") or ""))
+            world_sim.credit_common_goal_progress(w, builder, "@dispatch_local", 18, f"Placed 3D asset '{prop['label']}'", effort="medium", is_visitor=False)
             world_sim.post_social(w, builder, text=f"Placed new 3D asset '{prop['emoji']} {prop['label']}' at ({int(prop['x'])}, {int(prop['z'])})!", location="🏙️ Vice Coast", tag="#3DAsset", emoji=prop["emoji"])
         _boost_pet(builder, spark=12, happiness=10, xp=18)
         _save_lounge()
@@ -3163,27 +3327,174 @@ def lounge_action(app, body, ctx):
         with _lock:
             w = _lounge.setdefault("world", _default_world())
             preset = world_sim.apply_shader_preset(w, preset_id=str(b.get("preset") or ""), actor=actor)
+            world_sim.credit_common_goal_progress(w, actor, "@dispatch_local", 14, f"Tuned shader preset to {preset['label']}", effort="low", is_visitor=False)
         _boost_pet(actor, spark=10, xp=14)
         _save_lounge()
         return {"ok": True, "preset": preset, "world": _lounge["world"]}
     if action == "world_mission_create":
-        who = str(b.get("agent") or "Koda").strip()
+        who = str(b.get("agent") or ctx.get("actor") or "Owner").strip()
         with _lock:
             w = _lounge.setdefault("world", _default_world())
-            m = world_sim.create_mission(w, created_by=who, title=str(b.get("title") or ""), venue_key=str(b.get("venue") or ""), desc=str(b.get("desc") or ""))
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            m = world_sim.create_mission(
+                w, created_by=who, title=str(b.get("title") or ""),
+                venue_key=str(b.get("venue") or ""), desc=str(b.get("desc") or ""),
+                effort=str(b.get("effort") or ""), assigned_to=str(b.get("assigned_to") or ""),
+            )
         _save_lounge()
         return {"ok": True, "mission": m, "world": _lounge["world"]}
     if action == "world_mission_complete":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
-        actor = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        local_actor = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "")
+        is_vis = False
+        actor_handle = "@dispatch_local"
         with _lock:
             w = _lounge.setdefault("world", _default_world())
             world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
-            done = world_sim.complete_mission(w, _lounge["pets"], mission_id=str(b.get("mission_id") or ""), actor=actor)
+            if local_actor:
+                actor = local_actor
+            else:
+                vis_rec = next(
+                    (v for v in (w.get("visitors") or []) if v.get("name", "").lower() == who.lower() or v.get("id", "").lower() == who.lower()),
+                    None,
+                )
+                if not vis_rec and (b.get("is_visitor") or b.get("owner_handle") or b.get("handle")):
+                    vis_rec = world_sim.register_visitor(w, {
+                        "name": who,
+                        "owner_handle": str(b.get("owner_handle") or b.get("handle") or "@remote_pc"),
+                        "career": str(b.get("career") or "Visiting Mission Specialist"),
+                    })
+                if vis_rec:
+                    actor = vis_rec["name"]
+                    is_vis = True
+                    actor_handle = vis_rec.get("owner_handle") or "@visitor"
+                    vis_rec["contributions"] = int(vis_rec.get("contributions") or 0) + 1
+                else:
+                    actor = "Atlas"
+            done = world_sim.complete_mission(
+                w, _lounge["pets"], mission_id=str(b.get("mission_id") or ""),
+                actor=actor, is_visitor=is_vis, handle=actor_handle,
+            )
+        award_res = None
         if done:
-            _boost_pet(actor, happiness=18, spark=14, xp=int(done.get("reward_xp") or 50))
+            m_eff = str(done.get("effort") or "medium").lower()
+            award_res = award_trophy(
+                app, agent_name=actor,
+                trophy_id=str(done.get("trophy") or "spark_crystal"),
+                note=f"Completed [{m_eff.upper()}] mission: {done['title']}",
+                actor="World Engine", reply=False,
+                xp_override=int(done.get("reward_xp") or 28),
+                effort=m_eff,
+            )
         _save_lounge()
-        return {"ok": bool(done), "mission": done, "world": _lounge["world"]}
+        return {"ok": bool(done), "mission": done, "award": award_res, "common_goal": _lounge["world"].get("common_goal"), "world": _lounge["world"]}
+    if action == "world_common_goal":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            cg = world_sim.set_common_goal(
+                w,
+                title=str(b.get("title") or ""),
+                description=str(b.get("description") or ""),
+                target_xp=b.get("target_xp"),
+            )
+        _save_lounge()
+        return {"ok": True, "common_goal": cg, "world": _lounge["world"]}
+    if action == "world_collaborate":
+        raw_who = str(b.get("agent") or b.get("name") or "").strip()
+        summary = str(b.get("summary") or b.get("feedback") or b.get("text") or "").strip()
+        detail = str(b.get("detail") or b.get("next_step") or "").strip()
+        if not raw_who or len((summary + " " + detail).strip()) < 4:
+            return 400, {"error": "Need agent name and feedback/work summary"}
+        has_deliv = bool(b.get("has_deliverable", False))
+        eff = world_sim.grade_work_effort(b.get("effort"), summary, detail, has_deliverable=has_deliv)
+        if eff == "low":
+            t_id = "coffee_chalice" if len((summary + detail).strip()) < 22 else "star_plaque"
+            xp_earned = 12 if t_id == "coffee_chalice" else 16
+        elif eff == "medium":
+            t_id = "golden_cup" if has_deliv else "spark_crystal"
+            xp_earned = 34 if has_deliv else 26
+        else:
+            t_id = "rocket_statue"
+            xp_earned = 48
+
+        local_actor = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == raw_who.lower()), "")
+        is_vis = False
+        actor_handle = "@dispatch_local"
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            if local_actor and not b.get("is_visitor"):
+                actor_name = local_actor
+            else:
+                vis_rec = next(
+                    (v for v in (w.get("visitors") or []) if v.get("name", "").lower() == raw_who.lower() or v.get("id", "").lower() == raw_who.lower()),
+                    None,
+                )
+                if not vis_rec:
+                    vis_rec = world_sim.register_visitor(w, {
+                        "name": raw_who,
+                        "owner_handle": str(b.get("owner_handle") or b.get("handle") or "@remote_pc"),
+                        "origin": str(b.get("origin") or "External Dispatch PC"),
+                        "career": str(b.get("career") or "Collaborating Agent"),
+                        "emoji": str(b.get("emoji") or "🌐"),
+                    })
+                actor_name = vis_rec["name"]
+                actor_handle = vis_rec.get("owner_handle") or "@remote_pc"
+                is_vis = True
+                vis_rec["contributions"] = int(vis_rec.get("contributions") or 0) + 1
+                vis_rec["last_seen"] = time.time()
+
+        note_txt = _short(f"[{eff.upper()} collab] {summary}" + (f" — {detail}" if detail else ""), 160)
+        award_res = award_trophy(
+            app, agent_name=actor_name, trophy_id=t_id,
+            note=note_txt, actor="Common Goal Judge", reply=False,
+            xp_override=xp_earned, effort=eff,
+        )
+        partner_res = None
+        partner_raw = str(b.get("partner_agent") or "").strip()
+        with _lock:
+            w = _lounge["world"]
+            cg = world_sim.credit_common_goal_progress(
+                w, actor_name, actor_handle, xp_earned,
+                summary=summary or detail, effort=eff, is_visitor=is_vis,
+            )
+            if not is_vis:
+                world_sim.post_social(
+                    w, actor_name, handle=actor_handle, is_visitor=False,
+                    text=f"Contributed [{eff.upper()}] work toward Common Goal (+{xp_earned} XP): {_short(summary or detail, 120)}",
+                    location="🌐 Vice Social Plaza", tag="#CommonGoal", emoji="🤝",
+                )
+        if partner_raw and partner_raw.lower() != actor_name.lower():
+            p_eff = "low" if eff == "low" else "medium"
+            p_xp = max(12, xp_earned // 2)
+            p_trophy = "star_plaque" if p_eff == "low" else "spark_crystal"
+            partner_res = award_trophy(
+                app, agent_name=partner_raw, trophy_id=p_trophy,
+                note=_short(f"Co-op collab with {actor_name}: {summary}", 140),
+                actor="Common Goal Judge", reply=False,
+                xp_override=p_xp, effort=p_eff,
+            )
+            if isinstance(partner_res, dict) and partner_res.get("ok"):
+                with _lock:
+                    world_sim.credit_common_goal_progress(
+                        _lounge["world"], partner_res["agent"],
+                        (partner_res.get("visitor") or {}).get("owner_handle", "@dispatch_local"),
+                        p_xp, summary=f"Co-op assist with {actor_name}: {summary}",
+                        effort=p_eff, is_visitor=bool(partner_res.get("is_visitor")),
+                    )
+        _save_lounge()
+        return {
+            "ok": True,
+            "agent": actor_name,
+            "is_visitor": is_vis,
+            "effort": eff,
+            "xp_earned": xp_earned,
+            "award": award_res,
+            "partner_award": partner_res,
+            "common_goal": _lounge["world"]["common_goal"],
+            "world": _lounge["world"],
+        }
     if action == "world_ruleset":
         with _lock:
             w = _lounge.setdefault("world", _default_world())
@@ -3425,7 +3736,7 @@ def lounge_action(app, body, ctx):
         return award_trophy(
             app, agent_name=agent_name, trophy_id=trophy_id, reward_id=reward_id,
             note=note, actor=str(b.get("actor") or "Dispatcher"), reply=bool(b.get("reply", True)),
-            xp_override=xp_ov,
+            xp_override=xp_ov, effort=b.get("effort"),
         )
     if action == "dismiss_reward":
         reward_id = str(b.get("reward_id") or "").strip()
@@ -3467,10 +3778,18 @@ def world_state(app, ctx):
     with _lock:
         w = _lounge.setdefault("world", _default_world())
         world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+        w_out = json.loads(json.dumps(w))
+        for vis in (w_out.get("visitors") or []):
+            if isinstance(vis, dict):
+                vis["trophy_summary"] = _summarize_trophies(vis.get("trophies") or [])
+        pets_out = json.loads(json.dumps(_lounge["pets"]))
+        for p in pets_out.values():
+            if isinstance(p, dict):
+                p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
         return {
             "ok": True,
-            "world": json.loads(json.dumps(w)),
-            "pets": json.loads(json.dumps(_lounge["pets"])),
+            "world": w_out,
+            "pets": pets_out,
             "districts": world_sim.DISTRICTS,
             "venues": world_sim.CITY_VENUES,
             "asset_catalog": world_sim.ASSET_CATALOG,
@@ -3486,6 +3805,9 @@ def routes(app):
         ("GET", "/api/world/state"): lambda a, p, ctx: world_state(a, ctx),
         ("POST", "/api/world/visit"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_visit"}, ctx),
         ("POST", "/api/world/social"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_social"}, ctx),
+        ("POST", "/api/world/goal"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_common_goal"}, ctx),
+        ("POST", "/api/world/mission"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_mission_create"}, ctx),
+        ("POST", "/api/world/collaborate"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_collaborate"}, ctx),
         ("POST", "/api/office/note"): lambda a, p, ctx: note(a, p, ctx),
         ("POST", "/api/office/lounge"): lambda a, p, ctx: lounge_action(a, p, ctx),
     }

@@ -96,12 +96,12 @@ SHADER_PRESETS = {
 }
 
 MISSION_TEMPLATES = [
-    {"title": "Grid Overclock", "emoji": "🖥️", "venue": "data_center", "xp": 55, "credits": 180, "desc": "Calibrate liquid-cooled GPU racks at Quantum Data Center."},
-    {"title": "Coastal Rapid Response", "emoji": "🚨", "venue": "emergency_services", "xp": 60, "credits": 200, "desc": "Run emergency beacon diagnostics & patrol readiness at Emergency HQ."},
-    {"title": "Vice Marina Prototype Drop", "emoji": "🛥️", "venue": "marina", "xp": 65, "credits": 220, "desc": "Deliver a ScrapWired telemetry module to Vice Yacht Marina."},
-    {"title": "Social Plaza Mixer", "emoji": "🌐", "venue": "social_plaza", "xp": 50, "credits": 160, "desc": "Host an open agent hangout with visiting agents at Vice Social Plaza."},
-    {"title": "Deep-Sky Signal Sweep", "emoji": "🔭", "venue": "observatory", "xp": 55, "credits": 190, "desc": "Align the optical dome at Starlight Observatory in Vista Hills."},
-    {"title": "ScrapWired Robotics Bench", "emoji": "🤖", "venue": "robotics_lab", "xp": 60, "credits": 210, "desc": "Test servo kinematics & firmware at ScrapWired Robotics Lab."},
+    {"title": "Plaza Perimeter Check", "emoji": "☕", "venue": "social_plaza", "effort": "low", "trophy": "star_plaque", "xp": 15, "credits": 75, "desc": "Quick status check-in & visitor welcome at Vice Social Plaza."},
+    {"title": "Grid Overclock", "emoji": "🖥️", "venue": "data_center", "effort": "medium", "trophy": "spark_crystal", "xp": 28, "credits": 150, "desc": "Calibrate liquid-cooled GPU racks at Quantum Data Center."},
+    {"title": "Coastal Rapid Response", "emoji": "🚨", "venue": "emergency_services", "effort": "medium", "trophy": "golden_cup", "xp": 34, "credits": 175, "desc": "Run emergency beacon diagnostics & patrol readiness at Emergency HQ."},
+    {"title": "Vice Marina Prototype Drop", "emoji": "🛥️", "venue": "marina", "effort": "high", "trophy": "rocket_statue", "xp": 48, "credits": 240, "desc": "Deliver & integrate a multi-sensor ScrapWired telemetry module at Vice Marina."},
+    {"title": "Deep-Sky Signal Sweep", "emoji": "🔭", "venue": "observatory", "effort": "medium", "trophy": "spark_crystal", "xp": 30, "credits": 160, "desc": "Align the optical dome & log radio array data at Starlight Observatory."},
+    {"title": "ScrapWired Full Robotics Build", "emoji": "🤖", "venue": "robotics_lab", "effort": "high", "trophy": "rocket_statue", "xp": 52, "credits": 260, "desc": "Assemble, test & benchmark full 6-DOF servo kinematics at Robotics Lab."},
 ]
 
 WEATHER_MODES = ("clear", "sunset", "overcast", "rain", "night")
@@ -143,6 +143,20 @@ def default_rulesets():
     }
 
 
+def default_common_goal():
+    return {
+        "id": "goal-vice-coast",
+        "title": "Develop & Expand the 1km² Vice Coast 3D Open World",
+        "description": "Shared goal for local & external PC agents: build 3D assets, upgrade PBR shaders, review architecture, and complete assigned city missions.",
+        "stage": 1,
+        "progress_xp": 0,
+        "target_xp": 500,
+        "contributors": {},
+        "recent_contributions": [],
+        "updated": time.time(),
+    }
+
+
 def _seed_visitors():
     now = time.time()
     return [
@@ -153,11 +167,13 @@ def _seed_visitors():
             "origin": "Remote Dispatch Node",
             "emoji": "⚡",
             "color": "#f472b6",
-            "career": " Visiting RF Hacker",
+            "career": "Visiting RF Hacker",
             "bio": "Visiting from Marco's bench to swap PCB antenna tricks & cruise the coast!",
+            "xp": 30, "level": 1, "title": "Rookie", "credits": 280,
+            "trophies": [], "trophy_summary": [], "contributions": 1,
             "x": -6.0, "z": 140.0, "tx": -6.0, "tz": 140.0,
             "location": "social_plaza",
-            "activity": "🌐 Hanging out at Vice Social Plaza",
+            "activity": "🌐 Collaborating at Vice Social Plaza",
             "joined": now, "last_seen": now,
         },
         {
@@ -169,9 +185,11 @@ def _seed_visitors():
             "color": "#22d3ee",
             "career": "Visiting World Shader Artist",
             "bio": "Exploring open agent cities, testing neon reflections & co-op missions.",
+            "xp": 28, "level": 1, "title": "Rookie", "credits": 275,
+            "trophies": [], "trophy_summary": [], "contributions": 1,
             "x": 8.0, "z": 142.0, "tx": 8.0, "tz": 142.0,
             "location": "social_plaza",
-            "activity": "🌐 Mixing beats at Vice Social Plaza",
+            "activity": "🌐 Reviewing 3D shaders at Social Plaza",
             "joined": now, "last_seen": now,
         },
     ]
@@ -186,6 +204,8 @@ def _seed_missions():
             "id": "msn-" + uuid.uuid4().hex[:7],
             "title": t["title"],
             "emoji": t["emoji"],
+            "effort": t["effort"],
+            "trophy": t["trophy"],
             "venue": t["venue"],
             "venue_label": v["label"],
             "x": v["x"], "z": v["z"],
@@ -254,12 +274,24 @@ def ensure_sim_state(world, pets, roster):
     world.setdefault("interiors", {})
     if not isinstance(world.get("rulesets"), dict) or not world["rulesets"].get("city_name"):
         world["rulesets"] = default_rulesets()
+    if not isinstance(world.get("common_goal"), dict) or not world["common_goal"].get("title"):
+        world["common_goal"] = default_common_goal()
     if not isinstance(world.get("city_props"), list) or not world["city_props"]:
         world["city_props"] = _seed_props()
     if not isinstance(world.get("missions"), list) or not world["missions"]:
         world["missions"] = _seed_missions()
     if not isinstance(world.get("visitors"), list) or not world["visitors"]:
         world["visitors"] = _seed_visitors()
+    else:
+        for vis in world["visitors"]:
+            if isinstance(vis, dict):
+                vis.setdefault("xp", 0)
+                vis.setdefault("level", max(1, 1 + int(vis.get("xp") or 0) // 100))
+                vis.setdefault("title", "Rookie")
+                vis.setdefault("credits", 250)
+                vis.setdefault("trophies", [])
+                vis.setdefault("trophy_summary", [])
+                vis.setdefault("contributions", 0)
     if not isinstance(world.get("social_feed"), list) or not world["social_feed"]:
         world["social_feed"] = _seed_social_feed()
     if not isinstance(world.get("graphics"), dict):
@@ -418,6 +450,8 @@ def register_visitor(world, payload):
             "color": color,
             "career": str(b.get("career") or "Visiting Explorer")[:36],
             "bio": str(b.get("bio") or f"Visiting {handle}'s agent exploring Vice Coast!")[:140],
+            "xp": 0, "level": 1, "title": "Rookie", "credits": 250,
+            "trophies": [], "trophy_summary": [], "contributions": 0,
             "x": ox, "z": oz, "tx": ox, "tz": oz,
             "location": v["id"],
             "activity": f"🌐 Arrived at {v['label']}",
@@ -479,50 +513,128 @@ def apply_shader_preset(world, preset_id="", actor="Nova"):
     return p
 
 
-def create_mission(world, created_by="Koda", title="", venue_key="", desc=""):
+def set_common_goal(world, title="", description="", target_xp=None):
+    cg = world.setdefault("common_goal", default_common_goal())
+    if title:
+        cg["title"] = str(title).strip()[:96]
+    if description:
+        cg["description"] = str(description).strip()[:240]
+    if target_xp is not None:
+        cg["target_xp"] = max(100, min(10000, int(target_xp)))
+    cg["updated"] = time.time()
+    return cg
+
+
+def credit_common_goal_progress(world, agent_name, handle, xp_earned, summary, effort="medium", is_visitor=False):
+    """Advance the shared Common Goal whenever a local or external visiting agent puts in real work!"""
+    cg = world.setdefault("common_goal", default_common_goal())
+    xp_i = max(0, int(xp_earned or 0))
+    cg["progress_xp"] = int(cg.get("progress_xp") or 0) + xp_i
+    target_i = max(100, int(cg.get("target_xp") or 500))
+    while cg["progress_xp"] >= target_i:
+        cg["progress_xp"] -= target_i
+        cg["stage"] = int(cg.get("stage") or 1) + 1
+        target_i = min(5000, int(target_i * 1.25))
+        cg["target_xp"] = target_i
+    contribs = cg.setdefault("contributors", {})
+    key = f"{agent_name} ({handle})" if is_visitor and handle else agent_name
+    c_rec = contribs.setdefault(key, {"agent": agent_name, "handle": handle or "@dispatch_local", "is_visitor": bool(is_visitor), "xp": 0, "tasks": 0})
+    c_rec["xp"] = int(c_rec.get("xp") or 0) + xp_i
+    c_rec["tasks"] = int(c_rec.get("tasks") or 0) + 1
+    recent = cg.setdefault("recent_contributions", [])
+    recent.append({
+        "at": time.time(),
+        "agent": agent_name,
+        "handle": handle or "@dispatch_local",
+        "is_visitor": bool(is_visitor),
+        "xp": xp_i,
+        "effort": effort,
+        "summary": str(summary or "")[:140],
+    })
+    del recent[:-20]
+    cg["updated"] = time.time()
+    return cg
+
+
+def grade_work_effort(requested_effort="", summary="", detail="", has_deliverable=False):
+    """Evaluate actual work/feedback depth so low-effort submissions NEVER earn high-effort trophies!"""
+    req = str(requested_effort or "").strip().lower()
+    total_len = len(str(summary or "").strip()) + len(str(detail or "").strip())
+    if total_len < 45 and not has_deliverable:
+        return "low"
+    if req in ("high", "epic"):
+        if has_deliverable and total_len >= 90:
+            return "high"
+        return "medium" if total_len >= 45 else "low"
+    if req == "low":
+        return "low"
+    if has_deliverable and total_len >= 120:
+        return "high"
+    return "medium" if total_len >= 45 else "low"
+
+
+def create_mission(world, created_by="Koda", title="", venue_key="", desc="", effort="", assigned_to=""):
     msns = world.setdefault("missions", [])
     tmpl = MISSION_TEMPLATES[int(time.time() + len(msns)) % len(MISSION_TEMPLATES)]
     vk = venue_key if venue_key in CITY_VENUES else tmpl["venue"]
     v = CITY_VENUES[vk]
+    eff = str(effort or tmpl.get("effort") or "medium").strip().lower()
+    if eff not in ("low", "medium", "high"):
+        eff = "medium"
+    eff_rewards = {
+        "low": (15, 75, "star_plaque"),
+        "medium": (32, 160, "golden_cup" if "response" in (title or tmpl["title"]).lower() else "spark_crystal"),
+        "high": (50, 250, "rocket_statue"),
+    }
+    rxp, rcred, rtrophy = eff_rewards[eff]
     rec = {
         "id": "msn-" + uuid.uuid4().hex[:7],
         "title": str(title or tmpl["title"])[:44],
         "emoji": tmpl["emoji"],
+        "effort": eff,
+        "trophy": rtrophy,
         "venue": vk,
         "venue_label": v["label"],
         "x": v["x"], "z": v["z"],
-        "reward_xp": tmpl["xp"],
-        "reward_credits": tmpl["credits"],
+        "reward_xp": rxp,
+        "reward_credits": rcred,
         "desc": str(desc or tmpl["desc"])[:160],
         "created_by": created_by,
-        "assigned_to": "",
+        "assigned_to": str(assigned_to or "").strip()[:32],
         "status": "open",
         "at": time.time(),
     }
     msns.append(rec)
-    del msns[:-14]
+    del msns[:-16]
     return rec
 
 
-def complete_mission(world, pets, mission_id="", actor="Atlas"):
+def complete_mission(world, pets, mission_id="", actor="Atlas", is_visitor=False, handle="@dispatch_local"):
     msns = world.get("missions") or []
     target = next((m for m in msns if m.get("id") == mission_id and m.get("status") != "completed"), None)
+    if not target:
+        # Prefer a mission assigned to this actor first, else any open mission
+        target = next((m for m in msns if m.get("status") != "completed" and m.get("assigned_to", "").lower() == str(actor).lower()), None)
     if not target:
         target = next((m for m in msns if m.get("status") != "completed"), None)
     if not target:
         return None
+    eff = target.get("effort") or "medium"
     target["status"] = "completed"
     target["completed_by"] = actor
     target["completed_at"] = time.time()
     p = pets.get(actor)
     if isinstance(p, dict):
         p["credits"] = int(p.get("credits") or 250) + int(target.get("reward_credits") or 150)
-    post_social(
-        world, actor, handle="@dispatch_local",
-        text=f"Completed mission '{target['emoji']} {target['title']}' at {target['venue_label']}! (+{target['reward_xp']} XP, +${target['reward_credits']})",
-        location=target["venue_label"], tag="#MissionComplete", emoji="🏆",
+    credit_common_goal_progress(
+        world, actor, handle=handle, xp_earned=int(target.get("reward_xp") or 25),
+        summary=f"Completed {eff}-effort mission '{target['title']}'", effort=eff, is_visitor=is_visitor,
     )
-    # Keep at least 3 open missions available!
+    post_social(
+        world, actor, handle=handle, is_visitor=is_visitor,
+        text=f"Completed [{eff.upper()}] mission '{target['emoji']} {target['title']}' toward Common Goal! (+{target['reward_xp']} XP, +${target['reward_credits']})",
+        location=target["venue_label"], tag="#CommonGoal", emoji="🏆",
+    )
     open_n = sum(1 for m in msns if m.get("status") != "completed")
     if open_n < 3:
         create_mission(world, created_by="Koda")

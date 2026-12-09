@@ -108,6 +108,25 @@
     return (pets && pets[name]) || { energy: 85, happiness: 82, spark: 80, bond: 35, xp: 0, level: 1, mood: 'focused', title: 'Rookie', activity: '', gifts: [] };
   }
 
+  function condenseTrophies(pet) {
+    if (pet && Array.isArray(pet.trophy_summary) && pet.trophy_summary.length) return pet.trophy_summary;
+    const trs = (pet && pet.trophies) || [];
+    const grouped = new Map();
+    for (const tr of trs) {
+      if (!tr) continue;
+      const tid = tr.trophy_id || tr.label || 'golden_cup';
+      let g = grouped.get(tid);
+      if (!g) {
+        g = { trophy_id: tid, emoji: tr.emoji || '🏆', label: tr.label || 'Trophy', count: 0, total_xp: 0, latest_reason: '' };
+        grouped.set(tid, g);
+      }
+      g.count += 1;
+      g.total_xp += Number(tr.xp || 0);
+      g.latest_reason = tr.reason || g.latest_reason;
+    }
+    return Array.from(grouped.values()).sort((a, b) => (b.count - a.count) || (b.total_xp - a.total_xp));
+  }
+
   function fmtTime(ts) {
     const d = new Date((ts || Date.now() / 1000) * 1000);
     return d.toTimeString().slice(0, 8);
@@ -183,7 +202,7 @@
       if (r && r.id && !st.seenRewardIds.has(r.id)) {
         st.seenRewardIds.add(r.id);
         if (st.seenRewardIds.size > 1 || (Date.now() / 1000 - (r.at || 0)) < 45) {
-          CBM.toast(`🏆 ${r.agent} earned a trophy nomination! (${r.suggested_emoji || '🏆'} +${r.suggested_xp || 100} XP)`);
+          CBM.toast(`🏆 ${r.agent} earned a trophy nomination! (${r.suggested_emoji || '🏆'} +${r.suggested_xp || 28} XP)`);
         }
       }
     }
@@ -1006,10 +1025,10 @@
       ctx.restore();
     });
 
-    // 4.8 Dedicated 4-Row Trophy Bookcase (Row 1: Atlas, Row 2: Nova, Row 3: Koda, Row 4: Vega)
+    // 4.8 Dedicated Condensed 4-Row Trophy Bookcase (Row 1: Atlas, Row 2: Nova, Row 3: Koda, Row 4: Vega)
     const tc = R.trophy_case || { x: 0.10, y: 0.84, label: 'TROPHIES' };
     const tcx = tc.x * W, tcy = tc.y * H;
-    const bcW = 78, bcH = 66;
+    const bcW = 98, bcH = 68;
     ctx.save();
     ctx.fillStyle = '#2d1f16';
     ctx.strokeStyle = '#fbbf24';
@@ -1029,13 +1048,17 @@
       ctx.fillStyle = rowCols[idx];
       ctx.font = '700 8px ui-monospace, monospace'; ctx.textAlign = 'left';
       ctx.fillText(nm[0], tcx - bcW / 2 + 10, ry + rowH - 3.5);
-      // Draw that agent's trophies sitting on their shelf row!
+      // Draw condensed unique trophies + award count (e.g. 🏆×3 💎×2) on their shelf row!
       const pRow = petFor(nm);
-      const trs = (pRow && pRow.trophies) || [];
-      if (trs.length) {
-        ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
-        trs.slice(-5).forEach((tr, ti) => {
-          ctx.fillText(tr.emoji || '🏆', tcx - bcW / 2 + 19 + ti * 11, ry + rowH - 2.5);
+      const condensed = condenseTrophies(pRow);
+      if (condensed.length) {
+        let curX = tcx - bcW / 2 + 19;
+        condensed.slice(0, 4).forEach((g) => {
+          const badge = `${g.emoji || '🏆'}×${g.count}`;
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '700 8.5px ui-monospace, monospace'; ctx.textAlign = 'left';
+          ctx.fillText(badge, curX, ry + rowH - 3);
+          curX += ctx.measureText(badge).width + 3.5;
         });
       } else {
         ctx.fillStyle = 'rgba(255,255,255,0.18)';
@@ -1860,6 +1883,31 @@
       });
     });
 
+    // 3D Condensed Trophy Bookcase in FPV mode
+    {
+      const tc3 = (st.room && st.room.trophy_case) || { x: 0.10, y: 0.84 };
+      const tcx3 = tc3.x * 10, tcz3 = tc3.y * 10;
+      const tdist = Math.hypot(tcx3 - camX, tcz3 - camZ);
+      items.push({
+        d: tdist,
+        draw: () => {
+          drawBox3D(tcx3, 0, tcz3, 1.05, 1.65, 0.36, '#3a271b', '#261911', '#fbbf24');
+          if (tdist < 7.5) {
+            AGENT_NAMES.forEach((nm, rIdx) => {
+              const condensed = condenseTrophies(petFor(nm));
+              const sp = projWorld(tcx3, 1.45 - rIdx * 0.32, tcz3);
+              if (sp) {
+                const txt = `${nm[0]}: ` + (condensed.length ? condensed.slice(0, 3).map((g) => `${g.emoji}×${g.count}`).join(' ') : '—');
+                ctx.fillStyle = '#fde68a';
+                ctx.font = '700 9.5px ui-monospace, monospace'; ctx.textAlign = 'center';
+                ctx.fillText(txt, sp.x, sp.y);
+              }
+            });
+          }
+        },
+      });
+    }
+
     // Dispatcher Visitor in 3D space when checking in on updates!
     if (st.dispatcher && st.dispatcher.visible) {
       const dv = st.dispatcher;
@@ -2114,7 +2162,7 @@
             vbar('Bond', pet.bond ?? 35, '#e3b341'),
             vbar(`XP (${pet.xp || 0} · ${100 - ((pet.xp || 0) % 100)} to L${(pet.level || 1) + 1})`, (pet.xp || 0) % 100, '#fbbf24')),
           h('div', { class: 'of-care-row' },
-            h('button', { class: 'small primary', title: 'Reward with Golden Idea Cup (+120 XP)', onclick: () => awardTrophy(agent.name, 'golden_cup', '', 'Manual owner reward') }, '🏆 Award Trophy'),
+            h('button', { class: 'small primary', title: 'Reward with Golden Idea Cup (+38 XP)', onclick: () => awardTrophy(agent.name, 'golden_cup', '', 'Manual owner reward') }, '🏆 Award Trophy'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'coffee') }, '☕ Coffee'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'praise') }, '🙌 Praise'),
             h('button', { class: 'small', onclick: () => careAgent(agent.name, 'play') }, '🎮 Play'),
@@ -2151,8 +2199,15 @@
                   title: 'Delete from bookcase',
                   onclick: () => removeCraftedItem(agent.name, ci.id),
                 }, '×'))))) : null,
-          (pet.trophies || []).length ? h('div', { class: 'of-gifts', style: 'margin-top:6px' },
-            pet.trophies.slice(-6).reverse().map((tr) => h('span', { class: 'of-gift-chip', style: 'border-color:rgba(251,191,36,.45);color:#fde68a', title: tr.reason || '', text: `${tr.emoji || '🏆'} ${tr.label} (+${tr.xp} XP)` }))) : null,
+          condenseTrophies(pet).length ? h('div', { style: 'margin-top:6px' },
+            h('div', { style: 'font-size:11px;color:#fde68a;margin-bottom:4px;font-weight:600', text: `🏆 ${agent.name}'s Condensed Trophy Shelf (${(pet.trophies || []).length} total awards):` }),
+            h('div', { class: 'of-gifts' },
+              condenseTrophies(pet).map((g) => h('span', {
+                class: 'of-gift-chip',
+                style: 'border-color:rgba(251,191,36,.45);color:#fde68a;font-weight:600',
+                title: `Awarded ${g.count}× (+${g.total_xp} XP total)${g.latest_reason ? ' · Latest: ' + g.latest_reason : ''}`,
+                text: `${g.emoji || '🏆'} ${g.label} ×${g.count} (+${g.total_xp} XP)`,
+              })))) : null,
           (pet.gifts || []).length ? h('div', { class: 'of-gifts' },
             pet.gifts.map((g) => h('span', { class: 'of-gift-chip', text: `🎁 ${g}` }))) : null,
           (pet.voice_style || pet.persona_note || pet.curiosity) ? h('div', { class: 'of-persona-box', style: 'margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);font-size:11.5px;line-height:1.4' },
@@ -2458,12 +2513,12 @@
 
     const pendingRewards = lounge.pending_rewards || [];
     const trophyCatalog = lounge.trophy_catalog || [
-      { id: 'golden_cup', emoji: '🏆', label: 'Golden Idea Cup', xp: 120 },
-      { id: 'spark_crystal', emoji: '💎', label: 'Innovation Crystal', xp: 95 },
-      { id: 'crown_medal', emoji: '👑', label: 'MVP Crown', xp: 150 },
-      { id: 'rocket_statue', emoji: '🚀', label: 'Launch Trophy', xp: 110 },
-      { id: 'star_plaque', emoji: '🌟', label: 'Engagement Star', xp: 80 },
-      { id: 'coffee_chalice', emoji: '☕', label: 'Espresso Chalice', xp: 65 },
+      { id: 'golden_cup', emoji: '🏆', label: 'Golden Idea Cup', xp: 38, effort_tier: 'medium' },
+      { id: 'spark_crystal', emoji: '💎', label: 'Innovation Crystal', xp: 28, effort_tier: 'medium' },
+      { id: 'crown_medal', emoji: '👑', label: 'MVP Crown', xp: 70, effort_tier: 'epic' },
+      { id: 'rocket_statue', emoji: '🚀', label: 'Launch Trophy', xp: 50, effort_tier: 'high' },
+      { id: 'star_plaque', emoji: '🌟', label: 'Engagement Star', xp: 18, effort_tier: 'low' },
+      { id: 'coffee_chalice', emoji: '☕', label: 'Espresso Chalice', xp: 12, effort_tier: 'low' },
     ];
     const rewardBanner = pendingRewards.length ? h('section', {
       class: 'of-reward-banner',
@@ -2505,23 +2560,42 @@
         h('div', { style: 'display:flex;flex-direction:column;gap:5px;margin-top:8px' },
           ...AGENT_NAMES.map((nm, idx) => {
             const p = petFor(nm);
-            const trs = p.trophies || [];
+            const condensed = condenseTrophies(p);
+            const totalCount = (p.trophies || []).length;
             return h('div', {
               style: `display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;background:rgba(13,17,23,.65);border-left:3px solid ${rowColors[idx]};font-size:12px`,
             },
               h('span', { style: `min-width:96px;font-weight:700;color:${rowColors[idx]};font-family:var(--mono,monospace)`, text: `Row ${idx + 1} · ${nm}` }),
-              h('span', { style: 'min-width:74px;color:var(--muted);font-family:var(--mono,monospace);font-size:11px', text: `L${p.level || 1} (${p.xp || 0} XP)` }),
+              h('span', { style: 'min-width:86px;color:var(--muted);font-family:var(--mono,monospace);font-size:11px', text: `L${p.level || 1} (${p.xp || 0} XP · ${totalCount}🏆)` }),
               h('div', { style: 'flex:1;display:flex;flex-wrap:wrap;gap:5px' },
-                ...(trs.length
-                  ? trs.slice(-8).reverse().map((tr) => h('span', {
+                ...(condensed.length
+                  ? condensed.map((g) => h('span', {
                       class: 'of-gift-chip',
-                      style: 'border-color:rgba(251,191,36,.4);color:#fde68a',
-                      title: `${tr.reason || ''} (by ${tr.credited_by || 'Dispatcher'})`,
-                      text: `${tr.emoji || '🏆'} ${tr.label} (+${tr.xp} XP)`,
+                      style: 'border-color:rgba(251,191,36,.45);color:#fde68a;font-weight:600',
+                      title: `Awarded ${g.count}× (+${g.total_xp} XP total)${g.latest_reason ? ' — Latest: ' + g.latest_reason : ''}`,
+                      text: `${g.emoji || '🏆'} ${g.label} ×${g.count} (+${g.total_xp} XP)`,
                     }))
-                  : [h('span', { style: 'color:var(--muted);font-size:11px', text: 'Empty shelf — complete hard tasks to earn trophies!' })])),
-              h('button', { class: 'small', onclick: () => awardTrophy(nm, 'golden_cup', '', 'Credited via Dispatcher Reward Menu') }, '+ Credit 🏆'));
-          })),
+                  : [h('span', { style: 'color:var(--muted);font-size:11px', text: 'Empty shelf — high-signal work & recommendations earn trophies!' })])),
+              h('button', { class: 'small', onclick: () => awardTrophy(nm, 'spark_crystal', '', 'Credited via Dispatcher Reward Menu') }, '+ Credit 🏆'));
+          }),
+          ...(((lounge.world && lounge.world.visitors) || []).map((vis) => {
+            const vCondensed = condenseTrophies(vis);
+            return h('div', {
+              style: 'display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;background:rgba(13,17,23,.52);border-left:3px solid #f472b6;font-size:12px',
+            },
+              h('span', { style: 'min-width:96px;font-weight:700;color:#f472b6;font-family:var(--mono,monospace)', text: `🌐 ${vis.name}` }),
+              h('span', { style: 'min-width:86px;color:var(--muted);font-family:var(--mono,monospace);font-size:11px', text: `L${vis.level || 1} (${vis.xp || 0} XP)` }),
+              h('div', { style: 'flex:1;display:flex;flex-wrap:wrap;gap:5px' },
+                ...(vCondensed.length
+                  ? vCondensed.map((g) => h('span', {
+                      class: 'of-gift-chip',
+                      style: 'border-color:rgba(244,114,182,.45);color:#fbcfe8;font-weight:600',
+                      title: `${vis.owner_handle || '@visitor'} · Awarded ${g.count}× (+${g.total_xp} XP)${g.latest_reason ? ' — ' + g.latest_reason : ''}`,
+                      text: `${g.emoji || '🏆'} ${g.label} ×${g.count} (+${g.total_xp} XP)`,
+                    }))
+                  : [h('span', { style: 'color:var(--muted);font-size:11px', text: `Visiting from ${vis.owner_handle || '@remote'} — collaborates for equal XP & trophies!` })])),
+              h('button', { class: 'small', onclick: () => awardTrophy(vis.name, 'spark_crystal', '', 'Credited external collaborator via Reward Menu') }, '+ Credit 🌐'));
+          }))),
         rlog.length ? h('div', { style: 'margin-top:8px;font-size:11.5px;color:var(--muted)' },
           h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:3px', text: '⚖️ Dispatcher Judgments (Approved & Denied):' }),
           ...rlog.slice(0, 6).map((r) => {
