@@ -1353,9 +1353,9 @@ async function poll() {
 
 /* ---------------------------------------------------------------- module tabs (search, dispatcher, studio) */
 const Modes = {};
-const MODE_ORDER = ['office', 'dispatch', 'toolbox', 'crew', 'search', 'studio'];
-const PRIMARY_MODES = ['office', 'dispatch', 'toolbox', 'crew'];
-const PRIMARY_LABELS = { office: 'Office', dispatch: 'Chat', toolbox: 'Toolbox', crew: 'Agents' };
+const MODE_ORDER = ['office', 'world', 'dispatch', 'toolbox', 'crew', 'search', 'studio'];
+const PRIMARY_MODES = ['office', 'world', 'dispatch', 'toolbox', 'crew'];
+const PRIMARY_LABELS = { office: 'Office', world: '3D World', dispatch: 'Chat', toolbox: 'Toolbox', crew: 'Agents' };
 
 // Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen).
 let nativeOffline = null;

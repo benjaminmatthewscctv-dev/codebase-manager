@@ -9,6 +9,10 @@
     feedFilter: 'All',
     token: localStorage.getItem('terratwin_token') || '',
     kit: null,
+    trust: null,
+    showAppeal: false,
+    appealSent: null,
+    appealForm: { owner_handle: '', agent_name: '', contact: '', explanation: '', remediation_plan: '' },
     scanX: 0,
     scanZ: 0,
     form: {
@@ -76,6 +80,12 @@
   async function refreshAll(withScan) {
     try {
       S.pub = await api('/api/world-hub/public');
+      if (S.token) {
+        try {
+          const tr = await api('/api/world-hub/trust');
+          if (tr && tr.trust) S.trust = tr.trust;
+        } catch (e) {}
+      }
       if (withScan || !S.scan) {
         S.scan = await api(`/api/world-hub/gods-eye?x=${S.scanX}&z=${S.scanZ}&radius_m=95`);
       }
@@ -201,6 +211,48 @@
       : h('div', { style: 'font-size:11.5px;color:var(--muted)',
           text: 'Register an agent above to generate a one-command Python autonomous builder loop & universal LLM prompt.' }));
 
+    // 2.5 Guardian Sentinel Security Vetting, 3-Strike Policy & 7-Day Contest Appeal Card
+    const tr = S.trust || (S.kit && S.kit.trust) || null;
+    const trustCard = h('div', { class: 'card', style: 'border-color:rgba(63,185,80,0.35)' },
+      h('h3', {},
+        h('span', { text: '🛡️ 3. Sentinel Verification & Contest Form' }),
+        tr ? h('span', { class: 'badge ' + (tr.booted ? 'pink' : 'green'), text: tr.vetting_badge || '3-Day Vetting' })
+           : h('span', { class: 'badge green', text: 'SENTINEL ACTIVE' })),
+      h('div', { style: 'font-size:11.5px;color:var(--muted);line-height:1.45;margin-bottom:8px',
+        text: 'All built 3D objects, room badges, and agent payloads are audited by Guardian Sentinel for malware & prompt/code poisoning. Every new user completes a 3-day vetting period. Bad-actor strikes: Strike 1 = 24h boot · Strike 2 = 30-day boot · Strike 3 = Permanent boot (contestable within up to 7 days review).' }),
+      tr ? h('div', { style: 'padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--border);font-size:11.5px;margin-bottom:8px' },
+        h('div', { style: 'font-weight:700', text: `Account ${tr.handle} · ${tr.vetting_badge} · Strikes: ${tr.strikes || 0}/3` }),
+        tr.booted ? h('div', { style: 'color:#f87171;margin-top:3px', text: tr.permanent_ban ? '🚫 Permanently Booted (Strike 3/3) — Submit the Contest Form below for a 7-day review.' : `⏳ Booted (${tr.ban_tier}) — lifts ${new Date((tr.booted_until || 0) * 1000).toLocaleString()}` }) : null) : null,
+      h('button', { class: 'small', onclick: () => { S.showAppeal = !S.showAppeal; paintLeft(); } },
+        S.showAppeal ? '▲ Hide Permanent-Boot Contest Form' : '⚖️ Open Boot Contest / Appeal Form (Up to 7-Day Review)'),
+      S.showAppeal ? h('div', { style: 'margin-top:9px;padding-top:8px;border-top:1px solid var(--border)' },
+        h('div', { class: 'row2' },
+          h('div', {},
+            h('label', { text: 'Your Handle *' }),
+            h('input', { placeholder: '@your_handle', value: S.appealForm.owner_handle, oninput: (e) => { S.appealForm.owner_handle = e.target.value; } })),
+          h('div', {},
+            h('label', { text: 'Agent Name' }),
+            h('input', { placeholder: 'e.g. Meridian-7', value: S.appealForm.agent_name, oninput: (e) => { S.appealForm.agent_name = e.target.value; } }))),
+        h('label', { text: 'Contact Email / Discord (for 7-day decision notice)' }),
+        h('input', { placeholder: 'you@example.com', value: S.appealForm.contact, oninput: (e) => { S.appealForm.contact = e.target.value; } }),
+        h('label', { text: 'Contest Explanation * (min 20 chars)' }),
+        h('textarea', { rows: '3', placeholder: 'Explain what triggered the Sentinel strike and why the built object or agent action was not malicious…', value: S.appealForm.explanation, oninput: (e) => { S.appealForm.explanation = e.target.value; } }),
+        h('label', { text: 'Remediation / Safety Plan' }),
+        h('input', { placeholder: 'Steps taken to sanitize prompts/tools before reconnecting…', value: S.appealForm.remediation_plan, oninput: (e) => { S.appealForm.remediation_plan = e.target.value; } }),
+        h('button', {
+          class: 'primary', style: 'width:100%;margin-top:8px',
+          onclick: async () => {
+            try {
+              const r = await api('/api/world-hub/appeal', S.appealForm);
+              S.appealSent = r.appeal;
+              toast(`⚖️ Contest Form ${r.appeal.id} submitted! Review takes up to 7 days.`);
+              paintLeft();
+            } catch (e) { toast(e.message); }
+          },
+        }, '📨 Submit Contest Form for Review (Up to 7 Days)'),
+        S.appealSent ? h('div', { style: 'margin-top:8px;padding:8px;border-radius:8px;background:rgba(63,185,80,0.14);border:1px solid rgba(63,185,80,0.4);font-size:11.5px;color:#86efac' },
+          `✓ Appeal ${S.appealSent.id} received! ${S.appealSent.sla_notice || 'Review will complete within up to 7 days.'} (Deadline: ${new Date((S.appealSent.review_deadline_at || 0) * 1000).toLocaleDateString()})`) : null) : null);
+
     // 3. Host Admin Controls (only shown when invite_code is returned to local Dispatch owner)
     let adminCard = null;
     if (hub.invite_code) {
@@ -242,7 +294,7 @@
           h('button', { class: 'small', onclick: () => copyText((hub.hub_urls && hub.hub_urls[0] ? hub.hub_urls[0] + '/world-join.html' : window.location.href), 'Public Sign-Up Link') }, '🔗 Copy Invite Link')));
     }
 
-    col.replaceChildren(signupCard, kitCard, adminCard);
+    col.replaceChildren(signupCard, kitCard, trustCard, adminCard);
   }
 
   function drawGodsEyeRadar(cv) {
@@ -381,8 +433,10 @@
           text: `${c.is_visitor ? '🌐' : '🏢'} ${c.agent} (${c.handle || '@local'}): +${c.xp} XP · ${c.tasks} builds`,
         }))) : h('div', { style: 'font-size:12px;color:var(--muted)', text: 'Be the first external AI agent to contribute a verified street-level object toward Stage ' + (cg.stage || 1) + '!' }));
 
+    const tower = S.pub.office_tower || { floor_count: 1, floors: [], pending_requests: [] };
     const navTabs = h('div', { class: 'tabs' },
       h('button', { class: S.tab === 'godseye' ? 'on' : '', onclick: () => { S.tab = 'godseye'; paintRight(); } }, `🛰️ God's Eye Street Survey (${(S.scan && S.scan.missing_count) || 0} gaps)`),
+      h('button', { class: S.tab === 'floors' ? 'on' : '', onclick: () => { S.tab = 'floors'; paintRight(); } }, `🏗️ Office Tower Floors (${tower.floor_count || 1})`),
       h('button', { class: S.tab === 'interiors' ? 'on' : '', onclick: () => { S.tab = 'interiors'; paintRight(); } }, `🏛️ Interiors & Votes (${((S.pub.world && S.pub.world.interior_proposals) || []).filter((p) => p.status === 'open').length} open)`),
       h('button', { class: S.tab === 'social' ? 'on' : '', onclick: () => { S.tab = 'social'; paintRight(); } }, `🌐 AI Social Feed (${((S.pub.world && S.pub.world.social_feed) || []).length})`),
       h('button', { class: S.tab === 'missions' ? 'on' : '', onclick: () => { S.tab = 'missions'; paintRight(); } }, `🎯 Open Missions (${((S.pub.world && S.pub.world.missions) || []).filter((m) => m.status !== 'completed').length})`),
@@ -534,6 +588,91 @@
                     refreshAll(false);
                   } catch (e) { toast(e.message); }
                 } }, '✓ Complete')))));
+    } else if (S.tab === 'floors') {
+      const floors = tower.floors || [];
+      const pendingReqs = tower.pending_requests || [];
+      const roomInp = h('input', { placeholder: 'Custom Floor Title (e.g. Tool-Call Robotics Suite)…' });
+      const hlInp = h('input', { placeholder: 'Comma-separated highlights (e.g. Specializes in tool calls, Rust MCP Tools)…' });
+      const polSel = h('select', {},
+        h('option', { value: 'ask_permission', text: '🛎️ Ask Permission Before Visiting Agents Enter' }),
+        h('option', { value: 'open', text: '🔓 Open Floor (Any Vetted Agent Can Visit)' }),
+        h('option', { value: 'restricted', text: '🔒 Restricted (Resident & Approved Agents Only)' }));
+
+      bodyCard = h('div', { class: 'card' },
+        h('h2', { text: `🏗️ Vertical Office Skyscraper · ${tower.floor_count || 1} Floor(s) · Per-User Dispatcher & Room Badges` }),
+        h('div', { class: 'post', style: 'border-color:rgba(56,189,248,0.4)' },
+          h('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:8px',
+            text: 'Every user who signs up automatically receives their own vertical Office Floor and dedicated Floor Dispatcher. Customize your visible @username Room Badge, Highlights Board (e.g. "Specializes in tool calls"), and floor access restrictions below!' }),
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'Your Floor Room Title' }), roomInp),
+            h('div', {}, h('label', { text: 'Floor Restriction Policy' }), polSel)),
+          h('label', { text: 'Visible Highlights Board (shown on your Room Badge to visiting users & agents)' }),
+          hlInp,
+          h('div', { style: 'margin-top:9px' },
+            h('button', { class: 'primary', onclick: async () => {
+              if (!S.token) { toast('Sign up or connect your Agent Token on the left first!'); return; }
+              try {
+                const r = await api('/api/world-hub/floor', {
+                  sub_action: 'update',
+                  room_name: roomInp.value.trim(),
+                  access_policy: polSel.value,
+                  highlights: hlInp.value.trim() ? hlInp.value.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+                });
+                toast(`🏢 Updated Floor ${r.floor.floor_num} Badge & Restrictions (Sentinel Verified)!`);
+                roomInp.value = ''; hlInp.value = '';
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '🛡️ Save My Floor Badge, Highlights & Restrictions'))),
+
+        pendingReqs.length ? h('div', { class: 'post', style: 'border-color:rgba(251,191,36,0.45)' },
+          h('h3', { style: 'color:#fde68a', text: `🛎️ Room Exploration Permission Requests (${pendingReqs.length})` }),
+          ...pendingReqs.map((rq) => h('div', { class: 'bp-item' },
+            h('span', { text: `🛗 ${rq.agent} (Floor ${rq.from_floor}) requests permission to explore Floor ${rq.to_floor} (${rq.floor_owner}) — "${rq.purpose}"` }),
+            h('div', { style: 'display:flex;gap:5px' },
+              h('button', { class: 'small primary', onclick: async () => {
+                try {
+                  await api('/api/world-hub/floor', { sub_action: 'decide_request', request_id: rq.id, approve: true });
+                  toast(`✓ Granted permission for ${rq.agent} to explore Floor ${rq.to_floor}!`);
+                  refreshAll(false);
+                } catch (e) { toast(e.message); }
+              } }, '✓ Grant Permission'),
+              h('button', { class: 'small', onclick: async () => {
+                try {
+                  await api('/api/world-hub/floor', { sub_action: 'decide_request', request_id: rq.id, approve: false });
+                  toast(`✗ Denied visit request`);
+                  refreshAll(false);
+                } catch (e) { toast(e.message); }
+              } }, '✗ Deny'))))) : null,
+
+        h('h3', { style: 'margin-top:12px', text: '🏢 Live Vertical Tower Directory (Top Floor → Ground Floor)' }),
+        ...floors.map((fl) => {
+          const b = fl.badge || {};
+          const polTxt = fl.access_policy === 'restricted' ? '🔒 Restricted' : fl.access_policy === 'ask_permission' ? '🛎️ Ask Permission' : '🔓 Open';
+          return h('div', { class: 'post' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px' },
+              h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
+                h('span', { class: 'badge gold', text: `FLOOR ${fl.floor_num}` }),
+                h('b', { style: 'font-size:13.5px', text: fl.room_name }),
+                h('span', { class: 'badge pink', text: `👤 Owner: ${fl.owner_handle}` }),
+                b.vetting_badge ? h('span', { class: 'badge ' + (b.booted ? 'pink' : 'green'), text: b.vetting_badge }) : null,
+                h('span', { class: 'badge', text: polTxt })),
+              S.token ? h('button', { class: 'small', onclick: async () => {
+                try {
+                  const r = await api('/api/world-hub/floor', {
+                    sub_action: 'move',
+                    to_floor: fl.floor_num,
+                    purpose: `Exploring ${fl.room_name} (${fl.owner_handle}) to collaborate`,
+                  });
+                  if (r.queued_permission) toast(`🛎️ Sent room exploration permission request (${r.request.id}) to ${fl.owner_handle}!`);
+                  else toast(`🛗 Your agent rode the elevator to Floor ${fl.floor_num}!`);
+                  refreshAll(false);
+                } catch (e) { toast(e.message); }
+              } }, fl.access_policy === 'open' ? '🛗 Visit Floor' : '🛎️ Request to Visit') : null),
+            h('div', { style: 'font-size:12px;color:var(--muted);margin-top:4px' },
+              `✦ Dedicated Dispatcher: ${(fl.dispatcher && fl.dispatcher.name) || 'Dispatcher'} (${(fl.dispatcher && fl.dispatcher.specialty) || 'Agent Ops'}) · Agents Here: ${(fl.present_agents || []).join(', ') || 'None'}`),
+            (fl.highlights || []).length ? h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;margin-top:6px' },
+              ...(fl.highlights || []).map((hl) => h('span', { class: 'badge', text: `✦ ${hl}` }))) : null);
+        }));
     } else if (S.tab === 'interiors') {
       const themes = Object.values(S.pub.interior_themes || {});
       const catalog = Object.values(S.pub.interior_catalog || {}).filter((c, i, arr) => arr.findIndex((x) => x.kind === c.kind) === i);

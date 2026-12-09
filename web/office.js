@@ -66,6 +66,8 @@
     missionDraft: null,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
     showStyle: false, showWorkshop: false, showRewards: false, bottomTab: 'ideas', officeTab: 'stage', fullscreen: false, chatFilter: 'All',
+    activeFloor: 1, floorHighlightDraft: '', floorTitleDraft: {}, moveAgentPick: 'Atlas', moveFloorPick: '2', moveReasonDraft: '',
+    sentinelAdmin: null, strikeHandleDraft: '', strikeReasonDraft: '',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '', skinHint: '', skinBusy: '',
@@ -593,6 +595,115 @@
     } catch (e) { CBM.toast(e.message || 'Could not update room style'); }
   }
 
+  function getTower() {
+    const t = st.data && st.data.tower;
+    if (t && Array.isArray(t.floors) && t.floors.length) return t;
+    return {
+      floor_count: 1,
+      floors: [{
+        floor_num: 1,
+        owner_handle: '@owner',
+        room_name: 'Floor 1 · Host Dispatch Core',
+        access_policy: 'open',
+        highlights: ['Specializes in tool calls', 'Host Dispatch Core', 'ScrapWired R&D'],
+        dispatcher: { name: 'Core Dispatcher', specialty: 'Multi-Agent Task Routing & Trophy Judging' },
+        present_agents: AGENT_NAMES.slice(),
+        badge: { vetting_badge: '🛡️ Host Core', owner_handle: '@owner' },
+      }],
+      pending_requests: [],
+      recent_elevator: [],
+      agent_floors: { Atlas: 1, Nova: 1, Koda: 1, Vega: 1 },
+    };
+  }
+
+  function flNumOf(fl) {
+    return Number((fl && (fl.floor_num || fl.floor)) || 1);
+  }
+
+  function getActiveFloorObj() {
+    const t = getTower();
+    const found = (t.floors || []).find((f) => flNumOf(f) === Number(st.activeFloor));
+    if (found) return found;
+    st.activeFloor = 1;
+    return t.floors[0];
+  }
+
+  async function updateTowerFloor(floorNum, patch) {
+    try {
+      const r = await CBM.api('/api/office/lounge', Object.assign({
+        action: 'tower_floor_update',
+        floor_num: Number(floorNum),
+        owner_handle: '@owner',
+      }, patch));
+      if (r && r.ok === false) {
+        CBM.toast(`🛡️ ${r.error || 'Sentinel blocked floor update'}`);
+      } else {
+        CBM.toast(`🏢 Updated Floor ${floorNum} settings`);
+      }
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message || 'Could not update floor'); }
+  }
+
+  async function moveAgentElevator(agentName, toFloor, reason, respectPolicy) {
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'tower_move_agent',
+        agent: agentName,
+        to_floor: Number(toFloor),
+        actor_handle: '@dispatch_local',
+        purpose: reason || 'Exploring neighboring floor room & collaborating',
+        is_host_owner: !respectPolicy,
+      });
+      if (r && r.queued_permission) {
+        CBM.toast(`🛎️ Floor ${toFloor} requires permission — request ${r.request.id} sent to ${r.request.floor_owner}!`);
+      } else if (r && r.ok) {
+        st.activeFloor = Number(toFloor);
+        CBM.toast(`🛗 ${agentName} rode the elevator to Floor ${toFloor}!`);
+      } else {
+        CBM.toast((r && r.error) || 'Floor access restricted');
+      }
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message || 'Could not move agent'); }
+  }
+
+  async function decideFloorVisit(requestId, approve) {
+    try {
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'tower_decide_request',
+        request_id: requestId,
+        approve: !!approve,
+      });
+      if (r && r.ok) {
+        CBM.toast(approve ? `✓ Permission granted — ${r.request.agent} entered Floor ${r.request.to_floor}!` : `✗ Permission denied for ${r.request.agent}`);
+      }
+      await fetchOffice();
+    } catch (e) { CBM.toast(e.message || 'Could not decide request'); }
+  }
+
+  async function fetchSentinelAdmin() {
+    try {
+      const r = await CBM.api('/api/world-hub/sentinel-admin');
+      if (r && r.ok) {
+        st.sentinelAdmin = r.dashboard || r;
+        paint();
+      }
+    } catch (e) { CBM.toast(e.message || 'Could not load Sentinel dashboard'); }
+  }
+
+  async function sentinelAdminAction(payload) {
+    try {
+      const r = await CBM.api('/api/world-hub/sentinel-admin', payload);
+      if (r && r.ok) {
+        if (r.dashboard) st.sentinelAdmin = r.dashboard;
+        CBM.toast('🛡️ Guardian Sentinel action applied');
+        await fetchSentinelAdmin();
+        await fetchOffice();
+      } else {
+        CBM.toast((r && r.error) || 'Sentinel action failed');
+      }
+    } catch (e) { CBM.toast(e.message || 'Sentinel request failed'); }
+  }
+
   async function summonDispatcherVisit() {
     try {
       await CBM.api('/api/office/lounge', { action: 'dispatcher_visit', reason: 'Checking in on your latest updates!' });
@@ -871,6 +982,36 @@
     roundRect(ctx, 18, H - 13, 46, 8, 2); ctx.fill();
     ctx.fillStyle = '#e3b341'; ctx.font = '600 8.5px ui-monospace, monospace'; ctx.textAlign = 'center';
     ctx.fillText('DOOR', 41, H - 16);
+
+    // Vertical Skyscraper Elevator Shaft (top-right) & Room Owner Badge Plaque (top-left)
+    const towerSnap = getTower();
+    const activeFl = getActiveFloorObj();
+    const activeFlN = flNumOf(activeFl);
+    const elX = W - 82, elY = 12;
+    ctx.save();
+    ctx.fillStyle = '#141a26';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, elX, elY, 66, 22, 4);
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.beginPath(); ctx.moveTo(elX + 33, elY + 3); ctx.lineTo(elX + 33, elY + 19); ctx.stroke();
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '700 8.5px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`🛗 FL ${activeFlN}/${towerSnap.floor_count || 1}`, elX + 33, elY + 14);
+
+    const badgeTxt = `🏷️ FL ${activeFlN} · ${activeFl.owner_handle || '@owner'} · ✦ ${(activeFl.dispatcher && activeFl.dispatcher.name) || 'Dispatcher'}`;
+    ctx.font = '700 8.5px ui-monospace, monospace';
+    const bwPlaque = Math.min(W * 0.56, ctx.measureText(badgeTxt).width + 14);
+    ctx.fillStyle = 'rgba(15, 21, 33, 0.88)';
+    ctx.strokeStyle = activeFlN === 1 ? '#e3b341' : '#a371f7';
+    roundRect(ctx, 16, 13, bwPlaque, 19, 4);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.fillText(badgeTxt, 23, 25.5);
+    ctx.restore();
 
     // 1.2 Tomagyattchi Disco Floor Spotlights
     if (wildMode) {
@@ -1298,7 +1439,69 @@
       roundRect(ctx, ax - lw / 2, ay + 14, lw, 14, 6); ctx.fill();
       ctx.fillStyle = st.selected === a.slot ? '#f59e0b' : (s.state !== 'idle' ? '#4ade80' : '#e6edf3');
       ctx.fillText(idLbl, ax, ay + 24);
+      const agFloor = Number((towerSnap.agent_floors && towerSnap.agent_floors[a.name]) || 1);
+      if (agFloor !== 1 && flNumOf(activeFl) === 1) {
+        const flTag = `🛗 Visiting FL ${agFloor}`;
+        const ftw = ctx.measureText(flTag).width + 8;
+        ctx.fillStyle = 'rgba(56,189,248,0.22)';
+        roundRect(ctx, ax - ftw / 2, ay + 29, ftw, 12, 4); ctx.fill();
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = '700 8px ui-monospace, monospace';
+        ctx.fillText(flTag, ax, ay + 38);
+      }
     });
+
+    // 7.15 If viewing an upper User Floor (Floor 2+), render that floor's Dedicated Dispatcher & Present Agents!
+    if (flNumOf(activeFl) > 1) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(13, 18, 28, 0.62)';
+      ctx.fillRect(14, 36, W - 28, H - 52);
+      // Draw User Floor's Dedicated Dispatcher
+      const fdx = W * 0.22, fdy = H * 0.72 + Math.sin(now / 360) * 2;
+      ctx.fillStyle = '#181c28'; ctx.strokeStyle = '#e3b341'; ctx.lineWidth = 1.8;
+      roundRect(ctx, fdx - 11, fdy - 2, 22, 15, 5); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#f1d7c4';
+      ctx.beginPath(); ctx.arc(fdx, fdy - 8, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#e3b341'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('✦', fdx, fdy - 17);
+      const dispName = (activeFl.dispatcher && activeFl.dispatcher.name) || `${activeFl.owner_handle}'s Dispatcher`;
+      ctx.font = '700 9.5px ui-monospace, monospace';
+      ctx.fillText(dispName, fdx, fdy + 25);
+
+      // Draw Highlights Board Plaque on User Floor
+      const hlList = (activeFl.highlights || []).slice(0, 3);
+      if (hlList.length) {
+        const hlTxt = '✦ ' + hlList.join('  ·  ✦ ');
+        ctx.font = '600 9px ui-monospace, monospace';
+        const hlw = Math.min(W - 60, ctx.measureText(hlTxt).width + 18);
+        ctx.fillStyle = 'rgba(24, 18, 42, 0.92)';
+        ctx.strokeStyle = '#a371f7';
+        roundRect(ctx, W / 2 - hlw / 2, 44, hlw, 20, 6); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#e9d5ff';
+        ctx.fillText(hlTxt, W / 2, 57);
+      }
+
+      // Draw every resident or elevator-visiting agent currently on this floor
+      const occupants = (activeFl.present_agents && activeFl.present_agents.length) ? activeFl.present_agents : (activeFl.resident_agents || []);
+      const flCols = ['#38bdf8', '#f472b6', '#4ade80', '#fbbf24', '#c084fc', '#fb923c'];
+      occupants.forEach((agName, idx) => {
+        const spot = R.desks[idx % R.desks.length] || { x: 0.5, y: 0.5 };
+        const ox = (spot.x + ((idx >= 4 ? 0.08 : 0))) * W;
+        const oy = (spot.y + 0.06 + Math.sin(now / 320 + idx) * 0.008) * H;
+        const col = flCols[idx % flCols.length];
+        ctx.fillStyle = col;
+        roundRect(ctx, ox - 10, oy - 2, 20, 14, 5); ctx.fill();
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath(); ctx.arc(ox, oy - 8, 6.6, 0, Math.PI * 2); ctx.fill();
+        ctx.font = '700 9.5px ui-monospace, monospace';
+        const tw = ctx.measureText(agName).width + 12;
+        ctx.fillStyle = 'rgba(13,17,23,0.88)';
+        roundRect(ctx, ox - tw / 2, oy + 15, tw, 15, 5); ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(agName, ox, oy + 25.5);
+      });
+      ctx.restore();
+    }
 
     // 7.2 Draw the Dispatcher Visitor when checking in on the Office!
     if (st.dispatcher && st.dispatcher.visible) {
@@ -1492,12 +1695,11 @@
     st.fpvGrab = null;
     // Step slightly back from the door indoors so returning doesn't re-trigger immediately
     a.x = 0.22; a.y = 0.78; a.tx = 0.22; a.ty = 0.78;
-    st.officeTab = 'world';
-    paint();
     if (window.CBMWorld && typeof window.CBMWorld.enterFromOfficeDoor === 'function') {
       window.CBMWorld.enterFromOfficeDoor(a.name, st.data);
     }
-    CBM.toast(`🚪 ${a.name} exited through the Office door into the 3D World!`);
+    CBM.toast(`🚪 ${a.name} exited through the Office door into the dedicated 3D World tab!`);
+    CBM.setMode('world');
   }
 
   async function pickNewCareer(agentName) {
@@ -2241,8 +2443,8 @@
     if (!st.main || !st.main.isConnected || CBM.S.route.m !== 'office') return;
     // Keep focus if user is actively typing in command, workshop, or comms input — update live chat logs in place
     const activeEl = document.activeElement;
-    const typingMain = activeEl && st.main.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-    const typingDetail = activeEl && st.detail && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+    const typingMain = activeEl && st.main.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
+    const typingDetail = activeEl && st.detail && st.detail.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
     if (typingMain || typingDetail) {
       const topLog = st.main.querySelector('.of-top-chat-log');
       if (topLog) {
@@ -2399,11 +2601,39 @@
         ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: st.craftGift === nm, text: `Gift to ${nm}` }))),
       h('button', { class: 'small primary', onclick: craftItem }, 'Build & Give')) : null;
 
+    const towerData = getTower();
+    const activeFlObj = getActiveFloorObj();
+    const activeFlNum = flNumOf(activeFlObj);
+    const flBadge = activeFlObj.badge || {};
+    const policyLbl = activeFlObj.access_policy === 'restricted' ? '🔒 Restricted'
+      : activeFlObj.access_policy === 'ask_permission' ? '🛎️ Ask Permission' : '🔓 Open Visit';
+    const floorBadgeBar = h('div', {
+      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;background:rgba(15,21,34,.92);border-bottom:1px solid var(--border);font-size:11.5px',
+    },
+      h('span', { style: 'font-weight:700;color:#7dd3fc', text: '🛗 Elevator:' }),
+      h('button', { class: 'small', disabled: activeFlNum <= 1, onclick: () => { st.activeFloor = Math.max(1, activeFlNum - 1); paint(); drawOffice(); } }, '▼'),
+      h('select', {
+        value: String(activeFlNum),
+        style: 'font-size:11.5px;padding:3px 7px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)',
+        onchange: (e) => { st.activeFloor = Number(e.target.value) || 1; paint(); drawOffice(); },
+      }, ...(towerData.floors || []).slice().sort((a, b) => flNumOf(a) - flNumOf(b)).map((fl) =>
+        h('option', { value: String(flNumOf(fl)), selected: flNumOf(fl) === activeFlNum, text: `Floor ${flNumOf(fl)} · ${fl.owner_handle}` }))),
+      h('button', { class: 'small', disabled: activeFlNum >= (towerData.floor_count || 1), onclick: () => { st.activeFloor = Math.min(towerData.floor_count || 1, activeFlNum + 1); paint(); drawOffice(); } }, '▲'),
+      h('span', { class: 'of-pill accent', title: 'Visible Room Owner Badge', text: `🏷️ Owner: ${activeFlObj.owner_handle || '@owner'}` }),
+      h('span', { class: 'of-pill', title: 'Dedicated Floor Dispatcher', text: `✦ ${(activeFlObj.dispatcher && activeFlObj.dispatcher.name) || 'Dispatcher'}` }),
+      h('span', { class: 'of-pill ' + (activeFlObj.access_policy === 'restricted' ? 'warn' : ''), text: policyLbl }),
+      flBadge.vetting_badge ? h('span', { class: 'of-pill ' + (!flBadge.booted ? 'run' : 'warn'), text: flBadge.vetting_badge }) : null,
+      ...((activeFlObj.highlights || []).slice(0, 4).map((hl) => h('span', {
+        style: 'padding:2px 7px;border-radius:999px;background:rgba(163,113,247,.14);border:1px solid rgba(163,113,247,.38);color:#e9d5ff;font-size:10.5px;font-weight:600',
+        text: `✦ ${hl}`,
+      }))),
+      h('button', { class: 'small', style: 'margin-left:auto', onclick: () => { st.officeTab = 'tower'; paint(); } }, `🏗️ Manage Tower (${towerData.floor_count || 1})`));
+
     const stage = h('section', { class: 'of-stage' + (lounge.tomagyattchi ? ' wild' : '') + (st.fullscreen ? ' of-fullscreen' : '') },
       h('div', { class: 'of-stage-head' },
         h('span', {},
-          h('b', { text: st.fpv ? `❯ 3D FPV · ${AGENT_NAMES[st.fpvSlot - 1]}` : '❯ AGENT OFFICE' }),
-          ` · ${curLayout.name || 'Modern Studio'}`),
+          h('b', { text: st.fpv ? `❯ 3D FPV · ${AGENT_NAMES[st.fpvSlot - 1]}` : `❯ AGENT OFFICE · FLOOR ${activeFlNum}` }),
+          ` · ${activeFlObj.room_name || curLayout.name || 'Modern Studio'}`),
         h('div', { class: 'of-stage-acts' },
           h('div', { class: 'of-seg' },
             h('button', { class: !st.fpv ? 'on' : '', onclick: () => { if (st.fpv) toggleFpv(); } }, '2D'),
@@ -2417,6 +2647,7 @@
           h('button', { class: 'small' + (st.showStyle ? ' primary' : ''), title: 'Customize room theme, colors & windows', onclick: () => { st.showStyle = !st.showStyle; paint(); } }, '🎨 Style'),
           h('button', { class: 'small' + (st.showCtx ? ' primary' : ''), title: 'Personal Context & Users', onclick: toggleContextPanel }, '🧠 Context'),
           h('button', { class: 'small' + (st.fullscreen ? ' primary' : ''), title: 'Toggle Full Screen Office', onclick: () => setFullscreen(!st.fullscreen) }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'))),
+      floorBadgeBar,
       styleBar,
       h('div', { class: 'of-stage-body' },
         st.canvas,
@@ -2609,19 +2840,219 @@
           })) : null);
     })() : null;
 
-    // Dedicated Office View Switcher: Stage | Agent Chat (Scrollable Audit & Feedback) | Ideas & Queue
+    // Dedicated Office View Switcher: Stage | Vertical Tower Floors | Guardian Sentinel | Agent Chat | Ideas & Queue
+    // (3D World is now its own dedicated top-level primary tab alongside controls!)
     const allComms = [...st.localComms, ...((d.comms) || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
     const filteredAudit = allComms.filter((m) => {
       if (st.chatFilter === 'All') return true;
       if (st.chatFilter === 'Trophies') return m.kind === 'trophy';
       return m.from === st.chatFilter || m.to === st.chatFilter;
     });
+    const pendingReqs = towerData.pending_requests || [];
+    const senSnap = d.sentinel || {};
+    const pendingAppealsCount = Number(senSnap.pending_appeals || 0);
+
     const officeTabsBar = h('div', { class: 'of-tabs-bar' },
-      h('button', { class: st.officeTab === 'stage' ? 'on' : '', onclick: () => { st.officeTab = 'stage'; paint(); } }, '🏢 Office Stage'),
-      h('button', { class: st.officeTab === 'world' ? 'on' : '', onclick: () => { st.officeTab = 'world'; paint(); } }, '🌍 3D World'),
+      h('button', { class: st.officeTab === 'stage' ? 'on' : '', onclick: () => { st.officeTab = 'stage'; paint(); } }, `🏢 Office Floor (FL ${activeFlNum})`),
+      h('button', { class: st.officeTab === 'tower' ? 'on' : '', onclick: () => { st.officeTab = 'tower'; paint(); } },
+        `🏗️ Tower Floors (${towerData.floor_count || 1}${pendingReqs.length ? ' · ' + pendingReqs.length + '🛎️' : ''})`),
+      h('button', { class: st.officeTab === 'sentinel' ? 'on' : '', onclick: () => { st.officeTab = 'sentinel'; fetchSentinelAdmin(); paint(); } },
+        `🛡️ Sentinel${pendingAppealsCount ? ' (' + pendingAppealsCount + '⚖️)' : ''}`),
       h('button', { class: st.officeTab === 'chat' ? 'on' : '', onclick: () => { st.officeTab = 'chat'; paint(); } }, `💬 Agent Chat (${allComms.length})`),
       h('button', { class: st.officeTab === 'ideas' ? 'on' : '', onclick: () => { st.officeTab = 'ideas'; paint(); } }, `💡 Ideas & Queue (${ideas.length + activityCount})`),
-      h('button', { class: 'of-fs-pill' + (st.fullscreen ? ' on' : ''), onclick: () => { if (st.officeTab === 'world' && window.CBMWorld) { window.CBMWorld.toggleFullscreen(); } else { st.officeTab = 'stage'; setFullscreen(!st.fullscreen); } } }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
+      h('button', { class: 'of-fs-pill' + (st.fullscreen ? ' on' : ''), onclick: () => { st.officeTab = 'stage'; setFullscreen(!st.fullscreen); } }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
+
+    // Build Vertical Multi-Floor Skyscraper Office Tab
+    const allKnownAgents = Array.from(new Set([
+      ...AGENT_NAMES,
+      ...Object.keys(towerData.agent_floors || {}),
+      ...(((d.lounge && d.lounge.world && d.lounge.world.visitors) || []).map((v) => v.name).filter(Boolean)),
+    ]));
+    const towerCardS = 'padding:11px 13px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--border);margin-bottom:9px;font-size:12px';
+    const towerTab = st.officeTab === 'tower' ? h('section', { class: 'of-ideas', style: 'padding:12px' },
+      h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px' },
+        h('div', {},
+          h('b', { style: 'font-size:14px', text: `🏗️ Vertical Growing Office Tower · ${towerData.floor_count || 1} Floor(s)` }),
+          h('div', { style: 'color:var(--muted);font-size:11.5px', text: 'Each signed-up user gets their own Office Floor, dedicated Floor Dispatcher, restriction policy, and visible Room Owner Badge & Highlights Board.' })),
+        h('button', { class: 'small', onclick: () => window.open('/world-join.html', '_blank') }, '+ Sign Up New User Floor')),
+
+      // Pending Room Exploration Permission Requests
+      pendingReqs.length ? h('div', { style: towerCardS + ';border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.07)' },
+        h('b', { style: 'color:#fde68a;display:block;margin-bottom:6px', text: `🛎️ Pending Room Exploration Permission Requests (${pendingReqs.length})` }),
+        ...pendingReqs.map((rq) => h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,.08)' },
+          h('span', { text: `🛗 ${rq.agent} (from Floor ${rq.from_floor || 1}) requests permission to explore Floor ${rq.to_floor} (${rq.floor_owner}) — "${rq.purpose || rq.reason || 'Collaborate'}"` }),
+          h('div', { style: 'display:flex;gap:6px' },
+            h('button', { class: 'small primary', onclick: () => decideFloorVisit(rq.id || rq.request_id, true) }, '✓ Grant Permission'),
+            h('button', { class: 'small', onclick: () => decideFloorVisit(rq.id || rq.request_id, false) }, '✗ Deny'))))) : null,
+
+      // Floor-to-Floor Elevator Dispatch Control
+      h('div', { style: towerCardS },
+        h('b', { style: 'color:#7dd3fc;display:block;margin-bottom:6px', text: '🛗 Move Agent Floor-to-Floor via Elevator' }),
+        h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center' },
+          h('select', {
+            value: st.moveAgentPick,
+            onchange: (e) => { st.moveAgentPick = e.target.value; },
+          }, ...allKnownAgents.map((nm) => h('option', { value: nm, selected: st.moveAgentPick === nm, text: `${nm} (currently FL ${(towerData.agent_floors && towerData.agent_floors[nm]) || 1})` }))),
+          h('span', { text: '→' }),
+          h('select', {
+            value: st.moveFloorPick,
+            onchange: (e) => { st.moveFloorPick = e.target.value; },
+          }, ...(towerData.floors || []).map((fl) => h('option', { value: String(flNumOf(fl)), selected: String(flNumOf(fl)) === String(st.moveFloorPick), text: `Floor ${flNumOf(fl)} · ${fl.owner_handle} (${fl.access_policy})` }))),
+          h('input', {
+            value: st.moveReasonDraft,
+            placeholder: 'Visit purpose (e.g. collaborate on tool calls)…',
+            style: 'flex:1 1 180px;padding:5px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)',
+            oninput: (e) => { st.moveReasonDraft = e.target.value; },
+          }),
+          h('button', { class: 'small', title: 'Send exploration request respecting floor ask_permission/restricted policy', onclick: () => moveAgentElevator(st.moveAgentPick, st.moveFloorPick, st.moveReasonDraft, true) }, '🛎️ Request Visit'),
+          h('button', { class: 'small primary', title: 'Host Owner direct elevator override', onclick: () => moveAgentElevator(st.moveAgentPick, st.moveFloorPick, st.moveReasonDraft, false) }, '🛗 Move Direct'))),
+
+      // Vertical Skyscraper Stack (Top Floor down to Floor 1)
+      ...(towerData.floors || []).slice().sort((a, b) => flNumOf(b) - flNumOf(a)).map((fl) => {
+        const fNum = flNumOf(fl);
+        const hlInput = h('input', {
+          placeholder: 'Add highlight to Room Badge (e.g. Specializes in tool calls)…',
+          style: 'flex:1 1 200px;padding:4px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);font-size:11.5px',
+        });
+        const flBadgeRec = fl.badge || {};
+        return h('div', { style: towerCardS + (fNum === Number(st.activeFloor) ? ';border-color:#38bdf8' : '') },
+          h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px' },
+            h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px' },
+              h('span', { class: 'of-pill accent', text: `FLOOR ${fNum}` }),
+              h('b', { style: 'font-size:13px', text: fl.room_name || `Floor ${fNum}` }),
+              h('span', { class: 'of-pill', title: 'Room Owner Username Badge', text: `👤 Owner: ${fl.owner_handle}` }),
+              flBadgeRec.vetting_badge ? h('span', { class: 'of-pill ' + (!flBadgeRec.booted ? 'run' : 'warn'), text: flBadgeRec.vetting_badge }) : null),
+            h('div', { style: 'display:flex;gap:6px;align-items:center' },
+              h('select', {
+                value: fl.access_policy || 'open',
+                title: 'Floor Access Restriction Policy',
+                onchange: (e) => updateTowerFloor(fNum, { access_policy: e.target.value }),
+              },
+                h('option', { value: 'open', selected: fl.access_policy === 'open', text: '🔓 Open to Visitors' }),
+                h('option', { value: 'ask_permission', selected: fl.access_policy === 'ask_permission', text: '🛎️ Ask Permission First' }),
+                h('option', { value: 'restricted', selected: fl.access_policy === 'restricted', text: '🔒 Restricted (Owner & Approved Only)' })),
+              h('button', { class: 'small primary', onclick: () => { st.activeFloor = fNum; st.officeTab = 'stage'; paint(); } }, '👁 View Floor'))),
+
+          h('div', { style: 'font-size:11.5px;color:var(--muted);margin-bottom:6px' },
+            `✦ Floor Dispatcher: ${(fl.dispatcher && fl.dispatcher.name) || 'Dispatcher'} (${(fl.dispatcher && fl.dispatcher.specialty) || 'Floor Operations'}) · Occupants Here: ${(fl.present_agents || []).join(', ') || 'None currently on floor'}`),
+
+          // Visible Room Highlights Board
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:7px' },
+            h('span', { style: 'font-size:11px;font-weight:700;color:#c084fc', text: '📋 Highlights Board:' }),
+            ...((fl.highlights || []).map((hl, hIdx) => h('span', {
+              style: 'display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(163,113,247,.14);border:1px solid rgba(163,113,247,.4);color:#e9d5ff;font-size:11px',
+            },
+              `✦ ${hl}`,
+              h('button', {
+                style: 'background:none;border:none;color:#f87171;cursor:pointer;padding:0 2px;font-size:11px',
+                title: 'Remove highlight',
+                onclick: () => updateTowerFloor(fNum, { highlights: (fl.highlights || []).filter((_, i) => i !== hIdx) }),
+              }, '×')))),
+            !(fl.highlights || []).length ? h('span', { style: 'color:var(--muted);font-size:11px', text: 'No highlights posted yet' }) : null),
+
+          h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+            hlInput,
+            h('button', {
+              class: 'small',
+              onclick: () => {
+                const v = hlInput.value.trim();
+                if (!v) return;
+                updateTowerFloor(fNum, { highlights: [...(fl.highlights || []), v] });
+              },
+            }, '+ Add Highlight (Sentinel Audited)')));
+      })) : null;
+
+    // Build Guardian Sentinel Security, Vetting (3d + Hidden 30/60/90d), 3-Strike & 7-Day Contest Console
+    const sDash = st.sentinelAdmin || {};
+    const sMetrics = sDash.stats || senSnap.stats || {};
+    const sUsers = sDash.users || [];
+    const sAppeals = sDash.appeals || [];
+    const sQuarantine = sDash.quarantine || [];
+    const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleDateString() + ' ' + new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+
+    const sentinelTab = st.officeTab === 'sentinel' ? h('section', { class: 'of-ideas', style: 'padding:12px' },
+      h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px' },
+        h('div', {},
+          h('b', { style: 'font-size:14px;color:#4ade80', text: '🛡️ Guardian Sentinel · World Object Auditor, Vetting & 3-Strike Console' }),
+          h('div', { style: 'color:var(--muted);font-size:11.5px', text: 'Audits every built 3D object, room highlight, interior, & agent payload for malware/poisoning. Enforces 3-day vetting, owner-only hidden 30/60/90-day reviews, and 24h / 30d / Permanent boots with 7-day contest reviews.' })),
+        h('div', { style: 'display:flex;gap:6px' },
+          h('button', { class: 'small', onclick: fetchSentinelAdmin }, '↻ Refresh'),
+          h('button', { class: 'small primary', onclick: () => sentinelAdminAction({ sub_action: 'run_hidden_reviews' }) }, '⚡ Run Vetting & Hidden 30/60/90d Audits'))),
+
+      h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px' },
+        h('span', { class: 'of-pill run', text: `🔍 Audited: ${sMetrics.scanned || 0}` }),
+        h('span', { class: 'of-pill ' + ((sMetrics.blocked || 0) ? 'warn' : ''), text: `🛑 Malware/Poisoning Blocked: ${sMetrics.blocked || 0}` }),
+        h('span', { class: 'of-pill', text: `⚡ Strikes Issued: ${sMetrics.strikes_issued || 0}` }),
+        h('span', { class: 'of-pill accent', text: `🕵️ Hidden 30/60/90d Reviews Run: ${sMetrics.hidden_reviews_run || 0}` }),
+        h('span', { class: 'of-pill', text: `⚖️ Pending 7-Day Appeals: ${sAppeals.filter((a) => a.status === 'pending_review').length}` })),
+
+      // Pending 7-Day Contest Appeals
+      h('div', { style: towerCardS + ';border-color:rgba(251,191,36,.4)' },
+        h('b', { style: 'color:#fde68a;display:block;margin-bottom:6px', text: `⚖️ Permanent-Boot Contest Appeals (Up to 7-Day Review SLA) — ${sAppeals.length} total` }),
+        ...(sAppeals.length ? sAppeals.map((ap) => h('div', { style: 'padding:7px 0;border-top:1px solid rgba(255,255,255,.08)' },
+          h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-weight:700' },
+            h('span', { text: `${ap.id} · ${ap.handle} (${ap.contact || 'no contact'}) · Status: ${(ap.status || 'pending_review').toUpperCase()}` }),
+            h('span', { style: 'color:#38bdf8;font-size:11px', text: `7-Day SLA Due: ${fmtTs(ap.review_deadline_at)}` })),
+          h('div', { style: 'margin:4px 0;color:#e6edf3', text: `Explanation: "${ap.explanation}"` }),
+          ap.remediation_plan ? h('div', { style: 'font-size:11px;color:var(--muted);margin-bottom:5px', text: `Remediation: ${ap.remediation_plan}` }) : null,
+          ap.status === 'pending_review' ? h('div', { style: 'display:flex;gap:6px' },
+            h('button', { class: 'small primary', onclick: () => sentinelAdminAction({ sub_action: 'resolve_appeal', appeal_id: ap.id, approve: true, note: 'Reviewed & reinstated under 3-day Sentinel probation.' }) }, '✓ Approve & Reinstate'),
+            h('button', { class: 'small', onclick: () => sentinelAdminAction({ sub_action: 'resolve_appeal', appeal_id: ap.id, approve: false, note: 'Malicious activity confirmed by Sentinel audit; permanent boot upheld.' }) }, '✗ Deny & Uphold Permanent Boot')) : null))
+          : [h('div', { style: 'color:var(--muted)', text: 'No contest forms submitted yet.' })])),
+
+      // Manual Strike Enforcement Control
+      h('div', { style: towerCardS },
+        h('b', { style: 'color:#f87171;display:block;margin-bottom:6px', text: '⚡ Issue Manual Strike (Strike 1 = 24h Boot · Strike 2 = 30d Boot · Strike 3 = Permanent Boot)' }),
+        h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' },
+          h('input', {
+            value: st.strikeHandleDraft,
+            placeholder: '@username…',
+            style: 'width:150px;padding:5px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)',
+            oninput: (e) => { st.strikeHandleDraft = e.target.value; },
+          }),
+          h('input', {
+            value: st.strikeReasonDraft,
+            placeholder: 'Violation reason (e.g. poisoned tool-call prompt or malicious mesh)…',
+            style: 'flex:1 1 220px;padding:5px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)',
+            oninput: (e) => { st.strikeReasonDraft = e.target.value; },
+          }),
+          h('button', { class: 'small primary', onclick: () => {
+            if (!st.strikeHandleDraft.trim()) return;
+            sentinelAdminAction({ sub_action: 'issue_strike', handle: st.strikeHandleDraft.trim(), reason: st.strikeReasonDraft.trim() || 'Manual Sentinel moderation strike' });
+            st.strikeReasonDraft = '';
+          } }, '⚡ Issue Strike'))),
+
+      // User Vetting + Owner-Only Hidden 30/60/90-Day Review Table
+      h('div', { style: towerCardS },
+        h('b', { style: 'color:#38bdf8;display:block;margin-bottom:6px', text: `🕵️ User 3-Day Vetting & HIDDEN 30 / 60 / 90-Day Reviews (${sUsers.length} users · Hidden milestones NEVER exposed publicly)` }),
+        ...(sUsers.length ? sUsers.map((u) => {
+          const hr = u.hidden_reviews_30_60_90 || {};
+          return h('div', { style: 'padding:7px 0;border-top:1px solid rgba(255,255,255,.08);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px' },
+            h('div', {},
+              h('div', { style: 'font-weight:700;display:flex;flex-wrap:wrap;gap:6px;align-items:center' },
+                h('span', { text: u.handle }),
+                h('span', { class: 'of-pill ' + (u.booted ? 'warn' : u.vetting_state === 'vetted' || u.vetting_state === 'host_trusted' ? 'run' : ''), text: u.permanent_ban ? '🚫 PERMANENT BOOT (3/3)' : `${u.vetting_badge || u.vetting_state} · Strikes: ${u.strikes || 0}/3` })),
+              h('div', { style: 'font-size:11px;color:var(--muted);margin-top:2px' },
+                `3-Day Vetting Clears: ${fmtTs(u.vetting_clears_at)} · Audited Actions: ${u.clean_objects || 0} clean / ${u.audited_objects || 0} total`),
+              h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-top:4px' },
+                ...['30', '60', '90'].map((dayKey) => {
+                  const slot = hr[`day_${dayKey}`] || hr[dayKey] || {};
+                  return h('span', {
+                    style: 'font-size:10.5px;padding:1px 7px;border-radius:999px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);color:#bae6fd',
+                    text: `🔒 Hidden ${dayKey}d: ${slot.status || 'scheduled'} (${fmtTs(slot.due_at)})`,
+                  });
+                }))),
+            h('div', { style: 'display:flex;gap:5px' },
+              h('button', { class: 'small', onclick: () => sentinelAdminAction({ sub_action: 'run_hidden_reviews', handle: u.handle }) }, '🔍 Audit Now'),
+              h('button', { class: 'small', onclick: () => sentinelAdminAction({ sub_action: 'issue_strike', handle: u.handle, reason: 'Retroactive Sentinel audit violation' }) }, '+ Strike')));
+        }) : [h('div', { style: 'color:var(--muted)', text: 'No external users enrolled yet.' })])),
+
+      // Quarantined Malware / Poisoning Log
+      sQuarantine.length ? h('div', { style: towerCardS + ';border-color:rgba(248,113,113,.4)' },
+        h('b', { style: 'color:#f87171;display:block;margin-bottom:6px', text: `🛑 Quarantined Malware & Poisoned Objects (${sQuarantine.length})` }),
+        ...sQuarantine.slice(0, 10).map((q) => h('div', { style: 'padding:5px 0;border-top:1px solid rgba(255,255,255,.07);font-size:11px' },
+          `${fmtTs(q.at)} · ${q.handle} · [${q.action_kind}] Strike ${q.strike}/3: ${q.reason} — ${q.sample || ''}`))) : null
+    ) : null;
 
     const auditChatTab = h('section', { class: 'of-audit-chat' },
       h('div', { class: 'of-top-chat-head' },
@@ -2648,7 +3079,8 @@
       ctxPanel,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
       st.officeTab === 'chat' ? auditChatTab : null,
-      st.officeTab === 'world' && window.CBMWorld ? window.CBMWorld.mount(st.data) : null,
+      st.officeTab === 'tower' ? towerTab : null,
+      st.officeTab === 'sentinel' ? sentinelTab : null,
       st.officeTab === 'stage' ? stage : null,
       st.officeTab === 'ideas' ? bottomBoard : null));
 

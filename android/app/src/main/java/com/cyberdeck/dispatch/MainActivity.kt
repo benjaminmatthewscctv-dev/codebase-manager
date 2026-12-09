@@ -114,6 +114,7 @@ class MainActivity : Activity() {
         stateSecondary = findViewById(R.id.state_secondary)
         tabs = mapOf(
             HASH_OFFICE to findViewById(R.id.tab_office),
+            HASH_WORLD to findViewById(R.id.tab_world),
             HASH_DISPATCH to findViewById(R.id.tab_dispatch),
             HASH_TOOLBOX to findViewById(R.id.tab_toolbox),
             HASH_AGENTS to findViewById(R.id.tab_agents),
@@ -753,6 +754,7 @@ class MainActivity : Activity() {
         val mode = hash.removePrefix("#").split('&').firstOrNull { it.startsWith("m=") }?.substring(2) ?: ""
         val current = when (mode) {
             "office" -> HASH_OFFICE
+            "world" -> HASH_WORLD
             "dispatch" -> HASH_DISPATCH
             "toolbox" -> HASH_TOOLBOX
             "crew" -> HASH_AGENTS
@@ -946,7 +948,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
                         toast(if (r.code in 200..299) "🌍 Sent $who → ${zoneLabels[zoneSpin.selectedItemPosition]}" else getString(R.string.voice_failed_unreachable))
-                        navigate(HASH_OFFICE)
+                        navigate(HASH_WORLD)
                         DispatchOfficeWidget.refreshAll(this)
                     }
                 }
@@ -958,7 +960,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
                         toast(if (r.code in 200..299) "🧠 Agents made new autonomous Sims decisions!" else getString(R.string.voice_failed_unreachable))
-                        navigate(HASH_OFFICE)
+                        navigate(HASH_WORLD)
                     }
                 }
             }
@@ -970,7 +972,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
                         toast(if (r.code in 200..299) "🌤️ City Weather: ${mode.uppercase()}" else getString(R.string.voice_failed_unreachable))
-                        navigate(HASH_OFFICE)
+                        navigate(HASH_WORLD)
                     }
                 }
             }
@@ -1460,6 +1462,7 @@ class MainActivity : Activity() {
         /** Open the page on Agents, Desk: where a program an agent asks for is answered. */
         const val ACTION_OPEN_DESK = "com.cyberdeck.dispatch.OPEN_DESK"
         const val ACTION_OPEN_OFFICE = "com.cyberdeck.dispatch.OPEN_OFFICE"
+        const val ACTION_OPEN_WORLD = "com.cyberdeck.dispatch.OPEN_WORLD"
         const val ACTION_OPEN_CHAT = "com.cyberdeck.dispatch.OPEN_CHAT"
         const val ACTION_OPEN_DEBRIEF = "com.cyberdeck.dispatch.OPEN_DEBRIEF"
         const val ACTION_OPEN_OFFLINE = "com.cyberdeck.dispatch.OPEN_OFFLINE"
@@ -1481,6 +1484,7 @@ class MainActivity : Activity() {
             private set
 
         private const val HASH_OFFICE = "#m=office"
+        private const val HASH_WORLD = "#m=world"
         private const val HASH_DISPATCH = "#m=dispatch"
         private const val HASH_TOOLBOX = "#m=toolbox"
         private const val HASH_AGENTS = "#m=crew"
@@ -1507,6 +1511,7 @@ class MainActivity : Activity() {
         /** The place in the page an intent asks for: a fixed one of this app's own, never a hash from outside. */
         private fun placeHash(intent: Intent?): String? = when (intent?.action) {
             ACTION_OPEN_OFFICE, ACTION_WIDGET_CHAT_AGENT -> HASH_OFFICE
+            ACTION_OPEN_WORLD -> HASH_WORLD
             ACTION_OPEN_CHAT, ACTION_WIDGET_CHAT_DISPATCH -> HASH_DISPATCH
             ACTION_OPEN_DESK -> HASH_DESK
             ACTION_OPEN_TOOLBOX -> HASH_TOOLBOX

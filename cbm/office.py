@@ -2661,6 +2661,11 @@ def _lounge_loop(app):
             autonomous_world_tick(app)
             if enabled and not busy:
                 _maybe_train_context_downtime(app)
+            try:
+                from . import sentinel_trust
+                sentinel_trust.run_due_reviews(world=_lounge.get("world"))
+            except Exception:
+                pass
         except Exception:
             pass
         time.sleep(5)
@@ -2841,6 +2846,13 @@ def snapshot(app, ctx):
             "pets": pets_snap,
             "roster": AGENT_ROSTER,
         }
+    try:
+        from . import office_tower, sentinel_trust
+        tower_snap = office_tower.snapshot_tower(w_snap.get("visitors"))
+        sentinel_snap = sentinel_trust.owner_trust_dashboard()
+    except Exception:
+        tower_snap = {"floor_count": 1, "floors": [], "agent_floors": {}, "pending_requests": [], "recent_elevator": []}
+        sentinel_snap = {"ok": False, "stats": {}, "users": [], "appeals": [], "quarantine": []}
     return {
         "max_agents": MAX_AGENTS,
         "slots": slots,
@@ -2849,6 +2861,8 @@ def snapshot(app, ctx):
         "assignments": live_assigns,
         "comms": _comms_feed(slots, recent),
         "lounge": lounge_view,
+        "tower": tower_snap,
+        "sentinel": sentinel_snap,
         "summary": {
             "running": running_n,
             "idle": MAX_AGENTS - running_n,
@@ -3816,6 +3830,36 @@ def lounge_action(app, body, ctx):
         if removed:
             _save_lounge()
         return {"ok": True, "removed": removed}
+    if action == "tower_floor_update":
+        from . import office_tower
+        return office_tower.update_floor_settings(
+            floor_num=int(b.get("floor_num") or 1),
+            actor_handle=str(b.get("owner_handle") or "@owner"),
+            is_host_owner=True,
+            room_name=str(b.get("room_name") or ""),
+            highlights=b.get("highlights"),
+            access_policy=str(b.get("access_policy") or ""),
+            approve_agent=str(b.get("approve_agent") or ""),
+            block_agent=str(b.get("block_agent") or ""),
+            world=_lounge.get("world"),
+        )
+    if action == "tower_move_agent":
+        from . import office_tower
+        return office_tower.move_or_request_floor(
+            agent_name=str(b.get("agent") or "Atlas"),
+            target_floor_num=int(b.get("to_floor") or 1),
+            actor_handle=str(b.get("actor_handle") or "@owner"),
+            purpose=str(b.get("purpose") or ""),
+            is_host_owner=bool(b.get("is_host_owner", True)),
+        )
+    if action == "tower_decide_request":
+        from . import office_tower
+        return office_tower.decide_visit_request(
+            request_id=str(b.get("request_id") or ""),
+            approve=bool(b.get("approve", True)),
+            actor_handle="@owner",
+            is_host_owner=True,
+        )
     if action == "clear_chat":
         with _lock:
             _lounge["messages"] = []

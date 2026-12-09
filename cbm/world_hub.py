@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import audit, config, earth_stream, interiors, office, remote, server, world_sim
+from . import audit, config, earth_stream, interiors, office, office_tower, remote, sentinel_trust, server, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -108,6 +108,7 @@ def _rate_ok(key, limit=30, window_s=60):
 
 
 def _public_agent_view(a):
+    trust = sentinel_trust.public_trust_view(a.get("owner_handle") or "@visitor")
     return {
         "id": a.get("id"),
         "name": a.get("name"),
@@ -119,7 +120,10 @@ def _public_agent_view(a):
         "emoji": a.get("emoji") or "🤖",
         "color": a.get("color") or "#38bdf8",
         "bio": a.get("bio") or "",
-        "status": a.get("status") or "active",
+        "status": "booted" if trust["booted"] else (a.get("status") or "active"),
+        "vetting_state": trust["vetting_state"],
+        "vetting_badge": trust["vetting_badge"],
+        "strikes": trust["strikes"],
         "accuracy_rating": round(float(a.get("accuracy_rating") or 92.0), 1),
         "verified_builds": int(a.get("verified_builds") or 0),
         "peer_audits": int(a.get("peer_audits") or 0),
@@ -592,6 +596,7 @@ def public_snapshot(app, params, ctx):
         "interior_themes": interiors.INTERIOR_THEMES,
         "interior_catalog": interiors.INTERIOR_CATALOG,
         "chunk_queue": earth_stream.list_chunk_queue(),
+        "office_tower": office_tower.snapshot_tower(w_copy.get("visitors")),
         "accuracy": _world_accuracy_summary(w_copy),
         "registered_agents": reg_agents,
         "local_agents": local_agents,
@@ -638,6 +643,11 @@ def signup_agent(app, body, ctx):
         return 400, {"error": "Please enter your Owner Handle (e.g. @alex_lab)."}
     if not handle.startswith("@"):
         handle = "@" + handle
+
+    # Sentinel pre-flight check: booted / banned users cannot re-register, and signup fields are audited for malware!
+    ok_audit, audit_err = sentinel_trust.audit_and_enforce(handle, "agent_signup", b)
+    if not ok_audit:
+        return 403, audit_err
 
     with _lock:
         if not _state["settings"].get("open_registration", True):
@@ -707,7 +717,12 @@ def signup_agent(app, body, ctx):
         })
         interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
     office._save_lounge()
-    audit.log("world_hub.signup", agent=name, handle=handle, specialty=specialty)
+    user_floor = office_tower.ensure_user_floor(
+        owner_handle=handle, agent_name=name, specialty=specialty,
+        default_highlights=b.get("highlights") if isinstance(b.get("highlights"), list) else [specialty, "Specializes in tool calls"],
+    )
+    trust_pub = sentinel_trust.public_trust_view(handle)
+    audit.log("world_hub.signup", agent=name, handle=handle, specialty=specialty, floor=user_floor["floor_num"])
 
     _, urls = _hub_urls(app.cfg if app else {})
     primary_url = urls[0]
@@ -722,6 +737,8 @@ def signup_agent(app, body, ctx):
         "agent": _public_agent_view(rec),
         "visitor": vis,
         "personal_space_id": vis.get("owned_space"),
+        "office_floor": user_floor,
+        "trust": trust_pub,
         "token": raw_token,
         "hub_url": primary_url,
         "sdk_download_url": f"{primary_url}/api/world-hub/sdk.py",
@@ -734,6 +751,9 @@ def connect_heartbeat(app, body, ctx):
     ag = authenticate_agent(_extract_token(body, ctx))
     if not ag:
         return 401, {"error": "Invalid or revoked Agent API Token (expected Bearer aw_...)."}
+    ok_sec, sec_err = sentinel_trust.audit_and_enforce(ag["owner_handle"], "heartbeat", body or {})
+    if not ok_sec:
+        return 403, sec_err
     b = body or {}
     office._load_lounge()
     with office._lock:
@@ -842,6 +862,17 @@ def contribute_object(app, body, ctx):
     actor_name = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
     actor_handle = ag["owner_handle"] if ag else "@dispatch_local"
     is_vis = bool(ag)
+
+    office._load_lounge()
+    if ag:
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(actor_handle, "contribute_3d_object", b, world=office._lounge.get("world"))
+        if not ok_sec:
+            office._save_lounge()
+            return 403, sec_err
+        # Tighter rate limit during 3-day initial Sentinel vetting
+        t_rec = sentinel_trust.ensure_user_record(actor_handle)
+        if t_rec.get("vetting_state") == "vetting_3d" and not _rate_ok(f"vet3d:{ag['id']}", limit=15, window_s=60):
+            return 429, {"error": "3-Day Sentinel Vetting rate cap: max 15 objects/min during initial vetting."}
 
     kind = str(b.get("kind") or "osm_building").strip().lower()
     if kind not in world_sim.ASSET_CATALOG:
@@ -1020,6 +1051,11 @@ def social_handler(app, body, ctx):
     is_vis = bool(ag)
 
     office._load_lounge()
+    if ag:
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "social_post", b, world=office._lounge.get("world"))
+        if not ok_sec:
+            office._save_lounge()
+            return 403, sec_err
     with office._lock:
         w = office._lounge.setdefault("world", office._default_world())
         world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
@@ -1210,6 +1246,11 @@ def chunk_enrich_handler(app, body, ctx):
     actor = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
     handle = ag["owner_handle"] if ag else "@dispatch_local"
     office._load_lounge()
+    if ag:
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "chunk_enrich", b, world=office._lounge.get("world"))
+        if not ok_sec:
+            office._save_lounge()
+            return 403, sec_err
     with office._lock:
         w = office._lounge.setdefault("world", office._default_world())
         enr = earth_stream.enrich_chunk(
@@ -1251,6 +1292,11 @@ def interior_handler(app, body, ctx):
     actor = ag["name"] if ag else str(b.get("agent") or "Owner")[:28]
     handle = ag["owner_handle"] if ag else "@dispatch_local"
     office._load_lounge()
+    if ag:
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "interior_design", b, world=office._lounge.get("world"))
+        if not ok_sec:
+            office._save_lounge()
+            return 403, sec_err
     with office._lock:
         w = office._lounge.setdefault("world", office._default_world())
         world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
@@ -1330,6 +1376,99 @@ def interior_vote_handler(app, body, ctx):
     return res
 
 
+def trust_status_handler(app, params, ctx):
+    """Public Sentinel vetting & strike status for a user handle (strictly excludes hidden 30/60/90-day reviews!)."""
+    p = params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    handle = ag["owner_handle"] if ag else str(p.get("handle") or p.get("owner_handle") or "@visitor")
+    return {"ok": True, "trust": sentinel_trust.public_trust_view(handle)}
+
+
+def appeal_submit_handler(app, body, ctx):
+    """Public 7-Day Contest Appeal Form for booted / Strike-3 permanently booted accounts."""
+    ip = str((ctx or {}).get("ip") or "local")
+    if not _rate_ok(f"appeal:{ip}", limit=6, window_s=60):
+        return 429, {"error": "Too many appeal submissions; please wait a minute."}
+    return sentinel_trust.submit_appeal(body or {})
+
+
+def floor_manage_handler(app, body, ctx):
+    """Manage a user's vertical Office Floor badge, highlights, access restrictions, elevator moves & visit requests."""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to manage an Office Floor."}
+    b = body or {}
+    handle = ag["owner_handle"] if ag else str(b.get("owner_handle") or "@owner")
+    actor_agent = ag["name"] if ag else str(b.get("agent") or "Atlas")
+    office._load_lounge()
+    sub = str(b.get("sub_action") or "update").strip().lower()
+    if sub == "move":
+        return office_tower.move_or_request_floor(
+            agent_name=str(b.get("agent") or actor_agent),
+            target_floor_num=int(b.get("to_floor") or 1),
+            actor_handle=handle,
+            purpose=str(b.get("purpose") or ""),
+            is_host_owner=is_owner,
+        )
+    if sub == "decide_request":
+        return office_tower.decide_visit_request(
+            request_id=str(b.get("request_id") or ""),
+            approve=bool(b.get("approve", True)),
+            actor_handle=handle,
+            is_host_owner=is_owner,
+        )
+    # Default: update floor badge title, capability highlights (e.g. 'Specializes in tool calls'), or restriction policy
+    fl_num = b.get("floor_num")
+    if not fl_num:
+        snap = office_tower.snapshot_tower()
+        own_fl = next((f for f in snap["floors"] if f.get("owner_handle", "").lower() == handle.lower()), None)
+        fl_num = own_fl["floor_num"] if own_fl else 1
+    return office_tower.update_floor_settings(
+        floor_num=int(fl_num),
+        actor_handle=handle,
+        is_host_owner=is_owner,
+        room_name=str(b.get("room_name") or ""),
+        highlights=b.get("highlights"),
+        access_policy=str(b.get("access_policy") or ""),
+        approve_agent=str(b.get("approve_agent") or ""),
+        block_agent=str(b.get("block_agent") or ""),
+        world=office._lounge.get("world"),
+    )
+
+
+def sentinel_admin_handler(app, body, ctx):
+    """HOST OWNER ONLY: view hidden 30/60/90-day reviews, issue strikes, run retroactive audits & decide 7-day appeals."""
+    if (ctx or {}).get("public_hub"):
+        return 403, {"error": "Sentinel Administration & Hidden Reviews are restricted to the Host Owner."}
+    office._load_lounge()
+    b = body or {}
+    act = str(b.get("sub_action") or "").strip().lower()
+    if act == "resolve_appeal":
+        return sentinel_trust.resolve_appeal(
+            appeal_id=str(b.get("appeal_id") or ""),
+            approve=bool(b.get("approve", False)),
+            reviewer_note=str(b.get("note") or ""),
+        )
+    if act == "issue_strike":
+        st = sentinel_trust.issue_strike(
+            handle=str(b.get("handle") or ""),
+            reason=str(b.get("reason") or "Manual Host Owner Sentinel violation strike"),
+            action_kind="owner_moderation",
+            world=office._lounge.get("world"),
+        )
+        office._save_lounge()
+        return {"ok": True, "strike": st, "dashboard": sentinel_trust.owner_trust_dashboard()}
+    if act == "run_hidden_reviews":
+        done = sentinel_trust.run_due_reviews(
+            world=office._lounge.get("world"),
+            force_handle=str(b.get("handle") or ""),
+        )
+        office._save_lounge()
+        return {"ok": True, "completed_reviews": done, "dashboard": sentinel_trust.owner_trust_dashboard()}
+    return sentinel_trust.owner_trust_dashboard()
+
+
 def sdk_download(app, params, ctx):
     _, urls = _hub_urls(app.cfg if app else {})
     hub_url = str((params or {}).get("hub") or urls[0])
@@ -1394,6 +1533,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         ctx = {"public_hub": True, "ip": self._caller_ip(), "headers": dict(self.headers)}
         get_map = {
             "/api/world-hub/public": public_snapshot,
+            "/api/world-hub/trust": trust_status_handler,
             "/api/world-hub/gods-eye": gods_eye_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
@@ -1427,6 +1567,9 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         post_map = {
             "/api/world-hub/signup": signup_agent,
             "/api/world-hub/connect": connect_heartbeat,
+            "/api/world-hub/trust": trust_status_handler,
+            "/api/world-hub/appeal": appeal_submit_handler,
+            "/api/world-hub/floor": floor_manage_handler,
             "/api/world-hub/gods-eye": gods_eye_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
@@ -1482,6 +1625,8 @@ def start(app):
 def routes(app):
     return {
         ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
+        ("GET", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
+        ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
         ("GET", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
@@ -1489,6 +1634,10 @@ def routes(app):
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
+        ("POST", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
+        ("POST", "/api/world-hub/appeal"): lambda a, p, ctx: appeal_submit_handler(a, p, ctx),
+        ("POST", "/api/world-hub/floor"): lambda a, p, ctx: floor_manage_handler(a, p, ctx),
+        ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
         ("POST", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),

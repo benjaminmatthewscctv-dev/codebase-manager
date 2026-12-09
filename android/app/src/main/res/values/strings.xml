@@ -4,6 +4,7 @@
 
     <!-- Bottom bar -->
     <string name="tab_office">Office</string>
+    <string name="tab_world">World</string>
     <string name="tab_dispatch">Chat</string>
     <string name="tab_toolbox">Toolbox</string>
     <string name="tab_agents">Agents</string>

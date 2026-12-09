@@ -111,6 +111,12 @@
                 android:text="@string/tab_office" />
 
             <TextView
+                android:id="@+id/tab_world"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_world"
+                android:text="@string/tab_world" />
+
+            <TextView
                 android:id="@+id/tab_dispatch"
                 style="@style/Tab"
                 android:drawableTop="@drawable/ic_dispatch"

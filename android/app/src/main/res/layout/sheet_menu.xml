@@ -25,7 +25,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
-            android:text="❯ DISPATCH 3.8 · COMMAND CENTER"
+            android:text="❯ DISPATCH 3.9 · COMMAND CENTER"
             android:textColor="@color/accent"
             android:textSize="13sp"
             android:textStyle="bold" />

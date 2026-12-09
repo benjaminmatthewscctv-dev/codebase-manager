@@ -991,6 +991,7 @@
     try { await CBM.api('/api/office/lounge', { action: 'world_control', agent: who, release: true, share_story: true }); } catch (e) {}
     CBM.toast(`🚪 ${who} returned to Office HQ & shared their outing!`);
     if (window.CBMOfficeBridge && window.CBMOfficeBridge.returnFromWorld) window.CBMOfficeBridge.returnFromWorld(who);
+    if (window.CBM && typeof CBM.setMode === 'function') CBM.setMode('office');
   }
   async function sendAgentTo(agentName, locId) {
     try {
@@ -2084,11 +2085,162 @@
     return wrap;
   }
 
+  function paintWorldSidebar(detailEl) {
+    const box = detailEl || world.detailEl;
+    if (!box || !box.isConnected) return;
+    if (document.activeElement && box.contains(document.activeElement) &&
+        (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT' || document.activeElement.tagName === 'TEXTAREA')) {
+      return;
+    }
+    const cardS = 'padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--line);margin-bottom:9px;font-size:12px';
+    const inpS = 'width:100%;padding:6px 8px;border-radius:7px;background:var(--bg);color:var(--fg);border:1px solid var(--line);font-size:12px';
+
+    const agentSel = h('select', {
+      style: inpS + ';margin-bottom:7px',
+      onchange: (e) => {
+        world.controlWho = e.target.value;
+        if (world.controlWho !== 'Owner') {
+          const ag = world.agents.find((a) => a.name === world.controlWho);
+          if (ag) { world.cam.x = ag.x; world.cam.z = ag.z + 2; }
+        }
+        CBM.toast(`Controlling: ${world.controlWho}`);
+        paintWorldSidebar(box);
+      },
+    },
+      h('option', { value: 'Owner', selected: world.controlWho === 'Owner', text: '👤 Owner (Free Roam)' }),
+      ...AGENT_NAMES.map((nm) => {
+        const ag = world.agents.find((a) => a.name === nm);
+        return h('option', { value: nm, selected: world.controlWho === nm, text: `🕹 ${nm}${ag ? ' · Lv.' + (ag.level || 1) + ' ($' + (ag.credits || 250) + ')' : ''}` });
+      }));
+
+    const camBtn = (mode, lbl) => h('button', {
+      class: 'small' + (world.camMode === mode ? ' primary' : ''),
+      onclick: () => { cycleCamMode(mode); paintWorldSidebar(box); },
+    }, lbl);
+
+    const flyInp = h('input', {
+      style: inpS + ';margin-bottom:6px',
+      value: world.sidebarFlyDraft || '',
+      placeholder: 'Fly to US City or Landmark (e.g. Times Square)…',
+      oninput: (e) => { world.sidebarFlyDraft = e.target.value; },
+      onkeydown: (e) => { if (e.key === 'Enter' && flyInp.value.trim()) flyToUsLocation(flyInp.value.trim()); },
+    });
+
+    const bKindSel = h('select', { style: inpS + ';margin-bottom:6px' },
+      h('option', { value: 'data_center', text: '🖥️ AI Data Center' }),
+      h('option', { value: 'emergency_hq', text: '🚓 Emergency Services HQ' }),
+      h('option', { value: 'maker_lab', text: '🔬 ScrapWired Maker Lab' }),
+      h('option', { value: 'arcade_lounge', text: '🕹️ Neon Cyber Arcade' }),
+      h('option', { value: 'rooftop_cafe', text: '☕ Skybridge Espresso Club' }),
+      h('option', { value: 'solar_hub', text: '☀️ Microgrid Solar Array' }));
+
+    const cg = world.commonGoal || {};
+    const cgPct = Math.min(100, Math.round(((cg.progress_xp || 0) / Math.max(1, cg.target_xp || 500)) * 100));
+    const openMissions = (world.missions || []).filter((m) => m.status !== 'completed');
+
+    box.replaceChildren(
+      h('div', { style: 'padding:11px 13px;overflow-y:auto;height:100%' },
+        h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px' },
+          h('div', {},
+            h('div', { style: 'font-weight:800;font-size:13.5px', text: '🌍 3D World Controls' }),
+            h('div', { class: 'muted', style: 'font-size:11px', text: 'WASD / Thumbstick move · Drag look · E car · V cam' })),
+          h('button', { class: 'small', onclick: returnToOfficeDoor }, '🏢 Office')),
+
+        h('div', { style: cardS },
+          h('div', { style: 'font-weight:700;margin-bottom:5px;color:#38bdf8', text: '🕹 Pilot & Camera POV' }),
+          agentSel,
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px' },
+            camBtn('fpv', '👁 1st'),
+            camBtn('third', '🎥 3rd'),
+            camBtn('dog', '🐕 Dog'),
+            camBtn('godseye', '🌎 Earth 3D')),
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
+            h('button', { class: 'small', onclick: () => { toggleCar(); paintWorldSidebar(box); } }, world.inCarId ? '🚶 Exit Car' : '🚗 Drive Car'),
+            h('button', { class: 'small', onclick: interactNearby }, '✨ Interact'),
+            h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
+            h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
+            h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'))),
+
+        h('div', { style: cardS },
+          h('div', { style: 'font-weight:700;margin-bottom:5px;color:#38bdf8', text: '🌎 Google Earth 3D US & Fast Travel' }),
+          flyInp,
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px' },
+            h('button', { class: 'small primary', onclick: () => flyToUsLocation(flyInp.value || 'miami') }, '✈️ Fly 3D'),
+            h('button', { class: 'small', onclick: () => { cycleCamMode('godseye'); runGodsEyeHere(); } }, '🛰️ God\'s Eye Scan'),
+            h('button', { class: 'small', onclick: () => window.open('/world-join.html', '_blank') }, '🚀 Public Portal')),
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' },
+            ...[['NYC', 'times square'], ['Miami', 'miami'], ['Austin', 'austin'], ['SF', 'san francisco'], ['DC', 'washington dc']].map(([lbl, q]) =>
+              h('button', { class: 'small', onclick: () => flyToUsLocation(q) }, lbl)),
+            ...DISTRICTS.slice(0, 4).map((d) => h('button', { class: 'small', onclick: () => teleportTo(d.x, d.z, d.label) }, d.short)))),
+
+        h('div', { style: cardS },
+          h('div', { style: 'font-weight:700;margin-bottom:5px;color:#c084fc', text: '🏗️ Build & Space Interiors' }),
+          bKindSel,
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
+            h('button', { class: 'small primary', onclick: () => buildNewStructure(bKindSel.value) }, '+ Build Structure'),
+            h('button', { class: 'small', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
+            h('button', { class: 'small', onclick: () => toggleDrawer('social') }, `🌐 Social (${(world.visitors || []).length})`),
+            h('button', { class: 'small', onclick: () => toggleDrawer('builder') }, '🎨 Shaders'))),
+
+        h('div', { style: cardS },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px' },
+            h('b', { style: 'color:#fde68a', text: `🌟 Goal Stg.${cg.stage || 1}` }),
+            h('span', { class: 'muted', style: 'font-size:11px', text: `${cg.progress_xp || 0}/${cg.target_xp || 500} XP (${cgPct}%)` })),
+          h('div', { style: 'font-size:11.5px;margin-bottom:5px', text: cg.title || 'Expand 1:1 TerraTwin US World' }),
+          h('div', { style: 'height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-bottom:8px' },
+            h('div', { style: `height:100%;width:${cgPct}%;background:linear-gradient(90deg,#38bdf8,#a855f7)` })),
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px' },
+            h('b', { style: 'font-size:11.5px', text: `🎯 Active Missions (${openMissions.length})` }),
+            h('button', { class: 'small', onclick: () => toggleDrawer('missions') }, '+ Assign Mission')),
+          ...(openMissions.slice(0, 4).map((m) => h('div', { style: 'padding:6px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:6px' },
+            h('div', {},
+              h('div', { style: 'font-weight:600;font-size:11.5px', text: `🎯 ${m.title}` }),
+              h('div', { class: 'muted', style: 'font-size:10.5px', text: `${(m.effort || 'medium').toUpperCase()} · +${m.reward_xp || 25} XP${m.assigned_to ? ' · ' + m.assigned_to : ''}` })),
+            h('div', { style: 'display:flex;gap:4px' },
+              h('button', { class: 'small', onclick: () => teleportTo(m.x || 0, (m.z || 80) + 8, m.title) }, '📍'),
+              h('button', { class: 'small primary', onclick: async () => { await completeMission(m.id); paintWorldSidebar(box); } }, '✓'))))))
+      )
+    );
+  }
+
+  async function refreshStandaloneWorld() {
+    if (world.fetchingStandalone) return;
+    world.fetchingStandalone = true;
+    try {
+      const r = await CBM.api('/api/office');
+      if (r && r.ok) {
+        world.lastOfficeData = r;
+        syncFromOfficeData(r);
+        paintWorldSidebar(world.detailEl);
+      }
+    } catch (e) {}
+    finally { world.fetchingStandalone = false; }
+  }
+
+  if (window.CBM && typeof CBM.registerMode === 'function') {
+    CBM.registerMode('world', {
+      label: '3D World',
+      badge() {
+        return (world.visitors || []).length || 0;
+      },
+      render(main, detail) {
+        world.mainEl = main;
+        world.detailEl = detail;
+        main.replaceChildren(mount(world.lastOfficeData || null));
+        paintWorldSidebar(detail);
+        refreshStandaloneWorld();
+      },
+      poll() {
+        if (world.mainEl && world.mainEl.isConnected) refreshStandaloneWorld();
+      },
+    });
+  }
+
   window.CBMWorld = {
     mount, syncFromOfficeData, sendAgentTo, toggleFullscreen,
     enterFromOfficeDoor, returnToOfficeDoor, buildNewStructure,
     spawnCityProp, applyShader, completeMission,
     shareOutingReport, switchControlledCareer, triggerSimStep,
-    toggleAutonomy, interactNearby, cycleWeather,
+    toggleAutonomy, interactNearby, cycleWeather, paintWorldSidebar,
   };
 })();
