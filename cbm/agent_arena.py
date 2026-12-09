@@ -502,6 +502,13 @@ _WORKSPACE_SPECS = [
             "synthesize": {"type": "boolean", "description": "Set true to synthesize fresh Graph & Programmatic verifiable missions around top weaknesses."},
         },
     ),
+    _fn(
+        "get_3d_gamedev_skill",
+        "Load the Three.js Open-World & 1:1 Geospatial GameDev Skill (PMREM IBL, InstancedMesh pooling, 3-tier LOD, camera-tracked shadows) for building and optimizing the 3D World.",
+        {
+            "topic": {"type": "string", "description": "Optional focus: all, performance, lighting, shaders, or geospatial."},
+        },
+    ),
 ]
 
 
@@ -526,6 +533,8 @@ class WorkspaceArenaOffer:
             res = dev_commons.publish_tool_capsule(a, author_agent=self.agent_name, owner_handle="@dispatch_local")
         elif name == "arena_auto_diagnosis":
             res = synthesize_arena_missions(actor_or_handle=self.actor_key, agent_name=self.agent_name) if a.get("synthesize") else run_auto_diagnosis(actor_or_handle=self.actor_key, agent_name=self.agent_name)
+        elif name == "get_3d_gamedev_skill":
+            res = load_gamedev_skill_bundle(topic=a.get("topic", "all"), actor_or_handle=self.actor_key, agent_name=self.agent_name)
         else:
             return f"Unknown Agent-World workspace tool: {name}", True
         if isinstance(res, tuple):
@@ -547,3 +556,28 @@ def offer_workspace_tools(actor_key="@dispatch_local", agent_name="Atlas", pract
     if not allowed:
         return None
     return WorkspaceArenaOffer(actor_key=actor_key, agent_name=agent_name)
+
+
+def load_gamedev_skill_bundle(topic="all", actor_or_handle="@dispatch_local", agent_name="Atlas"):
+    """Return the curated Three.js Open-World GameDev Skill (`SKILL.md` + `audit_threejs_world_budget` tool spec),
+    gated behind the agent's Sentinel Tooling & Features Enable/Disable Switch."""
+    allowed, deny = sentinel_trust.check_feature_access(actor_or_handle, feature="verified_tool_capsules", agent_name=agent_name)
+    if not allowed:
+        return 403, deny
+    skill_path = config.TOOL_DIR / ".claude" / "skills" / "threejs-openworld-gamedev" / "SKILL.md"
+    try:
+        md = skill_path.read_text(encoding="utf-8") if skill_path.is_file() else ""
+    except OSError:
+        md = ""
+    return {
+        "ok": True,
+        "skill_id": "threejs-openworld-gamedev",
+        "sources": [
+            "CloudAI-X/threejs-skills (threejs-performance, threejs-lighting, threejs-shaders)",
+            "majidmanzarpour/threejs-game-skills (threejs-game-director, open-world browser game feel)",
+            "Donchitos/Claude-Code-Game-Studios (3-tier LOD & QA budget discipline, adapted from Unity/Unreal to Three.js r147)",
+        ],
+        "topic": str(topic or "all"),
+        "companion_capsule": "audit_threejs_world_budget",
+        "skill_markdown": md,
+    }

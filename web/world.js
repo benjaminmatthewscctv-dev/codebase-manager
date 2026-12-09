@@ -365,6 +365,7 @@
     activeBiome: { id: 'subtropical_coastal', label: '🌴 Subtropical Coastal & Gulf (FL / Gulf Coast)', ground_primary: '#3d6b38', ground_secondary: '#5c8549', ground_soil: '#d9cdb4', lot_residential: '#45733d', lot_commercial: '#8e98a4', sidewalk_color: '#b8b4a8', asphalt_color: '#20252f', horizon_type: 'coastal_bay', horizon_color: '#0ea5e9', arch_style: 'coastal_deco' },
     liveWeather: null,
     browserCacheStats: { supported: true, chunks: 0, tiles: 0, bytes: 0, hits: 0, lastStreamMs: 0, unchangedHits: 0 },
+    renderStats: { drawCalls: 0, triangles: 0, lod0Chunks: 0, lod1Chunks: 0, culledChunks: 0 },
     streamInFlight: false,
     viceColliders: [], earthColliders: [],
     realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], awareness: {},
@@ -1205,6 +1206,62 @@
     });
   }
 
+  // Shared Geometry & Material Pool + Zero-GC Scratch Vector (Three.js Open-World GameDev Skill)
+  let _unitBoxGeo = null;
+  const _pooledStdMats = new Map();
+  let _hudScratchVec3 = null;
+  function getUnitBoxGeo() {
+    if (!_unitBoxGeo) _unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    return _unitBoxGeo;
+  }
+  function getPooledStdMat(color, roughness, metalness) {
+    const k = `${color}|${roughness}|${metalness}`;
+    let m = _pooledStdMats.get(k);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({ color, roughness, metalness });
+      _pooledStdMats.set(k, m);
+    }
+    return m;
+  }
+  function addPooledBox(parent, x, y, z, w, h, d, mat, castShadow) {
+    const m = new THREE.Mesh(getUnitBoxGeo(), mat);
+    m.position.set(x, y, z);
+    m.scale.set(w, h, d);
+    if (castShadow) m.castShadow = true;
+    parent.add(m);
+    return m;
+  }
+  function buildProceduralSkyEnvMap(renderer) {
+    if (!THREE.PMREMGenerator) return null;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      const skyDome = new THREE.Mesh(
+        new THREE.SphereGeometry(40, 16, 12),
+        new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.BackSide })
+      );
+      envScene.add(skyDome);
+      const warmHorizon = new THREE.Mesh(
+        new THREE.CylinderGeometry(38, 38, 14, 16, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.BackSide })
+      );
+      warmHorizon.position.y = 2;
+      envScene.add(warmHorizon);
+      const groundBounce = new THREE.Mesh(
+        new THREE.CircleGeometry(39, 16),
+        new THREE.MeshBasicMaterial({ color: 0x334155 })
+      );
+      groundBounce.rotation.x = -Math.PI / 2;
+      groundBounce.position.y = -4;
+      envScene.add(groundBounce);
+      const rt = pmrem.fromScene(envScene, 0.04);
+      pmrem.dispose();
+      return rt.texture;
+    } catch (e) {
+      return null;
+    }
+  }
+
   // True-to-Life 3D Extruded US Regional Architecture + Guardrails + Native Flora + Zoned Parcel Base Layer
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
@@ -1215,16 +1272,18 @@
       removeLoadedEarthChunk(chunk.chunk_key);
     }
     const grp = new THREE.Group();
+    const detailGrp = new THREE.Group(); // LOD0 (<260m) micro-architecture & edge outlines
+    grp.add(detailGrp);
     const biome = chunk.biome || world.activeBiome || {};
     const edgeMat = new THREE.LineBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.42 });
-    const lotResMat = new THREE.MeshStandardMaterial({ color: biome.lot_residential || '#45733d', roughness: 0.92 });
-    const lotComMat = new THREE.MeshStandardMaterial({ color: biome.lot_commercial || '#828a94', roughness: 0.84 });
-    const podiumMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42, metalness: 0.35 });
-    const glassBalcMat = new THREE.MeshStandardMaterial({ color: '#7dd3fc', roughness: 0.15, metalness: 0.72, transparent: true, opacity: 0.72 });
-    const woodTankMat = new THREE.MeshStandardMaterial({ color: '#7c5333', roughness: 0.85 });
-    const fenceMat = new THREE.MeshStandardMaterial({ color: '#8b6a47', roughness: 0.88 });
-    const garageDoorMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.55 });
-    const brickChimMat = new THREE.MeshStandardMaterial({ color: '#8c3b2b', roughness: 0.85 });
+    const lotResMat = getPooledStdMat(biome.lot_residential || '#45733d', 0.92, 0.02);
+    const lotComMat = getPooledStdMat(biome.lot_commercial || '#828a94', 0.84, 0.05);
+    const podiumMat = getPooledStdMat('#1e293b', 0.42, 0.35);
+    const glassBalcMat = new THREE.MeshStandardMaterial({ color: '#7dd3fc', roughness: 0.14, metalness: 0.78, transparent: true, opacity: 0.74 });
+    const woodTankMat = getPooledStdMat('#7c5333', 0.85, 0.05);
+    const fenceMat = getPooledStdMat('#8b6a47', 0.88, 0.04);
+    const garageDoorMat = getPooledStdMat('#f1f5f9', 0.55, 0.12);
+    const brickChimMat = getPooledStdMat('#8c3b2b', 0.85, 0.04);
 
     // Sync live road-cleared parcel coordinates for canonical venues if refined by chunk map data
     if (!world.earthFlyActive && chunk.venue_placements && typeof chunk.venue_placements === 'object') {
@@ -1249,17 +1308,13 @@
       const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
       const bh = Math.max(3.5, Number(b.height_m) || 12.0);
       const arch = b.arch || {};
-      const trimMat = new THREE.MeshStandardMaterial({ color: arch.trim_color || '#e2e8f0', roughness: 0.5 });
+      const trimMat = getPooledStdMat(arch.trim_color || '#e2e8f0', 0.5, 0.08);
 
-      // Parcel Ground Lot Apron (eliminates buildings floating on raw terrain & separates Business plazas from Residential yards!)
+      // Parcel Ground Lot Apron (pooled unit box scaled in-place!)
       const lotPad = b.is_house ? 3.8 : 2.6;
-      const lotApron = new THREE.Mesh(
-        new THREE.BoxGeometry(sx + lotPad, 0.04, sz + lotPad),
-        b.is_house || b.zone === 'residential' ? lotResMat : lotComMat
-      );
-      lotApron.position.set(b.cx, 0.046, b.cz);
+      const lotApron = addPooledBox(grp, b.cx, 0.046, b.cz, sx + lotPad, 0.04, sz + lotPad,
+        b.is_house || b.zone === 'residential' ? lotResMat : lotComMat, false);
       lotApron.receiveShadow = true;
-      grp.add(lotApron);
 
       const shape = new THREE.Shape();
       shape.moveTo(fp[0][0], -fp[0][1]);
@@ -1268,12 +1323,12 @@
 
       const geo = new THREE.ExtrudeGeometry(shape, { depth: bh, bevelEnabled: false });
       const facadeTex = !b.is_house && bh >= 9.5 ? getArchFacadeTex(arch.facade_type || 'modern_ribbon', b.wall_color || '#cbd5e1') : null;
-      const mat = new THREE.MeshStandardMaterial({
-        color: facadeTex ? '#ffffff' : (b.wall_color || '#cbd5e1'),
+      const mat = facadeTex ? new THREE.MeshStandardMaterial({
+        color: '#ffffff',
         map: facadeTex,
-        roughness: arch.facade_type === 'curtain_glass' ? 0.24 : 0.56,
-        metalness: arch.facade_type === 'curtain_glass' ? 0.58 : 0.16,
-      });
+        roughness: arch.facade_type === 'curtain_glass' ? 0.18 : 0.52,
+        metalness: arch.facade_type === 'curtain_glass' ? 0.68 : 0.18,
+      }) : getPooledStdMat(b.wall_color || '#cbd5e1', arch.facade_type === 'curtain_glass' ? 0.22 : 0.56, arch.facade_type === 'curtain_glass' ? 0.62 : 0.16);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.castShadow = true;
@@ -1282,106 +1337,83 @@
 
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), edgeMat);
       edges.rotation.x = -Math.PI / 2;
-      grp.add(edges);
+      detailGrp.add(edges);
 
       if (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') {
         if (arch.arch_style === 'southwest_adobe') {
-          // Authentic Santa-Fe / Sonoran flat adobe parapet + projecting timber vigas!
-          const parapet = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.92, 0.55, sz * 0.92), mat);
-          parapet.position.set(b.cx, bh + 0.26, b.cz); grp.add(parapet);
+          addPooledBox(grp, b.cx, bh + 0.26, b.cz, sx * 0.92, 0.55, sz * 0.92, mat, false);
           for (const vxOff of [-sx * 0.26, 0, sx * 0.26]) {
             const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, sz * 0.98, 6), woodTankMat);
             viga.rotation.x = Math.PI / 2;
-            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); grp.add(viga);
+            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); detailGrp.add(viga);
           }
         } else {
           const roofCone = new THREE.Mesh(
             new THREE.ConeGeometry(Math.max(sx, sz) * 0.68, 2.65, 4),
-            new THREE.MeshStandardMaterial({ color: b.roof_color || '#3f2e21', roughness: 0.78 })
+            getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05)
           );
           roofCone.position.set(b.cx, bh + 1.30, b.cz);
           roofCone.rotation.y = Math.PI / 4;
           roofCone.castShadow = true;
           grp.add(roofCone);
         }
-        // Covered Front Porch + Trim Columns + Walkway
+        // Covered Front Porch + Trim Columns + Walkway (LOD0 detailGroup)
         if (arch.has_porch !== false) {
           const pw = Math.min(5.2, sx * 0.44), pd = 2.0;
           const pz = b.cz + sz * 0.44 + pd * 0.42;
-          const pDeck = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.22, pd), trimMat);
-          pDeck.position.set(b.cx, 0.14, pz); grp.add(pDeck);
-          const pRoof = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.3, 0.18, pd + 0.25), new THREE.MeshStandardMaterial({ color: b.roof_color || '#3f2e21', roughness: 0.78 }));
-          pRoof.position.set(b.cx, 2.85, pz); grp.add(pRoof);
+          addPooledBox(detailGrp, b.cx, 0.14, pz, pw, 0.22, pd, trimMat, false);
+          addPooledBox(detailGrp, b.cx, 2.85, pz, pw + 0.3, 0.18, pd + 0.25, getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05), false);
           for (const cxOff of [-pw * 0.42, pw * 0.42]) {
-            const colPost = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.65, 0.16), trimMat);
-            colPost.position.set(b.cx + cxOff, 1.48, pz + pd * 0.38); grp.add(colPost);
+            addPooledBox(detailGrp, b.cx + cxOff, 1.48, pz + pd * 0.38, 0.16, 2.65, 0.16, trimMat, false);
           }
         }
-        // Attached Garage Bay + Paneled Door
         if (arch.has_garage) {
           const gw = Math.min(4.6, sx * 0.38), gd = Math.min(5.4, sz * 0.52);
           const gx = b.cx + sx * 0.46, gz = b.cz + sz * 0.12;
-          const gar = new THREE.Mesh(new THREE.BoxGeometry(gw, 3.1, gd), mat);
-          gar.position.set(gx, 1.55, gz); gar.castShadow = true; grp.add(gar);
-          const gDoor = new THREE.Mesh(new THREE.BoxGeometry(gw * 0.78, 2.25, 0.12), garageDoorMat);
-          gDoor.position.set(gx, 1.18, gz + gd * 0.5 + 0.03); grp.add(gDoor);
+          addPooledBox(grp, gx, 1.55, gz, gw, 3.1, gd, mat, true);
+          addPooledBox(detailGrp, gx, 1.18, gz + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
         }
-        // Masonry Chimney
         if (arch.has_chimney) {
-          const chim = new THREE.Mesh(new THREE.BoxGeometry(0.75, bh + 2.8, 0.75), brickChimMat);
-          chim.position.set(b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15); grp.add(chim);
+          addPooledBox(detailGrp, b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15, 0.75, bh + 2.8, 0.75, brickChimMat, false);
         }
-        // Backyard Wooden Privacy Fence
         if (arch.has_fence) {
-          const fw = sx + 2.6, fd = sz * 0.55;
-          const backF = new THREE.Mesh(new THREE.BoxGeometry(fw, 1.45, 0.12), fenceMat);
-          backF.position.set(b.cx, 0.75, b.cz - sz * 0.46 - 1.4); grp.add(backF);
+          const fw = sx + 2.6;
+          addPooledBox(detailGrp, b.cx, 0.75, b.cz - sz * 0.46 - 1.4, fw, 1.45, 0.12, fenceMat, false);
         }
       } else {
         // Commercial / Mixed-Use / High-Rise Multi-Part Architecture!
         const podM = Number(arch.podium_m) || 0;
         if (podM > 0.5) {
-          const pod = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.94, podM, sz * 0.94), podiumMat);
-          pod.position.set(b.cx, podM * 0.5, b.cz); grp.add(pod);
-          const canopy = new THREE.Mesh(new THREE.BoxGeometry(Math.min(6.5, sx * 0.48), 0.18, 1.9), glassBalcMat);
-          canopy.position.set(b.cx, 3.35, b.cz + sz * 0.47 + 0.85); grp.add(canopy);
+          addPooledBox(grp, b.cx, podM * 0.5, b.cz, sx * 0.94, podM, sz * 0.94, podiumMat, false);
+          addPooledBox(detailGrp, b.cx, 3.35, b.cz + sz * 0.47 + 0.85, Math.min(6.5, sx * 0.48), 0.18, 1.9, glassBalcMat, false);
         }
         if (arch.cornice) {
-          const corn = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.96, 0.52, sz * 0.96), trimMat);
-          corn.position.set(b.cx, bh + 0.22, b.cz); grp.add(corn);
+          addPooledBox(detailGrp, b.cx, bh + 0.22, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false);
         }
         if (arch.setback_tier && bh >= 24) {
           const th = Math.min(18, bh * 0.28);
-          const tier = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.62, th, sz * 0.62), mat);
-          tier.position.set(b.cx, bh + th * 0.5, b.cz); tier.castShadow = true; grp.add(tier);
+          addPooledBox(grp, b.cx, bh + th * 0.5, b.cz, sx * 0.62, th, sz * 0.62, mat, true);
           const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, th * 0.75, 6), podiumMat);
-          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); grp.add(spire);
+          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); detailGrp.add(spire);
         } else if (bh >= 16) {
-          const hvac = new THREE.Mesh(
-            new THREE.BoxGeometry(Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32)),
-            new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.4, roughness: 0.6 })
-          );
-          hvac.position.set(b.cx, bh + 0.8, b.cz);
-          grp.add(hvac);
+          addPooledBox(detailGrp, b.cx, bh + 0.8, b.cz, Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
         }
         if (arch.has_balconies && bh >= 11) {
           const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
           for (let bi = 1; bi <= nBalc; bi++) {
             const by = 3.8 + bi * 3.5;
             if (by >= bh - 1.2) break;
-            const bal = new THREE.Mesh(new THREE.BoxGeometry(Math.min(5.5, sx * 0.52), 0.92, 1.15), glassBalcMat);
-            bal.position.set(b.cx, by, b.cz + sz * 0.45 + 0.45);
-            grp.add(bal);
+            addPooledBox(detailGrp, b.cx, by, b.cz + sz * 0.45 + 0.45, Math.min(5.5, sx * 0.52), 0.92, 1.15, glassBalcMat, false);
           }
         }
         if (arch.rooftop_water_tank) {
           const tx = b.cx - sx * 0.24, tz = b.cz - sz * 0.22;
           const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 1.5, 6), podiumMat);
-          legs.position.set(tx, bh + 0.75, tz); grp.add(legs);
+          legs.position.set(tx, bh + 0.75, tz); detailGrp.add(legs);
           const barrel = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.4, 10), woodTankMat);
-          barrel.position.set(tx, bh + 2.55, tz); grp.add(barrel);
+          barrel.position.set(tx, bh + 2.55, tz); detailGrp.add(barrel);
           const cap = new THREE.Mesh(new THREE.ConeGeometry(1.28, 0.95, 10), woodTankMat);
-          cap.position.set(tx, bh + 4.2, tz); grp.add(cap);
+          cap.position.set(tx, bh + 4.2, tz); detailGrp.add(cap);
         }
       }
       addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth');
@@ -1559,6 +1591,8 @@
     });
 
     grp.userData.chunkData = chunk;
+    grp.userData.detailGroup = detailGrp;
+    grp.userData.centerXZ = [(Number(chunk.ix) || 0) * 320, (Number(chunk.iz) || 0) * 320];
     world.earthGroup.add(grp);
     world.loadedChunks[chunk.chunk_key] = grp;
     world.loadedChunkDigests[chunk.chunk_key] = chunk.digest || '';
@@ -1983,23 +2017,30 @@
   function initThreeScene(cv) {
     const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.14;
 
     const scene = new THREE.Scene();
+    const envTex = buildProceduralSkyEnvMap(renderer);
+    if (envTex) scene.environment = envTex;
     scene.fog = new THREE.FogExp2(0xd98462, 0.0014);
     const camera = new THREE.PerspectiveCamera(68, 1.6, 0.2, 3400);
 
     const hemi = new THREE.HemisphereLight(0xffe4d6, 0x3b4d36, 0.72); scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xffb37a, 1.3);
     sun.position.set(110, 160, 90); sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    const shadowRes = world.deliveryMode === 'fast' ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.02;
     sun.shadow.camera.near = 20; sun.shadow.camera.far = 420;
     sun.shadow.camera.left = -160; sun.shadow.camera.right = 160;
     sun.shadow.camera.top = 160; sun.shadow.camera.bottom = -160;
     scene.add(sun);
+    scene.add(sun.target);
 
     world.renderer = renderer; world.scene = scene; world.camera = camera;
     world.sunLight = sun; world.hemiLight = hemi;
@@ -3735,17 +3776,45 @@
         eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20
       );
     }
-    world.sunLight.position.set(focusX + 85, 145, focusZ + 70);
-    world.sunLight.target.position.set(focusX, 0, focusZ);
+    // Texel-snapped (4m grid) sun shadow tracking + 3-tier chunk LOD culling (Three.js Open-World GameDev Skill)
+    const snapSX = Math.round(focusX / 4) * 4, snapSZ = Math.round(focusZ / 4) * 4;
+    world.sunLight.position.set(snapSX + 85, 145, snapSZ + 70);
+    world.sunLight.target.position.set(snapSX, 0, snapSZ);
     world.sunLight.target.updateMatrixWorld();
 
-    renderer.render(world.scene, world.camera);
+    let lod0N = 0, lod1N = 0, culledN = 0;
+    const lodCut0 = world.camMode === 'explorer' ? 380 : 250;
+    const lodCut1 = world.camMode === 'explorer' ? 920 : 620;
+    Object.values(world.loadedChunks || {}).forEach((cGrp) => {
+      if (!cGrp || !cGrp.userData) return;
+      const cxz = cGrp.userData.centerXZ || [0, 0];
+      const dc = Math.hypot(cxz[0] - focusX, cxz[1] - focusZ);
+      if (dc > lodCut1) {
+        cGrp.visible = false;
+        culledN++;
+      } else {
+        cGrp.visible = true;
+        const showMicro = dc <= lodCut0;
+        if (cGrp.userData.detailGroup) cGrp.userData.detailGroup.visible = showMicro;
+        if (showMicro) lod0N++; else lod1N++;
+      }
+    });
 
-    // Clean Mobile-Friendly 2D HUD
+    renderer.render(world.scene, world.camera);
+    if (renderer.info && renderer.info.render) {
+      world.renderStats.drawCalls = renderer.info.render.calls || 0;
+      world.renderStats.triangles = renderer.info.render.triangles || 0;
+      world.renderStats.lod0Chunks = lod0N;
+      world.renderStats.lod1Chunks = lod1N;
+      world.renderStats.culledChunks = culledN;
+    }
+
+    // Clean Mobile-Friendly 2D HUD (Zero-GC pre-allocated scratch Vector3!)
     if (hcv) {
       const ctx = hcv.getContext('2d'), HW = hcv.width, HH = hcv.height;
       ctx.clearRect(0, 0, HW, HH);
-      const v3 = new THREE.Vector3();
+      if (!_hudScratchVec3) _hudScratchVec3 = new THREE.Vector3();
+      const v3 = _hudScratchVec3;
       const proj2d = (wx, wy, wz) => {
         v3.set(wx, wy, wz);
         const dist = world.camera.position.distanceTo(v3);
@@ -4389,7 +4458,7 @@
             h('div', { style: 'font-size:11px;color:#86efac;font-weight:600;margin-bottom:2px', text: bioLbl }),
             h('div', { style: 'font-size:11px;color:#bae6fd;margin-bottom:5px', text: `🌦️ ${wxLbl}` }),
             h('div', { style: 'font-size:10.5px;color:#cbd5e1;line-height:1.45;margin-bottom:6px' },
-              `Browser IndexedDB: ${bc.chunks || 0} chunks (${bcMb} MB · ${bc.hits || 0} hits) · PC Streamer: ${hw.worker_threads || '--'} CPU threads · Hot RAM ${hw.chunks_in_ram || 0} chunks (${hw.ram_cache_mb || 0} MB) · D:\\ World DB: ${wdb.indexed_chunks || (stInfo.assets && stInfo.assets.chunks_cached) || 0} map chunks (${wdb.indexed_3d_buildings || 0} 3D bldgs)`),
+              `Browser IndexedDB: ${bc.chunks || 0} chunks (${bcMb} MB · ${bc.hits || 0} hits) · PC Streamer: ${hw.worker_threads || '--'} CPU threads · Hot RAM ${hw.chunks_in_ram || 0} chunks (${hw.ram_cache_mb || 0} MB) · D:\\ World DB: ${wdb.indexed_chunks || (stInfo.assets && stInfo.assets.chunks_cached) || 0} map chunks (${wdb.indexed_3d_buildings || 0} 3D bldgs) · GPU PBR/LOD: ${(world.renderStats && world.renderStats.drawCalls) || 0} draws (${Math.round(((world.renderStats && world.renderStats.triangles) || 0) / 1000)}k tris · LOD0:${(world.renderStats && world.renderStats.lod0Chunks) || 0} LOD1:${(world.renderStats && world.renderStats.lod1Chunks) || 0})`),
             h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:5px' },
               h('button', { class: 'small' + (!world.orthoOverlay ? ' primary' : ''), onclick: toggleOrthoBaseLayer },
                 world.orthoOverlay ? '🛰️ Ortho Overlay: ON' : '🗺️ Biome PBR Base (Fast)'),

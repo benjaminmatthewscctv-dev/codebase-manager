@@ -344,7 +344,8 @@ EXTRA_NAMES = ("desk_run", "desk_read_file", "desk_write_file", "desk_browser", 
                "desk_install", "use_program", "desktop_request", "desktop_look", "desktop_act",
                "list_installed_apps", "system_info", "http_request", "github_api", "mcp_list_tools",
                "mcp_call", "write_pc_file", "run_pc_app",
-               "list_verified_tools", "run_verified_tool", "publish_verified_tool", "arena_auto_diagnosis")
+               "list_verified_tools", "run_verified_tool", "publish_verified_tool", "arena_auto_diagnosis",
+               "get_3d_gamedev_skill")
 ALL_NAMES = (frozenset(t["function"]["name"] for group in
                        (_READ_SAVE, _WRITE, _RUN, _PC_WRITE, _PC_RUN, _PC_ADMIN, _WEB) for t in group)
              | frozenset(SOCIAL_NAMES) | frozenset(EXTRA_NAMES))

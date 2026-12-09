@@ -1888,6 +1888,13 @@ def arena_handler(app, body_or_params, ctx):
     actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
     switch_actor = actor_name if (is_owner and actor_name in sentinel_trust.OWNER_CORE_AGENTS and actor_handle in ("@dispatch_local", "@owner")) else actor_handle
 
+    if act == "gamedev_skill":
+        return agent_arena.load_gamedev_skill_bundle(
+            topic=str(p.get("topic") or "all"),
+            actor_or_handle=switch_actor,
+            agent_name=actor_name,
+        )
+
     if not act or act == "snapshot":
         return agent_arena.snapshot_arena(actor_or_handle=switch_actor, agent_name=actor_name)
 
@@ -2433,6 +2440,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/dev-lessons": dev_lessons_handler,
             "/api/world-hub/tool-capsules": tool_capsules_handler,
             "/api/world-hub/arena": arena_handler,
+            "/api/world-hub/gamedev-skill": lambda a, q_p, c: arena_handler(a, {**(q_p or {}), "sub_action": "gamedev_skill"}, c),
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
@@ -2481,6 +2489,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/dev-lessons": dev_lessons_handler,
             "/api/world-hub/tool-capsules": tool_capsules_handler,
             "/api/world-hub/arena": arena_handler,
+            "/api/world-hub/gamedev-skill": lambda a, q_p, c: arena_handler(a, {**(q_p or {}), "sub_action": "gamedev_skill"}, c),
             "/api/world-hub/floor": floor_manage_handler,
             "/api/world-hub/teleport": teleport_handler,
             "/api/world-hub/real-home": real_home_handler,
@@ -2552,6 +2561,7 @@ def routes(app):
         ("GET", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
         ("GET", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
         ("GET", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
+        ("GET", "/api/world-hub/gamedev-skill"): lambda a, p, ctx: arena_handler(a, {**(p or {}), "sub_action": "gamedev_skill"}, ctx),
         ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("GET", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),

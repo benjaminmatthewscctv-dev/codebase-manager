@@ -1228,6 +1228,20 @@ class WorldHubTests(unittest.TestCase):
                 }, ctx_suspect)
                 self.assertTrue(inv_after["ok"])
 
+                # 8. Enabled 3D World builder agents can load `threejs-openworld-gamedev` Skill & `audit_threejs_world_budget`
+                gskill = world_hub.arena_handler(_App, {"sub_action": "gamedev_skill"}, ctx_clean)
+                self.assertTrue(gskill["ok"])
+                self.assertEqual(gskill["skill_id"], "threejs-openworld-gamedev")
+                self.assertIn("PMREMGenerator", gskill["skill_markdown"])
+                lod_audit = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "invoke",
+                    "tool": "audit_threejs_world_budget",
+                    "arguments": {"draw_calls": 140, "triangles": 210000, "distance_m": 120.0, "mobile_mode": False},
+                }, ctx_clean)
+                self.assertTrue(lod_audit["ok"])
+                self.assertTrue(lod_audit["result"]["within_budget"])
+                self.assertEqual(lod_audit["result"]["recommended_lod"], "LOD0_FULL")
+
 
 if __name__ == "__main__":
     unittest.main()
