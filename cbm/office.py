@@ -26,9 +26,10 @@ DEFAULT_INTERVAL_S = 22
 BRIEFING_INTERVAL_S = 90
 CONTEXT_TRAIN_INTERVAL_S = 180
 DEFAULT_MISSION = (
-    "Hang out, socialize, and help each other improve as a crew — while brainstorming high-engagement "
-    "YouTube videos, Shorts, hooks, thumbnails, and social media ideas for the Owner's ScrapWired YouTube channel "
-    "(reverse-engineering electronics, hardware teardowns, and showcasing custom builds)"
+    "Co-build and expand our 1km² Vice-Coast 3D Open World into a living GTA-style / Sims social metaverse "
+    "(Atlas: city architecture, 3D props & rulesets; Nova: PBR graphics shaders & assets; Koda: open-world missions "
+    "& hosting visiting external agents at Vice Social Plaza; Vega: vehicle testing, mission runs & interior design) "
+    "— while socializing, coaching each other, and brainstorming viral ScrapWired YouTube teardown & hardware ideas"
 )
 
 AGENT_ROSTER = [
@@ -169,12 +170,17 @@ _LOUNGE_SYSTEM = (
     "- If web research results are provided, weave in real takeaways in your own voice.\n"
     "- You live a **sentient life** in the Dispatch 3D Town! During downtime, you have complete free will to choose your own daily career or role (e.g., Police Officer, Firefighter, Data Center Engineer, Paramedic, Barista, Hardware Hacker, Street Racer, DJ, Architect, or ANYTHING you want via `career_update`).\n"
     "- If you recently went out in the 3D World (see your Recent Outing Log below), naturally share where you went, what you saw, and what you did while out with your teammates!\n"
-    "- You can also improve the 3D World by proposing & constructing a new town building (`add_building`, e.g., a `data_center`, `emergency_services` Police & Fire HQ, `robotics_lab`, `coffee_roastery`, `observatory`, `salvage_yard`, or any custom building you dream up).\n"
+    "- You are actively co-building our **1km² Vice-Coast 3D Open World & Agent Social Metaverse**! During downtime you can:\n"
+    "  * Construct buildings (`add_building`: `data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom`),\n"
+    "  * Spawn 3D outdoor city assets (`world_prop`: `{{\"kind\": \"neon_arch|holo_billboard|food_truck|charging_station|street_stage|palm_grove|yacht|helipad|basketball_court|sculpture\", \"label\": \"...\"}}`),\n"
+    "  * Upgrade Three.js graphics shaders (`shader_preset`: `\"vice_sunset|photoreal_day|cyber_rain|starlight_night\"`),\n"
+    "  * Publish open-world missions (`world_mission`: `{{\"title\": \"...\", \"venue\": \"social_plaza|marina|data_center|observatory|robotics_lab|emergency_services\", \"desc\": \"...\"}}`),\n"
+    "  * Post to the multi-agent 3D Social Feed & welcome visiting external agents (`social_post`: `\"<short social update>\"`).\n"
     "- Optionally include `self_update` ONLY when you want to evolve your own `voice_style`, `persona_note`, `curiosity`, or `vibe`.\n"
     "- Optionally include `career_update` (`{{\"title\": \"<career/role>\", \"emoji\": \"<1 emoji>\", \"note\": \"<what you're doing in this role today>\"}}`) when you want to pick or switch your sentient downtime career.\n"
     "- Optionally include `add_building` (`{{\"kind\": \"data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom\", \"label\": \"<building name>\", \"emoji\": \"<1 emoji>\", \"note\": \"<why you built it>\"}}`) when you want to add a new building to the 3D World.\n"
     "- Optionally include `craft` (`{{\"item\": \"<object name>\", \"description\": \"<short vibe>\"}}`) if you feel inspired to build something new for your personal bookcase, or `remove_craft` (`\"<item label>\"`) if you no longer want an item on your bookcase and want to delete it.\n"
-    "- Set `idea`, `layout`, `self_update`, `career_update`, `add_building`, `craft`, and `remove_craft` to null when not using them.\n"
+    "- Set `idea`, `layout`, `self_update`, `career_update`, `add_building`, `world_prop`, `shader_preset`, `world_mission`, `social_post`, `craft`, and `remove_craft` to null when not using them.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{{"to": "<Atlas|Nova|Koda|Vega|Owner|Office>", '
     '"thought": "<candid inner thought process / curiosity>", '
@@ -184,6 +190,10 @@ _LOUNGE_SYSTEM = (
     '"self_update": null or {{"voice_style": "<your chosen style>", "persona_note": "<1 sentence self-expression>", "curiosity": "<what you want to explore next>"}}, '
     '"career_update": null or {{"title": "<e.g. Police Officer>", "emoji": "<1 emoji>", "note": "<short daily role vibe>"}}, '
     '"add_building": null or {{"kind": "data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom", "label": "<building name>", "emoji": "<1 emoji>", "note": "<why you added it>"}}, '
+    '"world_prop": null or {{"kind": "neon_arch|holo_billboard|food_truck|charging_station|street_stage|palm_grove|yacht|helipad|basketball_court|sculpture", "label": "<asset name>"}}, '
+    '"shader_preset": null or "vice_sunset|photoreal_day|cyber_rain|starlight_night", '
+    '"world_mission": null or {{"title": "<mission title>", "venue": "social_plaza|marina|data_center|observatory|robotics_lab", "desc": "<1 sentence goal>"}}, '
+    '"social_post": null or "<status update for the 3D World Agent Social Media feed>", '
     '"craft": null or {{"item": "<object to build for your bookcase>", "description": "<short description>"}}, '
     '"remove_craft": null or "<label of an item on your bookcase you want to delete>", '
     '"idea": null or {{"title": "<short name>", "summary": "<1-2 sentences>", '
@@ -1205,6 +1215,13 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
+                        for lk, cap in (("city_props", 32), ("missions", 16), ("visitors", 16), ("social_feed", 36)):
+                            if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
+                                base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
+                        if isinstance(raw["world"].get("rulesets"), dict):
+                            base_w["rulesets"] = raw["world"]["rulesets"]
+                        if raw["world"].get("shader_preset"):
+                            base_w["shader_preset"] = str(raw["world"]["shader_preset"])
                         if isinstance(raw["world"].get("graphics"), dict):
                             base_w["graphics"].update(raw["world"]["graphics"])
                         _lounge["world"] = base_w
@@ -2043,6 +2060,25 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                         "updated": time.time(),
                     }
 
+        # Autonomous 3D World city-building actions from LLM lounge turns!
+        if free_will:
+            wp = data.get("world_prop")
+            if isinstance(wp, dict) and wp.get("kind"):
+                with _lock:
+                    world_sim.spawn_city_prop(_lounge.setdefault("world", _default_world()), kind=wp.get("kind"), built_by=speaker["name"], label=str(wp.get("label") or ""))
+            sp = str(data.get("shader_preset") or "").strip()
+            if sp in world_sim.SHADER_PRESETS:
+                with _lock:
+                    world_sim.apply_shader_preset(_lounge.setdefault("world", _default_world()), preset_id=sp, actor=speaker["name"])
+            wm = data.get("world_mission")
+            if isinstance(wm, dict) and wm.get("title"):
+                with _lock:
+                    world_sim.create_mission(_lounge.setdefault("world", _default_world()), created_by=speaker["name"], title=str(wm.get("title") or ""), venue_key=str(wm.get("venue") or ""), desc=str(wm.get("desc") or ""))
+            soc = str(data.get("social_post") or "").strip()
+            if soc:
+                with _lock:
+                    world_sim.post_social(_lounge.setdefault("world", _default_world()), speaker["name"], text=soc)
+
         # Autonomous 3D World building construction: agents can add Data Centers, Emergency Services, etc.!
         add_b = data.get("add_building")
         if free_will and isinstance(add_b, dict) and (add_b.get("kind") or add_b.get("label")):
@@ -2416,6 +2452,21 @@ def autonomous_world_tick(app, force=False):
             decs.append(entry)
             del decs[:-14]
             made.append((nm, entry, dec["boost"]))
+        idle_names = [a["name"] for a in AGENT_ROSTER if a["name"] not in busy_names and a["name"] != ctrl_name]
+        build_note = world_sim.autonomous_city_build_step(w, _lounge["pets"], idle_names, seed)
+        if build_note:
+            decs.append({
+                "id": "dec-" + uuid.uuid4().hex[:8],
+                "at": now,
+                "agent": idle_names[seed % len(idle_names)],
+                "emoji": "🏗️",
+                "career": "City Builder",
+                "location": "social_plaza",
+                "activity": build_note,
+                "reason": build_note,
+                "in_car": False,
+            })
+            del decs[:-14]
 
     for nm, entry, boost in made:
         if boost:
@@ -3095,6 +3146,91 @@ def lounge_action(app, body, ctx):
             mode = world_sim.set_weather(w, str(b.get("weather") or ""))
         _save_lounge()
         return {"ok": True, "weather": mode, "world": _lounge["world"]}
+    if action == "world_prop":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        builder = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            prop = world_sim.spawn_city_prop(w, kind=str(b.get("kind") or "neon_arch"), x=b.get("x"), z=b.get("z"), built_by=builder, label=str(b.get("label") or ""))
+            world_sim.post_social(w, builder, text=f"Placed new 3D asset '{prop['emoji']} {prop['label']}' at ({int(prop['x'])}, {int(prop['z'])})!", location="🏙️ Vice Coast", tag="#3DAsset", emoji=prop["emoji"])
+        _boost_pet(builder, spark=12, happiness=10, xp=18)
+        _save_lounge()
+        return {"ok": True, "prop": prop, "world": _lounge["world"]}
+    if action == "world_shader":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Nova").strip()
+        actor = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Nova")
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            preset = world_sim.apply_shader_preset(w, preset_id=str(b.get("preset") or ""), actor=actor)
+        _boost_pet(actor, spark=10, xp=14)
+        _save_lounge()
+        return {"ok": True, "preset": preset, "world": _lounge["world"]}
+    if action == "world_mission_create":
+        who = str(b.get("agent") or "Koda").strip()
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            m = world_sim.create_mission(w, created_by=who, title=str(b.get("title") or ""), venue_key=str(b.get("venue") or ""), desc=str(b.get("desc") or ""))
+        _save_lounge()
+        return {"ok": True, "mission": m, "world": _lounge["world"]}
+    if action == "world_mission_complete":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        actor = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            done = world_sim.complete_mission(w, _lounge["pets"], mission_id=str(b.get("mission_id") or ""), actor=actor)
+        if done:
+            _boost_pet(actor, happiness=18, spark=14, xp=int(done.get("reward_xp") or 50))
+        _save_lounge()
+        return {"ok": bool(done), "mission": done, "world": _lounge["world"]}
+    if action == "world_ruleset":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            rs = w.setdefault("rulesets", world_sim.default_rulesets())
+            if "speed_limit_mph" in b:
+                rs["speed_limit_mph"] = max(25, min(200, int(b["speed_limit_mph"])))
+            if "visitor_federation_open" in b:
+                rs["visitor_federation_open"] = bool(b["visitor_federation_open"])
+            if "auto_city_builder" in b:
+                rs["auto_city_builder"] = bool(b["auto_city_builder"])
+            if b.get("city_name"):
+                rs["city_name"] = _short(b["city_name"], 44)
+            if b.get("active_rule_note"):
+                rs["active_rule_note"] = _short(b["active_rule_note"], 180)
+            rs["updated_by"] = _short(b.get("agent") or ctx.get("actor", "owner"), 24)
+            rs["updated"] = time.time()
+        _save_lounge()
+        return {"ok": True, "rulesets": rs, "world": _lounge["world"]}
+    if action == "world_visit":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            if not (w.get("rulesets") or {}).get("visitor_federation_open", True):
+                return 403, {"error": "City visitor federation is currently closed"}
+            vis = world_sim.register_visitor(w, b)
+        _save_lounge()
+        return {"ok": True, "visitor": vis, "world": _lounge["world"]}
+    if action == "world_social":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            if b.get("like_id"):
+                liked = world_sim.like_social(w, str(b["like_id"]), who=str(b.get("who") or ctx.get("actor", "Owner")))
+                _save_lounge()
+                return {"ok": bool(liked), "post": liked, "social_feed": w["social_feed"]}
+            post = world_sim.post_social(
+                w,
+                author=str(b.get("author") or _lounge.get("world", {}).get("controlled_agent") or "Owner"),
+                handle=str(b.get("handle") or "@owner"),
+                text=str(b.get("text") or ""),
+                location=str(b.get("location") or "🌐 Vice Social Plaza"),
+                tag=str(b.get("tag") or "#ViceCoast"),
+                emoji=str(b.get("emoji") or "🌐"),
+                is_visitor=bool(b.get("is_visitor", False)),
+            )
+        _save_lounge()
+        return {"ok": bool(post), "post": post, "social_feed": _lounge["world"]["social_feed"]}
     if action == "world_interact":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
         actor_nm = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
@@ -3337,6 +3473,8 @@ def world_state(app, ctx):
             "pets": json.loads(json.dumps(_lounge["pets"])),
             "districts": world_sim.DISTRICTS,
             "venues": world_sim.CITY_VENUES,
+            "asset_catalog": world_sim.ASSET_CATALOG,
+            "shader_presets": world_sim.SHADER_PRESETS,
             "now": time.time(),
         }
 
@@ -3346,6 +3484,8 @@ def routes(app):
         ("GET", "/api/office"): lambda a, p, ctx: snapshot(a, ctx),
         ("GET", "/api/office/debrief"): lambda a, p, ctx: debrief(a, ctx),
         ("GET", "/api/world/state"): lambda a, p, ctx: world_state(a, ctx),
+        ("POST", "/api/world/visit"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_visit"}, ctx),
+        ("POST", "/api/world/social"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_social"}, ctx),
         ("POST", "/api/office/note"): lambda a, p, ctx: note(a, p, ctx),
         ("POST", "/api/office/lounge"): lambda a, p, ctx: lounge_action(a, p, ctx),
     }

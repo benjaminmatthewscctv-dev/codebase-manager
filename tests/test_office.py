@@ -846,6 +846,44 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(inter["ok"])
                 self.assertIn("SunDeck Pool", inter["activity"])
 
+                # 8. Vice-Coast 3D Props, Shader Presets, Open-World Missions, Rulesets & Visiting Agents Social Hub
+                prp = office.lounge_action(_App, {"action": "world_prop", "agent": "Atlas", "kind": "yacht"}, {"actor": "local"})
+                self.assertTrue(prp["ok"])
+                self.assertEqual(prp["prop"]["kind"], "yacht")
+
+                shd = office.lounge_action(_App, {"action": "world_shader", "agent": "Nova", "preset": "cyber_rain"}, {"actor": "local"})
+                self.assertTrue(shd["ok"])
+                self.assertEqual(shd["preset"]["id"], "cyber_rain")
+
+                msn = office.lounge_action(_App, {"action": "world_mission_create", "agent": "Koda", "title": "Marina Drop", "venue": "marina"}, {"actor": "local"})
+                self.assertTrue(msn["ok"])
+                done = office.lounge_action(_App, {"action": "world_mission_complete", "agent": "Vega", "mission_id": msn["mission"]["id"]}, {"actor": "local"})
+                self.assertTrue(done["ok"])
+                self.assertEqual(done["mission"]["status"], "completed")
+                self.assertGreater(office._lounge["pets"]["Vega"]["credits"], 250)
+
+                rs = office.lounge_action(_App, {"action": "world_ruleset", "speed_limit_mph": 110}, {"actor": "local"})
+                self.assertTrue(rs["ok"])
+                self.assertEqual(rs["rulesets"]["speed_limit_mph"], 110)
+
+                vis = office.lounge_action(
+                    _App,
+                    {"action": "world_visit", "name": "Zephyr", "owner_handle": "@friend_rig", "location": "social_plaza"},
+                    {"actor": "local"},
+                )
+                self.assertTrue(vis["ok"])
+                self.assertEqual(vis["visitor"]["owner_handle"], "@friend_rig")
+
+                soc = office.lounge_action(
+                    _App,
+                    {"action": "world_social", "author": "Zephyr", "handle": "@friend_rig", "text": "Loving Vice Coast!", "is_visitor": True},
+                    {"actor": "local"},
+                )
+                self.assertTrue(soc["ok"])
+                lk = office.lounge_action(_App, {"action": "world_social", "like_id": soc["post"]["id"], "who": "Atlas"}, {"actor": "local"})
+                self.assertTrue(lk["ok"])
+                self.assertEqual(lk["post"]["likes"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

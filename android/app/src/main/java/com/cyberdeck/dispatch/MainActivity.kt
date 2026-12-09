@@ -357,6 +357,9 @@ class MainActivity : Activity() {
             allowContentAccess = false
             setSupportMultipleWindows(false)           // target=_blank links load here and go through the origin check
             setGeolocationEnabled(false)
+            // Disable browser pinch-zoom so dual-thumb 3D World analog joystick + camera look never conflict!
+            builtInZoomControls = false
+            displayZoomControls = false
             // Android 13+ gives the page prefers-color-scheme from the app theme. Android 10 to 12 can only darken
             // the page itself, which is still better than a white page in a dark app.
             if (Build.VERSION.SDK_INT in Build.VERSION_CODES.Q..Build.VERSION_CODES.S_V2) {
@@ -899,10 +902,12 @@ class MainActivity : Activity() {
         val agents = arrayOf("all", "Atlas", "Nova", "Koda", "Vega")
         val agentLabels = arrayOf("All Idle Agents", "Atlas", "Nova", "Koda", "Vega")
         val zones = arrayOf(
-            "home", "store", "gym", "pool", "data_center",
-            "emergency_services", "robotics_lab", "coffee_roastery", "observatory", "office"
+            "social_plaza", "marina", "home", "store", "gym", "pool",
+            "data_center", "emergency_services", "robotics_lab", "coffee_roastery", "observatory", "office"
         )
         val zoneLabels = arrayOf(
+            "🌐 Vice Social Plaza (Visitor Hub)",
+            "🛥️ Vice Yacht Marina",
             "🏡 Sunset Suburbs (Owned Homes)",
             "🛒 CyberMart Plaza",
             "🏋️ IronWorks Gym",

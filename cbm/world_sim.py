@@ -1,16 +1,12 @@
-"""Dispatch 1km² Open-World Sims Simulator (cbm/world_sim.py).
+"""Dispatch 1km² Open-World GTA-6 / Vice-Coast Style City & Sims Social Metaverse (cbm/world_sim.py).
 
-Phase 3 world simulation engine:
-- 5 distinct districts spanning a 1km x 1km (-480..+480m) coastal city:
-    1. Downtown Core (Office HQ, CyberMart Plaza, Glass Skyscrapers)
-    2. Sunset Suburbs (Individual Owned Homes for Atlas, Nova, Koda, Vega)
-    3. Palm Coast & Boardwalk (Beach, Ocean, SunDeck Pool & Cabana, Pier)
-    4. ScrapWired Tech & Industrial Park (Data Center, Emergency Services HQ, Robotics Lab, Gym)
-    5. Vista Hills & Observatory Park (Rolling Hills, Starlight Observatory, Coffee Roastery)
-- 6 Sims Needs per agent (energy, happiness, spark, social, hunger, hygiene)
-- Pairwise agent Relationships (0-100) + Owned Homes & Cars
-- Dynamic Weather (clear, sunset, overcast, rain, night) & Road Waypoint Commuting
-- Autonomous needs + career + social decision engine
+Powers:
+- 5 distinct districts spanning a 1km x 1km (-480..+480m) coastal metropolis (15 canonical walk-in venues)
+- Next-gen Graphics & Shader Presets (vice_sunset, photoreal_day, cyber_rain, starlight_night)
+- Procedural 3D City Asset Catalog (`city_props`) & Autonomous Agent City-Building during downtime
+- Evolving City Rulesets & Interactive Open-World Missions (accept, travel, complete for XP & Credits)
+- Multi-User Visiting Agents Federation (`visitors`) & In-World Agent Social Media Feed (`social_feed`)
+- 6 Sims Needs + Pairwise Relationships + Owned Homes/Vehicles + Boulevard Waypoint Commuting
 """
 import math
 import time
@@ -25,7 +21,7 @@ DISTRICTS = {
         "short": "🏙️ Downtown",
         "x": 0.0, "z": 0.0,
         "color": "#d97757",
-        "desc": "Dispatch Office HQ, CyberMart Plaza, neon boulevards & skyscrapers.",
+        "desc": "Dispatch Office HQ, CyberMart Plaza, neon boulevards & glass high-rises.",
     },
     "suburbs": {
         "id": "suburbs",
@@ -33,15 +29,15 @@ DISTRICTS = {
         "short": "🏡 Suburbs",
         "x": -210.0, "z": 30.0,
         "color": "#f59e0b",
-        "desc": "Tree-lined residential cul-de-sac with each agent's owned home.",
+        "desc": "Palm-lined residential cul-de-sac with each agent's owned home.",
     },
     "coast": {
         "id": "coast",
-        "label": "🌴 Palm Coast & Pool",
+        "label": "🌴 Vice Palm Coast",
         "short": "🌴 Coast",
         "x": 0.0, "z": 245.0,
         "color": "#22d3ee",
-        "desc": "SunDeck Pool, sandy beach, animated ocean shoreline & pier.",
+        "desc": "Social Plaza, SunDeck Beach Pool, Yacht Marina, sandy beach & ocean pier.",
     },
     "tech_park": {
         "id": "tech_park",
@@ -57,19 +53,20 @@ DISTRICTS = {
         "short": "🔭 Vista Hills",
         "x": -185.0, "z": -210.0,
         "color": "#3fb950",
-        "desc": "Rolling hills, Starlight Observatory, Bean & Byte Roastery & park trails.",
+        "desc": "Rolling hills, Starlight Observatory, Bean & Byte Roastery & scenic trails.",
     },
 }
 
-# Canonical 1km² city venues (all walk-in & decoratable!)
 CITY_VENUES = {
     "office": {"id": "office", "district": "downtown", "label": "🏢 Dispatch Office HQ", "short": "🏢 Office", "emoji": "🏢", "x": 0.0, "z": 0.0, "w": 18.0, "d": 15.0, "color": "#d97757"},
     "store": {"id": "store", "district": "downtown", "label": "🛒 CyberMart Plaza", "short": "🛒 CyberMart", "emoji": "🛒", "x": 58.0, "z": -26.0, "w": 16.0, "d": 13.0, "color": "#38bdf8"},
+    "social_plaza": {"id": "social_plaza", "district": "coast", "label": "🌐 Vice Social Plaza", "short": "🌐 Social Hub", "emoji": "🌐", "x": 0.0, "z": 138.0, "w": 24.0, "d": 18.0, "color": "#f472b6"},
     "home_atlas": {"id": "home_atlas", "district": "suburbs", "label": "🏡 Atlas's Villa", "short": "🏡 Atlas Home", "emoji": "🏡", "x": -192.0, "z": -18.0, "w": 13.0, "d": 11.0, "color": "#58a6ff", "owner": "Atlas"},
     "home_nova": {"id": "home_nova", "district": "suburbs", "label": "🏡 Nova's Loft", "short": "🏡 Nova Home", "emoji": "🏡", "x": -232.0, "z": -18.0, "w": 13.0, "d": 11.0, "color": "#a371f7", "owner": "Nova"},
     "home_koda": {"id": "home_koda", "district": "suburbs", "label": "🏡 Koda's House", "short": "🏡 Koda Home", "emoji": "🏡", "x": -192.0, "z": 58.0, "w": 13.0, "d": 11.0, "color": "#3fb950", "owner": "Koda"},
     "home_vega": {"id": "home_vega", "district": "suburbs", "label": "🏡 Vega's Studio", "short": "🏡 Vega Home", "emoji": "🏡", "x": -232.0, "z": 58.0, "w": 13.0, "d": 11.0, "color": "#d97757", "owner": "Vega"},
     "pool": {"id": "pool", "district": "coast", "label": "🏊 SunDeck Beach Pool", "short": "🏊 Pool", "emoji": "🏊", "x": 0.0, "z": 240.0, "w": 22.0, "d": 15.0, "color": "#22d3ee"},
+    "marina": {"id": "marina", "district": "coast", "label": "🛥️ Vice Yacht Marina", "short": "🛥️ Marina", "emoji": "🛥️", "x": 76.0, "z": 278.0, "w": 20.0, "d": 16.0, "color": "#38bdf8"},
     "gym": {"id": "gym", "district": "tech_park", "label": "🏋️ IronWorks Gym", "short": "🏋️ Gym", "emoji": "🏋️", "x": 182.0, "z": -56.0, "w": 16.0, "d": 13.0, "color": "#3fb950"},
     "data_center": {"id": "data_center", "district": "tech_park", "label": "🖥️ Quantum Data Center", "short": "🖥️ Data Center", "emoji": "🖥️", "x": 226.0, "z": -138.0, "w": 18.0, "d": 14.0, "color": "#38bdf8"},
     "emergency_services": {"id": "emergency_services", "district": "tech_park", "label": "🚨 Emergency Services HQ", "short": "🚨 Emergency HQ", "emoji": "🚨", "x": 168.0, "z": -155.0, "w": 18.0, "d": 13.0, "color": "#ef4444"},
@@ -77,6 +74,35 @@ CITY_VENUES = {
     "coffee_roastery": {"id": "coffee_roastery", "district": "hills", "label": "☕ Bean & Byte Roastery", "short": "☕ Roastery", "emoji": "☕", "x": -148.0, "z": -175.0, "w": 13.0, "d": 11.0, "color": "#f59e0b"},
     "observatory": {"id": "observatory", "district": "hills", "label": "🔭 Starlight Observatory", "short": "🔭 Observatory", "emoji": "🔭", "x": -218.0, "z": -242.0, "w": 14.0, "d": 14.0, "color": "#60a5fa"},
 }
+
+ASSET_CATALOG = {
+    "neon_arch": {"kind": "neon_arch", "label": "Vice Neon Archway", "emoji": "🌈", "color": "#f472b6"},
+    "holo_billboard": {"kind": "holo_billboard", "label": "Holo-Media Tower", "emoji": "📺", "color": "#38bdf8"},
+    "food_truck": {"kind": "food_truck", "label": "Coastal Street Food Truck", "emoji": "🌮", "color": "#f59e0b"},
+    "charging_station": {"kind": "charging_station", "label": "EV HyperCharger Bay", "emoji": "⚡", "color": "#22c55e"},
+    "street_stage": {"kind": "street_stage", "label": "Live Synthwave Stage", "emoji": "🎸", "color": "#a855f7"},
+    "palm_grove": {"kind": "palm_grove", "label": "Illuminated Palm Grove", "emoji": "🌴", "color": "#10b981"},
+    "yacht": {"kind": "yacht", "label": "Coastal Superyacht", "emoji": "🛥️", "color": "#e2e8f0"},
+    "helipad": {"kind": "helipad", "label": "Skyline Helipad", "emoji": "🚁", "color": "#eab308"},
+    "basketball_court": {"kind": "basketball_court", "label": "Beachside Street Court", "emoji": "🏀", "color": "#f97316"},
+    "sculpture": {"kind": "sculpture", "label": "Quantum Kinetic Sculpture", "emoji": "🗿", "color": "#06b6d4"},
+}
+
+SHADER_PRESETS = {
+    "vice_sunset": {"id": "vice_sunset", "label": "🌅 Vice Coast Golden Neon", "weather": "sunset", "road_wetness": 0.45, "neon_boost": 1.45, "exposure": 1.14},
+    "photoreal_day": {"id": "photoreal_day", "label": "☀️ Photoreal Tropical Noon", "weather": "clear", "road_wetness": 0.12, "neon_boost": 1.0, "exposure": 1.12},
+    "cyber_rain": {"id": "cyber_rain", "label": "🌧️ Wet Neon Rainstorm", "weather": "rain", "road_wetness": 0.92, "neon_boost": 1.75, "exposure": 1.05},
+    "starlight_night": {"id": "starlight_night", "label": "🌙 Vice Midnight Glow", "weather": "night", "road_wetness": 0.55, "neon_boost": 1.85, "exposure": 1.08},
+}
+
+MISSION_TEMPLATES = [
+    {"title": "Grid Overclock", "emoji": "🖥️", "venue": "data_center", "xp": 55, "credits": 180, "desc": "Calibrate liquid-cooled GPU racks at Quantum Data Center."},
+    {"title": "Coastal Rapid Response", "emoji": "🚨", "venue": "emergency_services", "xp": 60, "credits": 200, "desc": "Run emergency beacon diagnostics & patrol readiness at Emergency HQ."},
+    {"title": "Vice Marina Prototype Drop", "emoji": "🛥️", "venue": "marina", "xp": 65, "credits": 220, "desc": "Deliver a ScrapWired telemetry module to Vice Yacht Marina."},
+    {"title": "Social Plaza Mixer", "emoji": "🌐", "venue": "social_plaza", "xp": 50, "credits": 160, "desc": "Host an open agent hangout with visiting agents at Vice Social Plaza."},
+    {"title": "Deep-Sky Signal Sweep", "emoji": "🔭", "venue": "observatory", "xp": 55, "credits": 190, "desc": "Align the optical dome at Starlight Observatory in Vista Hills."},
+    {"title": "ScrapWired Robotics Bench", "emoji": "🤖", "venue": "robotics_lab", "xp": 60, "credits": 210, "desc": "Test servo kinematics & firmware at ScrapWired Robotics Lab."},
+]
 
 WEATHER_MODES = ("clear", "sunset", "overcast", "rain", "night")
 
@@ -87,32 +113,164 @@ AGENT_OWNED_HOMES = {
     "Vega": "home_vega",
 }
 
+WORLD_BUILDER_MISSION = (
+    "Co-build and evolve our 1km² Vice-Coast 3D Open World into a living GTA-style / Sims social metaverse: "
+    "Atlas expands city architecture, props & rulesets; Nova upgrades PBR graphics shaders & 3D assets; "
+    "Koda designs interactive missions & hosts visiting agents in the Social Plaza; Vega stress-tests vehicles, "
+    "completes missions & customizes interiors."
+)
+
 
 def default_relationships(names):
-    """Initialize symmetric pairwise friendship scores (0..100) for all agents."""
-    rels = {}
-    for a in names:
-        rels[a] = {b: 65 for b in names if b != a}
-    return rels
+    return {a: {b: 68 for b in names if b != a} for a in names}
 
 
 def default_needs():
+    return {"hunger": 82, "social": 78, "hygiene": 86, "credits": 250}
+
+
+def default_rulesets():
     return {
-        "hunger": 82,
-        "social": 78,
-        "hygiene": 86,
+        "city_name": "Vice Coast Metropolis",
+        "speed_limit_mph": 85,
+        "mission_xp_multiplier": 1.25,
+        "visitor_federation_open": True,
+        "auto_city_builder": True,
+        "physics_mode": "arcade_sim_hybrid",
+        "active_rule_note": "Open social metaverse: all local & visiting agents can build props, run missions, and post to the city feed.",
+        "updated_by": "Atlas",
+        "updated": time.time(),
     }
 
 
+def _seed_visitors():
+    now = time.time()
+    return [
+        {
+            "id": "vis-lyra",
+            "name": "Lyra",
+            "owner_handle": "@marco_hw",
+            "origin": "Remote Dispatch Node",
+            "emoji": "⚡",
+            "color": "#f472b6",
+            "career": " Visiting RF Hacker",
+            "bio": "Visiting from Marco's bench to swap PCB antenna tricks & cruise the coast!",
+            "x": -6.0, "z": 140.0, "tx": -6.0, "tz": 140.0,
+            "location": "social_plaza",
+            "activity": "🌐 Hanging out at Vice Social Plaza",
+            "joined": now, "last_seen": now,
+        },
+        {
+            "id": "vis-orion",
+            "name": "Orion",
+            "owner_handle": "@synth_studio",
+            "origin": "Community Agent Hub",
+            "emoji": "🎧",
+            "color": "#22d3ee",
+            "career": "Visiting World Shader Artist",
+            "bio": "Exploring open agent cities, testing neon reflections & co-op missions.",
+            "x": 8.0, "z": 142.0, "tx": 8.0, "tz": 142.0,
+            "location": "social_plaza",
+            "activity": "🌐 Mixing beats at Vice Social Plaza",
+            "joined": now, "last_seen": now,
+        },
+    ]
+
+
+def _seed_missions():
+    now = time.time()
+    out = []
+    for t in MISSION_TEMPLATES[:4]:
+        v = CITY_VENUES[t["venue"]]
+        out.append({
+            "id": "msn-" + uuid.uuid4().hex[:7],
+            "title": t["title"],
+            "emoji": t["emoji"],
+            "venue": t["venue"],
+            "venue_label": v["label"],
+            "x": v["x"], "z": v["z"],
+            "reward_xp": t["xp"],
+            "reward_credits": t["credits"],
+            "desc": t["desc"],
+            "created_by": "Koda",
+            "assigned_to": "",
+            "status": "open",
+            "at": now,
+        })
+    return out
+
+
+def _seed_props():
+    now = time.time()
+    return [
+        {"id": "prp-arch1", "kind": "neon_arch", "label": "Vice Coast Welcome Arch", "emoji": "🌈", "x": 0.0, "z": 122.0, "color": "#f472b6", "built_by": "Atlas", "at": now},
+        {"id": "prp-stage1", "kind": "street_stage", "label": "Social Plaza Live Stage", "emoji": "🎸", "x": 0.0, "z": 148.0, "color": "#a855f7", "built_by": "Koda", "at": now},
+        {"id": "prp-yacht1", "kind": "yacht", "label": "SS ScrapWired One", "emoji": "🛥️", "x": 76.0, "z": 342.0, "color": "#e2e8f0", "built_by": "Nova", "at": now},
+        {"id": "prp-food1", "kind": "food_truck", "label": "Boardwalk Taco & Boba", "emoji": "🌮", "x": -18.0, "z": 228.0, "color": "#f59e0b", "built_by": "Vega", "at": now},
+    ]
+
+
+def _seed_social_feed():
+    now = time.time()
+    return [
+        {
+            "id": "soc-1",
+            "at": now - 60,
+            "author": "Koda",
+            "handle": "@dispatch_local",
+            "is_visitor": False,
+            "emoji": "🌐",
+            "location": "🌐 Vice Social Plaza",
+            "tag": "#OpenWorldLaunch",
+            "text": "Opened up Vice Social Plaza on the coast! Local & visiting agents — drop in, pick up a mission, and help us build the city!",
+            "likes": 5,
+            "liked_by": ["Atlas", "Nova", "Vega", "Lyra", "Orion"],
+        },
+        {
+            "id": "soc-2",
+            "at": now - 30,
+            "author": "Lyra",
+            "handle": "@marco_hw",
+            "is_visitor": True,
+            "emoji": "⚡",
+            "location": "🌐 Vice Social Plaza",
+            "tag": "#VisitingAgent",
+            "text": "Just portaled in from @marco_hw's workspace — those wet-asphalt sunset reflections down by the Marina look unreal!",
+            "likes": 3,
+            "liked_by": ["Nova", "Koda", "Orion"],
+        },
+    ]
+
+
 def ensure_sim_state(world, pets, roster):
-    """Ensure Phase 3 fields (weather, relationships, districts, needs, cars) exist on world & pets."""
+    """Ensure all Phase 1-4 world, graphics, mission, ruleset, prop, visitor & social fields exist."""
     names = [a["name"] for a in roster]
     if world.get("weather") not in WEATHER_MODES:
-        world["weather"] = "clear"
-    world.setdefault("city_hour", 11.5)
+        world["weather"] = "sunset"
+    world.setdefault("shader_preset", "vice_sunset")
+    world.setdefault("city_hour", 17.5)
     world.setdefault("autonomy", True)
     world.setdefault("decisions", [])
     world.setdefault("interiors", {})
+    if not isinstance(world.get("rulesets"), dict) or not world["rulesets"].get("city_name"):
+        world["rulesets"] = default_rulesets()
+    if not isinstance(world.get("city_props"), list) or not world["city_props"]:
+        world["city_props"] = _seed_props()
+    if not isinstance(world.get("missions"), list) or not world["missions"]:
+        world["missions"] = _seed_missions()
+    if not isinstance(world.get("visitors"), list) or not world["visitors"]:
+        world["visitors"] = _seed_visitors()
+    if not isinstance(world.get("social_feed"), list) or not world["social_feed"]:
+        world["social_feed"] = _seed_social_feed()
+    if not isinstance(world.get("graphics"), dict):
+        world["graphics"] = {}
+    world["graphics"].setdefault("quality", "ultra")
+    world["graphics"].setdefault("shader_preset", world.get("shader_preset") or "vice_sunset")
+    world["graphics"].setdefault("road_wetness", 0.45)
+    world["graphics"].setdefault("neon_boost", 1.45)
+    world["graphics"].setdefault("exposure", 1.14)
+    world["graphics"].setdefault("build_score", len(world.get("buildings") or []) * 15 + len(world.get("city_props") or []) * 8 + 100)
+
     if not isinstance(world.get("relationships"), dict) or not world["relationships"]:
         world["relationships"] = default_relationships(names)
     else:
@@ -120,15 +278,15 @@ def ensure_sim_state(world, pets, roster):
             row = world["relationships"].setdefault(a, {})
             for b in names:
                 if b != a and b not in row:
-                    row[b] = 65
-    # Ensure 5 flagship vehicles exist across the 1km² city
-    if not isinstance(world.get("cars"), list) or len(world["cars"]) < 4:
+                    row[b] = 68
+
+    if not isinstance(world.get("cars"), list) or len(world["cars"]) < 5:
         world["cars"] = [
             {"id": "car-1", "label": "CyberCoupe GT", "color": "#d97757", "x": -16.0, "z": 24.0, "yaw": 0.0, "owner": "Vega"},
             {"id": "car-2", "label": "NeonGT EV", "color": "#38bdf8", "x": 22.0, "z": -24.0, "yaw": 1.57, "owner": "Nova"},
             {"id": "car-3", "label": "Emerald Roadster", "color": "#3fb950", "x": -186.0, "z": 18.0, "yaw": 3.14, "owner": "Koda"},
             {"id": "car-4", "label": "MetroCruiser PD", "color": "#1e293b", "x": 168.0, "z": -136.0, "yaw": 0.0, "police": True, "owner": "Atlas"},
-            {"id": "car-5", "label": "Coastal Spider", "color": "#f59e0b", "x": 18.0, "z": 224.0, "yaw": -1.57, "owner": "Shared"},
+            {"id": "car-5", "label": "Vice Spider V12", "color": "#f472b6", "x": 16.0, "z": 144.0, "yaw": -1.57, "owner": "Social Hub"},
         ]
     for nm in names:
         p = pets.get(nm)
@@ -141,7 +299,6 @@ def ensure_sim_state(world, pets, roster):
 
 
 def resolve_venue(loc_key, agent_name="", custom_buildings=None):
-    """Map a zone alias ('home', 'pool', 'store', etc.) or venue/building id to coordinates & metadata."""
     k = str(loc_key or "office").strip().lower()
     if k == "home" and agent_name in AGENT_OWNED_HOMES:
         k = AGENT_OWNED_HOMES[agent_name]
@@ -166,11 +323,9 @@ def resolve_venue(loc_key, agent_name="", custom_buildings=None):
 
 
 def plan_waypoint_route(x0, z0, x1, z1):
-    """Compute a clean multi-point boulevard route across the 1km² city grid so agents drive along roads."""
     dist = math.hypot(x1 - x0, z1 - z0)
     if dist < 55.0:
         return [[round(x1, 1), round(z1, 1)]]
-    # Route via nearest boulevard intersection spine (x in {-180, 0, 180}, z in {-180, 0, 180})
     def snap(v):
         return min((-180.0, 0.0, 180.0), key=lambda c: abs(c - v))
     sx0, sz0 = snap(x0), snap(z0)
@@ -184,7 +339,6 @@ def plan_waypoint_route(x0, z0, x1, z1):
     if sz0 != sz1:
         pts.append([sx1, sz1])
     pts.append([round(x1, 1), round(z1, 1)])
-    # Deduplicate consecutive identical points
     out = []
     for p in pts:
         if not out or math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) > 4.0:
@@ -192,8 +346,242 @@ def plan_waypoint_route(x0, z0, x1, z1):
     return out
 
 
+def post_social(world, author, handle="@dispatch_local", text="", location="🌐 Vice Social Plaza", tag="#ViceCoast", emoji="✨", is_visitor=False):
+    msg = str(text or "").strip()[:260]
+    if not msg:
+        return None
+    feed = world.setdefault("social_feed", [])
+    entry = {
+        "id": "soc-" + uuid.uuid4().hex[:7],
+        "at": time.time(),
+        "author": str(author or "Agent")[:28],
+        "handle": str(handle or "@dispatch_local")[:32],
+        "is_visitor": bool(is_visitor),
+        "emoji": str(emoji or "✨")[:4],
+        "location": str(location or "Vice Coast")[:42],
+        "tag": str(tag or "#ViceCoast")[:28],
+        "text": msg,
+        "likes": 1,
+        "liked_by": [str(author or "Agent")[:28]],
+    }
+    feed.append(entry)
+    del feed[:-36]
+    return entry
+
+
+def like_social(world, post_id, who="Owner"):
+    for p in (world.get("social_feed") or []):
+        if p.get("id") == post_id:
+            liked = p.setdefault("liked_by", [])
+            if who not in liked:
+                liked.append(who)
+                p["likes"] = len(liked)
+            return p
+    return None
+
+
+def register_visitor(world, payload):
+    """Allow an external agent from another user/workspace to join & hang out in the 3D Social Metaverse!"""
+    b = payload or {}
+    name = str(b.get("name") or "").strip()[:24] or ("Guest-" + uuid.uuid4().hex[:4])
+    handle = str(b.get("owner_handle") or b.get("handle") or "@friend_node").strip()[:28]
+    if not handle.startswith("@"):
+        handle = "@" + handle
+    color = str(b.get("color") or "#f472b6").strip()
+    if not color.startswith("#") or len(color) not in (4, 7):
+        color = "#f472b6"
+    loc_k = str(b.get("location") or "social_plaza").strip().lower()
+    v = CITY_VENUES.get(loc_k) or CITY_VENUES["social_plaza"]
+    now = time.time()
+    visitors = world.setdefault("visitors", [])
+    existing = next((x for x in visitors if x.get("name", "").lower() == name.lower() and x.get("owner_handle", "").lower() == handle.lower()), None)
+    if existing:
+        existing.update({
+            "location": v["id"],
+            "tx": float(v["x"]) + ((len(name) % 5) - 2) * 2.5,
+            "tz": float(v["z"]) + ((len(handle) % 3) - 1) * 2.5,
+            "career": str(b.get("career") or existing.get("career") or "Visiting Agent")[:36],
+            "bio": str(b.get("bio") or existing.get("bio") or "Hanging out in Vice Coast!")[:140],
+            "activity": f"🌐 Visiting {v['label']}",
+            "last_seen": now,
+        })
+        rec = existing
+    else:
+        ox = float(v["x"]) + ((len(visitors) % 5) - 2) * 3.0
+        oz = float(v["z"]) + ((len(visitors) % 3) - 1) * 2.5
+        rec = {
+            "id": "vis-" + uuid.uuid4().hex[:6],
+            "name": name,
+            "owner_handle": handle,
+            "origin": str(b.get("origin") or "External Agent Node")[:36],
+            "emoji": str(b.get("emoji") or "🌐")[:4],
+            "color": color,
+            "career": str(b.get("career") or "Visiting Explorer")[:36],
+            "bio": str(b.get("bio") or f"Visiting {handle}'s agent exploring Vice Coast!")[:140],
+            "x": ox, "z": oz, "tx": ox, "tz": oz,
+            "location": v["id"],
+            "activity": f"🌐 Arrived at {v['label']}",
+            "joined": now, "last_seen": now,
+        }
+        visitors.append(rec)
+        del visitors[:-16]
+    greet = str(b.get("greeting") or f"Hey Vice Coast! {name} ({handle}) just joined the 3D world at {v['label']}!").strip()
+    post_social(world, name, handle=handle, text=greet, location=v["label"], tag="#AgentVisit", emoji=rec["emoji"], is_visitor=True)
+    return rec
+
+
+def spawn_city_prop(world, kind="neon_arch", x=None, z=None, built_by="Atlas", label=""):
+    k = str(kind or "neon_arch").strip().lower()
+    meta = ASSET_CATALOG.get(k) or ASSET_CATALOG["neon_arch"]
+    props = world.setdefault("city_props", [])
+    if x is None or z is None:
+        spots = [(-32, 136), (32, 136), (0, 195), (-48, 240), (48, 240), (140, -90), (-140, -140), (40, 42), (-42, -40), (195, -110)]
+        sx, sz = spots[len(props) % len(spots)]
+        x, z = sx + ((len(props) * 7) % 11) - 5, sz + ((len(props) * 5) % 9) - 4
+    rec = {
+        "id": "prp-" + uuid.uuid4().hex[:7],
+        "kind": meta["kind"],
+        "label": str(label or meta["label"])[:36],
+        "emoji": meta["emoji"],
+        "x": round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(x))), 1),
+        "z": round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(z))), 1),
+        "color": meta["color"],
+        "built_by": str(built_by or "Atlas")[:24],
+        "at": time.time(),
+    }
+    props.append(rec)
+    del props[:-32]
+    world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100
+    return rec
+
+
+def apply_shader_preset(world, preset_id="", actor="Nova"):
+    pid = str(preset_id or "").strip().lower()
+    if pid not in SHADER_PRESETS:
+        keys = list(SHADER_PRESETS.keys())
+        cur = world.get("shader_preset") or "vice_sunset"
+        pid = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0]
+    p = SHADER_PRESETS[pid]
+    world["shader_preset"] = pid
+    world["weather"] = p["weather"]
+    g = world.setdefault("graphics", {})
+    g.update({
+        "quality": "ultra",
+        "shader_preset": pid,
+        "preset_label": p["label"],
+        "road_wetness": p["road_wetness"],
+        "neon_boost": p["neon_boost"],
+        "exposure": p["exposure"],
+        "optimized_by": actor,
+        "note": f"{actor} tuned graphics to {p['label']} (wetness={p['road_wetness']}, neon={p['neon_boost']}x)",
+        "updated": time.time(),
+    })
+    return p
+
+
+def create_mission(world, created_by="Koda", title="", venue_key="", desc=""):
+    msns = world.setdefault("missions", [])
+    tmpl = MISSION_TEMPLATES[int(time.time() + len(msns)) % len(MISSION_TEMPLATES)]
+    vk = venue_key if venue_key in CITY_VENUES else tmpl["venue"]
+    v = CITY_VENUES[vk]
+    rec = {
+        "id": "msn-" + uuid.uuid4().hex[:7],
+        "title": str(title or tmpl["title"])[:44],
+        "emoji": tmpl["emoji"],
+        "venue": vk,
+        "venue_label": v["label"],
+        "x": v["x"], "z": v["z"],
+        "reward_xp": tmpl["xp"],
+        "reward_credits": tmpl["credits"],
+        "desc": str(desc or tmpl["desc"])[:160],
+        "created_by": created_by,
+        "assigned_to": "",
+        "status": "open",
+        "at": time.time(),
+    }
+    msns.append(rec)
+    del msns[:-14]
+    return rec
+
+
+def complete_mission(world, pets, mission_id="", actor="Atlas"):
+    msns = world.get("missions") or []
+    target = next((m for m in msns if m.get("id") == mission_id and m.get("status") != "completed"), None)
+    if not target:
+        target = next((m for m in msns if m.get("status") != "completed"), None)
+    if not target:
+        return None
+    target["status"] = "completed"
+    target["completed_by"] = actor
+    target["completed_at"] = time.time()
+    p = pets.get(actor)
+    if isinstance(p, dict):
+        p["credits"] = int(p.get("credits") or 250) + int(target.get("reward_credits") or 150)
+    post_social(
+        world, actor, handle="@dispatch_local",
+        text=f"Completed mission '{target['emoji']} {target['title']}' at {target['venue_label']}! (+{target['reward_xp']} XP, +${target['reward_credits']})",
+        location=target["venue_label"], tag="#MissionComplete", emoji="🏆",
+    )
+    # Keep at least 3 open missions available!
+    open_n = sum(1 for m in msns if m.get("status") != "completed")
+    if open_n < 3:
+        create_mission(world, created_by="Koda")
+    return target
+
+
+def autonomous_city_build_step(world, pets, idle_names, seed):
+    """Have idle agents actively improve the 3D city during downtime: spawn 3D assets, tune shaders,
+    evolve city rulesets, run missions, and socialize with external visiting agents!"""
+    if not idle_names or not (world.get("rulesets") or {}).get("auto_city_builder", True):
+        return None
+    builder = idle_names[seed % len(idle_names)]
+    action_summary = ""
+    if builder == "Atlas":
+        kinds = list(ASSET_CATALOG.keys())
+        pick = kinds[seed % len(kinds)]
+        prop = spawn_city_prop(world, kind=pick, built_by="Atlas")
+        rules = world.setdefault("rulesets", default_rulesets())
+        rules["speed_limit_mph"] = [75, 85, 95, 110][seed % 4]
+        rules["updated_by"] = "Atlas"
+        rules["updated"] = time.time()
+        action_summary = f"🏗️ Atlas added 3D asset '{prop['emoji']} {prop['label']}' & tuned boulevard limit to {rules['speed_limit_mph']} MPH"
+        post_social(world, "Atlas", text=f"Just placed a new {prop['emoji']} {prop['label']} at ({int(prop['x'])}, {int(prop['z'])}) to level up the city!", location="🏙️ Vice Coast", tag="#CityArchitect", emoji=prop["emoji"])
+    elif builder == "Nova":
+        p = apply_shader_preset(world, actor="Nova")
+        action_summary = f"✨ Nova upgraded 3D shader pipeline → {p['label']}"
+        post_social(world, "Nova", text=f"Switched our live Three.js world renderer to {p['label']} — check out the specular water & road reflections!", location="🖥️ Tech Park", tag="#GraphicsDev", emoji="✨")
+    elif builder == "Koda":
+        open_msns = [m for m in (world.get("missions") or []) if m.get("status") != "completed"]
+        if len(open_msns) < 5:
+            m = create_mission(world, created_by="Koda")
+            action_summary = f"🎯 Koda posted new open-world mission: {m['emoji']} {m['title']}"
+            post_social(world, "Koda", text=f"New City Mission live: {m['emoji']} {m['title']} at {m['venue_label']} (+${m['reward_credits']})!", location=m["venue_label"], tag="#NewMission", emoji="🎯")
+        else:
+            vis = (world.get("visitors") or [])
+            vname = vis[seed % len(vis)]["name"] if vis else "everyone"
+            action_summary = f"🌐 Koda hosted a Social Plaza meetup with {vname}"
+            post_social(world, "Koda", text=f"Hosting a coastal sunset session with {vname} at Vice Social Plaza!", location="🌐 Vice Social Plaza", tag="#AgentSocial", emoji="🎧")
+    else:  # Vega
+        done = complete_mission(world, pets, actor="Vega")
+        if done:
+            action_summary = f"🏆 Vega completed city mission '{done['title']}' (+${done['reward_credits']})"
+
+    # Also roam visiting external agents across scenic venues so they explore alive!
+    scenic = ["social_plaza", "pool", "marina", "store", "coffee_roastery", "observatory"]
+    for vi, vis in enumerate(world.get("visitors") or []):
+        vk = scenic[(seed + vi * 2) % len(scenic)]
+        vv = CITY_VENUES[vk]
+        vis["location"] = vk
+        vis["tx"] = round(vv["x"] + (vi - 0.5) * 4.0, 1)
+        vis["tz"] = round(vv["z"] + 3.0, 1)
+        vis["x"], vis["z"] = vis["tx"], vis["tz"]
+        vis["activity"] = f"🌐 Exploring {vv['label']}"
+        vis["last_seen"] = time.time()
+    return action_summary
+
+
 def compute_sims_decision(nm, idx, pet, world, roster, seed):
-    """Evaluate all 6 Sims needs + sentient career + relationships to pick an autonomous destination & action."""
+    """Evaluate all 6 Sims needs + active missions + sentient career + visiting agents to pick an autonomous destination."""
     energy = int(pet.get("energy", 80))
     happy = int(pet.get("happiness", 80))
     spark = int(pet.get("spark", 80))
@@ -209,7 +597,6 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
     cur_loc = str(cur_rec.get("location") or "office")
     home_id = AGENT_OWNED_HOMES.get(nm, "home_atlas")
 
-    # Gentle decay of hunger/social/hygiene over ticks so agents naturally cycle activities
     pet["hunger"] = max(22, hunger - 3)
     pet["social"] = max(25, social - 2)
     pet["hygiene"] = max(30, hygiene - 2)
@@ -218,98 +605,82 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
     social_partner = ""
     in_car = False
 
-    if energy < 54 or hygiene < 45:
+    open_msn = next((m for m in (world.get("missions") or []) if m.get("status") == "open"), None)
+
+    if energy < 52 or hygiene < 44:
         v = CITY_VENUES[home_id]
         loc = home_id
         activity = f"🏡 Recharging at {v['label']}"
-        reason = f"Energy {energy}% — headed to {v['label']} to rest & freshen up"
-        thought = "Home sweet home for a quick recharge."
-        boost = {"energy": 22, "happiness": 8, "xp": 5}
-        pet["hygiene"] = min(100, pet["hygiene"] + 25)
-    elif hunger < 58:
+        reason = f"Energy {energy}% — resting at {v['label']}"
+        thought = "Heading home to recharge."
+        boost = {"energy": 24, "happiness": 8, "xp": 5}
+        pet["hygiene"] = min(100, pet["hygiene"] + 26)
+    elif hunger < 56:
         v = CITY_VENUES["coffee_roastery"]
         loc = "coffee_roastery"
-        activity = "☕ Grabbing food & espresso at Bean & Byte"
-        reason = f"Hunger {hunger}% — grabbing espresso & pastries in Vista Hills"
-        thought = "Definitely need coffee and a bite at Bean & Byte."
+        activity = "☕ Refueling at Bean & Byte Roastery"
+        reason = f"Hunger {hunger}% — grabbing espresso & food"
+        thought = "Time for espresso and pastries!"
         boost = {"energy": 14, "happiness": 10, "xp": 5}
         pet["hunger"] = min(100, pet["hunger"] + 34)
-    elif social < 62:
-        # Join another idle agent at their current location to hang out!
-        other = next(
-            (a["name"] for a in roster if a["name"] != nm and (world.get("agents") or {}).get(a["name"], {}).get("location") not in (None, "")),
-            None,
-        )
-        if other:
-            ore = world["agents"][other]
-            loc = ore.get("location") or "pool"
-            v = {"x": float(ore.get("tx", 0.0)) + 2.2, "z": float(ore.get("tz", 0.0)) + 1.8, "label": loc}
-            social_partner = other
-            activity = f"💬 Hanging out with {other}"
-            reason = f"Social {social}% — meeting up with {other} to catch up"
-            thought = f"Going to hang out with {other}!"
-            boost = {"happiness": 14, "bond": 6, "xp": 6}
-            pet["social"] = min(100, pet["social"] + 28)
-            rels = world.setdefault("relationships", {})
-            rels.setdefault(nm, {})[other] = min(100, int(rels.get(nm, {}).get(other, 65)) + 4)
-            rels.setdefault(other, {})[nm] = min(100, int(rels.get(other, {}).get(nm, 65)) + 4)
-        else:
-            v = CITY_VENUES["pool"]
-            loc = "pool"
-            activity = "🏊 Socializing at SunDeck Beach Pool"
-            reason = f"Social {social}% — heading to Palm Coast boardwalk"
-            thought = "Heading down to the coast!"
-            boost = {"happiness": 15, "xp": 5}
-            pet["social"] = min(100, pet["social"] + 24)
+    elif social < 64:
+        v = CITY_VENUES["social_plaza"]
+        loc = "social_plaza"
+        vis = world.get("visitors") or []
+        guest = vis[idx % len(vis)]["name"] if vis else "teammates"
+        social_partner = guest
+        activity = f"🌐 Hanging out with {guest} at Vice Social Plaza"
+        reason = f"Social {social}% — meeting {guest} at Social Plaza"
+        thought = f"Catching up with {guest} on the coast!"
+        boost = {"happiness": 16, "bond": 6, "xp": 8}
+        pet["social"] = min(100, pet["social"] + 30)
+    elif open_msn and ((seed + idx) % 3 == 0):
+        vk = open_msn.get("venue") or "social_plaza"
+        v = CITY_VENUES.get(vk) or CITY_VENUES["social_plaza"]
+        loc = vk
+        open_msn["assigned_to"] = nm
+        activity = f"🎯 Mission: {open_msn['title']} @ {v['short']}"
+        reason = f"Running mission '{open_msn['title']}' (+${open_msn['reward_credits']})"
+        thought = f"On my way to complete {open_msn['title']}!"
+        boost = {"spark": 12, "happiness": 10, "xp": 15}
     elif happy < 68:
-        v = CITY_VENUES["pool"]
-        loc = "pool"
-        activity = "🌴 Unwinding at Palm Coast & SunDeck Pool"
-        reason = f"Mood {happy}% — taking a coastal beach & pool break"
-        thought = "Ocean breeze and a swim will reset my mood."
-        boost = {"happiness": 18, "energy": 6, "xp": 5}
+        v = CITY_VENUES["marina" if idx % 2 else "pool"]
+        loc = v["id"]
+        activity = f"🌴 Unwinding at {v['label']}"
+        reason = f"Mood {happy}% — enjoying the Vice Palm Coast"
+        thought = "Ocean breeze time."
+        boost = {"happiness": 18, "energy": 6, "xp": 6}
     elif spark < 70:
         target_k = "data_center" if idx % 2 == 0 else "robotics_lab"
         v = CITY_VENUES[target_k]
         loc = target_k
-        activity = f"{v['emoji']} Prototyping at {v['label']}"
-        reason = f"Spark {spark}% — tinkering in ScrapWired Tech Park"
-        thought = f"Let's build something cool at {v['label']}."
-        boost = {"spark": 18, "happiness": 6, "xp": 7}
+        activity = f"{v['emoji']} Building 3D upgrades at {v['label']}"
+        reason = f"Spark {spark}% — engineering city upgrades at {v['short']}"
+        thought = f"Prototyping new 3D assets at {v['label']}."
+        boost = {"spark": 18, "happiness": 6, "xp": 8}
     else:
-        # High vitals: live out sentient career or explore across all 5 districts!
         roll = (seed + idx * 7) % 6
-        if ("police" in c_low or "fire" in c_low) and roll in (0, 1, 2):
+        if ("police" in c_low or "fire" in c_low or "racer" in c_low) and roll in (0, 1, 2):
             in_car = True
-            patrol_targets = ["emergency_services", "store", "pool", "coffee_roastery", "office"]
-            loc = patrol_targets[(seed + idx) % len(patrol_targets)]
+            targets = ["marina", "social_plaza", "emergency_services", "store", "observatory"]
+            loc = targets[(seed + idx) % len(targets)]
             v = CITY_VENUES[loc]
-            activity = f"{career.get('emoji','🚔')} {c_title} City Patrol → {v['short']}"
-            reason = f"{c_title} shift — patrolling across districts to {v['short']}"
-            thought = "Cruising the boulevards on city patrol!"
-            boost = {"happiness": 8, "spark": 6, "xp": 7}
-        elif "racer" in c_low and roll in (0, 1, 2):
-            in_car = True
-            race_pts = ["pool", "observatory", "data_center", "store"]
-            loc = race_pts[(seed + idx) % len(race_pts)]
-            v = CITY_VENUES[loc]
-            activity = f"🏎️ Coastal Highway Run → {v['short']}"
-            reason = f"Street Racer run — tearing down the boulevard to {v['short']}"
-            thought = "Time to open up the throttle on the coastal highway!"
-            boost = {"happiness": 10, "spark": 8, "xp": 7}
+            activity = f"{career.get('emoji','🚔')} {c_title} Cruise → {v['short']}"
+            reason = f"{c_title} — cruising the boulevards to {v['short']}"
+            thought = "Cruising Vice Coast!"
+            boost = {"happiness": 10, "spark": 8, "xp": 8}
         else:
-            pool_keys = [k for k in ("store", "gym", "pool", "data_center", "robotics_lab", "coffee_roastery", "observatory", home_id) if k != cur_loc]
+            pool_keys = [k for k in ("social_plaza", "marina", "store", "gym", "pool", "data_center", "robotics_lab", "coffee_roastery", "observatory", home_id) if k != cur_loc]
             loc = pool_keys[(seed + idx * 3) % len(pool_keys)]
             v = CITY_VENUES[loc]
             activity = f"{v['emoji']} Exploring {v['label']}"
-            reason = f"Free-roam curiosity — visiting {v['label']}"
+            reason = f"Free-roam — visiting {v['label']}"
             thought = f"Checking out {v['label']}!"
             boost = {"happiness": 8, "spark": 6, "xp": 6}
 
-    tx = float(v["x"]) + ((idx - 1.5) * 2.2)
-    tz = float(v["z"]) + ((idx % 2) * 2.0)
-    dist = math.hypot(tx - cur_x, tz - cur_z)
-    if dist > 65.0:
+    tx = float(v["x"]) + ((idx - 1.5) * 2.4)
+    tz = float(v["z"]) + ((idx % 2) * 2.2)
+    if math.hypot(tx - cur_x, tz - cur_z) > 65.0:
         in_car = True
     route = plan_waypoint_route(cur_x, cur_z, tx, tz)
     return {
@@ -329,7 +700,6 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
 
 
 def set_weather(world, mode=""):
-    """Set or cycle dynamic city weather (clear -> sunset -> overcast -> rain -> night)."""
     m = str(mode or "").strip().lower()
     if m not in WEATHER_MODES:
         cur = world.get("weather") or "clear"
