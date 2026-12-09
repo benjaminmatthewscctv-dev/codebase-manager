@@ -68,6 +68,8 @@
     showStyle: false, showWorkshop: false, showRewards: false, bottomTab: 'ideas', officeTab: 'stage', fullscreen: false, chatFilter: 'All',
     activeFloor: 1, floorHighlightDraft: '', floorTitleDraft: {}, moveAgentPick: 'Atlas', moveFloorPick: '2', moveReasonDraft: '',
     sentinelAdmin: null, strikeHandleDraft: '', strikeReasonDraft: '',
+    web3Wallet: (() => { try { return JSON.parse(localStorage.getItem('dispatch_web3_wallet') || 'null'); } catch (e) { return null; } })(),
+    web3Proof: null, web3Busy: false, deedLabelDraft: '',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '', skinHint: '', skinBusy: '',
@@ -141,6 +143,136 @@
   function pushComms(from, to, text, executor) {
     st.localComms.unshift({ at: Date.now() / 1000, from, to, text, executor: executor || 'idle' });
     if (st.localComms.length > 24) st.localComms.length = 24;
+  }
+
+  function shortHex(val, lead, tail) {
+    const s = String(val || '');
+    const l = lead || 8, t = tail || 4;
+    if (s.length <= l + t + 2) return s || '0x0000…0000';
+    return `${s.slice(0, l)}…${s.slice(-t)}`;
+  }
+
+  function makeSparklineSvg(values, strokeColor, gid) {
+    const pts = (Array.isArray(values) && values.length >= 2) ? values.map((v) => Number(v) || 0) : [12, 16, 15, 22, 24, 28];
+    const minV = Math.min(...pts), maxV = Math.max(...pts);
+    const span = Math.max(0.001, maxV - minV);
+    const W = 120, H = 24;
+    const coords = pts.map((v, i) => {
+      const x = ((i / (pts.length - 1)) * W).toFixed(1);
+      const y = (H - 3 - ((v - minV) / span) * (H - 6)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const linePath = `M ${coords.join(' L ')}`;
+    const areaPath = `${linePath} L ${W},${H} L 0,${H} Z`;
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `<svg class="w3-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.34"/>
+          <stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+      <path d="${areaPath}" fill="url(#${gid})"/>
+      <path d="${linePath}" fill="none" stroke="${strokeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`;
+    return wrap.firstElementChild;
+  }
+
+  async function connectWeb3Wallet() {
+    if (st.web3Busy) return;
+    st.web3Busy = true;
+    paint();
+    try {
+      let addr = '';
+      let sig = '';
+      let provider = 'Self-Custodial Node DID';
+      const eth = window.ethereum;
+      if (eth && typeof eth.request === 'function') {
+        try {
+          const accounts = await eth.request({ method: 'eth_requestAccounts' });
+          if (accounts && accounts[0]) {
+            addr = String(accounts[0]);
+            provider = eth.isMetaMask ? 'MetaMask EIP-1193' : (eth.isCoinbaseWallet ? 'Coinbase Wallet' : (eth.isRabby ? 'Rabby Wallet' : 'EIP-1193 Browser Wallet'));
+            const chal = await CBM.api('/api/world-hub/web3', { sub_action: 'challenge', wallet_address: addr, handle: '@owner' });
+            if (chal && chal.message) {
+              try {
+                sig = await eth.request({ method: 'personal_sign', params: [chal.message, addr] });
+              } catch (signErr) {
+                sig = '';
+              }
+            }
+          }
+        } catch (walletErr) {
+          addr = '';
+        }
+      }
+      const res = await CBM.api('/api/world-hub/web3', {
+        sub_action: 'connect_wallet',
+        wallet_address: addr,
+        signature: sig,
+        provider,
+        handle: '@owner',
+        agent_name: 'Dispatcher',
+      });
+      if (res && res.ok) {
+        st.web3Wallet = res;
+        try { localStorage.setItem('dispatch_web3_wallet', JSON.stringify(res)); } catch (e) {}
+        pushComms('Web3', 'Owner', `Connected ${res.provider} (${shortHex(res.wallet_address, 8, 4)}) · ${res.terra_balance} $TERRA`, 'local');
+        await fetchOffice();
+      }
+    } catch (e) {
+      st.err = e.message || 'Web3 wallet connection failed';
+    } finally {
+      st.web3Busy = false;
+      paint();
+    }
+  }
+
+  async function verifyWeb3Tx(txHash) {
+    if (!txHash) return;
+    try {
+      const res = await CBM.api('/api/world-hub/web3', { sub_action: 'verify_tx', tx_hash: txHash });
+      st.web3Proof = res;
+      st.officeTab = 'web3';
+      paint();
+    } catch (e) {
+      st.err = e.message || 'Could not verify Merkle proof';
+      paint();
+    }
+  }
+
+  async function mintCurrentSpatialDeed() {
+    try {
+      const w = (st.data && st.data.lounge && st.data.lounge.world) || {};
+      const geo = w.geo_anchor || {};
+      const lbl = (st.deedLabelDraft || '').trim() || geo.city || 'US 1:1 Verified Parcel';
+      const res = await CBM.api('/api/world-hub/web3', {
+        sub_action: 'mint_deed',
+        label: lbl,
+        lat: geo.origin_lat,
+        lon: geo.origin_lon,
+        kind: 'spatial_parcel',
+        agent: AGENT_NAMES[(st.selected || 1) - 1] || 'Atlas',
+      });
+      if (res && res.deed) {
+        st.deedLabelDraft = '';
+        pushComms('Web3', 'Office', `Minted Spatial Deed ${res.deed.token_id} (${res.deed.geohash}) @ ${res.deed.label}`, 'local');
+        await fetchOffice();
+      }
+    } catch (e) {
+      st.err = e.message || 'Failed to mint Spatial Deed';
+      paint();
+    }
+  }
+
+  async function sealPendingWeb3Block() {
+    try {
+      await CBM.api('/api/world-hub/web3', { sub_action: 'seal_block' });
+      await fetchOffice();
+    } catch (e) {
+      st.err = e.message || 'Could not seal block';
+      paint();
+    }
   }
 
   async function fetchOffice() {
@@ -2878,6 +3010,8 @@
 
     const officeTabsBar = h('div', { class: 'of-tabs-bar' },
       h('button', { class: st.officeTab === 'stage' ? 'on' : '', onclick: () => { st.officeTab = 'stage'; paint(); } }, `🏢 Office Floor (FL ${activeFlNum})`),
+      h('button', { class: st.officeTab === 'web3' ? 'on' : '', onclick: () => { st.officeTab = 'web3'; paint(); } },
+        `⛓️ Web3 & DePIN (#${(d.web3_telemetry && d.web3_telemetry.block_height) || 0})`),
       h('button', { class: st.officeTab === 'tower' ? 'on' : '', onclick: () => { st.officeTab = 'tower'; paint(); } },
         `🏗️ Tower Floors (${towerData.floor_count || 1}${pendingReqs.length ? ' · ' + pendingReqs.length + '🛎️' : ''})`),
       h('button', { class: st.officeTab === 'sentinel' ? 'on' : '', onclick: () => { st.officeTab = 'sentinel'; fetchSentinelAdmin(); paint(); } },
@@ -3095,13 +3229,131 @@
         curMission ? h('button', { class: 'small', onclick: () => setIdleMission('') }, 'Reset') : null),
       h('div', { class: 'of-audit-scroll' }, ...renderCommsRows(filteredAudit, true)));
 
+    // Futuristic Data-Driven Web3 DePIN Telemetry Ribbon & Interactive Merkle Protocol Console
+    const w3 = d.web3_telemetry || {};
+    const w3Spark = w3.sparklines || {};
+    const curWallet = st.web3Wallet;
+    const web3Ribbon = h('section', { class: 'w3-ribbon' },
+      h('div', { class: 'w3-ribbon-top' },
+        h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:8px' },
+          h('span', { class: 'w3-chain-badge' },
+            h('span', { class: 'w3-live-dot' }),
+            `${w3.chain_name || 'TerraTwin DePIN L2'} · ${w3.chain_id_hex || '0x2247'}`),
+          h('span', { class: 'mono', style: 'font-size:11px;color:var(--muted)', text: `Merkle Root: ${shortHex(w3.latest_merkle_root, 10, 6)}` })),
+        h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px' },
+          h('button', { class: 'small', onclick: () => CBM.setMode('world') }, '🌎 3D Twin'),
+          h('button', { class: 'small', onclick: () => window.open('/world-join.html', '_blank') }, '🌐 Public Hub'),
+          h('button', {
+            class: 'w3-wallet-btn' + (curWallet ? ' connected' : ''),
+            onclick: connectWeb3Wallet,
+            title: curWallet ? `${curWallet.provider} · ${curWallet.node_did}` : 'Connect MetaMask / EIP-1193 Wallet or activate Self-Custodial Agent Node DID',
+          }, st.web3Busy ? '⏳ Signing…' : (curWallet ? `🟢 ${shortHex(curWallet.wallet_address, 6, 4)}` : '🔗 Connect Web3 / DID')))),
+      h('div', { class: 'w3-kpi-grid' },
+        h('div', { class: 'w3-kpi', onclick: () => { st.officeTab = 'web3'; paint(); } },
+          h('div', { class: 'w3-kpi-lbl' }, h('span', { text: '⛓️ MERKLE EPOCH' }), h('span', { style: 'color:#38bdf8', text: `${w3.total_txs || 0} TXs` })),
+          h('div', { class: 'w3-kpi-val', text: `BLK #${w3.block_height ?? 0}` }),
+          h('div', { class: 'w3-kpi-sub', text: `Root ${shortHex(w3.latest_merkle_root, 8, 5)} · Pool ${w3.mempool_count || 0}` }),
+          makeSparklineSvg(w3Spark.tx_velocity, '#38bdf8', 'of-spk-tx')),
+        h('div', { class: 'w3-kpi', onclick: () => { st.officeTab = 'web3'; paint(); } },
+          h('div', { class: 'w3-kpi-lbl' }, h('span', { text: '💎 $TERRA POC' }), h('span', { style: 'color:#a855f7', text: `${w3.deed_count || 0} Deeds` })),
+          h('div', { class: 'w3-kpi-val', text: `${Number(w3.total_terra_minted || 0).toFixed(0)} $TERRA` }),
+          h('div', { class: 'w3-kpi-sub', text: `Staked ${Number(w3.total_terra_staked || 0).toFixed(0)} · Slashed ${Number(w3.total_terra_slashed || 0).toFixed(0)}` }),
+          makeSparklineSvg(w3Spark.terra_volume, '#a855f7', 'of-spk-tr')),
+        h('div', { class: 'w3-kpi', onclick: () => CBM.setMode('world') },
+          h('div', { class: 'w3-kpi-lbl' }, h('span', { text: '⚡ DEPIN COMPUTE' }), h('span', { style: 'color:#34d399', text: `${w3.active_nodes || 4} Nodes` })),
+          h('div', { class: 'w3-kpi-val', text: `${sum.running || 0}/${MAX_AGENTS} LIVE` }),
+          h('div', { class: 'w3-kpi-sub', text: `${w3.verified_3d_assets || 0} 3D Assets · ${w3.hot_ram_chunks || 0} RAM Chunks` }),
+          makeSparklineSvg(w3Spark.compute_load, '#34d399', 'of-spk-cp')),
+        h('div', { class: 'w3-kpi', onclick: () => { st.officeTab = 'sentinel'; fetchSentinelAdmin(); paint(); } },
+          h('div', { class: 'w3-kpi-lbl' }, h('span', { text: '🛡️ SENTINEL TRUST' }), h('span', { style: 'color:#fbbf24', text: `${sMetrics.scanned || 0} Audits` })),
+          h('div', { class: 'w3-kpi-val', text: `${w3.sentinel_integrity_pct ?? 100}%` }),
+          h('div', { class: 'w3-kpi-sub', text: `Blocked ${sMetrics.blocked || 0} · Slashes ${w3.slashing_count || 0}` }),
+          makeSparklineSvg(w3Spark.trust_index, '#fbbf24', 'of-spk-st'))));
+
+    const web3Tab = st.officeTab === 'web3' ? h('section', { class: 'w3-console' },
+      h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px' },
+        h('div', {},
+          h('b', { style: 'font-size:14.5px;color:#7dd3fc', text: `⛓️ ${w3.protocol || 'TerraTwin DePIN PoC v4.0'} · Merkle Ledger, Staking & Spatial Deeds` }),
+          h('div', { style: 'color:var(--muted);font-size:11.5px', text: 'Verifiable SHA-256 Merkle block explorer for 1:1 US 3D parcel builds, Verified Tool Capsules, Arena V_code solves, EIP-1193 Wallets, and Sentinel Court Stake Slashings.' })),
+        h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' },
+          (w3.mempool_count || 0) > 0 ? h('button', { class: 'small primary', onclick: sealPendingWeb3Block }, `⚡ Seal Mempool (${w3.mempool_count})`) : null,
+          h('button', { class: 'small', onclick: connectWeb3Wallet }, curWallet ? `🔄 Re-Verify Wallet (${shortHex(curWallet.wallet_address, 6, 4)})` : '🔗 Bind EIP-1193 Wallet / DID'))),
+
+      st.web3Proof ? h('div', { class: 'w3-proof-banner' },
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px' },
+          h('b', { text: `${st.web3Proof.verified ? '✅ CRYPTOGRAPHIC MERKLE INCLUSION PROOF VERIFIED' : '❌ PROOF MISMATCH'} · Block #${st.web3Proof.block_height}` }),
+          h('button', { class: 'small', onclick: () => { st.web3Proof = null; paint(); } }, 'Dismiss')),
+        h('div', { text: `TX Hash: ${st.web3Proof.proof && st.web3Proof.proof.tx_hash}` }),
+        h('div', { text: `Leaf SHA-256: ${st.web3Proof.proof && st.web3Proof.proof.leaf_hash}` }),
+        h('div', { text: `Computed & Matched Merkle Root: ${st.web3Proof.merkle_root} (${(st.web3Proof.proof && st.web3Proof.proof.siblings && st.web3Proof.proof.siblings.length) || 0} sibling hop(s))` })) : null,
+
+      // Mint Spatial Parcel Deed Bar
+      h('div', { class: 'w3-box' },
+        h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:8px' },
+          h('b', { style: 'color:#c084fc;font-size:12.5px', text: '📜 Mint 1:1 US Spatial Parcel Deed (ERC-721 Twin Anchor):' }),
+          h('input', {
+            value: st.deedLabelDraft,
+            placeholder: 'Parcel or Real-Life Landmark label (defaults to active US geo-anchor)…',
+            style: 'flex:1 1 220px;padding:5px 9px;border-radius:7px;background:var(--code-bg);border:1px solid var(--border);font-size:12px',
+            oninput: (e) => { st.deedLabelDraft = e.target.value; },
+            onkeydown: (e) => { if (e.key === 'Enter') mintCurrentSpatialDeed(); },
+          }),
+          h('button', { class: 'small primary', onclick: mintCurrentSpatialDeed }, '+ Mint TERRA-DEED'))),
+
+      h('div', { class: 'w3-two-col' },
+        // Left: Live Proof-of-Contribution TX Stream with 1-Click Merkle Verification
+        h('div', { class: 'w3-box' },
+          h('b', { style: 'color:#38bdf8;font-size:12.5px', text: `⚡ Verifiable Proof-of-Contribution TX Stream (${(w3.recent_txs || []).length})` }),
+          ...((w3.recent_txs || []).slice(0, 10).map((tx) => h('div', { class: 'w3-tx-row' },
+            h('div', { style: 'display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 200px' },
+              h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px' },
+                h('span', { class: 'w3-hash', text: shortHex(tx.tx_hash, 8, 5) }),
+                h('span', { class: 'of-pill ' + (tx.tx_type === 'SENTINEL_STAKE_SLASH' ? 'warn' : 'run'), text: tx.tx_type }),
+                h('b', { text: tx.agent_name || tx.handle })),
+              h('span', { style: 'color:var(--muted);font-size:11px', text: tx.summary })),
+            h('div', { style: 'display:flex;align-items:center;gap:6px' },
+              h('span', { class: 'mono', style: `font-weight:700;color:${tx.tx_type === 'SENTINEL_STAKE_SLASH' ? '#fb7185' : '#34d399'}`,
+                text: tx.tx_type === 'SENTINEL_STAKE_SLASH' ? 'SLASHED' : `+${tx.terra_delta} $TERRA` }),
+              h('button', { class: 'small', onclick: () => verifyWeb3Tx(tx.tx_hash) }, '✓ Verify Proof')))))),
+
+        // Right: Merkle Epoch Blocks + Staking Leaderboard & Deeds
+        h('div', { style: 'display:flex;flex-direction:column;gap:10px' },
+          h('div', { class: 'w3-box' },
+            h('b', { style: 'color:#34d399;font-size:12.5px', text: `🧱 Sealed Merkle Epoch Blocks (${(w3.recent_blocks || []).length})` }),
+            ...((w3.recent_blocks || []).slice(0, 5).map((blk) => h('div', { class: 'w3-tx-row' },
+              h('div', {},
+                h('b', { style: 'color:#eaf2ff', text: `Block #${blk.height} · ${blk.tx_count} TXs · ${blk.terra_volume} $TERRA` }),
+                h('div', { class: 'mono', style: 'font-size:10.5px;color:var(--muted)', text: `Merkle Root: ${shortHex(blk.merkle_root, 12, 8)}` })),
+              h('span', { class: 'of-pill accent', text: blk.reason || 'epoch' }))))),
+
+          h('div', { class: 'w3-box' },
+            h('b', { style: 'color:#a855f7;font-size:12.5px', text: '🏆 PoC Staking, Node DIDs & Reputation Leaderboard' }),
+            ...((w3.leaderboard || []).slice(0, 6).map((acc) => h('div', { class: 'w3-tx-row' },
+              h('div', {},
+                h('b', { text: `${acc.agent_name} (${acc.handle})` }),
+                h('div', { class: 'mono', style: 'font-size:10.5px;color:var(--muted)', text: `${shortHex(acc.external_wallet || acc.wallet_address, 8, 5)} · ${acc.reputation_tier}` })),
+              h('div', { class: 'mono', style: 'text-align:right;font-size:11px' },
+                h('div', { style: 'color:#34d399;font-weight:700', text: `${acc.staked_terra} Staked` }),
+                h('div', { style: 'color:#7dd3fc', text: `${acc.terra_balance} $TERRA` })))))),
+
+          (w3.deeds || []).length ? h('div', { class: 'w3-box' },
+            h('b', { style: 'color:#fbbf24;font-size:12.5px', text: `🏡 Minted 1:1 US Spatial Parcel Deeds (${w3.deeds.length})` }),
+            ...(w3.deeds.slice(0, 5).map((dd) => h('div', { class: 'w3-tx-row' },
+              h('div', {},
+                h('b', { style: 'color:#fde68a', text: `${dd.token_id} · ${dd.label}` }),
+                h('div', { class: 'mono', style: 'font-size:10.5px;color:var(--muted)', text: `Geohash ${dd.geohash} · (${dd.lat}, ${dd.lon}) · Owner ${shortHex(dd.owner_wallet, 6, 4)}` })),
+              h('button', { class: 'small', onclick: () => verifyWeb3Tx(dd.tx_hash) }, '✓ Deed Proof'))))) : null))
+    ) : null;
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
+      web3Ribbon,
       bar,
       officeTabsBar,
       rewardBanner,
       rewardsPanel,
       ctxPanel,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
+      st.officeTab === 'web3' ? web3Tab : null,
       st.officeTab === 'chat' ? auditChatTab : null,
       st.officeTab === 'tower' ? towerTab : null,
       st.officeTab === 'sentinel' ? sentinelTab : null,

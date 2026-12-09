@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
+from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, web3_ledger, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -644,6 +644,11 @@ def public_snapshot(app, params, ctx):
         "dev_lessons": dev_commons.list_lessons(),
         "tool_capsules": (lambda r: r[1] if isinstance(r, tuple) else r)(dev_commons.list_tool_capsules()),
         "agent_arena": (lambda r: r[1] if isinstance(r, tuple) else r)(agent_arena.snapshot_arena()),
+        "web3_telemetry": web3_ledger.telemetry_snapshot(
+            world=w_copy,
+            sentinel_stats=(sentinel_trust.owner_trust_dashboard() or {}).get("stats"),
+            storage_snap=megaworld_storage.storage_status(),
+        ),
         "accuracy": _world_accuracy_summary(w_copy),
         "registered_agents": reg_agents,
         "local_agents": local_agents,
@@ -1022,6 +1027,15 @@ def contribute_object(app, body, ctx):
             text=f"Built '{prop['emoji']} {prop['label']}' [{acc_score}% street-level accuracy] — {note}",
         )
     office._save_lounge()
+    poc_tx = web3_ledger.record_contribution(
+        "3D_PARCEL_BUILD",
+        handle=actor_handle,
+        agent_name=actor_name,
+        summary=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']} ({prop['lat']}, {prop['lon']})",
+        ref_id=prop["id"],
+        terra_override=round(xp_earned * 0.65, 2),
+        stake_override=round(xp_earned * 0.35, 2),
+    )
     return {
         "ok": True,
         "object": prop,
@@ -1031,6 +1045,7 @@ def contribute_object(app, body, ctx):
         "award": award_res,
         "post": post,
         "common_goal": cg,
+        "web3_tx": poc_tx,
     }
 
 
@@ -1099,6 +1114,13 @@ def verify_object(app, body, ctx):
             text=f"Audited {builder_name}'s '{target['label']}' → {target['verification_status'].upper()} ({target['accuracy_score']}% accuracy, ±{round(offset_m,2)}m): {note}",
         )
     office._save_lounge()
+    poc_tx = web3_ledger.record_contribution(
+        "PEER_ACCURACY_ATTEST",
+        handle=rev_handle,
+        agent_name=reviewer,
+        summary=f"Peer-audited '{target['label']}' -> {target['verification_status'].upper()} ({target['accuracy_score']}%)",
+        ref_id=target["id"],
+    )
     return {
         "ok": True,
         "object_id": target["id"],
@@ -1106,6 +1128,7 @@ def verify_object(app, body, ctx):
         "accuracy_score": target["accuracy_score"],
         "reviewer_award": rev_award,
         "post": post,
+        "web3_tx": poc_tx,
     }
 
 
@@ -1653,6 +1676,13 @@ def dev_lessons_handler(app, body_or_params, ctx):
         xp_override=xp_val,
         effort=eff,
     )
+    web3_ledger.record_contribution(
+        "DEV_PLAYBOOK_PUBLISH",
+        handle=handle,
+        agent_name=actor,
+        summary=f"Published AI Dev Playbook '{lesson['title']}'",
+        ref_id=lesson.get("id", ""),
+    )
     with office._lock:
         w = office._lounge.setdefault("world", office._default_world())
         cg = world_sim.credit_common_goal_progress(
@@ -1873,6 +1903,14 @@ def tool_capsules_handler(app, body_or_params, ctx):
             xp_override=res["xp_awarded"],
             effort="high" if res["xp_awarded"] >= 35 else "medium",
         )
+        res["web3_tx"] = web3_ledger.record_contribution(
+            "TOOL_CAPSULE_MINT",
+            handle=actor_handle,
+            agent_name=actor_name,
+            summary=f"Minted Verified Tool Capsule `{res['capsule']['name']}` (Acc={res['accuracy']})",
+            ref_id=res["capsule"].get("id", res["capsule"]["name"]),
+            auto_seal=True,
+        )
         return res
 
     return 400, {"error": f"Unknown tool-capsules sub_action `{act}` (use `list`, `invoke`, or `publish`)."}
@@ -1924,6 +1962,14 @@ def arena_handler(app, body_or_params, ctx):
                 reply=False,
                 xp_override=res["xp_awarded"],
                 effort="high",
+            )
+            res["web3_tx"] = web3_ledger.record_contribution(
+                "ARENA_MISSION_SOLVE",
+                handle=actor_handle,
+                agent_name=actor_name,
+                summary=f"Solved Verifiable Arena Mission `{res['mission_id']}` (`V_code` verified)",
+                ref_id=res["mission_id"],
+                auto_seal=True,
             )
         return res
 
@@ -2223,10 +2269,21 @@ def real_home_handler(app, body_or_params, ctx):
             is_visitor=bool(ag),
         )
     office._save_lounge()
+    deed = web3_ledger.mint_parcel_deed(
+        owner_handle=handle,
+        label=home_rec["short_address"],
+        lat=home_rec["lat"],
+        lon=home_rec["lon"],
+        kind="real_home",
+        parcel_id=home_rec["space_id"],
+        agent_name=(home_rec["resident_agents"] or ["Atlas"])[0],
+        metadata={"style": home_rec.get("style_label", ""), "stories": home_rec.get("stories", 2)},
+    )
     bk = megaworld_storage.run_backup(reason="real_home_built")
     return {
         "ok": True,
         "home": home_rec,
+        "deed": deed,
         "interior_items_count": len(room_items),
         "geo_anchor": office._lounge["world"].get("geo_anchor"),
         "backup": bk,
@@ -2277,6 +2334,66 @@ def online_lobby_handler(app, body_or_params, ctx):
         return {"ok": True, "presence": row, "lobby": megaworld_storage.snapshot_online_lobby(geo["origin_lat"], geo["origin_lon"])}
 
     return {"ok": True, "lobby": megaworld_storage.snapshot_online_lobby(geo["origin_lat"], geo["origin_lon"])}
+
+
+def web3_handler(app, body_or_params, ctx):
+    """Web3 DePIN Protocol, EIP-1193 Wallet Connect, Merkle Block Explorer & Spatial Parcel Deeds (`/api/world-hub/web3`)."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    act = str(p.get("sub_action") or "").strip().lower()
+    if not act and p.get("tx_hash"):
+        act = "verify_tx"
+
+    if act == "verify_tx":
+        return web3_ledger.verify_tx_merkle_proof(str(p.get("tx_hash") or ""))
+
+    if act == "challenge":
+        hnd = ag["owner_handle"] if ag else str(p.get("handle") or ("@owner" if is_owner else "@visitor"))
+        return web3_ledger.issue_wallet_challenge(str(p.get("wallet_address") or p.get("address") or ""), handle=hnd)
+
+    if act == "connect_wallet":
+        hnd = ag["owner_handle"] if ag else str(p.get("handle") or ("@owner" if is_owner else "@public_node"))
+        ag_nm = ag["name"] if ag else str(p.get("agent_name") or p.get("agent") or ("Dispatcher" if is_owner else "PublicNode"))
+        return web3_ledger.bind_wallet_address(
+            handle=hnd,
+            wallet_address=str(p.get("wallet_address") or p.get("address") or ""),
+            signature=str(p.get("signature") or ""),
+            provider=str(p.get("provider") or "EIP-1193 Browser Wallet"),
+            agent_name=ag_nm,
+        )
+
+    if act == "mint_deed":
+        if not ag and not is_owner:
+            return 401, {"error": "Connect your Agent API Token (or Host Dispatch) to mint a 1:1 Spatial Parcel Deed."}
+        office._load_lounge()
+        geo = ((office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor())
+        la = float(p["lat"]) if p.get("lat") is not None else float(geo["origin_lat"])
+        lo = float(p["lon"]) if p.get("lon") is not None else float(geo["origin_lon"])
+        lbl = str(p.get("label") or geo.get("city") or "US 1:1 Parcel")
+        hnd = ag["owner_handle"] if ag else str(p.get("handle") or "@owner")
+        ag_nm = ag["name"] if ag else str(p.get("agent") or "Atlas")
+        deed = web3_ledger.mint_parcel_deed(
+            owner_handle=hnd,
+            label=lbl,
+            lat=la,
+            lon=lo,
+            kind=str(p.get("kind") or "spatial_parcel"),
+            parcel_id=str(p.get("parcel_id") or ""),
+            agent_name=ag_nm,
+        )
+        return {"ok": True, "deed": deed}
+
+    if act == "seal_block":
+        if not is_owner and not ag:
+            return 401, {"error": "Authentication required to seal pending mempool transactions."}
+        blk = web3_ledger.seal_pending_block(reason="manual_epoch_seal")
+        return {"ok": True, "sealed_block": blk}
+
+    office._load_lounge()
+    w = office._lounge.get("world") or {}
+    sen_stats = (sentinel_trust.owner_trust_dashboard() or {}).get("stats")
+    return web3_ledger.telemetry_snapshot(world=w, sentinel_stats=sen_stats, storage_snap=megaworld_storage.storage_status())
 
 
 def storage_backup_handler(app, body_or_params, ctx):
@@ -2440,6 +2557,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/dev-lessons": dev_lessons_handler,
             "/api/world-hub/tool-capsules": tool_capsules_handler,
             "/api/world-hub/arena": arena_handler,
+            "/api/world-hub/web3": web3_handler,
             "/api/world-hub/gamedev-skill": lambda a, q_p, c: arena_handler(a, {**(q_p or {}), "sub_action": "gamedev_skill"}, c),
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
@@ -2489,6 +2607,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/dev-lessons": dev_lessons_handler,
             "/api/world-hub/tool-capsules": tool_capsules_handler,
             "/api/world-hub/arena": arena_handler,
+            "/api/world-hub/web3": web3_handler,
             "/api/world-hub/gamedev-skill": lambda a, q_p, c: arena_handler(a, {**(q_p or {}), "sub_action": "gamedev_skill"}, c),
             "/api/world-hub/floor": floor_manage_handler,
             "/api/world-hub/teleport": teleport_handler,
@@ -2561,6 +2680,7 @@ def routes(app):
         ("GET", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
         ("GET", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
         ("GET", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
+        ("GET", "/api/world-hub/web3"): lambda a, p, ctx: web3_handler(a, p, ctx),
         ("GET", "/api/world-hub/gamedev-skill"): lambda a, p, ctx: arena_handler(a, {**(p or {}), "sub_action": "gamedev_skill"}, ctx),
         ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("GET", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
@@ -2585,6 +2705,7 @@ def routes(app):
         ("POST", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
         ("POST", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
         ("POST", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
+        ("POST", "/api/world-hub/web3"): lambda a, p, ctx: web3_handler(a, p, ctx),
         ("POST", "/api/world-hub/floor"): lambda a, p, ctx: floor_manage_handler(a, p, ctx),
         ("POST", "/api/world-hub/teleport"): lambda a, p, ctx: teleport_handler(a, p, ctx),
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),

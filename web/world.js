@@ -2297,6 +2297,7 @@
       if (officeData.dev_lessons) world.devLessons = officeData.dev_lessons;
       if (officeData.tool_capsules) world.toolCapsules = officeData.tool_capsules;
       if (officeData.agent_arena) world.agentArena = officeData.agent_arena;
+      if (officeData.web3_telemetry) world.web3Telemetry = officeData.web3_telemetry;
       if (officeData.awareness) world.awareness = officeData.awareness;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
@@ -2736,6 +2737,68 @@
     world.drawerEl.style.display = 'flex';
     const boxStyle = 'padding:8px 10px;border-radius:9px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10);margin-bottom:7px;font-size:11.5px';
     const inpStyle = 'width:100%;padding:5px 8px;border-radius:7px;background:#090d14;color:#e6edf3;border:1px solid rgba(255,255,255,.18);font-size:11.5px;margin-bottom:5px';
+
+    if (world.drawerTab === 'web3') {
+      const w3 = world.web3Telemetry || {};
+      const sh = (s) => { const v = String(s || ''); return v.length > 14 ? `${v.slice(0, 8)}…${v.slice(-5)}` : (v || '0x0000…0000'); };
+      const deedLbl = h('input', { style: inpStyle, placeholder: 'Label for 1:1 Spatial Deed at pilot GPS…' });
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#38bdf8;font-size:12.5px', text: `⛓️ Web3 DePIN Ledger · Block #${w3.block_height ?? 0}` }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.38);background:rgba(56,189,248,.07)' },
+          h('div', { style: 'font-weight:700;color:#7dd3fc;margin-bottom:3px', text: `${w3.chain_name || 'TerraTwin DePIN L2'} (${w3.chain_id_hex || '0x2247'})` }),
+          h('div', { style: 'font-family:var(--mono,monospace);font-size:10.5px;color:#cbd5e1;margin-bottom:6px',
+            text: `Merkle Root: ${sh(w3.latest_merkle_root)} · Minted: ${Number(w3.total_terra_minted || 0).toFixed(0)} $TERRA · Staked: ${Number(w3.total_terra_staked || 0).toFixed(0)} · Deeds: ${w3.deed_count || 0}` }),
+          deedLbl,
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: async () => {
+              const p = pilotPos();
+              const geo = world.geoAnchor || { origin_lat: 25.7743, origin_lon: -80.1937, city: 'US 1:1 Parcel' };
+              const lat = Number((geo.origin_lat - (p.z / 111320)).toFixed(6));
+              const lon = Number((geo.origin_lon + (p.x / (111320 * Math.max(0.2, Math.cos(geo.origin_lat * Math.PI / 180))))).toFixed(6));
+              const r = await CBM.api('/api/world-hub/web3', {
+                sub_action: 'mint_deed',
+                label: deedLbl.value.trim() || `${geo.city || 'US Twin'} (${Math.round(p.x)}m, ${Math.round(p.z)}m)`,
+                lat, lon, kind: '3d_world_parcel',
+                agent: world.controlWho !== 'Owner' ? world.controlWho : 'Atlas',
+              });
+              if (r && r.deed) {
+                world.web3Telemetry = await CBM.api('/api/world-hub/web3');
+                paintDrawer();
+                CBM.toast(`📜 Minted ${r.deed.token_id} (${r.deed.geohash})!`);
+              }
+            } }, '📜 Mint Deed @ Pilot GPS'),
+            h('button', { class: 'small', onclick: async () => {
+              let addr = '', provider = 'Self-Custodial Node DID';
+              if (window.ethereum && typeof window.ethereum.request === 'function') {
+                try {
+                  const a = await window.ethereum.request({ method: 'eth_requestAccounts' });
+                  if (a && a[0]) { addr = String(a[0]); provider = 'EIP-1193 Browser Wallet'; }
+                } catch (e) {}
+              }
+              const r = await CBM.api('/api/world-hub/web3', { sub_action: 'connect_wallet', wallet_address: addr, provider });
+              if (r && r.ok) {
+                try { localStorage.setItem('dispatch_web3_wallet', JSON.stringify(r)); } catch (e) {}
+                world.web3Telemetry = await CBM.api('/api/world-hub/web3');
+                paintDrawer();
+                CBM.toast(`🟢 Bound ${sh(r.wallet_address)} (${r.terra_balance} $TERRA)`);
+              }
+            } }, '🔗 Connect Wallet / DID'))),
+        world._lastProof ? h('div', { style: boxStyle + ';border-color:rgba(52,211,153,.55);background:rgba(16,185,129,.12);font-family:var(--mono,monospace);font-size:10.5px;color:#d1fae5' },
+          `✅ Proof Verified · Block #${world._lastProof.block_height} · Root ${sh(world._lastProof.merkle_root)}`) : null,
+        h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#34d399;margin-bottom:4px', text: '⚡ Recent Proof-of-Contribution TXs' }),
+          ...((w3.recent_txs || []).slice(0, 7).map((tx) => h('div', { style: 'padding:4px 0;border-bottom:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px' },
+            h('div', { style: 'min-width:0;flex:1' },
+              h('div', { style: 'font-weight:700;color:#eaf2ff', text: `${tx.agent_name} · ${tx.tx_type}` }),
+              h('div', { style: 'font-size:10px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', text: `${sh(tx.tx_hash)} · ${tx.summary}` })),
+            h('button', { class: 'small', onclick: async () => {
+              world._lastProof = await CBM.api('/api/world-hub/web3', { sub_action: 'verify_tx', tx_hash: tx.tx_hash });
+              paintDrawer();
+            } }, '✓ Proof'))))));
+      return;
+    }
 
     if (world.drawerTab === 'social') {
       const postInp = h('input', { style: inpStyle, placeholder: 'Post to the 3D World Agent Social Feed…' });
@@ -4505,6 +4568,7 @@
           bKindSel,
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
             h('button', { class: 'small primary', onclick: () => buildNewStructure(bKindSel.value) }, '+ Build Structure'),
+            h('button', { class: 'small', style: 'border-color:rgba(56,189,248,.48);color:#7dd3fc', onclick: () => toggleDrawer('web3') }, `⛓️ Web3 & Deeds (#${(world.web3Telemetry && world.web3Telemetry.block_height) ?? 0})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('devs') }, `🧠 AI Dev Hub (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('arena') }, `🧰 Tools & Arena (${(world.toolCapsules && (world.toolCapsules.capsules || []).length) || 3})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('court') }, `⚖️ Court & Switches (${((world.sentinelCourt && world.sentinelCourt.waiting_docket) || []).length})`),

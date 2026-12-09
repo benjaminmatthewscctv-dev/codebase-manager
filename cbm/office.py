@@ -2944,7 +2944,7 @@ def snapshot(app, ctx):
             "roster": AGENT_ROSTER,
         }
     try:
-        from . import agent_arena, agent_awareness, dev_commons, megaworld_storage, office_tower, sentinel_trust
+        from . import agent_arena, agent_awareness, dev_commons, megaworld_storage, office_tower, sentinel_trust, web3_ledger
         tower_snap = office_tower.snapshot_tower(w_snap.get("visitors"))
         sentinel_snap = sentinel_trust.owner_trust_dashboard()
         court_snap = sentinel_trust.court_public_snapshot()
@@ -2956,6 +2956,11 @@ def snapshot(app, ctx):
         arena_res = agent_arena.snapshot_arena()
         arena_snap = arena_res[1] if isinstance(arena_res, tuple) else arena_res
         mw_storage_snap = megaworld_storage.storage_status()
+        web3_snap = web3_ledger.telemetry_snapshot(
+            world=w_snap,
+            sentinel_stats=sentinel_snap.get("stats"),
+            storage_snap=mw_storage_snap,
+        )
         real_homes_snap = megaworld_storage.list_real_homes()
         geo_s = w_snap.get("geo_anchor") or world_sim.default_geo_anchor()
         online_lobby_snap = megaworld_storage.snapshot_online_lobby(geo_s.get("origin_lat"), geo_s.get("origin_lon"))
@@ -2976,6 +2981,7 @@ def snapshot(app, ctx):
         capsules_snap = {"ok": True, "total_count": 0, "capsules": []}
         arena_snap = {"ok": True, "round": 1, "missions": []}
         mw_storage_snap = None
+        web3_snap = {"ok": False, "block_height": 0, "total_terra_minted": 0.0, "recent_blocks": [], "recent_txs": []}
         real_homes_snap = []
         online_lobby_snap = {"online_count": 0, "players": []}
         awareness_snap = {}
@@ -2996,6 +3002,7 @@ def snapshot(app, ctx):
         "tool_capsules": capsules_snap,
         "agent_arena": arena_snap,
         "megaworld_storage": mw_storage_snap,
+        "web3_telemetry": web3_snap,
         "real_homes": real_homes_snap,
         "online_lobby": online_lobby_snap,
         "awareness": awareness_snap,
@@ -4044,7 +4051,7 @@ def world_state(app, ctx):
         for p in pets_out.values():
             if isinstance(p, dict):
                 p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
-        from . import agent_arena, agent_awareness, dev_commons, interiors as int_mod, megaworld_storage, sentinel_trust
+        from . import agent_arena, agent_awareness, dev_commons, interiors as int_mod, megaworld_storage, sentinel_trust, web3_ledger
         geo = w_out.get("geo_anchor") or world_sim.default_geo_anchor()
         real_homes_now = megaworld_storage.list_real_homes()
         awareness_map = {
@@ -4074,6 +4081,7 @@ def world_state(app, ctx):
             "real_homes": real_homes_now,
             "online_lobby": megaworld_storage.snapshot_online_lobby(geo.get("origin_lat"), geo.get("origin_lon")),
             "megaworld_storage": megaworld_storage.storage_status(),
+            "web3_telemetry": web3_ledger.telemetry_snapshot(world=w_out),
             "districts": world_sim.DISTRICTS,
             "venues": world_sim.CITY_VENUES,
             "asset_catalog": world_sim.ASSET_CATALOG,

@@ -375,8 +375,8 @@ class Tools(_Case):
     G = {"secret": workroom.SECRET_NAMES, "work": ".", "room": None}
 
     def test_offered_only_with_the_internet_and_a_site(self):
-        self.assertEqual(localagent.names("read", False, True), ["read_file", "list_files", "search_text",
-                                                                  "web_search", "web_fetch"])
+        self.assertEqual(localagent.names("read", False, True), ["read_file", "list_files", "glob_files",
+                                                                  "search_text", "web_search", "web_fetch"])
         sites = [("reddit", "Reddit"), ("x", "X (Twitter)")]
         for scope in ("read", "workroom", "machine"):
             self.assertEqual(localagent.names(scope, True, True, sites)[-2:], ["social_search", "social_read"])
@@ -500,6 +500,10 @@ class Pipe(unittest.TestCase):
         c.read("https://bsky.app/search?q=phones", settle=0, pause=0)
         c.show("https://bsky.app/")
         c.blank()
+        import time as _t
+        deadline = _t.time() + 0.5
+        while _t.time() < deadline and sum(1 for m in end.got if m["method"] == "Page.handleJavaScriptDialog") < 2:
+            _t.sleep(0.01)
         c.stop()
         end.join(3)
         self.assertTrue({m["method"] for m in end.got} <= ALLOWED, {m["method"] for m in end.got} - ALLOWED)

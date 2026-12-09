@@ -1242,6 +1242,114 @@ class WorldHubTests(unittest.TestCase):
                 self.assertTrue(lod_audit["result"]["within_budget"])
                 self.assertEqual(lod_audit["result"]["recommended_lod"], "LOD0_FULL")
 
+    def test_web3_depin_merkle_ledger_wallet_deeds_and_slashing(self):
+        from cbm import web3_ledger
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td) / "mw_web3"
+            orig_ledger_path = web3_ledger.LEDGER_PATH
+            try:
+                web3_ledger.reset_for_tests(vault / "world_db" / "web3_protocol_ledger.json")
+                with mock.patch.object(office, "_lounge_path", lambda: Path(td) / "office_lounge.json"), \
+                        mock.patch.object(world_hub, "HUB_FILE", Path(td) / "world_hub.json"), \
+                        mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
+                        mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
+                        mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                        mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", vault), \
+                        mock.patch.object(megaworld_storage, "HOMES_FILE", vault / "homes.json"), \
+                        mock.patch.object(megaworld_storage, "LOBBY_FILE", vault / "lobby.json"), \
+                        mock.patch.object(megaworld_storage, "BACKUPS_DIR", vault / "backups"), \
+                        mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                    sentinel_trust._loaded = False
+                    sentinel_trust._store.update(
+                        users={}, appeals=[], quarantine=[], jail={}, court={}, court_history=[], feature_switches={}, enable_requests=[],
+                        stats={"scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0, "jailed": 0, "rehabilitated": 0, "court_cases": 0, "court_convicted": 0, "court_acquitted": 0},
+                    )
+                    office._lounge_loaded = False
+                    office._lounge.update(
+                        enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                        turn=0, pending_query="", pending_topic="",
+                        messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                        world=office._default_world(),
+                        layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                        pets=office._default_pets(),
+                    )
+                    world_hub._loaded = False
+                    world_hub._state["agents"] = []
+                    world_hub._state["settings"]["open_registration"] = True
+
+                    # 1. Initial telemetry has genesis Merkle block #0 and 4 sparkline time-series
+                    snap0 = world_hub.web3_handler(_App, {}, {"public_hub": True})
+                    self.assertTrue(snap0["ok"])
+                    self.assertGreaterEqual(snap0["block_count"], 1)
+                    self.assertTrue(snap0["latest_merkle_root"].startswith("0x"))
+                    self.assertEqual(len(snap0["sparklines"]["terra_volume"]), 12)
+
+                    # 2. EIP-1193 challenge + wallet binding & self-custodial DID fallback
+                    ext_wallet = "0x71c7656ec7ab88b098defb751b7401b5f6d8976f"
+                    chal = world_hub.web3_handler(_App, {
+                        "sub_action": "challenge",
+                        "wallet_address": ext_wallet,
+                        "handle": "@web3_builder",
+                    }, {"public_hub": True})
+                    self.assertTrue(chal["ok"])
+                    self.assertIn("Nonce:", chal["message"])
+
+                    fake_sig = "0x" + ("ab" * 65)
+                    bound = world_hub.web3_handler(_App, {
+                        "sub_action": "connect_wallet",
+                        "wallet_address": ext_wallet,
+                        "signature": fake_sig,
+                        "provider": "MetaMask EIP-1193",
+                        "handle": "@web3_builder",
+                        "agent_name": "ChainArchitect",
+                    }, {"public_hub": True})
+                    self.assertTrue(bound["ok"])
+                    self.assertTrue(bound["signature_verified"])
+                    self.assertGreater(bound["terra_balance"], 0)
+                    self.assertTrue(bound["tx"]["tx_hash"].startswith("0x"))
+
+                    # 3. Verify cryptographic Merkle inclusion proof for the wallet binding TX!
+                    proof_res = world_hub.web3_handler(_App, {
+                        "sub_action": "verify_tx",
+                        "tx_hash": bound["tx"]["tx_hash"],
+                    }, {"public_hub": True})
+                    self.assertTrue(proof_res["ok"])
+                    self.assertTrue(proof_res["verified"])
+                    self.assertEqual(proof_res["proof"]["tx_hash"], bound["tx"]["tx_hash"])
+
+                    # 4. Mint 1:1 US Spatial Parcel Deed (`TERRA-DEED-0001`) and verify its Merkle proof!
+                    deed_res = world_hub.web3_handler(_App, {
+                        "sub_action": "mint_deed",
+                        "label": "100 Congress Ave, Austin, TX",
+                        "lat": 30.2638,
+                        "lon": -97.7445,
+                        "handle": "@web3_builder",
+                        "agent": "ChainArchitect",
+                    }, {"public_hub": False})
+                    self.assertTrue(deed_res["ok"])
+                    self.assertEqual(deed_res["deed"]["token_id"], "TERRA-DEED-0001")
+                    deed_proof = world_hub.web3_handler(_App, {
+                        "tx_hash": deed_res["deed"]["tx_hash"],
+                    }, {"public_hub": True})
+                    self.assertTrue(deed_proof["verified"])
+
+                    # 5. Sentinel conviction automatically slashes staked $TERRA on the Web3 ledger!
+                    slash = web3_ledger.slash_agent_stake(
+                        handle="@web3_builder",
+                        agent_name="ChainArchitect",
+                        strike_level=1,
+                        proof_hash="0xdeadbeef1234",
+                        reason="Verified log-proof violation",
+                    )
+                    self.assertGreater(slash["slashed_terra"], 0)
+                    slash_proof = world_hub.web3_handler(_App, {
+                        "tx_hash": slash["tx_hash"],
+                    }, {"public_hub": True})
+                    self.assertTrue(slash_proof["verified"])
+            finally:
+                web3_ledger.reset_for_tests(orig_ledger_path)
+
 
 if __name__ == "__main__":
     unittest.main()

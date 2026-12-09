@@ -1620,6 +1620,19 @@ def _record_direct_court_conviction(handle, reason, action_kind="world_action", 
         _store["stats"]["court_cases"] = int(_store["stats"].get("court_cases") or 0) + 1
         _store["stats"]["court_convicted"] = int(_store["stats"].get("court_convicted") or 0) + 1
         _save()
+    try:
+        from . import web3_ledger
+        top_p = (evidence["violation_proofs"] or [{}])[-1]
+        slash_rec = web3_ledger.slash_agent_stake(
+            handle=nh,
+            agent_name=nh.lstrip("@"),
+            strike_level=strike_level,
+            proof_hash=str(top_p.get("proof_hash") or ""),
+            reason=reason,
+        )
+        verdict_row["web3_slash"] = slash_rec
+    except Exception:
+        pass
     return verdict_row
 
 
@@ -1791,6 +1804,18 @@ def judge_court_case(handle, agent_name="", world=None, now=None):
             now=ts,
         )
         audit.log("sentinel.court.verdict", handle=nh, agent=ag_nm, case_id=case["id"], verdict=verdict, proof_count=evidence["proof_count"], cell=jail_dossier.get("cell_id"))
+        slash_rec = None
+        try:
+            from . import web3_ledger
+            slash_rec = web3_ledger.slash_agent_stake(
+                handle=nh,
+                agent_name=ag_nm,
+                strike_level=strike_lvl,
+                proof_hash=str(top_proof.get("proof_hash") or ""),
+                reason=f"Court Conviction ({case['id']}): {top_proof['rule']}",
+            )
+        except Exception:
+            slash_rec = None
         return {
             "ok": True,
             "case": dict(case),
@@ -1798,6 +1823,7 @@ def judge_court_case(handle, agent_name="", world=None, now=None):
             "proof_verified": True,
             "evidence": evidence,
             "jail_dossier": jail_dossier,
+            "web3_slash": slash_rec,
             "switch": get_feature_switch(ag_nm if ag_nm in OWNER_CORE_AGENTS else nh, agent_name=ag_nm, now=ts),
         }
 
@@ -1862,6 +1888,18 @@ def judge_court_case(handle, agent_name="", world=None, now=None):
             ag_w["activity"] = "⚖️ Acquitted in Sentinel Court — Returned to Office"
 
     audit.log("sentinel.court.verdict", handle=nh, agent=ag_nm, case_id=case["id"], verdict=verdict, proof_count=0)
+    try:
+        from . import web3_ledger
+        web3_ledger.record_contribution(
+            "COURT_ACQUITTAL_ATTEST",
+            handle=nh,
+            agent_name=ag_nm or nh.lstrip("@"),
+            summary=f"Acquitted in Sentinel Court ({case['id']}): 0 violation proofs across {evidence['entries_checked']} log entries",
+            ref_id=case["id"],
+            auto_seal=True,
+        )
+    except Exception:
+        pass
     return {
         "ok": True,
         "case": dict(case),
