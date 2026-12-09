@@ -298,7 +298,57 @@ def get_space_meta(world, space_id):
                 "mode": "private" if owner else "shared",
                 "owner": owner,
             }
+    try:
+        from . import megaworld_storage
+        for hm in megaworld_storage.list_real_homes():
+            if sid in (hm.get("space_id"), hm.get("id")):
+                geo = world.get("geo_anchor") or world_sim.default_geo_anchor()
+                hx, hz = world_sim.latlon_to_xz(hm["lat"], hm["lon"], geo["origin_lat"], geo["origin_lon"])
+                primary_owner = (hm.get("resident_agents") or [hm.get("owner_handle", "Owner")])[0]
+                return {
+                    "id": hm["space_id"],
+                    "label": hm["label"],
+                    "x": float(hx),
+                    "z": float(hz),
+                    "w": float(hm.get("width_m") or 15.0),
+                    "d": float(hm.get("depth_m") or 12.5),
+                    "mode": "private",
+                    "owner": primary_owner,
+                    "owner_handle": hm.get("owner_handle", "@owner"),
+                }
+    except Exception:
+        pass
     return None
+
+
+def seed_real_home_interior(world, home_rec):
+    """Furnish a newly claimed Real-Life Home (`realhome_<id>`) with high-detail 3D rooms ready for customization."""
+    if not isinstance(world, dict) or not isinstance(home_rec, dict):
+        return []
+    sid = home_rec.get("space_id")
+    meta = get_space_meta(world, sid)
+    if not meta:
+        return []
+    interiors_map = world.setdefault("interiors", {})
+    styles_map = world.setdefault("interior_styles", {})
+    if interiors_map.get(sid):
+        return interiors_map[sid]
+    styles_map[sid] = dict(INTERIOR_THEMES["warm_walnut_loft"])
+    starter = [
+        ("persian_rug", 0.0, 0.4, 0, "#d97757", "Living Room Area Rug"),
+        ("sectional_sofa", -2.4, 1.8, 180, "#3b82f6", "Family Lounge Sectional"),
+        ("espresso_bar", 2.8, -2.5, 0, "#f59e0b", "Kitchen Espresso & Island Bar"),
+        ("dining_conference_table", 0.2, -0.8, 0, "#854d0e", "Home Dining & Agent Table"),
+        ("king_platform_bed", -2.8, -2.4, 0, "#e2e8f0", "Master Suite Bed"),
+        ("triple_monitor_rig", 3.0, 2.0, 180, "#38bdf8", "Home Agent Command Desk"),
+        ("indoor_palm_planter", 4.2, -3.2, 0, "#22c55e", "Foyer Planter"),
+    ]
+    owner_tag = (home_rec.get("resident_agents") or ["Owner"])[0]
+    interiors_map[sid] = [
+        _build_item_record(meta, k, dx, dz, rot, col, lbl, placed_by=owner_tag)
+        for (k, dx, dz, rot, col, lbl) in starter
+    ]
+    return interiors_map[sid]
 
 
 def _build_item_record(space_meta, kind, dx=0.0, dz=0.0, rot_deg=0.0, color="", label="", placed_by="System"):

@@ -3896,11 +3896,15 @@ def world_state(app, ctx):
         for p in pets_out.values():
             if isinstance(p, dict):
                 p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
-        from . import interiors as int_mod
+        from . import interiors as int_mod, megaworld_storage
+        geo = w_out.get("geo_anchor") or world_sim.default_geo_anchor()
         return {
             "ok": True,
             "world": w_out,
             "pets": pets_out,
+            "real_homes": megaworld_storage.list_real_homes(),
+            "online_lobby": megaworld_storage.snapshot_online_lobby(geo.get("origin_lat"), geo.get("origin_lon")),
+            "megaworld_storage": megaworld_storage.storage_status(),
             "districts": world_sim.DISTRICTS,
             "venues": world_sim.CITY_VENUES,
             "asset_catalog": world_sim.ASSET_CATALOG,

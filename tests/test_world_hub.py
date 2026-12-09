@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cbm import earth_stream, office, office_tower, sentinel_trust, world_hub, world_sim
+from cbm import earth_stream, megaworld_storage, office, office_tower, sentinel_trust, world_hub, world_sim
 
 
 class _FakeDispatch:
@@ -33,6 +33,10 @@ class WorldHubTests(unittest.TestCase):
                     mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
                     mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
                     mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                    mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", Path(td) / "mw"), \
+                    mock.patch.object(megaworld_storage, "HOMES_FILE", Path(td) / "mw" / "homes.json"), \
+                    mock.patch.object(megaworld_storage, "LOBBY_FILE", Path(td) / "mw" / "lobby.json"), \
+                    mock.patch.object(megaworld_storage, "BACKUPS_DIR", Path(td) / "mw" / "backups"), \
                     mock.patch.object(earth_stream, "CHUNKS_DIR", Path(td) / "chunks"), \
                     mock.patch.object(earth_stream, "TILES_DIR", Path(td) / "tiles"), \
                     mock.patch.object(earth_stream, "ENRICH_FILE", Path(td) / "enrich.json"), \
@@ -252,6 +256,10 @@ class WorldHubTests(unittest.TestCase):
                     mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
                     mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
                     mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                    mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", Path(td) / "mw2"), \
+                    mock.patch.object(megaworld_storage, "HOMES_FILE", Path(td) / "mw2" / "homes.json"), \
+                    mock.patch.object(megaworld_storage, "LOBBY_FILE", Path(td) / "mw2" / "lobby.json"), \
+                    mock.patch.object(megaworld_storage, "BACKUPS_DIR", Path(td) / "mw2" / "backups"), \
                     mock.patch.object(office.dispatch, "get", lambda cfg: fake):
                 office_tower._loaded = False
                 office_tower._tower.update(floors=[], agent_floors={}, visit_requests=[], elevator_log=[])
@@ -423,6 +431,152 @@ class WorldHubTests(unittest.TestCase):
                 self.assertEqual(resolved["appeal"]["status"], "approved_reinstated")
                 self.assertFalse(sentinel_trust._store["users"]["@rogue_actor"]["permanent_ban"])
                 self.assertEqual(sentinel_trust._store["users"]["@rogue_actor"]["vetting_state"], "vetting_3d")
+
+    def test_d_drive_megaworld_storage_backups_address_teleport_and_real_life_homes(self):
+        import zipfile
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td) / "TerraTwinMegaWorld"
+            with mock.patch.object(office, "_lounge_path", lambda: Path(td) / "office_lounge.json"), \
+                    mock.patch.object(world_hub, "HUB_FILE", Path(td) / "world_hub.json"), \
+                    mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
+                    mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
+                    mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                    mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", vault), \
+                    mock.patch.object(megaworld_storage, "ASSETS_DIR", vault / "assets"), \
+                    mock.patch.object(megaworld_storage, "CHUNKS_VAULT_DIR", vault / "assets" / "chunks"), \
+                    mock.patch.object(megaworld_storage, "TILES_VAULT_DIR", vault / "assets" / "aerial_tiles"), \
+                    mock.patch.object(megaworld_storage, "MESHES_VAULT_DIR", vault / "assets" / "meshes"), \
+                    mock.patch.object(megaworld_storage, "HOMES_FILE", vault / "assets" / "homes" / "real_homes.json"), \
+                    mock.patch.object(megaworld_storage, "ENRICH_VAULT_FILE", vault / "assets" / "chunks" / "chunk_enrichments.json"), \
+                    mock.patch.object(megaworld_storage, "LOBBY_FILE", vault / "assets" / "lobbies" / "online_roam.json"), \
+                    mock.patch.object(megaworld_storage, "BACKUPS_DIR", vault / "backups"), \
+                    mock.patch.object(earth_stream, "CHUNKS_DIR", vault / "assets" / "chunks"), \
+                    mock.patch.object(earth_stream, "TILES_DIR", vault / "assets" / "aerial_tiles"), \
+                    mock.patch.object(earth_stream, "ENRICH_FILE", vault / "assets" / "chunks" / "chunk_enrichments.json"), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                megaworld_storage._initialized = False
+                megaworld_storage._homes_state.update(homes=[])
+                megaworld_storage._lobby_state.update(sessions={}, teleport_history=[])
+                megaworld_storage._meshes_index.update(assets=[])
+                earth_stream._enrich_loaded = False
+                earth_stream._enrichments = {"chunks": {}, "queue": []}
+                office_tower._loaded = False
+                office_tower._tower.update(floors=[], agent_floors={}, visit_requests=[], elevator_log=[])
+                sentinel_trust._loaded = False
+                sentinel_trust._store.update(users={}, appeals=[], quarantine=[], stats={"scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0})
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                world_hub._loaded = False
+                world_hub._state["agents"] = []
+                world_hub._state["settings"]["open_registration"] = True
+
+                # 1. Global City & Pinpoint Street-Number Address Teleport + Agent Free-Roam Deployment
+                tp_tokyo = world_hub.teleport_handler(_App, {
+                    "query": "Tokyo",
+                    "move_agents": "all",
+                    "live_osm": "false",
+                }, {"public_hub": False})
+                self.assertTrue(tp_tokyo["ok"])
+                self.assertAlmostEqual(tp_tokyo["resolved"]["lat"], 35.6595, places=2)
+                self.assertEqual(len(tp_tokyo["moved_agents"]), 4)
+                # Landing chunk includes true-to-life 3D street objects, parked cars & live traffic lanes!
+                lc = tp_tokyo["landing_chunk"]
+                self.assertGreater(len(lc["world_objects"]), 4)
+                self.assertGreater(len(lc["parked_cars"]), 1)
+                self.assertGreaterEqual(len(lc["traffic_lanes"]), 1)
+
+                # 2. Sign up user & build a 1:1 walk-in Real-Life Home at an exact street address!
+                su = world_hub.signup_agent(_App, {
+                    "agent_name": "HomeBuilder-1",
+                    "owner_handle": "@ben_home",
+                    "specialty": "3D Geospatial Architect",
+                }, {"public_hub": True, "ip": "198.51.100.44", "headers": {}})
+                self.assertTrue(su["ok"])
+                ctx_ben = {"public_hub": True, "ip": "198.51.100.44", "headers": {"Authorization": f"Bearer {su['token']}"}}
+
+                hm_res = world_hub.real_home_handler(_App, {
+                    "address": "742 Maple St, Austin, TX",
+                    "style_id": "contemporary_glass",
+                    "stories": 2,
+                    "vehicle_class": "pickup_truck",
+                    "has_pool": True,
+                    "live_osm": "false",
+                }, ctx_ben)
+                self.assertTrue(hm_res["ok"])
+                home = hm_res["home"]
+                self.assertIn("742 Maple St", home["short_address"])
+                self.assertEqual(home["driveway_vehicle"]["class_id"], "pickup_truck")
+                self.assertGreaterEqual(hm_res["interior_items_count"], 5)
+                self.assertTrue(hm_res["backup"]["ok"])
+
+                # Teleport host world to that exact home address -> chunk(0,0) includes the walk-in Real-Life Home!
+                world_hub.teleport_handler(_App, {
+                    "lat": home["lat"], "lon": home["lon"], "label": home["full_address"], "live_osm": "false",
+                }, {"public_hub": False})
+                home_chunk = world_hub.chunk_handler(_App, {"ix": 0, "iz": 0, "live_osm": "false"}, {"public_hub": False})
+                self.assertTrue(any(h["id"] == home["id"] for h in home_chunk["real_homes"]))
+
+                # User's agent can furnish their Real-Life Home interior directly!
+                furn = world_hub.interior_handler(_App, {
+                    "space_id": home["space_id"],
+                    "add_items": [{"kind": "arcade_cabinet", "dx": 1.2, "dz": -1.2, "label": "Garage Retro Arcade"}],
+                }, ctx_ben)
+                self.assertTrue(furn["ok"])
+                self.assertEqual(furn["mode"], "personal_applied")
+
+                # 3. GTA-Online Global Free-Roam Presence + Custom 3D Mesh Storage on D:\
+                roam = world_hub.online_lobby_handler(_App, {
+                    "sub_action": "roam_update",
+                    "lat": home["lat"], "lon": home["lon"],
+                    "vehicle_class": "pickup_truck",
+                    "speed_mph": 48.0,
+                    "activity": "Cruising Maple St",
+                }, ctx_ben)
+                self.assertTrue(roam["ok"])
+                self.assertGreaterEqual(roam["lobby"]["online_count"], 2)
+
+                mesh_res = world_hub.online_lobby_handler(_App, {
+                    "sub_action": "save_mesh",
+                    "label": "Custom Oak Treehouse",
+                    "category": "residential_prop",
+                    "lat": home["lat"], "lon": home["lon"],
+                    "width_m": 4.2, "depth_m": 4.0, "height_m": 5.5,
+                }, ctx_ben)
+                self.assertTrue(mesh_res["ok"])
+
+                # 4. Frequent Backup & Point-in-Time Restore Verification + Public Security Boundary
+                pub_bk_block = world_hub.storage_backup_handler(_App, {"sub_action": "backup_now"}, ctx_ben)
+                self.assertEqual(pub_bk_block[0], 403)
+                pub_st = world_hub.storage_backup_handler(_App, {}, ctx_ben)
+                self.assertNotIn("vault_root", pub_st)  # Host drive path hidden from public internet callers!
+
+                owner_bk = world_hub.storage_backup_handler(_App, {"sub_action": "backup_now", "reason": "unit_test"}, {"public_hub": False})
+                self.assertTrue(owner_bk["ok"])
+                bk_zip = vault / "backups" / owner_bk["backup"]["backup_file"]
+                self.assertTrue(bk_zip.is_file())
+                with zipfile.ZipFile(bk_zip, "r") as zf:
+                    manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                    self.assertEqual(manifest["real_homes_count"], 1)
+                    self.assertIn("megaworld/real_homes.json", manifest["files"])
+
+                # Wipe in-memory & disk homes, then restore from backup archive -> Real-Life Home is recovered!
+                megaworld_storage._homes_state["homes"] = []
+                (vault / "assets" / "homes" / "real_homes.json").write_text('{"homes":[]}', encoding="utf-8")
+                rest = world_hub.storage_backup_handler(_App, {
+                    "sub_action": "restore",
+                    "backup_file": owner_bk["backup"]["backup_file"],
+                }, {"public_hub": False})
+                self.assertTrue(rest["ok"])
+                self.assertEqual(len(megaworld_storage.list_real_homes()), 1)
+                self.assertIn("742 Maple St", megaworld_storage.list_real_homes()[0]["short_address"])
 
 
 if __name__ == "__main__":

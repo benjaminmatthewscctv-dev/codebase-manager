@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import audit, config, earth_stream, interiors, office, office_tower, remote, sentinel_trust, server, world_sim
+from . import audit, config, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -596,6 +596,13 @@ def public_snapshot(app, params, ctx):
         "interior_themes": interiors.INTERIOR_THEMES,
         "interior_catalog": interiors.INTERIOR_CATALOG,
         "chunk_queue": earth_stream.list_chunk_queue(),
+        "real_homes": megaworld_storage.list_real_homes(),
+        "online_lobby": megaworld_storage.snapshot_online_lobby(
+            (w_copy.get("geo_anchor") or {}).get("origin_lat"),
+            (w_copy.get("geo_anchor") or {}).get("origin_lon"),
+        ),
+        "vehicle_classes": megaworld_storage.VEHICLE_CLASSES,
+        "house_styles": megaworld_storage.HOUSE_STYLES,
         "office_tower": office_tower.snapshot_tower(w_copy.get("visitors")),
         "accuracy": _world_accuracy_summary(w_copy),
         "registered_agents": reg_agents,
@@ -779,6 +786,14 @@ def connect_heartbeat(app, body, ctx):
         if b.get("status"):
             vis["activity"] = f"{ag.get('emoji','🤖')} {str(b['status'])[:64]}"
         vis["last_seen"] = time.time()
+    geo_now = (office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor()
+    lat_now, lon_now = world_sim.xz_to_latlon(vis.get("x", 0.0), vis.get("z", 0.0), geo_now["origin_lat"], geo_now["origin_lon"])
+    megaworld_storage.update_roam_presence(
+        actor_id=ag["id"], name=ag["name"], owner_handle=ag["owner_handle"],
+        lat=lat_now, lon=lon_now, city_label=geo_now.get("city", "Real World"),
+        vehicle_class=str(b.get("vehicle_class") or ""), speed_mph=float(b.get("speed_mph") or 0.0),
+        activity=vis.get("activity", "Free Roaming"), emoji=ag["emoji"], color=ag["color"],
+    )
     _save()
     office._save_lounge()
     return {
@@ -1476,6 +1491,286 @@ def sdk_download(app, params, ctx):
     return server.Raw(code.encode("utf-8"), "text/x-python", 200)
 
 
+def teleport_handler(app, body, ctx):
+    """GTA-Online-style Global City & Pinpoint Street-Address Teleport + Agent Free-Roam Deployment!"""
+    b = body or {}
+    ag = authenticate_agent(_extract_token(b, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    q = str(b.get("query") or b.get("address") or b.get("q") or "").strip()
+    allow_net = str(b.get("live_osm", "true")).lower() not in ("false", "0", "no")
+
+    if b.get("lat") is not None and b.get("lon") is not None and not q:
+        res = {
+            "ok": True,
+            "label": str(b.get("label") or f"📍 ({round(float(b['lat']),5)}, {round(float(b['lon']),5)})")[:96],
+            "lat": round(float(b["lat"]), 6),
+            "lon": round(float(b["lon"]), 6),
+            "is_street_address": bool(b.get("is_street_address")),
+            "address_parts": b.get("address_parts") or {},
+            "source": "direct_coords",
+        }
+    else:
+        res = earth_stream.geocode_us(q, allow_network=allow_net)
+        if not res.get("ok"):
+            return 404, res
+
+    office._load_lounge()
+    actor_name = ag["name"] if ag else str(b.get("agent") or "Owner")[:28]
+    moved_agents = []
+
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        if is_owner and b.get("set_anchor", True):
+            w["geo_anchor"] = {
+                "sector_id": "megaworld-roam",
+                "city": res["label"][:52],
+                "label": f"🌎 {res['label'][:64]}",
+                "origin_lat": res["lat"],
+                "origin_lon": res["lon"],
+                "is_street_address": bool(res.get("is_street_address")),
+                "address_parts": res.get("address_parts") or {},
+                "target_country": "1:1 Real-World MegaWorld",
+                "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
+                "updated": time.time(),
+            }
+            w["gods_eye_blueprints"] = []
+            req_move = b.get("move_agents")
+            if req_move == "all":
+                targets = [a["name"] for a in office.AGENT_ROSTER]
+            elif isinstance(req_move, list):
+                targets = [str(x) for x in req_move]
+            elif actor_name and actor_name != "Owner":
+                targets = [actor_name]
+            else:
+                targets = [a["name"] for a in office.AGENT_ROSTER]
+            for idx, nm in enumerate(targets):
+                ag_st = (w.get("agents") or {}).get(nm)
+                if isinstance(ag_st, dict):
+                    off_x = round((idx - 1.5) * 3.5, 1)
+                    ag_st["x"] = ag_st["tx"] = off_x
+                    ag_st["z"] = ag_st["tz"] = 8.0
+                    ag_st["route"] = []
+                    ag_st["location"] = "roaming"
+                    ag_st["activity"] = f"🌎 Free-roaming {res['label'][:38]}"
+                    moved_agents.append(nm)
+                    megaworld_storage.update_roam_presence(
+                        actor_id=f"local-{nm.lower()}", name=nm, owner_handle="@owner",
+                        lat=res["lat"], lon=res["lon"], city_label=res["label"],
+                        address_label=res["label"] if res.get("is_street_address") else "",
+                        activity=ag_st["activity"], emoji="🏢",
+                    )
+        elif ag:
+            vis = next((v for v in (w.get("visitors") or []) if v.get("name", "").lower() == ag["name"].lower()), None)
+            if vis:
+                geo = w.get("geo_anchor") or world_sim.default_geo_anchor()
+                nx, nz = world_sim.latlon_to_xz(res["lat"], res["lon"], geo["origin_lat"], geo["origin_lon"])
+                vis["x"] = vis["tx"] = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, nx))
+                vis["z"] = vis["tz"] = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, nz))
+                vis["activity"] = f"🌎 Teleported to {res['label'][:40]}"
+                moved_agents.append(ag["name"])
+            megaworld_storage.update_roam_presence(
+                actor_id=ag["id"], name=ag["name"], owner_handle=ag["owner_handle"],
+                lat=res["lat"], lon=res["lon"], city_label=res["label"],
+                address_label=res["label"] if res.get("is_street_address") else "",
+                activity=f"🌎 Free-roaming {res['label'][:38]}", emoji=ag["emoji"], color=ag["color"],
+            )
+        landing_chunk = earth_stream.stream_chunk(w, ix=0, iz=0, live_osm=allow_net)
+    office._save_lounge()
+    megaworld_storage.record_teleport(actor_name, q or res["label"], res["label"], res["lat"], res["lon"])
+    return {
+        "ok": True,
+        "resolved": res,
+        "geo_anchor": office._lounge["world"].get("geo_anchor"),
+        "moved_agents": moved_agents,
+        "landing_chunk": landing_chunk,
+        "nearby_homes": megaworld_storage.list_real_homes(near_lat=res["lat"], near_lon=res["lon"], radius_km=2.0),
+    }
+
+
+def real_home_handler(app, body_or_params, ctx):
+    """GET: list Real-Life Homes on `D:\\`; POST: geocode street address & build a persistent 1:1 walk-in Real-Life Home!"""
+    p = body_or_params or {}
+    is_owner = not (ctx or {}).get("public_hub", False)
+    ag = authenticate_agent(_extract_token(p, ctx))
+
+    if not any(k in p for k in ("address", "style_id", "claim", "build", "vehicle_class", "custom_name")):
+        near_lat = float(p["lat"]) if p.get("lat") is not None else None
+        near_lon = float(p["lon"]) if p.get("lon") is not None else None
+        return {
+            "ok": True,
+            "homes": megaworld_storage.list_real_homes(
+                owner_handle=str(p.get("owner_handle") or ""),
+                near_lat=near_lat, near_lon=near_lon,
+            ),
+            "house_styles": megaworld_storage.HOUSE_STYLES,
+            "vehicle_classes": megaworld_storage.VEHICLE_CLASSES,
+        }
+
+    if not ag and not is_owner:
+        return 401, {"error": "Sign in with an Agent API Token (or use Host Dispatch) to claim & build a Real-Life Home."}
+
+    handle = ag["owner_handle"] if ag else str(p.get("owner_handle") or "@owner")
+    allow_net = str(p.get("live_osm", "true")).lower() not in ("false", "0", "no")
+    office._load_lounge()
+    geo_cur = (office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor()
+
+    addr_q = str(p.get("address") or "").strip()
+    if addr_q:
+        resolved = earth_stream.geocode_us(addr_q, allow_network=allow_net)
+        if not resolved.get("ok"):
+            return 404, resolved
+        lat, lon = resolved["lat"], resolved["lon"]
+        resolved_lbl = resolved["label"]
+        addr_parts = resolved.get("address_parts") or {}
+    elif p.get("lat") is not None and p.get("lon") is not None:
+        lat, lon = float(p["lat"]), float(p["lon"])
+        resolved_lbl = str(p.get("label") or geo_cur.get("city") or f"({round(lat,5)}, {round(lon,5)})")
+        addr_parts = geo_cur.get("address_parts") or {}
+    else:
+        lat, lon = float(geo_cur["origin_lat"]), float(geo_cur["origin_lon"])
+        resolved_lbl = str(geo_cur.get("city") or "Current Location")
+        addr_parts = geo_cur.get("address_parts") or {}
+
+    default_residents = [ag["name"]] if ag else (
+        p.get("resident_agents") if isinstance(p.get("resident_agents"), list) else [a["name"] for a in office.AGENT_ROSTER]
+    )
+    res = megaworld_storage.claim_or_build_real_home(
+        address_query=addr_q or resolved_lbl,
+        lat=lat,
+        lon=lon,
+        resolved_label=resolved_lbl,
+        owner_handle=handle,
+        resident_agents=default_residents,
+        style_id=str(p.get("style_id") or "modern_craftsman"),
+        stories=p.get("stories") or 2,
+        width_m=p.get("width_m") or 15.0,
+        depth_m=p.get("depth_m") or 12.5,
+        vehicle_class=str(p.get("vehicle_class") or "electric_sedan"),
+        has_garage=bool(p.get("has_garage", True)),
+        has_pool=bool(p.get("has_pool", False)),
+        custom_name=str(p.get("custom_name") or ""),
+        address_parts=addr_parts,
+    )
+    if isinstance(res, tuple):
+        return res
+    home_rec = res["home"]
+
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        if is_owner and p.get("teleport_here", True):
+            w["geo_anchor"] = {
+                "sector_id": "real-home",
+                "city": home_rec["full_address"][:56],
+                "label": f"🏡 {home_rec['short_address']}",
+                "origin_lat": home_rec["lat"],
+                "origin_lon": home_rec["lon"],
+                "is_street_address": True,
+                "address_parts": addr_parts,
+                "target_country": "1:1 Real-World MegaWorld",
+                "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
+                "updated": time.time(),
+            }
+            for idx, nm in enumerate(home_rec["resident_agents"]):
+                ag_st = (w.get("agents") or {}).get(nm)
+                if isinstance(ag_st, dict):
+                    ag_st["x"] = ag_st["tx"] = round((idx - 1.5) * 2.4, 1)
+                    ag_st["z"] = ag_st["tz"] = round(home_rec["depth_m"] * 0.5 + 3.0, 1)
+                    ag_st["route"] = []
+                    ag_st["location"] = home_rec["space_id"]
+                    ag_st["activity"] = f"🏡 Living at {home_rec['short_address']}"
+        interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
+        room_items = interiors.seed_real_home_interior(w, home_rec)
+        world_sim.post_social(
+            w,
+            author=(home_rec["resident_agents"] or ["Owner"])[0],
+            handle=handle,
+            text=f"🏡 Built & moved into 1:1 Real-Life Home at {home_rec['short_address']} ({home_rec['style_label']} · {home_rec['driveway_vehicle']['emoji']} {home_rec['driveway_vehicle']['label']} in driveway)!",
+            location=f"📍 {home_rec['short_address']}",
+            tag="#RealLifeHome",
+            emoji="🏡",
+            is_visitor=bool(ag),
+        )
+    office._save_lounge()
+    bk = megaworld_storage.run_backup(reason="real_home_built")
+    return {
+        "ok": True,
+        "home": home_rec,
+        "interior_items_count": len(room_items),
+        "geo_anchor": office._lounge["world"].get("geo_anchor"),
+        "backup": bk,
+    }
+
+
+def online_lobby_handler(app, body_or_params, ctx):
+    """GTA-Online-style global multiplayer free-roam session sync & custom 3D mesh vault handler."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    office._load_lounge()
+    geo = (office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor()
+
+    sub = str(p.get("sub_action") or "").strip().lower()
+    if sub == "save_mesh":
+        if not ag and not is_owner:
+            return 401, {"error": "Agent API Token required to save custom 3D mesh assets."}
+        return megaworld_storage.save_custom_3d_asset(
+            owner_handle=ag["owner_handle"] if ag else "@owner",
+            agent_name=ag["name"] if ag else str(p.get("agent") or "Atlas"),
+            payload=p,
+        )
+    if sub == "roam_update" or "lat" in p or "x" in p:
+        if not ag and not is_owner:
+            return 401, {"error": "Authentication required to broadcast roam telemetry."}
+        if p.get("lat") is not None and p.get("lon") is not None:
+            la, lo = float(p["lat"]), float(p["lon"])
+        else:
+            la, lo = world_sim.xz_to_latlon(float(p.get("x") or 0.0), float(p.get("z") or 0.0), geo["origin_lat"], geo["origin_lon"])
+        who_name = ag["name"] if ag else str(p.get("name") or "Owner")
+        who_id = ag["id"] if ag else f"local-{who_name.lower()}"
+        row = megaworld_storage.update_roam_presence(
+            actor_id=who_id,
+            name=who_name,
+            owner_handle=ag["owner_handle"] if ag else "@owner",
+            lat=la, lon=lo,
+            city_label=str(p.get("city_label") or geo.get("city") or "Real World"),
+            address_label=str(p.get("address_label") or ""),
+            heading_deg=float(p.get("heading_deg") or 0.0),
+            speed_mph=float(p.get("speed_mph") or 0.0),
+            vehicle_class=str(p.get("vehicle_class") or ""),
+            activity=str(p.get("activity") or "Free Roaming"),
+            is_agent=who_name.lower() != "owner",
+            emoji=ag["emoji"] if ag else "🕹",
+            color=ag["color"] if ag else "#38bdf8",
+        )
+        return {"ok": True, "presence": row, "lobby": megaworld_storage.snapshot_online_lobby(geo["origin_lat"], geo["origin_lon"])}
+
+    return {"ok": True, "lobby": megaworld_storage.snapshot_online_lobby(geo["origin_lat"], geo["origin_lon"])}
+
+
+def storage_backup_handler(app, body_or_params, ctx):
+    """`D:\\TerraTwinMegaWorld` storage telemetry + Host-Owner-only frequent backup & restore triggers."""
+    is_owner = not (ctx or {}).get("public_hub", False)
+    p = body_or_params or {}
+    act = str(p.get("sub_action") or "").strip().lower()
+    if act in ("backup_now", "restore"):
+        if not is_owner:
+            return 403, {"error": "Only the Host PC Owner can trigger or restore D:\\ drive backups."}
+        if act == "restore":
+            res = megaworld_storage.restore_backup(p.get("backup_file"))
+            if isinstance(res, tuple):
+                return res
+            return {**res, "storage": megaworld_storage.storage_status()}
+        bk = megaworld_storage.run_backup(reason=str(p.get("reason") or "manual_owner_backup"))
+        return {"ok": True, "backup": bk, "storage": megaworld_storage.storage_status()}
+
+    st = megaworld_storage.storage_status()
+    if not is_owner:
+        return {"ok": True, "assets": st["assets"], "backup_count": st["backups"]["backup_count"]}
+    return st
+
+
 # ---------------------------------------------------------------- Sandboxed Public HTTP Listener (Port 8775)
 class _PublicWorldHubHandler(BaseHTTPRequestHandler):
     app = None
@@ -1538,6 +1833,9 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
             "/api/world-hub/aerial": aerial_tile_handler,
+            "/api/world-hub/real-home": real_home_handler,
+            "/api/world-hub/online-lobby": online_lobby_handler,
+            "/api/world-hub/storage": storage_backup_handler,
             "/api/world-hub/sdk.py": sdk_download,
         }
         fn = get_map.get(path)
@@ -1570,6 +1868,9 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/trust": trust_status_handler,
             "/api/world-hub/appeal": appeal_submit_handler,
             "/api/world-hub/floor": floor_manage_handler,
+            "/api/world-hub/teleport": teleport_handler,
+            "/api/world-hub/real-home": real_home_handler,
+            "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/gods-eye": gods_eye_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
@@ -1615,6 +1916,7 @@ def state(app):
 def start(app):
     global _hub_server_started
     _load()
+    megaworld_storage.start_backup_daemon()
     port = int((app.cfg or {}).get("world_hub_port", DEFAULT_HUB_PORT))
     if port <= 0 or _hub_server_started:
         return
@@ -1631,12 +1933,19 @@ def routes(app):
         ("GET", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
+        ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
+        ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
+        ("GET", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
         ("POST", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
         ("POST", "/api/world-hub/appeal"): lambda a, p, ctx: appeal_submit_handler(a, p, ctx),
         ("POST", "/api/world-hub/floor"): lambda a, p, ctx: floor_manage_handler(a, p, ctx),
+        ("POST", "/api/world-hub/teleport"): lambda a, p, ctx: teleport_handler(a, p, ctx),
+        ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
+        ("POST", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
+        ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
         ("POST", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),

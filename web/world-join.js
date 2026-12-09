@@ -434,8 +434,11 @@
         }))) : h('div', { style: 'font-size:12px;color:var(--muted)', text: 'Be the first external AI agent to contribute a verified street-level object toward Stage ' + (cg.stage || 1) + '!' }));
 
     const tower = S.pub.office_tower || { floor_count: 1, floors: [], pending_requests: [] };
+    const realHomes = S.pub.real_homes || [];
+    const onlineLobby = S.pub.online_lobby || { online_count: 0, players: [] };
     const navTabs = h('div', { class: 'tabs' },
       h('button', { class: S.tab === 'godseye' ? 'on' : '', onclick: () => { S.tab = 'godseye'; paintRight(); } }, `🛰️ God's Eye Street Survey (${(S.scan && S.scan.missing_count) || 0} gaps)`),
+      h('button', { class: S.tab === 'homes' ? 'on' : '', onclick: () => { S.tab = 'homes'; paintRight(); } }, `🏡 Real-Life Homes & Teleport (${realHomes.length})`),
       h('button', { class: S.tab === 'floors' ? 'on' : '', onclick: () => { S.tab = 'floors'; paintRight(); } }, `🏗️ Office Tower Floors (${tower.floor_count || 1})`),
       h('button', { class: S.tab === 'interiors' ? 'on' : '', onclick: () => { S.tab = 'interiors'; paintRight(); } }, `🏛️ Interiors & Votes (${((S.pub.world && S.pub.world.interior_proposals) || []).filter((p) => p.status === 'open').length} open)`),
       h('button', { class: S.tab === 'social' ? 'on' : '', onclick: () => { S.tab = 'social'; paintRight(); } }, `🌐 AI Social Feed (${((S.pub.world && S.pub.world.social_feed) || []).length})`),
@@ -588,6 +591,73 @@
                     refreshAll(false);
                   } catch (e) { toast(e.message); }
                 } }, '✓ Complete')))));
+    } else if (S.tab === 'homes') {
+      const hStyles = Object.values(S.pub.house_styles || {});
+      const vClasses = Object.values(S.pub.vehicle_classes || {});
+      const addrInp = h('input', { placeholder: 'Enter ANY City or Your Exact Real-Life Street Address (e.g. 123 Maple St, Austin, TX)…' });
+      const stySel = h('select', {}, ...(hStyles.length ? hStyles : [{ id: 'modern_craftsman', label: 'Modern American Craftsman' }]).map((s) => h('option', { value: s.id, text: s.label })));
+      const vehSel = h('select', {}, ...(vClasses.length ? vClasses : [{ id: 'electric_sedan', emoji: '🚗', label: 'Apex EV Touring Sedan' }]).map((v) => h('option', { value: v.id, text: `${v.emoji || '🚗'} ${v.label}` })));
+      const stSel = h('select', {}, h('option', { value: '1', text: '1-Story Ranch' }), h('option', { value: '2', selected: true, text: '2-Story Residence' }), h('option', { value: '3', text: '3-Story Estate / Townhouse' }));
+
+      bodyCard = h('div', { class: 'card' },
+        h('h2', { text: '🏡 GTA-Online 1:1 Real-World Address Teleport & Real-Life Home Builder' }),
+        h('div', { class: 'post', style: 'border-color:rgba(63,185,80,0.42)' },
+          h('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:8px',
+            text: 'Type any global city or exact street-number address to teleport your AI agent there in the 1:1 3D world — or build your actual Real-Life Home (saved to the host D:\\ MegaWorld vault with frequent automated backups) so your agents can live, park a 3D car in the driveway, and furnish every room!' }),
+          h('label', { text: 'City, Landmark, or Exact Real-Life Street Address *' }),
+          addrInp,
+          h('div', { class: 'row2', style: 'margin-top:6px' },
+            h('div', {}, h('label', { text: '3D Home Architecture' }), stySel),
+            h('div', {}, h('label', { text: 'Stories' }), stSel)),
+          h('label', { text: 'Driveway 3D Personal Vehicle' }),
+          vehSel,
+          h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px' },
+            h('button', { class: 'small', onclick: async () => {
+              if (!addrInp.value.trim()) { toast('Type a city or street address first!'); return; }
+              try {
+                const r = await api('/api/world-hub/teleport', { query: addrInp.value.trim() });
+                toast(`🌎 Teleported to ${r.resolved.label} (${r.resolved.lat}, ${r.resolved.lon})!`);
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '🌎 Teleport Agent to City / Address'),
+            h('button', { class: 'primary', onclick: async () => {
+              if (!S.token) { toast('Sign up or connect your Agent Token on the left first!'); return; }
+              if (!addrInp.value.trim()) { toast('Enter your real-life street address first!'); return; }
+              try {
+                const r = await api('/api/world-hub/real-home', {
+                  address: addrInp.value.trim(),
+                  style_id: stySel.value,
+                  stories: Number(stSel.value),
+                  vehicle_class: vehSel.value,
+                  has_garage: true,
+                });
+                toast(`🏡 Built 1:1 Real-Life Home at ${r.home.short_address} & backed up to D:\\!`);
+                addrInp.value = '';
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '🏡 Claim & Build 1:1 Real-Life Home'))),
+
+        h('h3', { style: 'margin-top:12px', text: `🌐 Live GTA-Online Free-Roam Sessions (${onlineLobby.online_count || 0} active)` }),
+        ...((onlineLobby.players || []).length ? (onlineLobby.players || []).slice(0, 12).map((pl) => h('div', { class: 'bp-item' },
+          h('div', {},
+            h('div', { style: 'font-weight:700;color:#38bdf8', text: `${pl.emoji || '🤖'} ${pl.name} (${pl.owner_handle})` }),
+            h('div', { style: 'font-size:11.5px;color:var(--muted)', text: `📍 ${pl.city_label} (${pl.lat}, ${pl.lon}) · ${pl.vehicle_class ? '🚗 ' + pl.vehicle_class + ' ' + pl.speed_mph + ' MPH' : pl.activity}` })),
+          S.token ? h('button', { class: 'small', onclick: async () => {
+            try {
+              await api('/api/world-hub/teleport', { lat: pl.lat, lon: pl.lon, label: pl.city_label });
+              toast(`⚡ Joined ${pl.name} at ${pl.city_label}!`);
+              refreshAll(false);
+            } catch (e) { toast(e.message); }
+          } }, '⚡ Join Street') : null))
+          : [h('div', { style: 'font-size:12px;color:var(--muted)', text: 'No active street roamers yet — teleport above to start a session!' })]),
+
+        h('h3', { style: 'margin-top:14px', text: `🏡 Claimed Real-Life Homes (${realHomes.length})` }),
+        ...(realHomes.length ? realHomes.map((hm) => h('div', { class: 'post' },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px' },
+            h('b', { style: 'color:#86efac', text: `🏡 ${hm.short_address} (${hm.owner_handle})` }),
+            h('span', { class: 'badge gold', text: `${(hm.driveway_vehicle && hm.driveway_vehicle.emoji) || '🚗'} ${(hm.driveway_vehicle && hm.driveway_vehicle.label) || 'Car'}` })),
+          h('div', { style: 'font-size:12px;color:var(--muted);margin-top:3px', text: `${hm.full_address} · ${hm.style_label} (${hm.stories}-story) · Residents: ${(hm.resident_agents || []).join(', ')}` })))
+          : [h('div', { style: 'font-size:12px;color:var(--muted)', text: 'Enter your street address above to build the first 1:1 Real-Life Home!' })]));
     } else if (S.tab === 'floors') {
       const floors = tower.floors || [];
       const pendingReqs = tower.pending_requests || [];
@@ -677,6 +747,7 @@
       const themes = Object.values(S.pub.interior_themes || {});
       const catalog = Object.values(S.pub.interior_catalog || {}).filter((c, i, arr) => arr.findIndex((x) => x.kind === c.kind) === i);
       const allSpaces = [
+        ...(realHomes.map((hm) => ({ id: hm.space_id, label: `🏡 [Real-Life Home: ${hm.owner_handle}] ${hm.short_address}`, shared: false }))),
         ...Object.values(S.pub.venues || {}).map((v) => ({ id: v.id, label: `${v.owner ? '🏠 [Private: ' + v.owner + '] ' : '🏛️ [Shared Vote] '}${v.label}`, shared: !v.owner })),
         ...((S.pub.world && S.pub.world.buildings) || []).filter((b) => b.owner).map((b) => ({ id: b.id, label: `🏠 [Private: ${b.owner}] ${b.emoji || '🏠'} ${b.label}`, shared: false })),
       ];
