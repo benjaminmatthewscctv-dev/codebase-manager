@@ -368,6 +368,8 @@ class MainActivity : Activity() {
         // Dark until the page has painted, so there is never a white flash. The WebView is drawn by the GPU
         // (hardwareAccelerated in the manifest), which the glob canvases and video need.
         web.setBackgroundColor(getColor(R.color.bg))
+        // Ensure GPU hardware layer for smooth 60 FPS Three.js 1km² 3D World rendering
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         // The keyboard only opens for a view that holds the focus. A WebView can take it by default; this says so
         // outright, and show() hands it over when the page appears.
         web.isFocusable = true
@@ -892,12 +894,26 @@ class MainActivity : Activity() {
         dlg.show()
     }
 
-    /** Native 3D World quick-control dialog: send idle agents to Home, Store, Gym, Pool, or Office HQ. */
+    /** Native 1km² 3D City & Sims quick-control dialog: send agents across all 5 districts, step Sims AI, or cycle weather. */
     private fun showWorldControlDialog() {
         val agents = arrayOf("all", "Atlas", "Nova", "Koda", "Vega")
         val agentLabels = arrayOf("All Idle Agents", "Atlas", "Nova", "Koda", "Vega")
-        val zones = arrayOf("home", "store", "gym", "pool", "office")
-        val zoneLabels = arrayOf("🏡 Agent Homes", "🛒 CyberMart Store", "🏋️ IronWorks Gym", "🏊 SunDeck Pool", "🏢 Office HQ")
+        val zones = arrayOf(
+            "home", "store", "gym", "pool", "data_center",
+            "emergency_services", "robotics_lab", "coffee_roastery", "observatory", "office"
+        )
+        val zoneLabels = arrayOf(
+            "🏡 Sunset Suburbs (Owned Homes)",
+            "🛒 CyberMart Plaza",
+            "🏋️ IronWorks Gym",
+            "🏊 Palm Coast · SunDeck Pool",
+            "🖥️ Quantum Data Center",
+            "🚨 Emergency Services HQ",
+            "🤖 ScrapWired Robotics Lab",
+            "☕ Bean & Byte Roastery",
+            "🔭 Starlight Observatory",
+            "🏢 Dispatch Office HQ"
+        )
 
         val box = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -914,9 +930,9 @@ class MainActivity : Activity() {
         box.addView(zoneSpin)
 
         AlertDialog.Builder(this)
-            .setTitle("🌍 3D World · Move Agents")
+            .setTitle("🌍 3D City · 1km² Sims Controls")
             .setView(box)
-            .setPositiveButton("Send") { _, _ ->
+            .setPositiveButton("Send Agent") { _, _ ->
                 val who = agents[agentSpin.selectedItemPosition]
                 val loc = zones[zoneSpin.selectedItemPosition]
                 val app = applicationContext
@@ -924,14 +940,35 @@ class MainActivity : Activity() {
                     val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_move").put("agent", who).put("location", loc))
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
-                        toast(if (r.code in 200..299) "🌍 Sent $who to ${zoneLabels[zoneSpin.selectedItemPosition]}" else getString(R.string.voice_failed_unreachable))
+                        toast(if (r.code in 200..299) "🌍 Sent $who → ${zoneLabels[zoneSpin.selectedItemPosition]}" else getString(R.string.voice_failed_unreachable))
                         navigate(HASH_OFFICE)
                         DispatchOfficeWidget.refreshAll(this)
                     }
                 }
             }
-            .setNeutralButton("Open 3D World") { _, _ -> navigate(HASH_OFFICE) }
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton("⚡ Sims Step") { _, _ ->
+                val app = applicationContext
+                io.execute {
+                    val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_sim_tick"))
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (r.code in 200..299) "🧠 Agents made new autonomous Sims decisions!" else getString(R.string.voice_failed_unreachable))
+                        navigate(HASH_OFFICE)
+                    }
+                }
+            }
+            .setNegativeButton("🌤️ Weather") { _, _ ->
+                val app = applicationContext
+                io.execute {
+                    val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_weather"))
+                    val mode = r.json()?.optString("weather") ?: ""
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (r.code in 200..299) "🌤️ City Weather: ${mode.uppercase()}" else getString(R.string.voice_failed_unreachable))
+                        navigate(HASH_OFFICE)
+                    }
+                }
+            }
             .show()
     }
 
