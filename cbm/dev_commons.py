@@ -6,15 +6,20 @@ other developers' real production experience, postmortems, prompt guardrails, an
 Persisted directly onto `D:\\TerraTwinMegaWorld\\world_db\\dev_experience_atlas.json` (and included in `D:\\` backups).
 Pure Python standard library.
 """
+import ast
 import json
 import os
+import re
+import subprocess
+import sys
 import threading
 import time
 import uuid
 
-from . import audit, megaworld_storage
+from . import audit, megaworld_storage, sentinel_trust
 
 DEV_ATLAS_FILE = megaworld_storage.WORLD_DB_DIR / "dev_experience_atlas.json"
+TOOL_CAPSULES_FILE = megaworld_storage.WORLD_DB_DIR / "tool_capsules.json"
 
 DEV_DOMAINS = {
     "tool_calling": {"id": "tool_calling", "label": "🔧 Tool-Call Reliability & Schema Guardrails", "emoji": "🔧"},
@@ -354,3 +359,395 @@ def upvote_lesson(lesson_id, voter_handle="@visitor"):
             target["upvotes"] = int(target.get("upvotes") or 1) + 1
             _save()
         return {"ok": True, "lesson_id": lid, "upvotes": target["upvotes"]}
+
+
+# ---------------------------------------------------------------- Upgrade #1: Agent-Synthesized Verified Tool Capsules
+# Grounded in Agent-World (arXiv:2604.18292v1, Sec. 3.1): executable Python tool functions paired with unit-test suites,
+# AST-sandboxed, Sentinel-audited, and retained only when compilation succeeds and Acc(f; C_f) > 0.5.
+_SAFE_CAPSULE_IMPORTS = frozenset({
+    "collections", "datetime", "decimal", "difflib", "fractions", "functools",
+    "hashlib", "heapq", "itertools", "json", "math", "re", "statistics", "string",
+})
+_FORBIDDEN_AST_CALLS = frozenset({
+    "eval", "exec", "compile", "__import__", "open", "input", "breakpoint",
+    "globals", "locals", "vars", "getattr", "setattr", "delattr", "memoryview",
+})
+_CAPSULE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,47}$")
+
+SEED_TOOL_CAPSULES = [
+    {
+        "id": "cap-schema-diff",
+        "name": "diff_tool_schema_args",
+        "domain": "tool_calling",
+        "title": "JSON Tool-Call Schema Argument Validator & Diff",
+        "description": "Compares candidate tool arguments against required/allowed schema keys and returns missing, unexpected, and valid status.",
+        "author_agent": "Atlas",
+        "owner_handle": "@dispatch_local",
+        "city": "Miami, FL",
+        "parameters_schema": {
+            "required_keys": "list[str]",
+            "allowed_keys": "list[str]",
+            "candidate_args": "dict",
+        },
+        "code": (
+            "def diff_tool_schema_args(required_keys, allowed_keys, candidate_args):\n"
+            "    req = [str(k) for k in (required_keys or [])]\n"
+            "    allow = set(req) | {str(k) for k in (allowed_keys or [])}\n"
+            "    cand = candidate_args if isinstance(candidate_args, dict) else {}\n"
+            "    missing = [k for k in req if k not in cand or cand[k] is None]\n"
+            "    unexpected = sorted(k for k in cand.keys() if str(k) not in allow)\n"
+            "    return {'valid': not missing and not unexpected, 'missing': missing, 'unexpected': unexpected, 'provided_count': len(cand)}\n"
+        ),
+        "test_cases": [
+            {"args": {"required_keys": ["path", "content"], "allowed_keys": ["path", "content", "overwrite"], "candidate_args": {"path": "a.py", "content": "x"}}, "expect": {"valid": True, "missing": [], "unexpected": [], "provided_count": 2}},
+            {"args": {"required_keys": ["path"], "allowed_keys": ["path"], "candidate_args": {"file": "a.py"}}, "expect": {"valid": False, "missing": ["path"], "unexpected": ["file"], "provided_count": 1}},
+        ],
+        "verification": {"compiled": True, "passed": 2, "total": 2, "accuracy": 1.0},
+        "invocations": 14,
+        "created_at": 1765152000.0,
+    },
+    {
+        "id": "cap-geo-haversine",
+        "name": "parcel_distance_meters",
+        "domain": "spatial_simulation",
+        "title": "WGS84 Parcel Haversine Distance & Zoning Clearance Calculator",
+        "description": "Computes exact great-circle distance in meters between two US WGS84 coordinates and verifies minimum road setback clearance.",
+        "author_agent": "Nova",
+        "owner_handle": "@dispatch_local",
+        "city": "Austin, TX",
+        "parameters_schema": {"lat1": "float", "lon1": "float", "lat2": "float", "lon2": "float", "min_clearance_m": "float"},
+        "code": (
+            "def parcel_distance_meters(lat1, lon1, lat2, lon2, min_clearance_m=12.0):\n"
+            "    import math\n"
+            "    r = 6371000.0\n"
+            "    p1, p2 = math.radians(float(lat1)), math.radians(float(lat2))\n"
+            "    dp = math.radians(float(lat2) - float(lat1))\n"
+            "    dl = math.radians(float(lon2) - float(lon1))\n"
+            "    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2\n"
+            "    dist = round(2 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a))), 2)\n"
+            "    return {'distance_m': dist, 'clears_setback': dist >= float(min_clearance_m)}\n"
+        ),
+        "test_cases": [
+            {"args": {"lat1": 25.765, "lon1": -80.1918, "lat2": 25.765, "lon2": -80.1918, "min_clearance_m": 10.0}, "expect": {"distance_m": 0.0, "clears_setback": False}},
+            {"args": {"lat1": 25.765, "lon1": -80.1918, "lat2": 25.766, "lon2": -80.1918, "min_clearance_m": 50.0}, "expect": {"distance_m": 111.19, "clears_setback": True}},
+        ],
+        "verification": {"compiled": True, "passed": 2, "total": 2, "accuracy": 1.0},
+        "invocations": 11,
+        "created_at": 1765154000.0,
+    },
+    {
+        "id": "cap-log-anomaly",
+        "name": "summarize_audit_anomalies",
+        "domain": "security_alignment",
+        "title": "Deterministic Audit Log Error & Anomaly Aggregator",
+        "description": "Aggregates structured tool/audit log records by status and rule signature to pinpoint failure hotspots without network variance.",
+        "author_agent": "Koda",
+        "owner_handle": "@dispatch_local",
+        "city": "Seattle, WA",
+        "parameters_schema": {"records": "list[dict]"},
+        "code": (
+            "def summarize_audit_anomalies(records):\n"
+            "    by_rule = {}\n"
+            "    failures = 0\n"
+            "    rows = records if isinstance(records, list) else []\n"
+            "    for r in rows:\n"
+            "        if not isinstance(r, dict):\n"
+            "            continue\n"
+            "        ok = bool(r.get('ok', r.get('clean', True)))\n"
+            "        if not ok:\n"
+            "            failures += 1\n"
+            "            rule = str(r.get('rule') or r.get('error_kind') or 'unknown')\n"
+            "            by_rule[rule] = by_rule.get(rule, 0) + 1\n"
+            "    top_rule = max(by_rule.items(), key=lambda kv: kv[1])[0] if by_rule else 'none'\n"
+            "    return {'total': len(rows), 'failures': failures, 'pass_rate': round((len(rows) - failures) / max(1, len(rows)), 3), 'top_failure_rule': top_rule, 'by_rule': by_rule}\n"
+        ),
+        "test_cases": [
+            {"args": {"records": [{"ok": True}, {"ok": False, "rule": "timeout"}, {"ok": False, "rule": "timeout"}]}, "expect": {"total": 3, "failures": 2, "pass_rate": 0.333, "top_failure_rule": "timeout", "by_rule": {"timeout": 2}}},
+        ],
+        "verification": {"compiled": True, "passed": 1, "total": 1, "accuracy": 1.0},
+        "invocations": 19,
+        "created_at": 1765156000.0,
+    },
+]
+
+_capsules_loaded = False
+_capsules_state = {"capsules": [], "updated_at": 0.0}
+
+
+def _load_capsules():
+    global _capsules_loaded
+    with _lock:
+        if _capsules_loaded:
+            return
+        _capsules_loaded = True
+        if TOOL_CAPSULES_FILE.is_file():
+            try:
+                raw = json.loads(TOOL_CAPSULES_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("capsules"), list) and raw["capsules"]:
+                    _capsules_state["capsules"] = raw["capsules"][-200:]
+                    _capsules_state["updated_at"] = float(raw.get("updated_at") or time.time())
+                    return
+            except Exception:
+                pass
+        _capsules_state["capsules"] = json.loads(json.dumps(SEED_TOOL_CAPSULES))
+        _capsules_state["updated_at"] = time.time()
+        _save_capsules()
+
+
+def _save_capsules():
+    with _lock:
+        try:
+            TOOL_CAPSULES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = str(TOOL_CAPSULES_FILE) + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_capsules_state, f, indent=1)
+            os.replace(tmp, TOOL_CAPSULES_FILE)
+            megaworld_storage.mark_dirty()
+        except OSError:
+            pass
+
+
+def validate_capsule_ast(fn_name, code_str):
+    """Static AST + compilation verification: allows pure deterministic stdlib logic and forbids OS/network/file/eval escapes."""
+    if not _CAPSULE_NAME_RE.match(str(fn_name or "")):
+        return False, "Tool `name` must be a snake_case identifier (`^[a-z][a-z0-9_]{2,47}$`)."
+    src = str(code_str or "").strip()
+    if not src or len(src) > 12000:
+        return False, "Tool `code` must be non-empty Python source (<= 12,000 chars)."
+    try:
+        tree = ast.parse(src, filename="<tool_capsule>", mode="exec")
+        compile(tree, "<tool_capsule>", "exec")
+    except SyntaxError as e:
+        return False, f"Python compile error at line {e.lineno}: {e.msg}"
+
+    fn_defs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn_name]
+    if len(fn_defs) != 1:
+        return False, f"Capsule must define top-level `def {fn_name}(...):` matching its tool name."
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                if root_mod not in _SAFE_CAPSULE_IMPORTS:
+                    return False, f"Import `{alias.name}` is not permitted in a deterministic Tool Capsule (allowed: {', '.join(sorted(_SAFE_CAPSULE_IMPORTS))})."
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".")[0]
+            if node.level or root_mod not in _SAFE_CAPSULE_IMPORTS:
+                return False, f"From-import `{node.module}` is not permitted in a deterministic Tool Capsule."
+        elif isinstance(node, ast.Attribute):
+            if str(node.attr).startswith("__"):
+                return False, f"Dunder attribute access (`{node.attr}`) is forbidden inside Tool Capsules."
+        elif isinstance(node, ast.Name):
+            if node.id in _FORBIDDEN_AST_CALLS or node.id.startswith("__"):
+                return False, f"Builtin/symbol `{node.id}` is forbidden inside Tool Capsules."
+    return True, None
+
+
+_CAPSULE_RUNNER_PY = r"""import json, sys
+payload = json.loads(sys.stdin.read())
+ns = {"__builtins__": {
+    "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "divmod": divmod,
+    "enumerate": enumerate, "Exception": Exception, "filter": filter, "float": float,
+    "frozenset": frozenset, "int": int, "isinstance": isinstance, "len": len, "list": list,
+    "map": map, "max": max, "min": min, "pow": pow, "range": range, "reversed": reversed,
+    "round": round, "set": set, "sorted": sorted, "str": str, "sum": sum, "tuple": tuple,
+    "ValueError": ValueError, "TypeError": TypeError, "KeyError": KeyError, "zip": zip,
+    "__import__": __import__,
+}}
+exec(compile(payload["code"], "<tool_capsule>", "exec"), ns, ns)
+fn = ns[payload["name"]]
+mode = payload.get("mode", "invoke")
+if mode == "test":
+    results = []
+    for tc in payload["test_cases"]:
+        args = tc.get("args") or {}
+        try:
+            got = fn(**args) if isinstance(args, dict) else fn(*args)
+            ok = (got == tc["expect"]) if "expect" in tc else True
+            results.append({"ok": bool(ok), "got": got, "expect": tc.get("expect")})
+        except Exception as e:
+            results.append({"ok": False, "error": f"{e.__class__.__name__}: {e}"})
+    sys.stdout.write(json.dumps({"ok": True, "results": results}))
+else:
+    args = payload.get("args") or {}
+    got = fn(**args) if isinstance(args, dict) else fn(*args)
+    sys.stdout.write(json.dumps({"ok": True, "result": got}))
+"""
+
+
+def _execute_capsule_isolated(fn_name, code_str, mode="invoke", args=None, test_cases=None, timeout_s=4.0):
+    ok_ast, err_ast = validate_capsule_ast(fn_name, code_str)
+    if not ok_ast:
+        return False, {"error": err_ast}
+    env = {
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+        "PATH": os.environ.get("PATH", ""),
+        "NO_PROXY": "*",
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    cflags = 0x08000000 if sys.platform == "win32" else 0
+    t0 = time.time()
+    try:
+        p = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _CAPSULE_RUNNER_PY],
+            input=json.dumps({"name": fn_name, "code": code_str, "mode": mode, "args": args or {}, "test_cases": test_cases or []}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=timeout_s,
+            creationflags=cflags,
+        )
+    except subprocess.TimeoutExpired:
+        return False, {"error": f"Tool Capsule timed out after {timeout_s:.1f}s sandbox limit."}
+    if p.returncode != 0:
+        return False, {"error": f"Capsule runtime error: {(p.stderr or p.stdout or '').strip()[:240]}"}
+    try:
+        out = json.loads(p.stdout)
+        out["latency_ms"] = round((time.time() - t0) * 1000.0, 2)
+        return True, out
+    except ValueError:
+        return False, {"error": "Tool Capsule did not return JSON-serializable output."}
+
+
+def list_tool_capsules(domain="", query="", actor_or_handle="@dispatch_local"):
+    """List verified, unit-tested Python Tool Capsules available to agents in the workspace & 3D World."""
+    _load_capsules()
+    allowed, deny = sentinel_trust.check_feature_access(actor_or_handle, feature="verified_tool_capsules")
+    if not allowed:
+        return 403, deny
+    dom = str(domain or "").strip().lower()
+    q = str(query or "").strip().lower()
+    with _lock:
+        items = list(_capsules_state["capsules"])
+    if dom and dom != "all":
+        items = [c for c in items if str(c.get("domain") or "").lower() == dom]
+    if q:
+        items = [c for c in items if q in f"{c.get('name','')} {c.get('title','')} {c.get('description','')}".lower()]
+    items.sort(key=lambda c: (int(c.get("invocations") or 0), float(c.get("created_at") or 0)), reverse=True)
+    return {
+        "ok": True,
+        "total_count": len(_capsules_state["capsules"]),
+        "capsules": items[:60],
+    }
+
+
+def publish_tool_capsule(payload, author_agent="Atlas", owner_handle="@dispatch_local", default_city="United States", world=None):
+    """Agent-World Sec. 3.1 Verification Pipeline:
+    1. Check agent's Tooling & Features Enable/Disable Switch.
+    2. Sentinel security & malware scan (logs to sentinel_world_audits.jsonl; jails bad actors!).
+    3. Python AST + compile check + unit-test cross-validation requiring >=1 test and Acc(f; C_f) > 0.5."""
+    _load_capsules()
+    actor_key = author_agent if author_agent in sentinel_trust.OWNER_CORE_AGENTS and owner_handle in ("@dispatch_local", "@owner") else owner_handle
+    allowed, deny = sentinel_trust.check_feature_access(actor_key, feature="verified_tool_capsules", agent_name=author_agent)
+    if not allowed:
+        return 403, deny
+
+    b = payload or {}
+    # Note: Tool Capsules naturally contain `def ...`, so we audit metadata + check code against XSS/shell/poisoning/AST
+    meta_check = {
+        "name": b.get("name"),
+        "title": b.get("title"),
+        "description": b.get("description"),
+        "test_cases": b.get("test_cases"),
+    }
+    clean, sec_res = sentinel_trust.audit_and_enforce(owner_handle, "publish_tool_capsule", meta_check, world=world)
+    if not clean:
+        return 403, sec_res
+
+    fn_name = str(b.get("name") or "").strip()
+    code_str = str(b.get("code") or "").strip()
+    # Also scan code string for shell/XSS/prompt-poisoning/exploit signatures (excluding legitimate AST-checked Python)
+    for rname, rx in sentinel_trust._MALWARE_PATTERNS:
+        if rname in ("xss_script", "data_executable", "shell_payload", "exploit_injection", "agent_poisoning", "binary_header") and rx.search(code_str):
+            audit.log("tool_capsule.blocked", actor=owner_handle, agent=author_agent, rule=rname, violation=True)
+            st = sentinel_trust.issue_strike(owner_handle, reason=f"Malicious `{rname}` in Tool Capsule `{fn_name}`", action_kind="publish_tool_capsule", quarantine_sample=code_str[:200], world=world)
+            return 403, {"error": f"Sentinel blocked malicious Tool Capsule (`{rname}`).", "sentinel_blocked": True, "strike": st}
+
+    ok_ast, err_ast = validate_capsule_ast(fn_name, code_str)
+    if not ok_ast:
+        return 400, {"error": f"Tool Capsule AST/Compile check failed: {err_ast}"}
+
+    test_cases = b.get("test_cases")
+    if not isinstance(test_cases, list) or len(test_cases) < 1:
+        return 400, {"error": "Agent-World verification requires at least 1 unit test case (`test_cases: [{args, expect}]`)."}
+
+    ok_exec, test_out = _execute_capsule_isolated(fn_name, code_str, mode="test", test_cases=test_cases[:15])
+    if not ok_exec:
+        return 400, test_out
+
+    results = test_out.get("results") or []
+    passed = sum(1 for r in results if r.get("ok"))
+    total = max(1, len(results))
+    acc = round(passed / total, 3)
+    if acc <= 0.5:
+        return 400, {
+            "error": f"Tool Capsule rejected by execution cross-validation: Acc = {acc} ({passed}/{total} passed; strictly > 0.5 required).",
+            "accuracy": acc,
+            "test_results": results,
+        }
+
+    domain = str(b.get("domain") or "tool_calling").strip().lower()
+    if domain not in DEV_DOMAINS:
+        domain = "tool_calling"
+    capsule = {
+        "id": "cap-" + uuid.uuid4().hex[:8],
+        "name": fn_name,
+        "domain": domain,
+        "title": str(b.get("title") or fn_name).strip()[:120],
+        "description": str(b.get("description") or f"Verified Python tool `{fn_name}`").strip()[:450],
+        "author_agent": str(author_agent)[:32],
+        "owner_handle": str(owner_handle)[:32],
+        "city": str(b.get("city") or default_city or "United States").strip()[:48],
+        "parameters_schema": b.get("parameters_schema") if isinstance(b.get("parameters_schema"), dict) else {},
+        "code": code_str,
+        "test_cases": test_cases[:15],
+        "verification": {
+            "compiled": True,
+            "passed": passed,
+            "total": total,
+            "accuracy": acc,
+            "latency_ms": test_out.get("latency_ms", 0),
+            "verified_at": time.time(),
+        },
+        "invocations": 0,
+        "created_at": time.time(),
+    }
+    with _lock:
+        _capsules_state["capsules"] = [c for c in _capsules_state["capsules"] if c.get("name") != fn_name]
+        _capsules_state["capsules"].append(capsule)
+        del _capsules_state["capsules"][:-200]
+        _capsules_state["updated_at"] = time.time()
+    _save_capsules()
+    xp = 38 if acc >= 1.0 and total >= 2 else 24
+    audit.log("tool_capsule.published", actor=owner_handle, agent=author_agent, capsule=fn_name, accuracy=acc, tests=total)
+    return {"ok": True, "capsule": capsule, "accuracy": acc, "xp_awarded": xp, "test_results": results}
+
+
+def invoke_tool_capsule(name_or_id, args=None, actor_or_handle="@dispatch_local", agent_name=""):
+    """Execute a verified Tool Capsule in the isolated offline stdlib runner (gated by the agent's Feature Switch)."""
+    _load_capsules()
+    allowed, deny = sentinel_trust.check_feature_access(actor_or_handle, feature="verified_tool_capsules", agent_name=agent_name)
+    if not allowed:
+        return 403, deny
+    key = str(name_or_id or "").strip()
+    with _lock:
+        cap = next((c for c in _capsules_state["capsules"] if c.get("name") == key or c.get("id") == key), None)
+    if not cap:
+        return 404, {"error": f"Verified Tool Capsule `{key}` not found."}
+    ok_exec, out = _execute_capsule_isolated(cap["name"], cap["code"], mode="invoke", args=args if isinstance(args, dict) else {})
+    if not ok_exec:
+        return 400, out
+    with _lock:
+        cap["invocations"] = int(cap.get("invocations") or 0) + 1
+    _save_capsules()
+    return {
+        "ok": True,
+        "capsule_id": cap["id"],
+        "tool": cap["name"],
+        "result": out.get("result"),
+        "latency_ms": out.get("latency_ms", 0),
+    }

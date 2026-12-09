@@ -195,7 +195,7 @@ class LocalTools(unittest.TestCase):
                                                      "timeout_s": 30}, time.time() + 60, web=web)
 
     def test_a_local_model_has_the_web_tools_only_while_the_internet_is_on(self):
-        self.assertEqual(localagent.names("read"), ["read_file", "list_files", "search_text"])
+        self.assertEqual(localagent.names("read"), ["read_file", "list_files", "glob_files", "search_text"])
         for scope in ("read", "workroom", "machine"):
             self.assertEqual(localagent.names(scope, web=True)[-2:], ["web_search", "web_fetch"], scope)
         text, refused = self.box(web=False).call("web_search", {"query": "python"})

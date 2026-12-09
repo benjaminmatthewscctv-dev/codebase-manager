@@ -343,7 +343,8 @@ def unrun(text):
 EXTRA_NAMES = ("desk_run", "desk_read_file", "desk_write_file", "desk_browser", "desk_screen", "desk_transfer",
                "desk_install", "use_program", "desktop_request", "desktop_look", "desktop_act",
                "list_installed_apps", "system_info", "http_request", "github_api", "mcp_list_tools",
-               "mcp_call", "write_pc_file", "run_pc_app")
+               "mcp_call", "write_pc_file", "run_pc_app",
+               "list_verified_tools", "run_verified_tool", "publish_verified_tool", "arena_auto_diagnosis")
 ALL_NAMES = (frozenset(t["function"]["name"] for group in
                        (_READ_SAVE, _WRITE, _RUN, _PC_WRITE, _PC_RUN, _PC_ADMIN, _WEB) for t in group)
              | frozenset(SOCIAL_NAMES) | frozenset(EXTRA_NAMES))
@@ -1069,8 +1070,10 @@ class Toolbox:
             argv, env, grace = workroom.ps_argv(script), workroom.plain_env(), 0
         else:
             argv = [g["python"], g["cbm"], "room", "exec", "--dir", g["room"], "--memory-mb",
-                    str(int(g["memory_mb"])), "--processes", str(int(g["processes"])), "--timeout", str(limit),
-                    "--b64", base64.b64encode(command.encode("utf-8")).decode()]
+                    str(int(g["memory_mb"])), "--processes", str(int(g["processes"])), "--timeout", str(limit)]
+            if g.get("no_network") or not g.get("web", True):
+                argv.append("--no-network")
+            argv.extend(["--b64", base64.b64encode(command.encode("utf-8")).decode()])
             env, grace = None, 30
         try:
             return self._run(argv, env, limit, grace)

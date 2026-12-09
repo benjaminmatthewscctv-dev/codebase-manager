@@ -529,6 +529,7 @@ WORLD_ZONES = {
     "store": {"id": "store", "label": "Brickell Market Plaza", "emoji": "🛒", "x": 18.0, "z": 22.0, "boost": {"happiness": 18, "spark": 10, "bond": 8, "xp": 8}},
     "gym": {"id": "gym", "label": "Downtown Athletic Club", "emoji": "🏋️", "x": -58.0, "z": -16.0, "boost": {"energy": 14, "spark": 20, "happiness": 12, "xp": 14}},
     "pool": {"id": "pool", "label": "Bayfront SunDeck Pool", "emoji": "🏊", "x": 96.0, "z": 102.0, "boost": {"happiness": 24, "energy": 16, "xp": 10}},
+    "sentinel_court": {"id": "sentinel_court", "label": "Sentinel Court & Log-Proof Hall", "emoji": "⚖️", "x": 56.0, "z": -96.0, "boost": {}},
     "sentinel_jail": {"id": "sentinel_jail", "label": "Sentinel Detention & Integrity Jail", "emoji": "🔒", "x": 18.0, "z": -96.0, "boost": {}},
 }
 
@@ -2943,11 +2944,17 @@ def snapshot(app, ctx):
             "roster": AGENT_ROSTER,
         }
     try:
-        from . import agent_awareness, dev_commons, megaworld_storage, office_tower, sentinel_trust
+        from . import agent_arena, agent_awareness, dev_commons, megaworld_storage, office_tower, sentinel_trust
         tower_snap = office_tower.snapshot_tower(w_snap.get("visitors"))
         sentinel_snap = sentinel_trust.owner_trust_dashboard()
+        court_snap = sentinel_trust.court_public_snapshot()
         jail_snap = sentinel_trust.jail_public_snapshot()
+        switches_snap = sentinel_trust.list_feature_switches(extra_agents=w_snap.get("visitors"))
         dev_lessons_snap = dev_commons.list_lessons()
+        capsules_res = dev_commons.list_tool_capsules()
+        capsules_snap = capsules_res[1] if isinstance(capsules_res, tuple) else capsules_res
+        arena_res = agent_arena.snapshot_arena()
+        arena_snap = arena_res[1] if isinstance(arena_res, tuple) else arena_res
         mw_storage_snap = megaworld_storage.storage_status()
         real_homes_snap = megaworld_storage.list_real_homes()
         geo_s = w_snap.get("geo_anchor") or world_sim.default_geo_anchor()
@@ -2962,8 +2969,12 @@ def snapshot(app, ctx):
     except Exception:
         tower_snap = {"floor_count": 1, "floors": [], "agent_floors": {}, "pending_requests": [], "recent_elevator": []}
         sentinel_snap = {"ok": False, "stats": {}, "users": [], "appeals": [], "quarantine": []}
+        court_snap = {"venue": {}, "waiting_docket": [], "recent_verdicts": [], "stats": {}}
         jail_snap = {"venue": {}, "active_detainees": [], "recent_rehabilitated": [], "prompts": [], "stats": {}}
+        switches_snap = {"ok": True, "switches": [], "pending_requests": [], "counts": {}}
         dev_lessons_snap = {"ok": True, "domains": {}, "total_count": 0, "lessons": []}
+        capsules_snap = {"ok": True, "total_count": 0, "capsules": []}
+        arena_snap = {"ok": True, "round": 1, "missions": []}
         mw_storage_snap = None
         real_homes_snap = []
         online_lobby_snap = {"online_count": 0, "players": []}
@@ -2978,8 +2989,12 @@ def snapshot(app, ctx):
         "lounge": lounge_view,
         "tower": tower_snap,
         "sentinel": sentinel_snap,
+        "sentinel_court": court_snap,
         "sentinel_jail": jail_snap,
+        "feature_switches": switches_snap,
         "dev_lessons": dev_lessons_snap,
+        "tool_capsules": capsules_snap,
+        "agent_arena": arena_snap,
         "megaworld_storage": mw_storage_snap,
         "real_homes": real_homes_snap,
         "online_lobby": online_lobby_snap,
@@ -4029,7 +4044,7 @@ def world_state(app, ctx):
         for p in pets_out.values():
             if isinstance(p, dict):
                 p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
-        from . import agent_awareness, dev_commons, interiors as int_mod, megaworld_storage, sentinel_trust
+        from . import agent_arena, agent_awareness, dev_commons, interiors as int_mod, megaworld_storage, sentinel_trust
         geo = w_out.get("geo_anchor") or world_sim.default_geo_anchor()
         real_homes_now = megaworld_storage.list_real_homes()
         awareness_map = {
@@ -4043,13 +4058,19 @@ def world_state(app, ctx):
                 vis["thought"] = v_sit["thought"]
                 vis["style_tag"] = v_sit["persona"]["style_tag"]
                 awareness_map[vis["name"]] = v_sit
+        cap_res = dev_commons.list_tool_capsules()
+        ar_res = agent_arena.snapshot_arena()
         return {
             "ok": True,
             "world": w_out,
             "pets": pets_out,
             "awareness": awareness_map,
+            "sentinel_court": sentinel_trust.court_public_snapshot(),
             "sentinel_jail": sentinel_trust.jail_public_snapshot(),
+            "feature_switches": sentinel_trust.list_feature_switches(extra_agents=w_out.get("visitors")),
             "dev_lessons": dev_commons.list_lessons(),
+            "tool_capsules": cap_res[1] if isinstance(cap_res, tuple) else cap_res,
+            "agent_arena": ar_res[1] if isinstance(ar_res, tuple) else ar_res,
             "real_homes": real_homes_now,
             "online_lobby": megaworld_storage.snapshot_online_lobby(geo.get("origin_lat"), geo.get("origin_lon")),
             "megaworld_storage": megaworld_storage.storage_status(),

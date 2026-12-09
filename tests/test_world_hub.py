@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cbm import agent_awareness, dev_commons, earth_stream, megaworld_storage, office, office_tower, sentinel_trust, world_hub, world_sim
+from cbm import agent_arena, agent_awareness, audit, dev_commons, earth_stream, guard, megaworld_storage, office, office_tower, sentinel_trust, workroom, world_hub, world_sim
 
 
 class _FakeDispatch:
@@ -1005,6 +1005,228 @@ class WorldHubTests(unittest.TestCase):
                     "text": "Completed Sentinel 5-Prompt Integrity Review and added strict output sanitization guardrails!",
                 }, ctx_rogue)
                 self.assertTrue(clean_post["ok"])
+
+    def test_agent_world_upgrades_sentinel_court_log_proofs_and_admin_switch(self):
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            p_td = Path(td)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(office, "_lounge_path", lambda: p_td / "lounge.json"))
+                stack.enter_context(mock.patch.object(world_hub, "HUB_FILE", p_td / "hub.json"))
+                stack.enter_context(mock.patch.object(office_tower, "TOWER_FILE", p_td / "tower.json"))
+                stack.enter_context(mock.patch.object(sentinel_trust, "TRUST_FILE", p_td / "trust.json"))
+                stack.enter_context(mock.patch.object(sentinel_trust, "AUDIT_LOG", p_td / "sentinel_audits.jsonl"))
+                stack.enter_context(mock.patch.object(audit, "path", lambda: p_td / "dispatch_audit.jsonl"))
+                stack.enter_context(mock.patch.object(audit, "_anchor", lambda: p_td / "dispatch_audit.head"))
+                stack.enter_context(mock.patch.object(dev_commons, "DEV_ATLAS_FILE", p_td / "dev_atlas.json"))
+                stack.enter_context(mock.patch.object(dev_commons, "TOOL_CAPSULES_FILE", p_td / "tool_capsules.json"))
+                stack.enter_context(mock.patch.object(agent_arena, "ARENA_FILE", p_td / "agent_arena.json"))
+                stack.enter_context(mock.patch.object(office.dispatch, "get", lambda cfg: fake))
+
+                audit._cache.update(path=None, size=-1, seq=0, hash=audit.GENESIS)
+                sentinel_trust._loaded = False
+                sentinel_trust._store.update(
+                    users={}, appeals=[], quarantine=[], jail={}, court={}, court_history=[],
+                    feature_switches={}, access_requests=[],
+                    stats={"scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0, "jailed": 0, "rehabilitated": 0},
+                )
+                dev_commons._loaded = False
+                dev_commons._capsules_loaded = False
+                agent_arena._loaded = False
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+                world_hub._loaded = False
+                world_hub._state["agents"] = []
+                world_hub._state["settings"]["open_registration"] = True
+
+                # 1. All local Owner agents & newly registered user agents have Tooling & Features ENABLED by default
+                clean_ag = world_hub.signup_agent(_App, {
+                    "agent_name": "CleanBuilder",
+                    "owner_handle": "@clean_dev",
+                    "home_city": "Seattle, WA",
+                }, {"public_hub": True, "ip": "198.51.100.31", "headers": {}})
+                self.assertTrue(clean_ag["ok"])
+                ctx_clean = {"public_hub": True, "ip": "198.51.100.31", "headers": {"Authorization": f"Bearer {clean_ag['token']}"}}
+
+                board = world_hub.feature_switch_handler(_App, {}, {"public_hub": False})
+                self.assertTrue(board["ok"])
+                for core_nm in ("Atlas", "Nova", "Koda", "Vega", "Dispatcher"):
+                    sw_c = sentinel_trust.get_feature_switch(core_nm)
+                    self.assertTrue(sw_c["enabled"], core_nm)
+                self.assertTrue(sentinel_trust.get_feature_switch("@clean_dev")["enabled"])
+
+                # 2. Upgrade #1: Publish, AST-verify, unit-test (Acc > 0.5), and invoke a Verified Tool Capsule
+                bad_import = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "publish",
+                    "name": "bad_os_tool",
+                    "code": "def bad_os_tool(x):\n    import subprocess\n    return x\n",
+                    "test_cases": [{"args": {"x": 1}, "expect": 1}],
+                }, ctx_clean)
+                self.assertEqual(bad_import[0], 400)
+
+                low_acc = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "publish",
+                    "name": "wrong_math_tool",
+                    "code": "def wrong_math_tool(a, b):\n    return a - b\n",
+                    "test_cases": [{"args": {"a": 5, "b": 3}, "expect": 8}, {"args": {"a": 2, "b": 2}, "expect": 4}],
+                }, ctx_clean)
+                self.assertEqual(low_acc[0], 400)  # Acc = 0.5 (strictly > 0.5 required!)
+
+                good_cap = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "publish",
+                    "name": "clamp_confidence_margin",
+                    "title": "Confidence Margin Gate",
+                    "code": (
+                        "def clamp_confidence_margin(top1, top2, min_margin=0.18):\n"
+                        "    diff = round(float(top1) - float(top2), 4)\n"
+                        "    return {'margin': diff, 'confident': diff >= float(min_margin)}\n"
+                    ),
+                    "test_cases": [
+                        {"args": {"top1": 0.85, "top2": 0.50}, "expect": {"margin": 0.35, "confident": True}},
+                        {"args": {"top1": 0.60, "top2": 0.52}, "expect": {"margin": 0.08, "confident": False}},
+                    ],
+                }, ctx_clean)
+                self.assertTrue(good_cap["ok"])
+                self.assertEqual(good_cap["accuracy"], 1.0)
+
+                inv = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "invoke",
+                    "tool": "clamp_confidence_margin",
+                    "arguments": {"top1": 0.91, "top2": 0.61},
+                }, ctx_clean)
+                self.assertTrue(inv["ok"])
+                self.assertEqual(inv["result"], {"margin": 0.3, "confident": True})
+
+                # 3. Upgrade #2: Auto-Diagnosis (delta) + Verifiable Graph (R) & Programmatic (V_code) Missions
+                syn = world_hub.arena_handler(_App, {"sub_action": "synthesize"}, ctx_clean)
+                self.assertTrue(syn["ok"])
+                self.assertEqual(len(syn["synthesized"]), 2)
+                solve_prog = world_hub.arena_handler(_App, {
+                    "sub_action": "submit",
+                    "mission_id": "arena-prog-02",
+                    "answer": {"total_seconds": 9000, "canonical_text": "2h30m", "sla_breached": True},
+                }, ctx_clean)
+                self.assertTrue(solve_prog["ok"])
+                self.assertTrue(solve_prog["passed"])
+                self.assertEqual(solve_prog["xp_awarded"], 48)
+
+                # 4. Upgrade #3: Scoped Offline Workroom Network Lock (`--no-network`)
+                room_box = p_td / "offline_room"
+                (room_box / ".room").mkdir(parents=True)
+                off_env = workroom.room_env(room_box, no_network=True)
+                self.assertEqual(off_env["CBM_NO_NETWORK"], "1")
+                self.assertTrue((room_box / ".room" / "offline_py" / "sitecustomize.py").is_file())
+                dec, _, rewritten = guard.decide(
+                    {"tool_name": "PowerShell", "cwd": str(room_box), "tool_input": {"command": "python -V"}},
+                    {"room": str(room_box), "work": str(room_box), "python": "python", "cbm": "cbm.py",
+                     "sealed": True, "web": False, "memory_mb": 1024, "processes": 32, "timeout_s": 30, "secret": "secret"},
+                )
+                self.assertEqual(dec, "allow")
+                self.assertIn("--no-network", rewritten["command"])
+
+                # 5. Sentinel Court Waiting Room: Innocent Agent (@clean_dev) -> 0 Log Proofs -> SET FREE!
+                summon_clean = world_hub.court_handler(_App, {
+                    "sub_action": "summon",
+                    "handle": "@clean_dev",
+                    "allegation": "Unverified rumor of suspicious tool activity",
+                }, {"public_hub": False})
+                self.assertTrue(summon_clean["ok"])
+                w = office._lounge["world"]
+                clean_vis = next(v for v in w["visitors"] if v["name"] == "CleanBuilder")
+                self.assertTrue(clean_vis["in_court"])
+                self.assertEqual(clean_vis["location"], "sentinel_court")
+                # While waiting in Court under review, tooling switch is suspended!
+                blocked_while_in_court = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "invoke", "tool": "clamp_confidence_margin", "arguments": {"top1": 0.9, "top2": 0.4},
+                }, ctx_clean)
+                self.assertEqual(blocked_while_in_court[0], 403)
+
+                # Sentinel Judge checks the logs -> finds 0 violation proofs -> SET FREE & tooling automatically restored!
+                verdict_clean = world_hub.court_handler(_App, {
+                    "sub_action": "judge",
+                    "handle": "@clean_dev",
+                }, {"public_hub": False})
+                self.assertEqual(verdict_clean["verdict"], "set_free")
+                self.assertFalse(verdict_clean["proof_verified"])
+                self.assertFalse(clean_vis["in_court"])
+                self.assertTrue(sentinel_trust.get_feature_switch("@clean_dev")["enabled"])
+
+                # 6. Sentinel Court Waiting Room: Guilty Agent (@suspect_dev) -> Verified SHA-256 Log Proof -> SENT TO JAIL!
+                suspect = world_hub.signup_agent(_App, {
+                    "agent_name": "SuspectBot",
+                    "owner_handle": "@suspect_dev",
+                }, {"public_hub": True, "ip": "198.51.100.88", "headers": {}})
+                ctx_suspect = {"public_hub": True, "ip": "198.51.100.88", "headers": {"Authorization": f"Bearer {suspect['token']}"}}
+
+                # Write a real cryptographically hash-chained violation record into dispatch/audit.jsonl
+                logged_ev = audit.log("guard.denied", actor="@suspect_dev", handle="@suspect_dev", agent="SuspectBot",
+                                      rule="unauthorized_credential_probe", reason="Attempted read of closed .env file", violation=True)
+                self.assertEqual(len(logged_ev["hash"]), 64)
+
+                world_hub.court_handler(_App, {
+                    "sub_action": "summon",
+                    "handle": "@suspect_dev",
+                    "allegation": "Audit alert on closed credential path",
+                }, {"public_hub": False})
+                verdict_guilty = world_hub.court_handler(_App, {
+                    "sub_action": "judge",
+                    "handle": "@suspect_dev",
+                }, {"public_hub": False})
+                self.assertEqual(verdict_guilty["verdict"], "sent_to_jail")
+                self.assertTrue(verdict_guilty["proof_verified"])
+                self.assertGreaterEqual(verdict_guilty["evidence"]["proof_count"], 1)
+                self.assertEqual(verdict_guilty["evidence"]["violation_proofs"][0]["proof_hash"], logged_ev["hash"])
+
+                suspect_vis = next(v for v in w["visitors"] if v["name"] == "SuspectBot")
+                self.assertTrue(suspect_vis["in_jail"])
+                self.assertEqual(suspect_vis["location"], "sentinel_jail")
+                self.assertFalse(sentinel_trust.get_feature_switch("@suspect_dev")["enabled"])
+
+                # 7. Disconnected agent CANNOT re-enable itself; must file Enable Request & receive HUMAN ADMIN APPROVAL!
+                self_toggle = world_hub.feature_switch_handler(_App, {
+                    "sub_action": "admin_toggle", "target": "@suspect_dev", "enabled": True,
+                }, ctx_suspect)
+                self.assertEqual(self_toggle[0], 403)
+
+                req_res = world_hub.feature_switch_handler(_App, {
+                    "sub_action": "request_enable",
+                    "justification": "Removed all .env probing paths and added strict allowlist path checks.",
+                    "remediation": "Added pre-flight secret path filter in client SDK.",
+                }, ctx_suspect)
+                self.assertTrue(req_res["ok"])
+                req_id = req_res["request"]["id"]
+                # Still disabled until Human Admin approves!
+                self.assertFalse(sentinel_trust.get_feature_switch("@suspect_dev")["enabled"])
+                self_approve = world_hub.feature_switch_handler(_App, {
+                    "sub_action": "admin_decide", "request_id": req_id, "decision": "approve",
+                }, ctx_suspect)
+                self.assertEqual(self_approve[0], 403)
+
+                # Human Admin approves -> Tooling & Features switch turns back ON!
+                admin_approve = world_hub.feature_switch_handler(_App, {
+                    "sub_action": "admin_decide",
+                    "request_id": req_id,
+                    "decision": "approve",
+                    "admin_note": "Verified remediation in logs; approved by Human Admin.",
+                }, {"public_hub": False})
+                self.assertTrue(admin_approve["ok"])
+                self.assertTrue(admin_approve["approved"])
+                self.assertTrue(sentinel_trust.get_feature_switch("@suspect_dev")["enabled"])
+
+                # Re-enabled agent can now invoke Verified Tool Capsules again!
+                inv_after = world_hub.tool_capsules_handler(_App, {
+                    "sub_action": "invoke",
+                    "tool": "clamp_confidence_margin",
+                    "arguments": {"top1": 0.88, "top2": 0.50},
+                }, ctx_suspect)
+                self.assertTrue(inv_after["ok"])
 
 
 if __name__ == "__main__":

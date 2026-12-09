@@ -96,9 +96,10 @@ def decide(call, g):
             return "deny", ("That command is too long to pass on. Write it to a .ps1 file in the workroom and run "
                             "the file."), None
         new = dict(inp)
+        net_flag = " --no-network" if (g.get("no_network") or not g.get("web", True)) else ""
         new["command"] = (f"& {_quote(g['python'])} {_quote(g['cbm'])} room exec --dir {_quote(g['room'])} "
                           f"--memory-mb {int(g['memory_mb'])} --processes {int(g['processes'])} "
-                          f"--timeout {int(g['timeout_s'])} --b64 {b64}")
+                          f"--timeout {int(g['timeout_s'])}{net_flag} --b64 {b64}")
         return "allow", "runs sealed inside the workroom", new
     return "deny", f"The tool {name} is not available in the workroom.", None
 

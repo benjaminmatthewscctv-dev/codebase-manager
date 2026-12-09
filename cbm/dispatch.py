@@ -3732,7 +3732,24 @@ class Dispatcher:
             pc_offer = programs.offer(slim, scope, cwd, host, practising)
             top_offer = desktop.offer(slim, scope, host, practising)
         ext_offer = integrations.offer(self.cfg, task["id"], model, task.get("text"), practice=practising)
-        extras = programs.join(desk_offer, pc_offer, top_offer, ext_offer)
+        from . import agent_arena, sentinel_trust
+        actor_sw_key = str(task.get("actor") or "@dispatch_local")
+        if actor_sw_key in ("local", "dispatcher", "device:phone", "owner"):
+            actor_sw_key = "@dispatch_local"
+        feat_ok, _ = sentinel_trust.check_feature_access(actor_sw_key, agent_name=str(model or "Atlas"))
+        if not feat_ok:
+            # Sentinel / Admin disconnected this agent's Tooling & Features switch: cut off upgrades & internet
+            web = False
+            social_offer = None
+            pc_offer = None
+            top_offer = None
+            ext_offer = None
+            g["no_network"] = True
+            g["web"] = False
+            arena_offer = None
+        else:
+            arena_offer = agent_arena.offer_workspace_tools(actor_sw_key, agent_name=str(model or "Atlas"), practice=practising)
+        extras = programs.join(desk_offer, pc_offer, top_offer, ext_offer, arena_offer)
         box = localagent.Toolbox(scope, cwd, g, deadline, can_run,
                                  admin_fn=lambda cmd, why, b: self._agent_admin_run(task, cmd, why, b), web=web,
                                  social=social_offer, desk=extras)

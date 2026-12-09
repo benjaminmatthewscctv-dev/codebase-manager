@@ -204,9 +204,21 @@ def selftest(base):
         _rm_tree(box)
 
 
-def room_env(room_dir):
+_OFFLINE_SITECUSTOMIZE = (
+    "import os, socket\n"
+    "if os.environ.get('CBM_NO_NETWORK') == '1':\n"
+    "    def _blocked(*a, **k):\n"
+    "        raise OSError('Outbound network is disabled in this deterministic offline workroom sandbox.')\n"
+    "    socket.socket.connect = _blocked\n"
+    "    socket.socket.connect_ex = _blocked\n"
+    "    socket.create_connection = _blocked\n"
+    "    socket.getaddrinfo = _blocked\n"
+)
+
+
+def room_env(room_dir, no_network=False):
     """The environment a sealed command gets: the owner's, without secrets, with temporary files and caches kept in
-    the room (everywhere else is read-only to it)."""
+    the room (everywhere else is read-only to it). When `no_network=True`, outbound Python/HTTP sockets are blocked."""
     env = plain_env()
     keep = Path(room_dir) / ".room"
     tmp, cache = keep / "tmp", keep / "cache"
@@ -217,6 +229,21 @@ def room_env(room_dir):
                 "npm_config_cache": str(cache / "npm"), "PYTHONPYCACHEPREFIX": str(cache / "pycache"),
                 "GRADLE_USER_HOME": str(cache / "gradle"), "DOTNET_CLI_HOME": str(cache / "dotnet"),
                 "CBM_ROOM_DIR": str(room_dir)})
+    if no_network:
+        offline_dir = keep / "offline_py"
+        offline_dir.mkdir(parents=True, exist_ok=True)
+        sc = offline_dir / "sitecustomize.py"
+        if not sc.is_file():
+            sc.write_text(_OFFLINE_SITECUSTOMIZE, encoding="utf-8")
+        prev_pp = env.get("PYTHONPATH") or ""
+        env["PYTHONPATH"] = str(offline_dir) + (os.pathsep + prev_pp if prev_pp else "")
+        env.update({
+            "CBM_NO_NETWORK": "1",
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "ALL_PROXY": "http://127.0.0.1:9",
+            "NO_PROXY": "",
+        })
     return env
 
 
@@ -224,13 +251,20 @@ def _shell():
     return shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
 
 
-def ps_script(command):
+def ps_script(command, no_network=False):
     """One PowerShell command as the text of a script file. Run from a file because, with a command passed on the
     command line, Windows PowerShell writes its errors as XML. The last line passes on the exit code of the last
     program the command ran. Write it with encoding "utf-8-sig"."""
+    net_guard = ""
+    if no_network:
+        net_guard = (
+            "function Invoke-WebRequest { throw 'Outbound network is disabled in this offline workroom sandbox.' }\n"
+            "function Invoke-RestMethod { throw 'Outbound network is disabled in this offline workroom sandbox.' }\n"
+            "function Start-BitsTransfer { throw 'Outbound network is disabled in this offline workroom sandbox.' }\n"
+        )
     return ("$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = "
             "New-Object System.Text.UTF8Encoding $false; $OutputEncoding = [Console]::OutputEncoding } catch {}\n"
-            + command + "\nif ($LASTEXITCODE -is [int]) { exit $LASTEXITCODE }\n")
+            + net_guard + command + "\nif ($LASTEXITCODE -is [int]) { exit $LASTEXITCODE }\n")
 
 
 def ps_argv(script_path):
@@ -243,7 +277,7 @@ def plain_env():
     return {k: v for k, v in os.environ.items() if not _ENV_DROP.search(k)}
 
 
-def exec_sealed(room_dir, command, timeout=None, limits=None):
+def exec_sealed(room_dir, command, timeout=None, limits=None, no_network=False):
     """Run one PowerShell command sealed in a room. Called only by the launcher (`cbm.py room exec`). -> exit code"""
     room_dir = Path(room_dir).resolve()
     if not (room_dir / ".room").is_dir():
@@ -255,10 +289,10 @@ def exec_sealed(room_dir, command, timeout=None, limits=None):
         cwd = str(work[0] if work else room_dir)
     f = room_dir / ".room" / "tmp" / f"cmd-{uuid.uuid4().hex[:10]}.ps1"     # a file in the room: see ps_script
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(ps_script(command), encoding="utf-8-sig")
+    f.write_text(ps_script(command, no_network=no_network), encoding="utf-8-sig")
     argv = ps_argv(f)
     try:
-        code, late = sealed.run(argv, cwd, room_env(room_dir), timeout=timeout, limits=limits)
+        code, late = sealed.run(argv, cwd, room_env(room_dir, no_network=no_network), timeout=timeout, limits=limits)
     except sealed.SealError as e:
         print(f"The sealed command could not be started: {e}", file=sys.stderr)
         return 126
@@ -836,7 +870,8 @@ def _cmd_room(a, cfg):
             sys.exit(2)
         sys.stdout.flush()
         code = exec_sealed(a.dir, command, timeout=a.timeout or None,
-                           limits={"memory_mb": a.memory_mb, "processes": a.processes})
+                           limits={"memory_mb": a.memory_mb, "processes": a.processes},
+                           no_network=bool(getattr(a, "no_network", False)))
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(code if 0 <= code < 256 else 1)
@@ -886,4 +921,5 @@ def add_cli(subparsers):
     p.add_argument("--timeout", type=float, default=0)
     p.add_argument("--memory-mb", type=int, default=DEFAULTS["workroom_memory_mb"])
     p.add_argument("--processes", type=int, default=DEFAULTS["workroom_processes"])
+    p.add_argument("--no-network", action="store_true", help="exec: block outbound network sockets in the sealed room")
     return {"room": _cmd_room}

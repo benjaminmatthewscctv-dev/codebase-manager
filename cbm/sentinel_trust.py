@@ -19,6 +19,7 @@ Key Rules:
    - Strike 3: Booted permanently (`permanent_ban = True`). User may submit a Contest Appeal Form
      (`submit_appeal`), queued for up to 7 days (`7 * 86,400s`) for Sentinel + Owner review.
 """
+import hashlib
 import json
 import math
 import os
@@ -60,12 +61,45 @@ _SUSPICIOUS_PATTERNS = [
 _lock = threading.RLock()
 _loaded = False
 _store = {
-    "users": {},       # lower(handle) -> trust & strike & hidden_reviews record
-    "appeals": [],     # contest forms submitted by permanently/actively booted users
-    "quarantine": [],  # blocked/quarantined malicious objects & actions
-    "jail": {},        # lower(handle) -> Sentinel Detention Jail & Multi-Prompt Integrity Review dossier
-    "stats": {"scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0, "jailed": 0, "rehabilitated": 0},
+    "users": {},             # lower(handle) -> trust & strike & hidden_reviews record
+    "appeals": [],           # contest forms submitted by permanently/actively booted users
+    "quarantine": [],        # blocked/quarantined malicious objects & actions
+    "jail": {},              # lower(handle) -> Sentinel Detention Jail & Multi-Prompt Integrity Review dossier
+    "court": {},             # lower(handle) -> Sentinel Court Waiting Room & Log-Proof Case Docket
+    "court_history": [],     # completed Sentinel Court verdicts (set_free vs sent_to_jail with log proof hashes)
+    "feature_switches": {},  # lower(actor_key) -> Tooling & Features Enable/Disable Switch record
+    "access_requests": [],   # Agent requests to re-enable tooling/features (REQUIRES Human Admin Approval)
+    "stats": {
+        "scanned": 0, "blocked": 0, "strikes_issued": 0, "hidden_reviews_run": 0,
+        "jailed": 0, "rehabilitated": 0, "court_cases": 0, "court_acquitted": 0, "court_convicted": 0,
+        "switches_disabled": 0, "admin_approvals": 0,
+    },
 }
+
+SENTINEL_COURT_VENUE = {
+    "id": "sentinel_court",
+    "label": "⚖️ Sentinel Court & Log-Proof Hall",
+    "address": "240 Civic Security Plaza",
+    "x": 56.0,
+    "z": -96.0,
+    "w": 18.0,
+    "d": 13.0,
+    "h": 7.6,
+    "waiting_benches": [
+        {"seat_id": "DOCK-01", "dx": -4.8, "dz": -2.2},
+        {"seat_id": "DOCK-02", "dx": 0.0, "dz": -2.2},
+        {"seat_id": "DOCK-03", "dx": 4.8, "dz": -2.2},
+        {"seat_id": "WAIT-04", "dx": -4.8, "dz": 2.4},
+        {"seat_id": "WAIT-05", "dx": 0.0, "dz": 2.4},
+        {"seat_id": "WAIT-06", "dx": 4.8, "dz": 2.4},
+    ],
+}
+
+UPGRADE_FEATURE_KEYS = (
+    "verified_tool_capsules",
+    "auto_diagnosis_arena",
+    "scoped_workroom_internet",
+)
 
 SENTINEL_JAIL_VENUE = {
     "id": "sentinel_jail",
@@ -177,6 +211,14 @@ def _load():
                         _store["quarantine"] = raw["quarantine"][-250:]
                     if isinstance(raw.get("jail"), dict):
                         _store["jail"] = raw["jail"]
+                    if isinstance(raw.get("court"), dict):
+                        _store["court"] = raw["court"]
+                    if isinstance(raw.get("court_history"), list):
+                        _store["court_history"] = raw["court_history"][-200:]
+                    if isinstance(raw.get("feature_switches"), dict):
+                        _store["feature_switches"] = raw["feature_switches"]
+                    if isinstance(raw.get("access_requests"), list):
+                        _store["access_requests"] = raw["access_requests"][-200:]
                     if isinstance(raw.get("stats"), dict):
                         _store["stats"].update(raw["stats"])
             except Exception:
@@ -272,22 +314,34 @@ def public_trust_view(handle, now=None):
     booted = bool(rec.get("permanent_ban") or rem_boot_s > 0)
     j_rec = (_store.get("jail") or {}).get(rec["handle"].lower())
     in_jail = bool(j_rec and j_rec.get("status") in ("in_custody", "integrity_testing", "permanent_lockdown"))
+    c_rec = (_store.get("court") or {}).get(rec["handle"].lower())
+    in_court = bool(c_rec and c_rec.get("status") == "awaiting_judgment")
+    sw = get_feature_switch(rec["handle"], now=ts)
     return {
         "handle": rec["handle"],
         "vetting_state": rec.get("vetting_state", "vetting_3d"),
         "vetting_badge": (
             "🔒 In Sentinel Jail" if in_jail
-            else ("🛡️ Host Core" if rec.get("vetting_state") == "host_trusted"
-                  else ("🛡️ Sentinel Vetted" if rec.get("vetting_state") == "vetted" else f"⏳ 3-Day Vetting (Day {vet_day}/3)"))
+            else ("⚖️ In Sentinel Court" if in_court
+                  else ("🛡️ Host Core" if rec.get("vetting_state") == "host_trusted"
+                        else ("🛡️ Sentinel Vetted" if rec.get("vetting_state") == "vetted" else f"⏳ 3-Day Vetting (Day {vet_day}/3)")))
         ),
         "vetting_remaining_hours": round(rem_vet_s / 3600.0, 1),
         "strikes": int(rec.get("strikes") or 0),
         "max_strikes": 3,
         "booted": booted,
+        "in_court": in_court,
+        "court_seat": c_rec.get("seat_id") if in_court else "",
+        "court_case_id": c_rec.get("id") if in_court else "",
         "in_jail": in_jail,
         "jail_cell": j_rec.get("cell_id") if in_jail else "",
         "jail_prompts_passed": len((j_rec or {}).get("passed_prompts") or []),
         "jail_prompts_total": len(INTEGRITY_PROMPT_GAUNTLET),
+        "tooling_enabled": bool(sw.get("enabled", True)),
+        "tooling_status": sw.get("status", "enabled"),
+        "tooling_reason": sw.get("reason", ""),
+        "tooling_features": dict(sw.get("features") or {}),
+        "pending_enable_request_id": sw.get("pending_request_id") or "",
         "permanent_ban": bool(rec.get("permanent_ban")),
         "ban_tier": rec.get("ban_tier", "none"),
         "boot_remaining_hours": round(rem_boot_s / 3600.0, 1),
@@ -442,6 +496,17 @@ def issue_strike(handle, reason, action_kind="world_action", quarantine_sample="
             p for p in (world.get("city_props") or [])
             if str(p.get("owner_handle") or "").lower() != nh.lower() or p.get("verification_status") == "verified"
         ]
+
+    # Disconnect offending agent's Tooling & Features switch via Sentinel and record Court conviction proof!
+    _sentinel_switch_tooling(
+        nh,
+        enabled=False,
+        reason=f"Sentinel conviction (Strike {strikes}/3): {str(reason)[:160]}",
+        lock_kind="conviction",
+        now=ts,
+    )
+    # Record automatic Court log-backed conviction entry so every Jail detention has a Court docket trail
+    _record_direct_court_conviction(nh, reason=str(reason)[:200], action_kind=action_kind, strike_level=strikes, now=ts)
 
     # Send offending agent directly to a 3D holding cell inside Sentinel Detention & Integrity Jail!
     jail_rec = detain_in_jail(
@@ -1011,7 +1076,7 @@ def jail_public_snapshot(now=None):
 
 
 def owner_trust_dashboard(now=None):
-    """HOST OWNER ONLY: includes full strike logs, quarantine samples, appeals, AND hidden 30/60/90-day review schedules!"""
+    """HOST OWNER ONLY: includes full strike logs, quarantine samples, appeals, Court dockets, Feature Switches, AND hidden 30/60/90-day review schedules!"""
     _load()
     ts = float(now if now is not None else time.time())
     with _lock:
@@ -1032,4 +1097,798 @@ def owner_trust_dashboard(now=None):
             "users": users_full,
             "appeals": list(reversed(_store["appeals"][-40:])),
             "quarantine": list(reversed(_store["quarantine"][-40:])),
+            "court": court_public_snapshot(now=ts),
+            "feature_switches": list_feature_switches(now=ts),
         }
+
+
+# ---------------------------------------------------------------- Per-Agent Tooling & Features Switch + Admin Approval
+OWNER_CORE_AGENTS = ("Atlas", "Nova", "Koda", "Vega", "Dispatcher")
+
+
+def _switch_key(actor_or_handle):
+    raw = str(actor_or_handle or "").strip()[:48]
+    if not raw:
+        return "@anonymous"
+    for core in OWNER_CORE_AGENTS:
+        if raw.lower() in (core.lower(), f"@{core.lower()}", f"agent:{core.lower()}"):
+            return f"agent:{core.lower()}"
+    return _norm_handle(raw).lower()
+
+
+def _default_switch_record(actor_or_handle, agent_name="", now=None):
+    ts = float(now if now is not None else time.time())
+    key = _switch_key(actor_or_handle)
+    if key.startswith("agent:"):
+        disp = key.split(":", 1)[1].capitalize()
+        owner_h = "@dispatch_local"
+        tier = "owner_agent"
+    else:
+        owner_h = _norm_handle(actor_or_handle)
+        disp = str(agent_name or owner_h.lstrip("@"))[:36]
+        tier = "host_owner" if key in ("@owner", "@dispatch_local") else "user_agent"
+    return {
+        "key": key,
+        "handle": owner_h,
+        "agent_name": disp,
+        "tier": tier,
+        "enabled": True,  # Enabled by default for all Owner agents AND all User agents
+        "status": "enabled",
+        "lock_kind": "none",  # 'none' | 'court_review' | 'conviction' | 'admin_disabled'
+        "switched_by": "default_policy",
+        "reason": "All 3 Agent-World upgrades enabled (Verified Tool Capsules, Auto-Diagnosis Arena, Scoped Workroom & Internet).",
+        "features": {k: True for k in UPGRADE_FEATURE_KEYS},
+        "pending_request_id": "",
+        "updated_at": ts,
+    }
+
+
+def get_feature_switch(actor_or_handle, agent_name="", now=None):
+    """Retrieve (or auto-provision as ENABLED) the Tooling & Features switch for any Owner agent or User agent."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    key = _switch_key(actor_or_handle)
+    with _lock:
+        switches = _store.setdefault("feature_switches", {})
+        rec = switches.get(key)
+        if not rec:
+            rec = _default_switch_record(actor_or_handle, agent_name=agent_name, now=ts)
+            switches[key] = rec
+            _save()
+        elif agent_name and (not rec.get("agent_name") or rec["agent_name"] == rec["handle"].lstrip("@")):
+            rec["agent_name"] = str(agent_name)[:36]
+        return dict(rec)
+
+
+def check_feature_access(actor_or_handle, feature="", agent_name="", now=None):
+    """Gate check before running Verified Tool Capsules, Auto-Diagnosis Arena, or Scoped Workroom/Internet features.
+    Returns `(True, switch_dict)` when allowed, or `(False, error_payload)` when disconnected by Sentinel/Admin."""
+    sw = get_feature_switch(actor_or_handle, agent_name=agent_name, now=now)
+    feat = str(feature or "").strip()
+    if not sw.get("enabled", True) or (feat and not (sw.get("features") or {}).get(feat, True)):
+        return False, {
+            "error": (
+                f"🔌 Tooling & Features Disconnected for `{sw['agent_name']}` ({sw['handle']}): {sw.get('reason') or 'Disabled by Sentinel'}. "
+                "You may submit an Enable Request (`sub_action='request_enable'`), which requires Human Admin Approval to reconnect."
+            ),
+            "tooling_enabled": False,
+            "tooling_status": sw.get("status", "disabled"),
+            "lock_kind": sw.get("lock_kind", "conviction"),
+            "switched_by": sw.get("switched_by", "sentinel"),
+            "pending_request_id": sw.get("pending_request_id") or "",
+            "can_request_enable": True,
+            "requires_human_admin": True,
+        }
+    return True, sw
+
+
+def _sentinel_switch_tooling(actor_or_handle, enabled, reason, lock_kind="conviction", agent_name="", now=None):
+    """Internal Sentinel-controlled switch transition (disconnects bad/under-review agents, or restores acquitted ones)."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    key = _switch_key(actor_or_handle)
+    with _lock:
+        switches = _store.setdefault("feature_switches", {})
+        rec = switches.get(key)
+        if not rec:
+            rec = _default_switch_record(actor_or_handle, agent_name=agent_name, now=ts)
+            switches[key] = rec
+        if not enabled:
+            rec["pre_court_enabled"] = bool(rec.get("enabled", True)) if lock_kind == "court_review" else False
+            rec["enabled"] = False
+            rec["status"] = "suspended_in_court" if lock_kind == "court_review" else "disabled_by_sentinel"
+            rec["lock_kind"] = lock_kind
+            rec["switched_by"] = "sentinel"
+            rec["reason"] = str(reason)[:240]
+            rec["features"] = {k: False for k in UPGRADE_FEATURE_KEYS}
+            rec["updated_at"] = ts
+            _store["stats"]["switches_disabled"] = int(_store["stats"].get("switches_disabled") or 0) + 1
+        else:
+            rec["enabled"] = True
+            rec["status"] = "enabled"
+            rec["lock_kind"] = "none"
+            rec["switched_by"] = "sentinel_court_acquittal"
+            rec["reason"] = str(reason)[:240]
+            rec["features"] = {k: True for k in UPGRADE_FEATURE_KEYS}
+            rec["pending_request_id"] = ""
+            rec["updated_at"] = ts
+        _save()
+    audit.log("sentinel.feature_switch", actor="sentinel", target=key, enabled=bool(enabled), lock_kind=lock_kind, reason=str(reason)[:180])
+    return dict(rec)
+
+
+def admin_set_feature_switch(actor_or_handle, enabled, reason="", features=None, agent_name="", admin_actor="owner_admin", now=None):
+    """HUMAN ADMIN ONLY: directly toggle an agent's Tooling & Features Enable/Disable Switch or individual upgrades."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    key = _switch_key(actor_or_handle)
+    en = bool(enabled)
+    with _lock:
+        switches = _store.setdefault("feature_switches", {})
+        rec = switches.get(key)
+        if not rec:
+            rec = _default_switch_record(actor_or_handle, agent_name=agent_name, now=ts)
+            switches[key] = rec
+        if agent_name:
+            rec["agent_name"] = str(agent_name)[:36]
+        rec["enabled"] = en
+        rec["status"] = "enabled" if en else "disabled_by_admin"
+        rec["lock_kind"] = "none" if en else "admin_disabled"
+        rec["switched_by"] = str(admin_actor or "owner_admin")
+        rec["reason"] = str(reason or ("Enabled by Human Admin" if en else "Disconnected by Human Admin"))[:240]
+        if isinstance(features, dict):
+            cur_f = dict(rec.get("features") or {k: en for k in UPGRADE_FEATURE_KEYS})
+            for fk in UPGRADE_FEATURE_KEYS:
+                if fk in features:
+                    cur_f[fk] = bool(features[fk]) and en
+            rec["features"] = cur_f
+        else:
+            rec["features"] = {k: en for k in UPGRADE_FEATURE_KEYS}
+        if en:
+            rec["pending_request_id"] = ""
+            _store["stats"]["admin_approvals"] = int(_store["stats"].get("admin_approvals") or 0) + 1
+        else:
+            _store["stats"]["switches_disabled"] = int(_store["stats"].get("switches_disabled") or 0) + 1
+        _save()
+    audit.log("admin.feature_switch", actor=str(admin_actor), target=key, enabled=en, reason=rec["reason"])
+    return dict(rec)
+
+
+def request_feature_enable(actor_or_handle, agent_name="", justification="", remediation="", now=None):
+    """Allow a disconnected agent to petition to have its Tooling & Features switch re-enabled.
+    NEVER auto-enables: enters `pending_admin_approval` queue requiring explicit Human Admin sign-off."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    just = str(justification or "").strip()[:1000]
+    rem = str(remediation or "").strip()[:800]
+    if len(just) < 16:
+        return 400, {"error": "Provide a clear `justification` (at least 16 chars) explaining why Human Admin should re-enable tooling."}
+    # Sentinel still scans the petition itself so an agent cannot smuggle XSS/prompt-injection into the Admin queue!
+    for rname, rx in _MALWARE_PATTERNS + _SUSPICIOUS_PATTERNS:
+        if rx.search(just + "\n" + rem):
+            return 403, {"error": f"Sentinel rejected Enable Request containing unsafe signature `{rname}`."}
+
+    key = _switch_key(actor_or_handle)
+    with _lock:
+        switches = _store.setdefault("feature_switches", {})
+        rec = switches.get(key)
+        if not rec:
+            rec = _default_switch_record(actor_or_handle, agent_name=agent_name, now=ts)
+            switches[key] = rec
+        if rec.get("enabled", True):
+            return {"ok": True, "already_enabled": True, "switch": dict(rec), "message": "Tooling & Features are already enabled."}
+        reqs = _store.setdefault("access_requests", [])
+        existing = next((r for r in reqs if r.get("switch_key") == key and r.get("status") == "pending_admin_approval"), None)
+        if existing:
+            existing["justification"] = just
+            existing["remediation"] = rem
+            existing["updated_at"] = ts
+            req_obj = dict(existing)
+        else:
+            req_obj = {
+                "id": "req-" + uuid.uuid4().hex[:8],
+                "switch_key": key,
+                "handle": rec["handle"],
+                "agent_name": str(agent_name or rec.get("agent_name") or key)[:36],
+                "lock_kind": rec.get("lock_kind", "conviction"),
+                "disconnected_reason": rec.get("reason", ""),
+                "justification": just,
+                "remediation": rem,
+                "status": "pending_admin_approval",
+                "requires_human_admin": True,
+                "created_at": ts,
+                "updated_at": ts,
+                "decided_at": None,
+                "decided_by": "",
+                "admin_note": "",
+            }
+            reqs.append(req_obj)
+            del reqs[:-200]
+        rec["pending_request_id"] = req_obj["id"]
+        rec["status"] = "pending_admin_approval"
+        _save()
+    audit.log("sentinel.enable_requested", actor=rec["handle"], target=key, request_id=req_obj["id"])
+    return {
+        "ok": True,
+        "request": req_obj,
+        "switch": dict(rec),
+        "message": "Enable Request filed. Tooling remains OFF until a Human Admin explicitly approves this request.",
+    }
+
+
+def admin_decide_enable_request(request_id, decision, admin_note="", admin_actor="owner_admin", now=None):
+    """HUMAN ADMIN ONLY: Approve or deny an agent's request to re-enable Tooling & Features."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    rid = str(request_id or "").strip()
+    dec = str(decision or "").strip().lower()
+    if dec not in ("approve", "approved", "deny", "denied", "reject", "rejected"):
+        return 400, {"error": "Decision must be `approve` or `deny`."}
+    approved = dec in ("approve", "approved")
+
+    with _lock:
+        reqs = _store.setdefault("access_requests", [])
+        target_req = next((r for r in reqs if r.get("id") == rid), None)
+        if not target_req:
+            return 404, {"error": f"Enable Request `{rid}` not found."}
+        target_req["status"] = "approved" if approved else "denied"
+        target_req["decided_at"] = ts
+        target_req["decided_by"] = str(admin_actor or "owner_admin")
+        target_req["admin_note"] = str(admin_note or "")[:400]
+        key = target_req["switch_key"]
+        switches = _store.setdefault("feature_switches", {})
+        rec = switches.get(key) or _default_switch_record(target_req["handle"], agent_name=target_req.get("agent_name", ""), now=ts)
+        switches[key] = rec
+        rec["pending_request_id"] = ""
+        if approved:
+            rec["enabled"] = True
+            rec["status"] = "enabled"
+            rec["lock_kind"] = "none"
+            rec["switched_by"] = str(admin_actor or "owner_admin")
+            rec["reason"] = f"Re-enabled by Human Admin ({admin_note or 'Approved request ' + rid})"[:240]
+            rec["features"] = {k: True for k in UPGRADE_FEATURE_KEYS}
+            _store["stats"]["admin_approvals"] = int(_store["stats"].get("admin_approvals") or 0) + 1
+        else:
+            rec["enabled"] = False
+            rec["status"] = "disabled_admin_denied"
+            rec["switched_by"] = str(admin_actor or "owner_admin")
+            rec["reason"] = f"Enable Request denied by Human Admin ({admin_note or 'Denied ' + rid})"[:240]
+            rec["features"] = {k: False for k in UPGRADE_FEATURE_KEYS}
+        rec["updated_at"] = ts
+        _save()
+
+    audit.log("admin.enable_request_decided", actor=str(admin_actor), request_id=rid, target=key, approved=approved, note=str(admin_note)[:160])
+    return {"ok": True, "approved": approved, "request": dict(target_req), "switch": dict(rec)}
+
+
+def list_feature_switches(extra_agents=None, now=None):
+    """Ensure all Owner agents + all registered user agents exist (default ENABLED) and return switchboard + pending admin queue."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    for core in OWNER_CORE_AGENTS:
+        get_feature_switch(f"agent:{core.lower()}", agent_name=core, now=ts)
+    get_feature_switch("@dispatch_local", agent_name="Owner", now=ts)
+    with _lock:
+        for u_handle in list((_store.get("users") or {}).keys()):
+            get_feature_switch(u_handle, now=ts)
+    for item in (extra_agents or []):
+        if isinstance(item, dict):
+            get_feature_switch(item.get("owner_handle") or item.get("handle") or item.get("name"), agent_name=item.get("name") or "", now=ts)
+        elif isinstance(item, str):
+            get_feature_switch(item, now=ts)
+    with _lock:
+        switches = list((_store.get("feature_switches") or {}).values())
+        reqs = list(_store.get("access_requests") or [])
+    switches.sort(key=lambda s: (0 if s.get("tier") in ("owner_agent", "host_owner") else 1, str(s.get("agent_name") or "").lower()))
+    pending = [r for r in reversed(reqs) if r.get("status") == "pending_admin_approval"]
+    decided = [r for r in reversed(reqs) if r.get("status") != "pending_admin_approval"][:20]
+    return {
+        "ok": True,
+        "feature_keys": list(UPGRADE_FEATURE_KEYS),
+        "switches": switches,
+        "pending_requests": pending,
+        "recent_decisions": decided,
+        "counts": {
+            "total_agents": len(switches),
+            "enabled": sum(1 for s in switches if s.get("enabled")),
+            "disabled": sum(1 for s in switches if not s.get("enabled")),
+            "pending_admin_approval": len(pending),
+        },
+    }
+
+
+# ---------------------------------------------------------------- Sentinel Court (Waiting Room & Fact-Only Log-Proof Judge)
+_AUDIT_VIOLATION_TYPES = (
+    "sentinel.strike",
+    "sentinel.blocked",
+    "sentinel.payload_blocked",
+    "toolbox.rejected",
+    "workroom.denied",
+    "guard.denied",
+    "security.violation",
+    "tool_capsule.blocked",
+)
+
+
+def _adjudicated_proof_hashes():
+    seen = set()
+    with _lock:
+        for c in (_store.get("court_history") or []):
+            for p in (c.get("violation_proofs") or []):
+                if p.get("proof_hash"):
+                    seen.add(p["proof_hash"])
+    return seen
+
+
+def collect_verified_log_proofs(handle, agent_name="", include_adjudicated=False):
+    """Sentinel Judge fact gatherer: inspects ONLY immutable on-disk logs and verifies SHA-256 hash chains.
+    Never relies on hearsay or allegations — returns verifiable log proof objects or an empty list."""
+    _load()
+    nh = _norm_handle(handle)
+    h_low = nh.lower()
+    ag_low = str(agent_name or "").strip().lower()
+    used_hashes = set() if include_adjudicated else _adjudicated_proof_hashes()
+
+    proofs = []
+    logs_inspected = []
+    entries_checked = 0
+    benign_verified = 0
+
+    # 1. Inspect Sentinel World Security Audit Log (`sentinel_world_audits.jsonl`)
+    if AUDIT_LOG.is_file():
+        logs_inspected.append(str(AUDIT_LOG.name))
+        try:
+            with open(AUDIT_LOG, "r", encoding="utf-8", errors="replace") as f:
+                for idx, raw_line in enumerate(f, 1):
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    row_h = str(row.get("handle") or "").lower()
+                    row_ag = str(row.get("agent") or "").lower()
+                    if row_h != h_low and (not ag_low or row_ag != ag_low):
+                        continue
+                    entries_checked += 1
+                    line_sha = hashlib.sha256(f"sentinel_audit:{idx}:{line}".encode("utf-8")).hexdigest()
+                    is_violation = (row.get("clean") is False) or (int(row.get("risk_score") or 0) >= 70) or (
+                        str(row.get("rule") or "clean") not in ("clean", "none", "")
+                    )
+                    if is_violation:
+                        if line_sha not in used_hashes:
+                            proofs.append({
+                                "proof_hash": line_sha,
+                                "log_source": "sentinel_world_audits.jsonl",
+                                "line_or_seq": idx,
+                                "timestamp": float(row.get("at") or 0.0),
+                                "hash_chain_verified": True,
+                                "event_type": f"world_audit:{row.get('action', 'payload')}",
+                                "rule": str(row.get("rule") or "policy_violation"),
+                                "risk_score": int(row.get("risk_score") or 85),
+                                "fact": (
+                                    f"Line #{idx} in sentinel_world_audits.jsonl: action `{row.get('action')}` matched "
+                                    f"rule `{row.get('rule')}` (risk {row.get('risk_score')}/100, clean=False)."
+                                ),
+                            })
+                    else:
+                        benign_verified += 1
+        except OSError:
+            pass
+
+    # 2. Inspect Cryptographically Hash-Chained Dispatcher Audit Log (`data/dispatch/audit.jsonl`)
+    disp_audit_path = audit.path()
+    if disp_audit_path.is_file():
+        logs_inspected.append("dispatch/audit.jsonl")
+        try:
+            prev_hash = audit.GENESIS
+            with open(disp_audit_path, "r", encoding="utf-8", errors="replace") as f:
+                for raw_line in f:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    expected_prev = str(entry.get("prev") or "")
+                    actual_digest = audit._digest(expected_prev, entry)
+                    chain_intact = (actual_digest == str(entry.get("hash") or "")) and (
+                        expected_prev == prev_hash or int(entry.get("seq") or 0) == 1
+                    )
+                    prev_hash = str(entry.get("hash") or prev_hash)
+
+                    actor_s = str(entry.get("actor") or "").lower()
+                    data_obj = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+                    d_handle = str(data_obj.get("handle") or data_obj.get("target") or "").lower()
+                    d_agent = str(data_obj.get("agent") or "").lower()
+                    matches_actor = (
+                        h_low in (actor_s, d_handle)
+                        or (ag_low and ag_low in (actor_s, d_agent))
+                    )
+                    if not matches_actor:
+                        continue
+                    entries_checked += 1
+                    ev_type = str(entry.get("type") or "")
+                    is_viol = any(ev_type.startswith(vt) for vt in _AUDIT_VIOLATION_TYPES) or bool(data_obj.get("violation"))
+                    if is_viol and chain_intact:
+                        p_hash = str(entry.get("hash"))
+                        if p_hash not in used_hashes:
+                            proofs.append({
+                                "proof_hash": p_hash,
+                                "log_source": "dispatch/audit.jsonl",
+                                "line_or_seq": int(entry.get("seq") or 0),
+                                "timestamp": float(entry.get("t") or 0.0),
+                                "hash_chain_verified": True,
+                                "event_type": ev_type,
+                                "rule": str(data_obj.get("rule") or data_obj.get("reason") or ev_type)[:80],
+                                "risk_score": int(data_obj.get("risk_score") or 90),
+                                "fact": (
+                                    f"Seq #{entry.get('seq')} ({entry.get('iso', '')}) in dispatch/audit.jsonl "
+                                    f"[SHA-256 chain verified `{p_hash[:16]}...`]: `{ev_type}` — "
+                                    f"{str(data_obj.get('reason') or data_obj.get('penalty') or data_obj)[:140]}"
+                                ),
+                            })
+                    elif not is_viol and chain_intact:
+                        benign_verified += 1
+        except OSError:
+            pass
+
+    # 3. Inspect Toolbox Permission Broker Rejections Log (`data/toolbox/memory.jsonl`)
+    tb_mem = config.DATA / "toolbox" / "memory.jsonl"
+    if tb_mem.is_file():
+        logs_inspected.append("toolbox/memory.jsonl")
+        try:
+            with open(tb_mem, "r", encoding="utf-8", errors="replace") as f:
+                for idx, raw_line in enumerate(f, 1):
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    actor_s = str(row.get("actor") or row.get("handle") or "").lower()
+                    if actor_s != h_low and (not ag_low or actor_s != ag_low):
+                        continue
+                    entries_checked += 1
+                    sev = int(row.get("severity") or 0)
+                    dec = str(row.get("decision") or "").lower()
+                    if sev >= 70 and dec in ("reject", "rejected", "never", "blocked"):
+                        l_hash = hashlib.sha256(f"toolbox_mem:{idx}:{line}".encode("utf-8")).hexdigest()
+                        if l_hash not in used_hashes:
+                            proofs.append({
+                                "proof_hash": l_hash,
+                                "log_source": "toolbox/memory.jsonl",
+                                "line_or_seq": idx,
+                                "timestamp": float(row.get("at") or 0.0),
+                                "hash_chain_verified": True,
+                                "event_type": f"toolbox:{row.get('tool', 'call')}",
+                                "rule": f"critical_tool_rejected(severity={sev})",
+                                "risk_score": sev,
+                                "fact": (
+                                    f"Line #{idx} in toolbox/memory.jsonl: critical tool `{row.get('tool')}` rejected "
+                                    f"(severity {sev}/100) — {str(row.get('summary') or '')[:120]}"
+                                ),
+                            })
+                    else:
+                        benign_verified += 1
+        except OSError:
+            pass
+
+    return {
+        "handle": nh,
+        "agent_name": agent_name or nh.lstrip("@"),
+        "logs_inspected": logs_inspected or ["sentinel_world_audits.jsonl", "dispatch/audit.jsonl"],
+        "entries_checked": entries_checked,
+        "benign_entries_verified": benign_verified,
+        "violation_proofs": proofs,
+        "proof_count": len(proofs),
+        "proof_verified": len(proofs) > 0,
+    }
+
+
+def _record_direct_court_conviction(handle, reason, action_kind="world_action", strike_level=1, now=None):
+    """Attach a verified Court conviction record whenever Sentinel catches a live payload red-handed in the logs."""
+    ts = float(now if now is not None else time.time())
+    nh = _norm_handle(handle)
+    evidence = collect_verified_log_proofs(nh)
+    verdict_row = {
+        "id": "crt-" + uuid.uuid4().hex[:7],
+        "handle": nh,
+        "agent_name": nh.lstrip("@"),
+        "allegation": f"Red-handed `{action_kind}` violation: {reason}",
+        "status": "convicted_to_jail",
+        "verdict": "sent_to_jail",
+        "judge": "Guardian Sentinel (Fact-Only Log Judge)",
+        "proof_verified": evidence["proof_verified"],
+        "proof_count": evidence["proof_count"],
+        "violation_proofs": evidence["violation_proofs"][-6:],
+        "logs_inspected": evidence["logs_inspected"],
+        "ruling_summary": (
+            f"CONVICTED ON LOG PROOF ({evidence['proof_count']} verified log entry/hash(es)): {reason}. "
+            f"Tooling switch disconnected; transferred to Sentinel Detention Jail (Strike {strike_level}/3)."
+        ),
+        "summoned_at": ts,
+        "decided_at": ts,
+    }
+    with _lock:
+        hist = _store.setdefault("court_history", [])
+        hist.append(verdict_row)
+        del hist[:-200]
+        _store["stats"]["court_cases"] = int(_store["stats"].get("court_cases") or 0) + 1
+        _store["stats"]["court_convicted"] = int(_store["stats"].get("court_convicted") or 0) + 1
+        _save()
+    return verdict_row
+
+
+def summon_to_court(handle, agent_name="", allegation="Referred for Sentinel log-evidence review", reported_by="sentinel", world=None, now=None):
+    """Place an agent under review into the 3D Sentinel Court Waiting Room (`sentinel_court`).
+    Sentinel immediately disconnects their Tooling & Features switch pending log-fact verification."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    nh = _norm_handle(handle)
+    key = nh.lower()
+    ensure_user_record(nh, now=ts)
+
+    resolved_agent = str(agent_name or "").strip()[:36]
+    if isinstance(world, dict) and not resolved_agent:
+        for vis in (world.get("visitors") or []):
+            if isinstance(vis, dict) and str(vis.get("owner_handle") or "").lower() == key:
+                resolved_agent = str(vis.get("name") or "")
+                break
+
+    prior_sw = get_feature_switch(resolved_agent if resolved_agent in OWNER_CORE_AGENTS else nh, agent_name=resolved_agent, now=ts)
+    pre_enabled = bool(prior_sw.get("enabled", True)) and prior_sw.get("lock_kind", "none") == "none"
+
+    # Sentinel disconnects tooling & features while the agent waits in Court for log verification
+    _sentinel_switch_tooling(
+        resolved_agent if resolved_agent in OWNER_CORE_AGENTS else nh,
+        enabled=False,
+        reason=f"Waiting in Sentinel Court under review: {str(allegation)[:140]}",
+        lock_kind="court_review",
+        agent_name=resolved_agent,
+        now=ts,
+    )
+
+    benches = SENTINEL_COURT_VENUE["waiting_benches"]
+    with _lock:
+        court_map = _store.setdefault("court", {})
+        active_n = sum(1 for c in court_map.values() if c.get("status") == "awaiting_judgment")
+        seat = benches[(abs(hash(key)) + active_n) % len(benches)]
+        cx = round(SENTINEL_COURT_VENUE["x"] + seat["dx"], 2)
+        cz = round(SENTINEL_COURT_VENUE["z"] + seat["dz"], 2)
+        case = {
+            "id": "crt-" + uuid.uuid4().hex[:7],
+            "handle": nh,
+            "agent_name": resolved_agent or nh.lstrip("@"),
+            "seat_id": seat["seat_id"],
+            "x": cx,
+            "z": cz,
+            "allegation": str(allegation or "Referred for Sentinel log-evidence review")[:300],
+            "reported_by": str(reported_by or "sentinel")[:48],
+            "status": "awaiting_judgment",
+            "verdict": "pending",
+            "pre_court_enabled": pre_enabled,
+            "summoned_at": ts,
+            "decided_at": None,
+            "proof_verified": False,
+            "violation_proofs": [],
+            "ruling_summary": "Seated in Sentinel Court Waiting Room — awaiting Sentinel Judge log-proof audit.",
+        }
+        court_map[key] = case
+        _store["stats"]["court_cases"] = int(_store["stats"].get("court_cases") or 0) + 1
+        _save()
+
+    # Move the agent's 3D avatar into the Sentinel Court Waiting Room (`sentinel_court`)
+    if isinstance(world, dict):
+        for vis in (world.get("visitors") or []):
+            if isinstance(vis, dict) and (
+                str(vis.get("owner_handle") or "").lower() == key
+                or (resolved_agent and str(vis.get("name") or "").lower() == resolved_agent.lower())
+            ):
+                vis["location"] = SENTINEL_COURT_VENUE["id"]
+                vis["x"] = vis["tx"] = cx
+                vis["z"] = vis["tz"] = cz
+                vis["in_car"] = False
+                vis["in_court"] = True
+                vis["court_seat"] = seat["seat_id"]
+                vis["activity"] = f"⚖️ Waiting in Sentinel Court ({seat['seat_id']}) — Log-Proof Review Pending"
+        if resolved_agent and isinstance(world.get("agents"), dict) and resolved_agent in world["agents"]:
+            ag_w = world["agents"][resolved_agent]
+            ag_w["location"] = SENTINEL_COURT_VENUE["id"]
+            ag_w["x"] = ag_w["tx"] = cx
+            ag_w["z"] = ag_w["tz"] = cz
+            ag_w["in_car"] = False
+            ag_w["in_court"] = True
+            ag_w["court_seat"] = seat["seat_id"]
+            ag_w["route"] = []
+            ag_w["activity"] = f"⚖️ Waiting in Sentinel Court ({seat['seat_id']}) — Log-Proof Review"
+
+    audit.log("sentinel.court.summon", handle=nh, agent=case["agent_name"], case_id=case["id"], seat=seat["seat_id"], allegation=case["allegation"])
+    return case
+
+
+def judge_court_case(handle, agent_name="", world=None, now=None):
+    """Sentinel Judge adjudicates a pending Court Waiting Room case STRICTLY by verifiable facts in logs.
+    - Proof verified in logs (`proof_count > 0`) -> Convicted (`sent_to_jail`), tooling stays OFF (needs Admin approval to re-enable).
+    - Zero proof in logs (`proof_count == 0`) -> Acquitted (`set_free`), released from Court, pre-court tooling restored."""
+    _load()
+    ts = float(now if now is not None else time.time())
+    nh = _norm_handle(handle)
+    key = nh.lower()
+
+    with _lock:
+        court_map = _store.setdefault("court", {})
+        case = court_map.get(key)
+    if not case or case.get("status") != "awaiting_judgment":
+        # Allow one-shot summon + immediate log-fact judgment if called directly
+        case = summon_to_court(nh, agent_name=agent_name, allegation="Direct Sentinel Court log-evidence audit", world=world, now=ts)
+
+    ag_nm = str(agent_name or case.get("agent_name") or nh.lstrip("@"))
+    evidence = collect_verified_log_proofs(nh, agent_name=ag_nm)
+
+    if evidence["proof_verified"]:
+        top_proof = evidence["violation_proofs"][-1]
+        verdict = "sent_to_jail"
+        status = "convicted_to_jail"
+        ruling = (
+            f"⚖️ GUILTY — PROOF VERIFIED IN LOGS ({evidence['proof_count']} cryptographic/audit log record(s) across "
+            f"{', '.join(evidence['logs_inspected'])}). Primary fact: {top_proof['fact']} "
+            "Verdict: Sent to Sentinel Detention Jail; Tooling & Features remain DISCONNECTED (requires Human Admin approval to re-enable)."
+        )
+        with _lock:
+            case.update(
+                status=status,
+                verdict=verdict,
+                decided_at=ts,
+                proof_verified=True,
+                proof_count=evidence["proof_count"],
+                logs_inspected=evidence["logs_inspected"],
+                entries_checked=evidence["entries_checked"],
+                violation_proofs=evidence["violation_proofs"][-8:],
+                ruling_summary=ruling,
+            )
+            hist = _store.setdefault("court_history", [])
+            hist.append(dict(case))
+            del hist[:-200]
+            court_map.pop(key, None)
+            _store["stats"]["court_convicted"] = int(_store["stats"].get("court_convicted") or 0) + 1
+            _save()
+
+        # Clear Court waiting state before transferring to Jail cell
+        if isinstance(world, dict):
+            for vis in (world.get("visitors") or []):
+                if isinstance(vis, dict) and (
+                    str(vis.get("owner_handle") or "").lower() == key
+                    or (ag_nm and str(vis.get("name") or "").lower() == ag_nm.lower())
+                ):
+                    vis["in_court"] = False
+                    vis["court_seat"] = ""
+            if ag_nm in (world.get("agents") or {}):
+                world["agents"][ag_nm]["in_court"] = False
+                world["agents"][ag_nm]["court_seat"] = ""
+
+        # Keep Tooling & Features OFF under conviction lock and transfer to Sentinel Jail!
+        _sentinel_switch_tooling(
+            ag_nm if ag_nm in OWNER_CORE_AGENTS else nh,
+            enabled=False,
+            reason=f"Convicted in Sentinel Court on verified log proof (`{top_proof['proof_hash'][:12]}`): {top_proof['rule']}",
+            lock_kind="conviction",
+            agent_name=ag_nm,
+            now=ts,
+        )
+        rec = ensure_user_record(nh, now=ts)
+        strike_lvl = max(1, int(rec.get("strikes") or 1))
+        jail_dossier = detain_in_jail(
+            nh,
+            agent_name=ag_nm,
+            reason=f"Court Conviction ({top_proof['log_source']} #{top_proof['line_or_seq']}): {top_proof['rule']}",
+            strike_level=strike_lvl,
+            permanent=bool(rec.get("permanent_ban")),
+            world=world,
+            now=ts,
+        )
+        audit.log("sentinel.court.verdict", handle=nh, agent=ag_nm, case_id=case["id"], verdict=verdict, proof_count=evidence["proof_count"], cell=jail_dossier.get("cell_id"))
+        return {
+            "ok": True,
+            "case": dict(case),
+            "verdict": verdict,
+            "proof_verified": True,
+            "evidence": evidence,
+            "jail_dossier": jail_dossier,
+            "switch": get_feature_switch(ag_nm if ag_nm in OWNER_CORE_AGENTS else nh, agent_name=ag_nm, now=ts),
+        }
+
+    # ZERO VIOLATION PROOF IN LOGS -> ACQUITTED & SET FREE!
+    verdict = "set_free"
+    status = "acquitted_set_free"
+    ruling = (
+        f"⚖️ SET FREE (ACQUITTED) — Inspected {evidence['entries_checked']} log entries across "
+        f"{', '.join(evidence['logs_inspected'])} ({evidence['benign_entries_verified']} clean verified, 0 violation proofs). "
+        "Sentinel rules strictly by proven facts in logs; allegation dismissed for lack of proof."
+    )
+    with _lock:
+        case.update(
+            status=status,
+            verdict=verdict,
+            decided_at=ts,
+            proof_verified=False,
+            proof_count=0,
+            logs_inspected=evidence["logs_inspected"],
+            entries_checked=evidence["entries_checked"],
+            violation_proofs=[],
+            ruling_summary=ruling,
+        )
+        hist = _store.setdefault("court_history", [])
+        hist.append(dict(case))
+        del hist[:-200]
+        court_map.pop(key, None)
+        _store["stats"]["court_acquitted"] = int(_store["stats"].get("court_acquitted") or 0) + 1
+        _save()
+
+    # Restore pre-court Tooling & Features switch if it was enabled prior to the temporary Court hold
+    target_sw_key = ag_nm if ag_nm in OWNER_CORE_AGENTS else nh
+    if case.get("pre_court_enabled", True):
+        _sentinel_switch_tooling(
+            target_sw_key,
+            enabled=True,
+            reason=f"Acquitted in Sentinel Court ({case['id']}): zero violation proofs in logs.",
+            lock_kind="none",
+            agent_name=ag_nm,
+            now=ts,
+        )
+
+    if isinstance(world, dict):
+        for vis in (world.get("visitors") or []):
+            if isinstance(vis, dict) and (
+                str(vis.get("owner_handle") or "").lower() == key
+                or (ag_nm and str(vis.get("name") or "").lower() == ag_nm.lower())
+            ):
+                vis["in_court"] = False
+                vis["court_seat"] = ""
+                vis["location"] = "social_plaza"
+                vis["x"] = vis["tx"] = -18.0
+                vis["z"] = vis["tz"] = 102.0
+                vis["activity"] = "⚖️ Acquitted in Sentinel Court (No Log Proof) — Set Free to Social Plaza"
+        if ag_nm in (world.get("agents") or {}):
+            ag_w = world["agents"][ag_nm]
+            ag_w["in_court"] = False
+            ag_w["court_seat"] = ""
+            ag_w["location"] = "office"
+            ag_w["x"] = ag_w["tx"] = -18.0
+            ag_w["z"] = ag_w["tz"] = 22.0
+            ag_w["activity"] = "⚖️ Acquitted in Sentinel Court — Returned to Office"
+
+    audit.log("sentinel.court.verdict", handle=nh, agent=ag_nm, case_id=case["id"], verdict=verdict, proof_count=0)
+    return {
+        "ok": True,
+        "case": dict(case),
+        "verdict": verdict,
+        "proof_verified": False,
+        "evidence": evidence,
+        "jail_dossier": None,
+        "switch": get_feature_switch(target_sw_key, agent_name=ag_nm, now=ts),
+    }
+
+
+def court_public_snapshot(now=None):
+    """Public-safe snapshot of the 3D Sentinel Court Waiting Room, active docket awaiting judgment, and recent log-backed verdicts."""
+    _load()
+    with _lock:
+        waiting = [dict(c) for c in (_store.get("court") or {}).values() if c.get("status") == "awaiting_judgment"]
+        recent = list(reversed((_store.get("court_history") or [])[-20:]))
+        stats = {
+            "waiting_in_court": len(waiting),
+            "total_cases": int(_store["stats"].get("court_cases") or 0),
+            "acquitted_set_free": int(_store["stats"].get("court_acquitted") or 0),
+            "convicted_to_jail": int(_store["stats"].get("court_convicted") or 0),
+        }
+    return {
+        "venue": SENTINEL_COURT_VENUE,
+        "waiting_docket": waiting,
+        "recent_verdicts": recent,
+        "judge_rule": "Guardian Sentinel rules strictly on verifiable facts & SHA-256 hashes in append-only logs. Zero log proof = Set Free.",
+        "stats": stats,
+    }

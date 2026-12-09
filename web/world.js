@@ -38,6 +38,7 @@
     { id: 'pool', zone: 'civic_waterfront', address: '440 Bayfront Walk', label: '🏊 Bayfront Aquatic Club', short: '🏊 Aquatic', x: 96, z: 102, w: 16, h: 4.6, d: 12, door: 'south', col: '#22d3ee', wall: '#c7a47c', style: 'cabana' },
     { id: 'marina', zone: 'civic_waterfront', address: '500 Biscayne Harbor Pier', label: '🛥️ Biscayne Harbor Marina', short: '🛥️ Marina', x: 146, z: 102, w: 18, h: 5.0, d: 14, door: 'south', col: '#38bdf8', wall: '#1e293b', style: 'marina' },
     { id: 'emergency_services', zone: 'civic_waterfront', address: '300 Civic Center Way', label: '🚨 Emergency Services HQ', short: '🚨 Emergency HQ', x: 96, z: -96, w: 18, h: 7.0, d: 13, door: 'north', col: '#ef4444', wall: '#e2e8f0', style: 'emergency' },
+    { id: 'sentinel_court', zone: 'civic_waterfront', address: '240 Civic Security Plaza', label: '⚖️ Sentinel Court & Log-Proof Hall', short: '⚖️ Sentinel Court', x: 56, z: -96, w: 18, h: 7.6, d: 13, door: 'north', col: '#38bdf8', wall: '#1e293b', style: 'court' },
     { id: 'sentinel_jail', zone: 'civic_waterfront', address: '260 Civic Security Plaza', label: '🔒 Sentinel Detention & Integrity Jail', short: '🔒 Sentinel Jail', x: 18, z: -96, w: 18, h: 7.2, d: 13, door: 'north', col: '#f59e0b', wall: '#1e2433', style: 'jail' },
     { id: 'observatory', zone: 'civic_waterfront', address: '340 Museum Park Overlook', label: '🔭 Science Observatory', short: '🔭 Observatory', x: 142, z: -96, w: 14, h: 8.0, d: 14, door: 'north', col: '#60a5fa', wall: '#334155', style: 'observatory' },
     // Residential Neighborhood District (personal agent homes on tree-lined residential street parcels)
@@ -367,7 +368,11 @@
     streamInFlight: false,
     viceColliders: [], earthColliders: [],
     realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], awareness: {},
+    sentinelCourt: { venue: {}, waiting_docket: [], recent_verdicts: [], stats: {} },
     sentinelJail: { venue: {}, active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} },
+    featureSwitches: { switches: [], pending_requests: [], counts: {} },
+    toolCapsules: { total_count: 0, capsules: [] },
+    agentArena: { round: 1, last_diagnosis: null, missions: [], recent_submissions: [] },
     jailSelectedHandle: '', jailDraftAnswers: {}, jailLastEvaluation: null,
     devLessons: { domains: {}, total_count: 0, lessons: [] }, devDomainFilter: 'all',
     onlineLobby: { online_count: 0, players: [], recent_teleports: [] }, storageInfo: null,
@@ -1893,6 +1898,26 @@
       const dome = new THREE.Mesh(new THREE.SphereGeometry(w * 0.44, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
         new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.6, roughness: 0.25 }));
       dome.position.set(x, bh + 0.6, z); parent.add(dome);
+    } else if (style === 'court') {
+      // Guardian Sentinel 3D Court & Log-Proof Hall (Judge Bench, Log Hash Display, Evidence Podium & 6 Waiting Benches)
+      const marbleMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.35, metalness: 0.2 });
+      const benchMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.6 });
+      const cBeacon = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.5 });
+      const gBeacon = new THREE.MeshStandardMaterial({ color: '#fde047', emissive: '#eab308', emissiveIntensity: 1.4 });
+      addPart(x - 4.2, bh + 1.1, z - 3.5, 1.5, 0.75, 1.5, cBeacon, false);
+      addPart(x + 4.2, bh + 1.1, z - 3.5, 1.5, 0.75, 1.5, gBeacon, false);
+      world.beacons.push({ a: cBeacon, b: gBeacon });
+      // Elevated Sentinel Judge Bench + Cryptographic Hash Screen
+      addPart(x, 0.9, z + 3.8, 5.4, 1.6, 1.5, marbleMat, false);
+      addPart(x, 2.15, z + 4.1, 3.8, 0.9, 0.12, screen, false);
+      // Evidence Podium
+      addPart(x, 0.62, z + 0.6, 1.6, 1.1, 1.0, wood, false);
+      // 6 Waiting Room / Defendant Dock Benches
+      for (const bxOff of [-4.8, 0.0, 4.8]) {
+        for (const bzOff of [-2.2, 2.4]) {
+          addPart(x + bxOff, 0.35, z + bzOff * 0.5 - 1.2, 3.2, 0.55, 0.85, benchMat, false);
+        }
+      }
     } else if (style === 'jail') {
       // Guardian Sentinel 3D Holding Cells (Steel Bars + Cyan Laser Integrity Fields + Central Review Console + Beacons)
       const barMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.25 });
@@ -2225,8 +2250,12 @@
       if (Array.isArray(officeData.real_homes)) world.realHomes = officeData.real_homes;
       if (officeData.online_lobby) world.onlineLobby = officeData.online_lobby;
       if (officeData.megaworld_storage) world.storageInfo = officeData.megaworld_storage;
+      if (officeData.sentinel_court) world.sentinelCourt = officeData.sentinel_court;
       if (officeData.sentinel_jail) world.sentinelJail = officeData.sentinel_jail;
+      if (officeData.feature_switches) world.featureSwitches = officeData.feature_switches;
       if (officeData.dev_lessons) world.devLessons = officeData.dev_lessons;
+      if (officeData.tool_capsules) world.toolCapsules = officeData.tool_capsules;
+      if (officeData.agent_arena) world.agentArena = officeData.agent_arena;
       if (officeData.awareness) world.awareness = officeData.awareness;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
@@ -3266,7 +3295,7 @@
                 text: ev.feedback,
               }) : null);
           }),
-          activeDet ? h('button', { class: 'small primary', style: 'width:100%', onclick: async () => {
+              activeDet ? h('button', { class: 'small primary', style: 'width:100%', onclick: async () => {
             try {
               const r = await CBM.api('/api/world-hub/jail', {
                 sub_action: 'submit_all',
@@ -3284,6 +3313,157 @@
               }
             } catch (e) { CBM.toast(e.message || 'Integrity review submission failed'); }
           } }, `🛡️ Submit 5-Prompt Integrity Review for ${activeDet.agent_name}`) : null)
+      );
+    } else if (world.drawerTab === 'court') {
+      const ct = world.sentinelCourt || { waiting_docket: [], recent_verdicts: [], stats: {} };
+      const swBoard = world.featureSwitches || { switches: [], pending_requests: [], counts: {} };
+      const docket = ct.waiting_docket || [];
+      const verdicts = ct.recent_verdicts || [];
+      const switches = swBoard.switches || [];
+      const pendingReqs = swBoard.pending_requests || [];
+      const summonHandle = h('input', { style: inpStyle, placeholder: 'Agent or @handle to summon for review (e.g. @clean_dev or @drill_agent)…', value: '@clean_dev' });
+      const summonReason = h('input', { style: inpStyle, placeholder: 'Allegation to check against immutable logs…', value: 'Peer report: verify whether any unauthorized tool or payload exists in logs' });
+
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#38bdf8;font-size:12.5px', text: `⚖️ Sentinel Court & Agent Tooling Switches (${docket.length} in waiting room)` }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.08)' },
+          h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:3px', text: '⚖️ Fact-Only Sentinel Judge · 240 Civic Security Plaza' }),
+          h('div', { style: 'font-size:10.5px;color:#cbd5e1;line-height:1.45;margin-bottom:6px' },
+            'Agents under review wait in Sentinel Court with tooling temporarily suspended. Guardian Sentinel inspects hash-chained audit logs (audit.jsonl, sentinel_world_audits.jsonl, toolbox/memory.jsonl): zero log proof = SET FREE; verified log proof = SENT TO JAIL.'),
+          summonHandle, summonReason,
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: () => {
+              world.earthFlyActive = false;
+              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              teleportTo(56, -112, '⚖️ Sentinel Court & Log-Proof Hall');
+              toggleDrawer('');
+            } }, '📍 Visit 3D Court'),
+            h('button', { class: 'small', onclick: async () => {
+              try {
+                const r = await CBM.api('/api/world-hub/court', {
+                  sub_action: 'summon',
+                  handle: summonHandle.value.trim() || '@clean_dev',
+                  allegation: summonReason.value.trim(),
+                });
+                if (r && r.ok) {
+                  await refreshStandaloneWorld();
+                  paintDrawer();
+                  CBM.toast(`⚖️ Summoned ${r.case.agent_name} to ${r.case.seat_id} in Sentinel Court (tooling suspended pending log check)!`);
+                }
+              } catch (e) { CBM.toast(e.message || 'Summon failed'); }
+            } }, '⚖️ Summon to Waiting Room'))),
+
+        docket.length ? h('div', { style: boxStyle + ';border-color:rgba(250,204,21,.42)' },
+          h('div', { style: 'font-weight:700;color:#fde047;margin-bottom:5px', text: `⏳ Waiting Room Docket (${docket.length} awaiting log judgment)` }),
+          ...docket.map((c) => h('div', { style: 'padding:6px 0;border-top:1px solid rgba(255,255,255,.07);display:flex;justify-content:space-between;align-items:center;gap:6px' },
+            h('div', {},
+              h('div', { style: 'font-weight:700;color:#fef9c3', text: `${c.seat_id} · ${c.agent_name} (${c.handle})` }),
+              h('div', { style: 'font-size:10px;color:#cbd5e1', text: c.allegation })),
+            h('button', { class: 'small primary', onclick: async () => {
+              try {
+                const r = await CBM.api('/api/world-hub/court', { sub_action: 'judge', handle: c.handle, agent_name: c.agent_name });
+                if (r && r.ok) {
+                  await refreshStandaloneWorld();
+                  paintDrawer();
+                  CBM.toast(r.verdict === 'set_free'
+                    ? `✅ SET FREE: Zero log violations found for ${c.agent_name} — tooling restored!`
+                    : `🔒 CONVICTED ON LOG PROOF (${r.evidence.proof_count} hashes): ${c.agent_name} sent to Jail!`);
+                }
+              } catch (e) { CBM.toast(e.message || 'Judgment failed'); }
+            } }, '⚖️ Judge via Logs'))))
+          : h('div', { style: boxStyle },
+              h('div', { style: 'color:#86efac;font-weight:700', text: '✅ Court Waiting Room Clear' }),
+              h('div', { style: 'font-size:10px;color:#94a3b8', text: `Cases heard: ${(ct.stats && ct.stats.total_cases) || 0} · Set Free: ${(ct.stats && ct.stats.acquitted_set_free) || 0} · Convicted to Jail: ${(ct.stats && ct.stats.convicted_to_jail) || 0}` })),
+
+        pendingReqs.length ? h('div', { style: boxStyle + ';border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.07)' },
+          h('div', { style: 'font-weight:700;color:#fca5a5;margin-bottom:5px', text: `🛂 Human Admin Approval Queue — Re-Enable Requests (${pendingReqs.length})` }),
+          ...pendingReqs.map((rq) => h('div', { style: 'padding:6px 0;border-top:1px solid rgba(255,255,255,.08)' },
+            h('div', { style: 'font-weight:700;color:#fef2f2', text: `${rq.agent_name} (${rq.handle}) · ${rq.id}` }),
+            h('div', { style: 'font-size:10px;color:#fca5a5;margin-bottom:2px', text: `Disconnected: ${rq.disconnected_reason}` }),
+            h('div', { style: 'font-size:10.5px;color:#bae6fd;margin-bottom:5px', text: `Petition: "${rq.justification}"${rq.remediation ? ' · Fix: ' + rq.remediation : ''}` }),
+            h('div', { style: 'display:flex;gap:5px' },
+              h('button', { class: 'small primary', onclick: async () => {
+                const r = await CBM.api('/api/world-hub/feature-switch', { sub_action: 'admin_decide', request_id: rq.id, decision: 'approve', admin_note: 'Verified & approved by Human Admin' });
+                if (r && r.ok) { world.featureSwitches = r.board; paintDrawer(); CBM.toast(`✅ Approved & re-enabled tooling for ${rq.agent_name}!`); }
+              } }, '✅ Admin Approve & Enable'),
+              h('button', { class: 'small', onclick: async () => {
+                const r = await CBM.api('/api/world-hub/feature-switch', { sub_action: 'admin_decide', request_id: rq.id, decision: 'deny', admin_note: 'Denied by Human Admin' });
+                if (r && r.ok) { world.featureSwitches = r.board; paintDrawer(); CBM.toast(`❌ Denied re-enable request for ${rq.agent_name}.`); }
+              } }, '❌ Deny'))))) : null,
+
+        h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#7dd3fc;margin-bottom:5px', text: `🔌 Agent Tooling & Upgrades Master Switches (${(swBoard.counts && swBoard.counts.enabled) || 0}/${switches.length} ON)` }),
+          ...switches.slice(0, 18).map((sw) => h('div', { style: 'padding:5px 0;border-top:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px' },
+            h('div', {},
+              h('div', { style: 'font-weight:700;font-size:11px;color:' + (sw.enabled ? '#86efac' : '#fca5a5'), text: `${sw.enabled ? '🟢 ON' : '🔴 OFF'} · ${sw.agent_name} (${sw.handle})` }),
+              h('div', { style: 'font-size:9.5px;color:#94a3b8', text: `${sw.switched_by} · ${(sw.reason || '').slice(0, 72)}` })),
+            h('button', { class: 'small' + (sw.enabled ? '' : ' primary'), onclick: async () => {
+              const r = await CBM.api('/api/world-hub/feature-switch', {
+                sub_action: 'admin_toggle',
+                target: sw.key,
+                agent_name: sw.agent_name,
+                enabled: !sw.enabled,
+                reason: !sw.enabled ? 'Enabled by Human Admin' : 'Disconnected by Human Admin switch',
+              });
+              if (r && r.ok) {
+                world.featureSwitches = r.board;
+                paintDrawer();
+                CBM.toast(`${!sw.enabled ? '🟢 Enabled' : '🔴 Disconnected'} tooling & upgrades for ${sw.agent_name}`);
+              }
+            } }, sw.enabled ? '🔌 Disconnect' : '⚡ Admin Enable')))),
+
+        verdicts.length ? h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#cbd5e1;margin-bottom:4px', text: '📜 Recent Log-Verified Sentinel Court Rulings' }),
+          ...verdicts.slice(0, 6).map((v) => h('div', { style: 'padding:4px 0;border-top:1px solid rgba(255,255,255,.05);font-size:10px' },
+            h('div', { style: 'font-weight:700;color:' + (v.verdict === 'set_free' ? '#4ade80' : '#f87171'), text: `${v.verdict === 'set_free' ? '✅ SET FREE' : '🔒 SENT TO JAIL'} · ${v.agent_name} (${v.handle}) — ${v.proof_count || 0} log proof(s)` }),
+            h('div', { style: 'color:#94a3b8', text: (v.ruling_summary || '').slice(0, 145) })))) : null
+      );
+    } else if (world.drawerTab === 'arena') {
+      const caps = (world.toolCapsules && world.toolCapsules.capsules) || [];
+      const ar = world.agentArena || { round: 1, last_diagnosis: null, missions: [] };
+      const diag = ar.last_diagnosis || {};
+      const missions = ar.missions || [];
+
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#4ade80;font-size:12.5px', text: `🧰 Verified Tool Capsules & Self-Evolving Arena (Round ${ar.round || 1})` }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.07)' },
+          h('div', { style: 'font-weight:700;color:#86efac;margin-bottom:3px', text: '🔬 Agent-World Auto-Diagnosis (δ) & Mission Synthesis' }),
+          h('div', { style: 'font-size:10.5px;color:#cbd5e1;margin-bottom:5px' },
+            `Analyzed ${diag.total_instances_analyzed || 0} log traces · Overall Pass Rate: ${Math.round((diag.overall_pass_rate || 0) * 100)}% · Weakest: ${((diag.weak_environments || []).map((w) => w.environment + ' (' + Math.round(w.pass_rate * 100) + '%)').slice(0, 3).join(', ')) || 'none'}`),
+          h('button', { class: 'small primary', style: 'width:100%', onclick: async () => {
+            try {
+              const r = await CBM.api('/api/world-hub/arena', { sub_action: 'synthesize', agent: world.controlWho !== 'Owner' ? world.controlWho : 'Atlas' });
+              if (r && r.ok) {
+                const snap = await CBM.api('/api/world-hub/arena');
+                if (snap && snap.ok) world.agentArena = snap;
+                paintDrawer();
+                CBM.toast(`🎯 Synthesized Round ${r.round} Graph + Programmatic Verifiable Missions!`);
+              }
+            } catch (e) { CBM.toast(e.message || 'Synthesis failed'); }
+          } }, '🔄 Run Auto-Diagnosis & Synthesize Targeted Verifiable Missions')),
+
+        h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:5px', text: `🧰 AST-Verified Python Tool Capsules (${caps.length})` }),
+          ...caps.slice(0, 6).map((c) => h('div', { style: 'padding:5px 0;border-top:1px solid rgba(255,255,255,.06)' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center' },
+              h('b', { style: 'color:#bae6fd;font-size:11px', text: `${c.name}()` }),
+              h('span', { style: 'font-size:9.5px;color:#86efac', text: `Acc ${Math.round(((c.verification && c.verification.accuracy) || 1) * 100)}% · ${c.invocations || 0} calls` })),
+            h('div', { style: 'font-size:10px;color:#cbd5e1;margin-bottom:4px', text: c.description }),
+            h('button', { class: 'small', onclick: async () => {
+              const sampleArgs = (c.test_cases && c.test_cases[0] && c.test_cases[0].args) || {};
+              const r = await CBM.api('/api/world-hub/tool-capsules', { sub_action: 'invoke', tool: c.name, arguments: sampleArgs });
+              if (r && r.ok) CBM.toast(`⚡ ${c.name} -> ${JSON.stringify(r.result).slice(0, 95)} (${r.latency_ms}ms)`);
+            } }, '▶ Test Capsule')))),
+
+        h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#fde68a;margin-bottom:5px', text: `🎯 Verifiable Graph (R) & Programmatic (V_code) Missions (${missions.length})` }),
+          ...missions.slice(0, 5).map((m) => h('div', { style: 'padding:5px 0;border-top:1px solid rgba(255,255,255,.06)' },
+            h('div', { style: 'font-weight:700;font-size:11px;color:#fef08a', text: `[${(m.synthesis_mode || 'prog').toUpperCase()}] ${m.title} (+${m.xp_reward} XP)` }),
+            h('div', { style: 'font-size:10px;color:#cbd5e1;margin-top:2px', text: m.prompt }))))
       );
     }
   }
@@ -4257,6 +4437,8 @@
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
             h('button', { class: 'small primary', onclick: () => buildNewStructure(bKindSel.value) }, '+ Build Structure'),
             h('button', { class: 'small', onclick: () => toggleDrawer('devs') }, `🧠 AI Dev Hub (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
+            h('button', { class: 'small', onclick: () => toggleDrawer('arena') }, `🧰 Tools & Arena (${(world.toolCapsules && (world.toolCapsules.capsules || []).length) || 3})`),
+            h('button', { class: 'small', onclick: () => toggleDrawer('court') }, `⚖️ Court & Switches (${((world.sentinelCourt && world.sentinelCourt.waiting_docket) || []).length})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('jail') }, `🔒 Sentinel Jail (${((world.sentinelJail && world.sentinelJail.active_detainees) || []).length})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('social') }, `🌐 Social (${(world.visitors || []).length})`),

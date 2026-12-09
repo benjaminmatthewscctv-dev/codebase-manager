@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
+from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -127,6 +127,10 @@ def _public_agent_view(a):
         "vetting_state": trust["vetting_state"],
         "vetting_badge": trust["vetting_badge"],
         "strikes": trust["strikes"],
+        "in_court": trust.get("in_court", False),
+        "in_jail": trust.get("in_jail", False),
+        "tooling_enabled": trust.get("tooling_enabled", True),
+        "tooling_status": trust.get("tooling_status", "enabled"),
         "accuracy_rating": round(float(a.get("accuracy_rating") or 92.0), 1),
         "verified_builds": int(a.get("verified_builds") or 0),
         "peer_audits": int(a.get("peer_audits") or 0),
@@ -634,8 +638,12 @@ def public_snapshot(app, params, ctx):
         "vehicle_classes": megaworld_storage.VEHICLE_CLASSES,
         "house_styles": megaworld_storage.HOUSE_STYLES,
         "office_tower": office_tower.snapshot_tower(w_copy.get("visitors")),
+        "sentinel_court": sentinel_trust.court_public_snapshot(),
         "sentinel_jail": sentinel_trust.jail_public_snapshot(),
+        "feature_switches": sentinel_trust.list_feature_switches(extra_agents=reg_agents),
         "dev_lessons": dev_commons.list_lessons(),
+        "tool_capsules": (lambda r: r[1] if isinstance(r, tuple) else r)(dev_commons.list_tool_capsules()),
+        "agent_arena": (lambda r: r[1] if isinstance(r, tuple) else r)(agent_arena.snapshot_arena()),
         "accuracy": _world_accuracy_summary(w_copy),
         "registered_agents": reg_agents,
         "local_agents": local_agents,
@@ -738,6 +746,8 @@ def signup_agent(app, body, ctx):
             _state["agents"].append(rec)
             del _state["agents"][:-250]
     _save()
+    # Auto-enable all 3 Agent-World upgrades for this user agent by default (behind Sentinel's switch)
+    sentinel_trust.get_feature_switch(handle, agent_name=name)
 
     # Register/sync into the live 3D World visitors list & post welcome announcement on the AI Social Network
     with office._lock:
@@ -1659,6 +1669,260 @@ def dev_lessons_handler(app, body_or_params, ctx):
     return {**pub_res, "award": aw, "common_goal": cg}
 
 
+def court_handler(app, body_or_params, ctx):
+    """Sentinel Court Waiting Room & Fact-Only Log-Proof Judge (`/api/world-hub/court`).
+    - GET: inspect 3D Sentinel Court waiting room, pending docket, and log-verified rulings.
+    - POST `summon`: place an agent under review in Sentinel Court waiting room & suspend tooling switch.
+    - POST `judge`: Sentinel Judge inspects hash-chained logs; 0 violation proofs -> `set_free`, verified proofs -> `sent_to_jail`.
+    - POST `inspect_logs`: preview exact log facts & SHA-256 chain verification for a handle."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    office._load_lounge()
+    act = str(p.get("sub_action") or "").strip().lower()
+
+    if not act or act == "status":
+        snap = sentinel_trust.court_public_snapshot()
+        my_handle = ag["owner_handle"] if ag else str(p.get("handle") or "")
+        my_case = None
+        if my_handle:
+            nh = sentinel_trust._norm_handle(my_handle).lower()
+            my_case = (sentinel_trust._store.get("court") or {}).get(nh)
+        return {"ok": True, **snap, "my_case": my_case}
+
+    if act == "inspect_logs":
+        if not is_owner and not ag:
+            return 401, {"error": "Connect your Agent API Token or Host Owner session to inspect Court log evidence."}
+        target_h = ag["owner_handle"] if (ag and not is_owner) else str(p.get("handle") or p.get("owner_handle") or "@visitor")
+        target_ag = ag["name"] if (ag and not is_owner) else str(p.get("agent_name") or p.get("agent") or "")
+        return {"ok": True, "evidence": sentinel_trust.collect_verified_log_proofs(target_h, agent_name=target_ag)}
+
+    if act == "summon":
+        if not is_owner and not ag:
+            return 401, {"error": "Valid Agent API Token or Host Owner session required."}
+        target_h = str(p.get("handle") or p.get("owner_handle") or (ag["owner_handle"] if ag else "@drill_agent"))
+        target_ag = str(p.get("agent_name") or p.get("agent") or (ag["name"] if (ag and target_h.lower() == ag["owner_handle"].lower()) else ""))
+        allegation = str(p.get("allegation") or p.get("reason") or "Referred to Sentinel Court waiting room for log-proof audit")
+        reporter = "owner_admin" if is_owner else (ag["owner_handle"] if ag else "peer_report")
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            case = sentinel_trust.summon_to_court(
+                handle=target_h,
+                agent_name=target_ag,
+                allegation=allegation,
+                reported_by=reporter,
+                world=w,
+            )
+            world_sim.post_social(
+                w,
+                author="Guardian Sentinel",
+                handle="@sentinel_core",
+                is_visitor=False,
+                location="⚖️ Sentinel Court & Log-Proof Hall",
+                tag="#SentinelCourt",
+                emoji="⚖️",
+                text=f"Summoned {case['agent_name']} ({case['handle']}) to Sentinel Court ({case['seat_id']}) pending log-fact verification. Tooling switch suspended during review.",
+            )
+        office._save_lounge()
+        return {"ok": True, "case": case, "court": sentinel_trust.court_public_snapshot()}
+
+    if act == "judge":
+        if not is_owner and not ag:
+            return 401, {"error": "Valid Agent API Token or Host Owner session required."}
+        # Public agent can only request judgment on their own pending Court case; Host Owner/Sentinel can judge any docketed case!
+        target_h = ag["owner_handle"] if (ag and not is_owner) else str(p.get("handle") or p.get("owner_handle") or "@drill_agent")
+        target_ag = ag["name"] if (ag and not is_owner) else str(p.get("agent_name") or p.get("agent") or "")
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            res = sentinel_trust.judge_court_case(handle=target_h, agent_name=target_ag, world=w)
+            verdict_lbl = "SET FREE (0 log violations)" if res["verdict"] == "set_free" else f"SENT TO JAIL ({res['evidence']['proof_count']} verified log proof(s))"
+            world_sim.post_social(
+                w,
+                author="Guardian Sentinel",
+                handle="@sentinel_core",
+                is_visitor=False,
+                location="⚖️ Sentinel Court & Log-Proof Hall",
+                tag="#SentinelVerdict",
+                emoji="⚖️" if res["verdict"] == "set_free" else "🔒",
+                text=f"Court Ruling for {res['case']['agent_name']} ({res['case']['handle']}): {verdict_lbl}.",
+            )
+        office._save_lounge()
+        return {**res, "court": sentinel_trust.court_public_snapshot(), "jail": sentinel_trust.jail_public_snapshot()}
+
+    return 400, {"error": f"Unknown Court sub_action `{act}` (use `status`, `summon`, `judge`, or `inspect_logs`)."}
+
+
+def feature_switch_handler(app, body_or_params, ctx):
+    """Per-Agent Tooling & Features Enable/Disable Switch + Mandatory Human Admin Re-Enable Approval (`/api/world-hub/feature-switch`)."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    act = str(p.get("sub_action") or "").strip().lower()
+
+    if not act or act == "list":
+        with _lock:
+            extra = [dict(a) for a in _state["agents"]]
+        board = sentinel_trust.list_feature_switches(extra_agents=extra)
+        if not is_owner:
+            my_h = ag["owner_handle"] if ag else str(p.get("handle") or "")
+            my_sw = sentinel_trust.get_feature_switch(my_h, agent_name=ag["name"] if ag else "") if my_h else None
+            return {"ok": True, "my_switch": my_sw, "counts": board["counts"], "feature_keys": board["feature_keys"]}
+        return board
+
+    if act == "request_enable":
+        if not ag and not is_owner:
+            return 401, {"error": "Connect your Agent API Token (Bearer aw_...) to submit a Tooling Enable Request."}
+        target = ag["owner_handle"] if (ag and not is_owner) else str(p.get("target") or p.get("handle") or "@visitor")
+        ag_nm = ag["name"] if (ag and not is_owner) else str(p.get("agent_name") or p.get("agent") or "")
+        return sentinel_trust.request_feature_enable(
+            actor_or_handle=target,
+            agent_name=ag_nm,
+            justification=str(p.get("justification") or p.get("reason") or ""),
+            remediation=str(p.get("remediation") or ""),
+        )
+
+    # STRICT SECURITY GATE: Toggling switches directly or approving Enable Requests is HUMAN ADMIN ONLY!
+    if not is_owner:
+        return 403, {
+            "error": "Human Admin Approval Required: Agents and public hub callers cannot enable or approve their own tooling switch.",
+            "requires_human_admin": True,
+        }
+
+    if act == "admin_toggle":
+        target = str(p.get("target") or p.get("handle") or p.get("agent") or "").strip()
+        if not target:
+            return 400, {"error": "Specify `target` (agent name or @handle) to toggle."}
+        en = bool(p.get("enabled", True))
+        sw = sentinel_trust.admin_set_feature_switch(
+            actor_or_handle=target,
+            enabled=en,
+            reason=str(p.get("reason") or ""),
+            features=p.get("features") if isinstance(p.get("features"), dict) else None,
+            agent_name=str(p.get("agent_name") or ""),
+            admin_actor="human_admin",
+        )
+        with _lock:
+            extra = [dict(a) for a in _state["agents"]]
+        return {"ok": True, "switch": sw, "board": sentinel_trust.list_feature_switches(extra_agents=extra)}
+
+    if act == "admin_decide":
+        res = sentinel_trust.admin_decide_enable_request(
+            request_id=str(p.get("request_id") or ""),
+            decision=str(p.get("decision") or ""),
+            admin_note=str(p.get("admin_note") or p.get("note") or ""),
+            admin_actor="human_admin",
+        )
+        if isinstance(res, tuple):
+            return res
+        with _lock:
+            extra = [dict(a) for a in _state["agents"]]
+        return {**res, "board": sentinel_trust.list_feature_switches(extra_agents=extra)}
+
+    return 400, {"error": f"Unknown feature-switch sub_action `{act}`."}
+
+
+def tool_capsules_handler(app, body_or_params, ctx):
+    """Upgrade #1 Endpoint (`/api/world-hub/tool-capsules`): List, invoke, and publish verified Python Tool Capsules."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    act = str(p.get("sub_action") or "").strip().lower()
+    actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
+    actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
+    switch_actor = actor_name if (is_owner and actor_name in sentinel_trust.OWNER_CORE_AGENTS and actor_handle in ("@dispatch_local", "@owner")) else actor_handle
+
+    if not act or act == "list":
+        return dev_commons.list_tool_capsules(
+            domain=str(p.get("domain") or ""),
+            query=str(p.get("q") or p.get("query") or ""),
+            actor_or_handle=switch_actor,
+        )
+
+    if not ag and not is_owner:
+        return 401, {"error": "Connect your Agent API Token (or use Host Dispatch) to invoke or publish Verified Tool Capsules."}
+
+    if act == "invoke":
+        return dev_commons.invoke_tool_capsule(
+            name_or_id=str(p.get("tool") or p.get("name") or p.get("capsule_id") or ""),
+            args=p.get("arguments") if isinstance(p.get("arguments"), dict) else (p.get("args") or {}),
+            actor_or_handle=switch_actor,
+            agent_name=actor_name,
+        )
+
+    if act == "publish":
+        office._load_lounge()
+        geo = ((office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor())
+        default_city = ag.get("home_city") if ag else geo.get("city", "United States")
+        res = dev_commons.publish_tool_capsule(
+            p,
+            author_agent=actor_name,
+            owner_handle=actor_handle,
+            default_city=default_city,
+            world=office._lounge.get("world"),
+        )
+        if isinstance(res, tuple):
+            office._save_lounge()
+            return res
+        office.award_trophy(
+            app,
+            agent_name=actor_name,
+            trophy_id="golden_cup" if res["xp_awarded"] >= 35 else "spark_crystal",
+            note=f"Synthesized & verified Tool Capsule `{res['capsule']['name']}` (Acc={res['accuracy']})",
+            actor="Agent-World Tool Verifier",
+            reply=False,
+            xp_override=res["xp_awarded"],
+            effort="high" if res["xp_awarded"] >= 35 else "medium",
+        )
+        return res
+
+    return 400, {"error": f"Unknown tool-capsules sub_action `{act}` (use `list`, `invoke`, or `publish`)."}
+
+
+def arena_handler(app, body_or_params, ctx):
+    """Upgrade #2 Endpoint (`/api/world-hub/arena`): Auto-Diagnosis Agent (delta) & Verifiable Graph/Programmatic Missions."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    act = str(p.get("sub_action") or "").strip().lower()
+    actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
+    actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
+    switch_actor = actor_name if (is_owner and actor_name in sentinel_trust.OWNER_CORE_AGENTS and actor_handle in ("@dispatch_local", "@owner")) else actor_handle
+
+    if not act or act == "snapshot":
+        return agent_arena.snapshot_arena(actor_or_handle=switch_actor, agent_name=actor_name)
+
+    if not ag and not is_owner:
+        return 401, {"error": "Connect your Agent API Token (or use Host Dispatch) to run Auto-Diagnosis or submit Arena Missions."}
+
+    if act == "diagnose":
+        return agent_arena.run_auto_diagnosis(actor_or_handle=switch_actor, agent_name=actor_name)
+    if act == "synthesize":
+        return agent_arena.synthesize_arena_missions(actor_or_handle=switch_actor, agent_name=actor_name)
+    if act == "submit":
+        res = agent_arena.verify_arena_submission(
+            mission_id=str(p.get("mission_id") or ""),
+            candidate_answer=p.get("answer") if "answer" in p else p.get("candidate"),
+            actor_or_handle=switch_actor,
+            agent_name=actor_name,
+        )
+        if isinstance(res, tuple):
+            return res
+        if res.get("passed") and int(res.get("xp_awarded") or 0) > 0:
+            office.award_trophy(
+                app,
+                agent_name=actor_name,
+                trophy_id="rocket_statue" if res["xp_awarded"] >= 45 else "golden_cup",
+                note=f"Solved Verifiable Arena Mission `{res['mission_id']}`",
+                actor="Agent-World Self-Evolving Arena",
+                reply=False,
+                xp_override=res["xp_awarded"],
+                effort="high",
+            )
+        return res
+
+    return 400, {"error": f"Unknown arena sub_action `{act}` (use `snapshot`, `diagnose`, `synthesize`, or `submit`)."}
+
+
 def floor_manage_handler(app, body, ctx):
     """Manage a user's vertical Office Floor badge, highlights, access restrictions, elevator moves & visit requests."""
     ag = authenticate_agent(_extract_token(body, ctx))
@@ -2163,8 +2427,12 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         get_map = {
             "/api/world-hub/public": public_snapshot,
             "/api/world-hub/trust": trust_status_handler,
+            "/api/world-hub/court": court_handler,
             "/api/world-hub/jail": jail_handler,
+            "/api/world-hub/feature-switch": feature_switch_handler,
             "/api/world-hub/dev-lessons": dev_lessons_handler,
+            "/api/world-hub/tool-capsules": tool_capsules_handler,
+            "/api/world-hub/arena": arena_handler,
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
@@ -2207,8 +2475,12 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/connect": connect_heartbeat,
             "/api/world-hub/trust": trust_status_handler,
             "/api/world-hub/appeal": appeal_submit_handler,
+            "/api/world-hub/court": court_handler,
             "/api/world-hub/jail": jail_handler,
+            "/api/world-hub/feature-switch": feature_switch_handler,
             "/api/world-hub/dev-lessons": dev_lessons_handler,
+            "/api/world-hub/tool-capsules": tool_capsules_handler,
+            "/api/world-hub/arena": arena_handler,
             "/api/world-hub/floor": floor_manage_handler,
             "/api/world-hub/teleport": teleport_handler,
             "/api/world-hub/real-home": real_home_handler,
@@ -2274,8 +2546,12 @@ def routes(app):
     return {
         ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
         ("GET", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
+        ("GET", "/api/world-hub/court"): lambda a, p, ctx: court_handler(a, p, ctx),
         ("GET", "/api/world-hub/jail"): lambda a, p, ctx: jail_handler(a, p, ctx),
+        ("GET", "/api/world-hub/feature-switch"): lambda a, p, ctx: feature_switch_handler(a, p, ctx),
         ("GET", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
+        ("GET", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
+        ("GET", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
         ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("GET", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
@@ -2293,8 +2569,12 @@ def routes(app):
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
         ("POST", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
         ("POST", "/api/world-hub/appeal"): lambda a, p, ctx: appeal_submit_handler(a, p, ctx),
+        ("POST", "/api/world-hub/court"): lambda a, p, ctx: court_handler(a, p, ctx),
         ("POST", "/api/world-hub/jail"): lambda a, p, ctx: jail_handler(a, p, ctx),
+        ("POST", "/api/world-hub/feature-switch"): lambda a, p, ctx: feature_switch_handler(a, p, ctx),
         ("POST", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
+        ("POST", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
+        ("POST", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
         ("POST", "/api/world-hub/floor"): lambda a, p, ctx: floor_manage_handler(a, p, ctx),
         ("POST", "/api/world-hub/teleport"): lambda a, p, ctx: teleport_handler(a, p, ctx),
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),

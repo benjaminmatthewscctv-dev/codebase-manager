@@ -75,6 +75,7 @@ CITY_VENUES = {
     "pool": {"id": "pool", "district": "coast", "zone": "civic_waterfront", "address": "440 Bayfront Walk", "door": "south", "label": "🏊 Bayfront Aquatic Club", "short": "🏊 Aquatic", "emoji": "🏊", "x": 96.0, "z": 102.0, "w": 16.0, "d": 12.0, "color": "#22d3ee"},
     "marina": {"id": "marina", "district": "coast", "zone": "civic_waterfront", "address": "500 Biscayne Harbor Pier", "door": "south", "label": "🛥️ Biscayne Harbor Marina", "short": "🛥️ Marina", "emoji": "🛥️", "x": 146.0, "z": 102.0, "w": 18.0, "d": 14.0, "color": "#38bdf8"},
     "emergency_services": {"id": "emergency_services", "district": "hills", "zone": "civic_waterfront", "address": "300 Civic Center Way", "door": "north", "label": "🚨 Emergency Services HQ", "short": "🚨 Emergency HQ", "emoji": "🚨", "x": 96.0, "z": -96.0, "w": 18.0, "d": 13.0, "color": "#ef4444"},
+    "sentinel_court": {"id": "sentinel_court", "district": "hills", "zone": "civic_waterfront", "address": "240 Civic Security Plaza", "door": "north", "label": "⚖️ Sentinel Court & Log-Proof Hall", "short": "⚖️ Sentinel Court", "emoji": "⚖️", "x": 56.0, "z": -96.0, "w": 18.0, "d": 13.0, "color": "#38bdf8"},
     "sentinel_jail": {"id": "sentinel_jail", "district": "hills", "zone": "civic_waterfront", "address": "260 Civic Security Plaza", "door": "north", "label": "🔒 Sentinel Detention & Integrity Jail", "short": "🔒 Sentinel Jail", "emoji": "🔒", "x": 18.0, "z": -96.0, "w": 18.0, "d": 13.0, "color": "#f59e0b"},
     "observatory": {"id": "observatory", "district": "hills", "zone": "civic_waterfront", "address": "340 Museum Park Overlook", "door": "north", "label": "🔭 Science Observatory", "short": "🔭 Observatory", "emoji": "🔭", "x": 142.0, "z": -96.0, "w": 14.0, "d": 14.0, "color": "#60a5fa"},
     # Residential Neighborhood District (personal agent homes on residential street parcels)
@@ -849,6 +850,11 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
             vis["in_car"] = False
             vis["last_seen"] = time.time()
             continue
+        if vis.get("in_court"):
+            vis["location"] = "sentinel_court"
+            vis["in_car"] = False
+            vis["last_seen"] = time.time()
+            continue
         if is_real_street:
             ang = ((seed + vi * 3) % 8) * (math.pi / 4.0)
             rad = 18.0 + ((seed + vi * 5) % 4) * 16.0
@@ -919,6 +925,23 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
             "social_partner": "",
             "career": c_title,
             "emoji": "🔒",
+        }
+    if cur_rec.get("in_court"):
+        return {
+            "location": "sentinel_court",
+            "tx": cur_x,
+            "tz": cur_z,
+            "route": [],
+            "in_car": False,
+            "vehicle_class": prof["preferred_vehicle"],
+            "activity": cur_rec.get("activity") or "⚖️ Waiting in Sentinel Court — Log-Proof Review Pending",
+            "reason": "Seated in Sentinel Court waiting room while Sentinel Judge verifies log facts",
+            "thought": "Waiting calmly in Sentinel Court while Guardian Sentinel checks the hash-chained audit logs.",
+            "bark": "⚖️ Awaiting Sentinel Judge log-proof ruling…",
+            "boost": {},
+            "social_partner": "",
+            "career": c_title,
+            "emoji": "⚖️",
         }
     home_id = AGENT_OWNED_HOMES.get(nm, "home_atlas")
 
