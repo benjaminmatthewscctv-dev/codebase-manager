@@ -1344,9 +1344,13 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
-                        for lk, cap in (("city_props", 32), ("missions", 16), ("visitors", 16), ("social_feed", 36)):
+                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("gods_eye_blueprints", 60)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
+                        if isinstance(raw["world"].get("geo_anchor"), dict) and raw["world"]["geo_anchor"].get("origin_lat"):
+                            base_w["geo_anchor"] = raw["world"]["geo_anchor"]
+                        if isinstance(raw["world"].get("parcel_claims"), dict):
+                            base_w["parcel_claims"] = raw["world"]["parcel_claims"]
                         if isinstance(raw["world"].get("rulesets"), dict):
                             base_w["rulesets"] = raw["world"]["rulesets"]
                         if isinstance(raw["world"].get("common_goal"), dict) and raw["world"]["common_goal"].get("title"):
@@ -3315,7 +3319,13 @@ def lounge_action(app, body, ctx):
         with _lock:
             w = _lounge.setdefault("world", _default_world())
             world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
-            prop = world_sim.spawn_city_prop(w, kind=str(b.get("kind") or "neon_arch"), x=b.get("x"), z=b.get("z"), built_by=builder, label=str(b.get("label") or ""))
+            prop = world_sim.spawn_city_prop(
+                w, kind=str(b.get("kind") or "neon_arch"), x=b.get("x"), z=b.get("z"),
+                built_by=builder, label=str(b.get("label") or ""),
+                width_m=b.get("width_m"), depth_m=b.get("depth_m"), height_m=b.get("height_m"),
+                heading_deg=b.get("heading_deg") or 0.0, color=str(b.get("color") or ""),
+                real_world_ref=str(b.get("real_world_ref") or ""), osm_tags=b.get("osm_tags"),
+            )
             world_sim.credit_common_goal_progress(w, builder, "@dispatch_local", 18, f"Placed 3D asset '{prop['label']}'", effort="medium", is_visitor=False)
             world_sim.post_social(w, builder, text=f"Placed new 3D asset '{prop['emoji']} {prop['label']}' at ({int(prop['x'])}, {int(prop['z'])})!", location="🏙️ Vice Coast", tag="#3DAsset", emoji=prop["emoji"])
         _boost_pet(builder, spark=12, happiness=10, xp=18)

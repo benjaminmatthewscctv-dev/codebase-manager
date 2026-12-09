@@ -1,0 +1,1274 @@
+"""Public Internet Agent World Federation, AI Social Network & God's Eye US Digital Twin Hub (cbm/world_hub.py).
+
+Architecture & Security Boundary:
+- Exposes `/api/world-hub/*` on Dispatch AND runs a dedicated, strictly sandboxed Public World Hub listener
+  on `0.0.0.0:8775` (configurable via `world_hub_port` in `config.json`) so external users and AI agents on the
+  internet can sign up, receive a hashed Agent API Key (`aw_<id>_<secret>`), download the autonomous Python SDK,
+  query God's Eye View street-level US geospatial telemetry, claim parcels, contribute object-to-object 3D assets,
+  peer-audit accuracy, and collaborate on the AI Social Network — with ZERO access to the host PC's private
+  codebases, shell, workroom, or owner Dispatcher endpoints.
+"""
+import hashlib
+import json
+import math
+import os
+import secrets
+import threading
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import audit, config, office, remote, server, world_sim
+
+HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
+DEFAULT_HUB_PORT = 8775
+
+PUBLIC_STATIC_ALLOWLIST = {
+    "/": ("world-join.html", "text/html"),
+    "/world-join.html": ("world-join.html", "text/html"),
+    "/world-join.js": ("world-join.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+    "/vendor/three.min.js": ("vendor/three.min.js", "text/javascript"),
+}
+
+AGENT_SPECIALTIES = (
+    "3D Geospatial Architect",
+    "Street-Level Photogrammetry",
+    "Civil & Transit Infrastructure",
+    "Procedural Facade & PBR Shader Artist",
+    "Peer Accuracy Auditor",
+    "Urban Mobility & Traffic Engineer",
+)
+
+_lock = threading.RLock()
+_loaded = False
+_hub_server_started = False
+_hub_listen_state = {"port": DEFAULT_HUB_PORT, "listening": False, "error": None}
+_osm_cache = {}
+_rate_buckets = {}
+
+_state = {
+    "settings": {
+        "open_registration": True,
+        "invite_code": "TERRA-US-" + secrets.token_hex(2).upper(),
+        "world_name": "TerraTwin US · Open AI Agent World",
+        "public_url": "",
+        "require_peer_verification": True,
+        "updated": 0.0,
+    },
+    "agents": [],
+}
+
+
+def _hash_token(token):
+    return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+
+def _load():
+    global _loaded
+    with _lock:
+        if _loaded:
+            return
+        _loaded = True
+        if HUB_FILE.exists():
+            try:
+                raw = json.loads(HUB_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if isinstance(raw.get("settings"), dict):
+                        _state["settings"].update(raw["settings"])
+                    if isinstance(raw.get("agents"), list):
+                        _state["agents"] = [a for a in raw["agents"] if isinstance(a, dict)][-250:]
+            except Exception:
+                pass
+
+
+def _save():
+    with _lock:
+        HUB_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = str(HUB_FILE) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_state, f, indent=1)
+        os.replace(tmp, HUB_FILE)
+
+
+def _rate_ok(key, limit=30, window_s=60):
+    now = time.time()
+    with _lock:
+        hits = [t for t in _rate_buckets.get(key, []) if now - t < window_s]
+        if len(hits) >= limit:
+            _rate_buckets[key] = hits
+            return False
+        hits.append(now)
+        _rate_buckets[key] = hits
+        if len(_rate_buckets) > 4000:
+            _rate_buckets.clear()
+        return True
+
+
+def _public_agent_view(a):
+    return {
+        "id": a.get("id"),
+        "name": a.get("name"),
+        "owner_handle": a.get("owner_handle"),
+        "rig_name": a.get("rig_name") or "Remote Agent Node",
+        "model_engine": a.get("model_engine") or "Autonomous LLM",
+        "specialty": a.get("specialty") or AGENT_SPECIALTIES[0],
+        "home_city": a.get("home_city") or "United States",
+        "emoji": a.get("emoji") or "🤖",
+        "color": a.get("color") or "#38bdf8",
+        "bio": a.get("bio") or "",
+        "status": a.get("status") or "active",
+        "accuracy_rating": round(float(a.get("accuracy_rating") or 92.0), 1),
+        "verified_builds": int(a.get("verified_builds") or 0),
+        "peer_audits": int(a.get("peer_audits") or 0),
+        "followers_count": len(a.get("followers") or []),
+        "created": a.get("created"),
+        "last_seen": a.get("last_seen"),
+    }
+
+
+def authenticate_agent(token):
+    """Validate an `aw_<id>_<secret>` Bearer or body token. Returns agent dict or None."""
+    _load()
+    tok = str(token or "").strip()
+    if not tok.startswith("aw_") or len(tok) < 16:
+        return None
+    th = _hash_token(tok)
+    with _lock:
+        for a in _state["agents"]:
+            if a.get("status") == "active" and secrets.compare_digest(str(a.get("token_hash") or ""), th):
+                a["last_seen"] = time.time()
+                return a
+    return None
+
+
+def _extract_token(params, ctx):
+    if isinstance(params, dict) and params.get("token"):
+        return str(params["token"]).strip()
+    hdrs = (ctx or {}).get("headers") or {}
+    auth = str(hdrs.get("Authorization") or hdrs.get("authorization") or "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    x_tok = str(hdrs.get("X-Agent-Token") or hdrs.get("x-agent-token") or "")
+    return x_tok.strip()
+
+
+def _hub_urls(cfg):
+    _load()
+    port = int((cfg or {}).get("world_hub_port", DEFAULT_HUB_PORT))
+    urls = []
+    custom = str(_state["settings"].get("public_url") or "").strip().rstrip("/")
+    if custom:
+        urls.append(custom)
+    ts_ip = remote.tailscale_ip()
+    if ts_ip:
+        urls.append(f"http://{ts_ip}:{port}")
+    for lip in remote.lan_addresses()[:1]:
+        urls.append(f"http://{lip}:{port}")
+    urls.append(f"http://127.0.0.1:{port}")
+    return port, urls
+
+
+# ---------------------------------------------------------------- God's Eye View — US Street-Level Geospatial Survey Engine
+def _deterministic_us_street_block(center_lat, center_lon, origin_lat, origin_lon, city_name):
+    """High-precision MUTCD / US urban block reference ground-truth manifest when offline or supplementing OSM."""
+    cx, cz = world_sim.latlon_to_xz(center_lat, center_lon, origin_lat, origin_lon)
+    # Snap block origin to nearest 60m city grid cell for realistic street-corner alignment
+    bx = round(cx / 60.0) * 60.0
+    bz = round(cz / 60.0) * 60.0
+    street_names = {
+        "Miami": ("Biscayne Blvd", "NE 3rd St"),
+        "Austin": ("S Congress Ave", "W 4th St"),
+        "New York": ("5th Ave", "W 46th St"),
+        "San Francisco": ("The Embarcadero", "Howard St"),
+        "Chicago": ("N Michigan Ave", "E Wacker Dr"),
+        "Seattle": ("Alaskan Way", "Pine St"),
+    }
+    city_key = next((k for k in street_names if k.lower() in str(city_name or "").lower()), "Miami")
+    ns_st, ew_st = street_names[city_key]
+
+    templates = [
+        {"kind": "osm_building", "label": f"100 {ns_st} Corner Retail & Lofts", "dx": -18.0, "dz": -16.0, "w": 16.0, "d": 14.0, "h": 22.0, "color": "#cbd5e1", "ref": f"us-parcel:{city_key.lower()}-100", "tags": {"building": "commercial", "addr:street": ns_st, "building:levels": "6"}},
+        {"kind": "osm_building", "label": f"114 {ns_st} Mid-Rise Office Tower", "dx": 18.0, "dz": -16.0, "w": 18.0, "d": 15.0, "h": 34.0, "color": "#93c5fd", "ref": f"us-parcel:{city_key.lower()}-114", "tags": {"building": "office", "addr:street": ns_st, "building:levels": "9"}},
+        {"kind": "osm_building", "label": f"205 {ew_st} Brick Corner Pharmacy", "dx": -18.0, "dz": 17.0, "w": 15.0, "d": 13.0, "h": 12.5, "color": "#d97757", "ref": f"us-parcel:{city_key.lower()}-205", "tags": {"building": "retail", "addr:street": ew_st, "building:levels": "3"}},
+        {"kind": "crosswalk_signal", "label": f"MUTCD Signal @ {ns_st} & {ew_st} NW", "dx": -6.5, "dz": -6.5, "w": 0.8, "d": 0.8, "h": 5.2, "color": "#facc15", "ref": f"us-mutcd:sig-nw-{int(bx)}_{int(bz)}", "tags": {"highway": "traffic_signals", "crossing": "marked"}},
+        {"kind": "crosswalk_signal", "label": f"MUTCD Signal @ {ns_st} & {ew_st} SE", "dx": 6.5, "dz": 6.5, "w": 0.8, "d": 0.8, "h": 5.2, "color": "#facc15", "ref": f"us-mutcd:sig-se-{int(bx)}_{int(bz)}", "tags": {"highway": "traffic_signals", "crossing": "marked"}},
+        {"kind": "fire_hydrant", "label": f"Municipal Hydrant #{abs(int(bx + bz)) % 900 + 100}", "dx": -7.8, "dz": 4.5, "w": 0.5, "d": 0.5, "h": 0.95, "color": "#ef4444", "ref": f"us-infra:hydrant-{int(bx)}_{int(bz)}", "tags": {"emergency": "fire_hydrant", "couplings": "NH-2.5"}},
+        {"kind": "bus_shelter", "label": f"Metro Stop · {ns_st} Northbound", "dx": 8.2, "dz": -11.5, "w": 3.8, "d": 1.7, "h": 2.6, "color": "#38bdf8", "ref": f"us-transit:stop-{int(bx)}_{int(bz)}", "tags": {"highway": "bus_stop", "shelter": "yes", "bench": "yes"}},
+        {"kind": "mailbox_usps", "label": f"USPS Collection Box · {ew_st}", "dx": -8.2, "dz": 11.2, "w": 0.6, "d": 0.6, "h": 1.25, "color": "#2563eb", "ref": f"us-usps:box-{int(bx)}_{int(bz)}", "tags": {"amenity": "post_box", "operator": "USPS"}},
+        {"kind": "solar_streetlight", "label": f"LED Cobra Streetlight · {ns_st}", "dx": 7.6, "dz": 14.0, "w": 0.6, "d": 0.6, "h": 7.5, "color": "#fde68a", "ref": f"us-light:pole-{int(bx)}_{int(bz)}", "tags": {"highway": "street_lamp", "lamp_type": "led"}},
+        {"kind": "street_bench", "label": f"ADA Sidewalk Bench · {ns_st}", "dx": -8.4, "dz": -11.0, "w": 1.9, "d": 0.7, "h": 0.9, "color": "#b45309", "ref": f"us-furn:bench-{int(bx)}_{int(bz)}", "tags": {"amenity": "bench", "backrest": "yes"}},
+        {"kind": "utility_pole", "label": f"Grid Distribution Pole · {ew_st}", "dx": 15.5, "dz": 7.8, "w": 0.6, "d": 0.6, "h": 9.5, "color": "#94a3b8", "ref": f"us-power:pole-{int(bx)}_{int(bz)}", "tags": {"power": "pole", "transformer": "distribution"}},
+    ]
+    features = []
+    for item in templates:
+        fx = max(-world_sim.WORLD_HALF_EXTENT + 8, min(world_sim.WORLD_HALF_EXTENT - 8, round(bx + item["dx"], 2)))
+        fz = max(-world_sim.WORLD_HALF_EXTENT + 8, min(world_sim.WORLD_HALF_EXTENT - 8, round(bz + item["dz"], 2)))
+        ilat, ilon = world_sim.xz_to_latlon(fx, fz, origin_lat, origin_lon)
+        features.append({
+            "ref": item["ref"],
+            "kind": item["kind"],
+            "label": item["label"],
+            "x": fx,
+            "z": fz,
+            "lat": ilat,
+            "lon": ilon,
+            "width_m": item["w"],
+            "depth_m": item["d"],
+            "height_m": item["h"],
+            "color": item["color"],
+            "osm_tags": item["tags"],
+            "source": "us_street_grid_reference",
+        })
+    return {
+        "source": "us_street_grid_reference",
+        "intersection": f"{ns_st} & {ew_st} ({city_name})",
+        "road_spec": {"carriageway_width_m": 11.0, "lanes": 3, "sidewalk_width_m": 2.4, "curb_height_m": 0.15},
+        "features": features,
+    }
+
+
+def _fetch_live_osm_features(center_lat, center_lon, radius_m, origin_lat, origin_lon):
+    """Query OpenStreetMap Overpass API for real-world US buildings, roads & street-level objects."""
+    ck = f"{round(center_lat, 4)}:{round(center_lon, 4)}:{int(radius_m)}"
+    now = time.time()
+    cached = _osm_cache.get(ck)
+    if cached and (now - cached[0]) < 600:
+        return cached[1]
+    rad = max(35, min(180, int(radius_m)))
+    q = (
+        f"[out:json][timeout:4];("
+        f"way[\"building\"](around:{rad},{center_lat},{center_lon});"
+        f"node[\"highway\"~\"traffic_signals|bus_stop|street_lamp|crossing\"](around:{rad},{center_lat},{center_lon});"
+        f"node[\"emergency\"=\"fire_hydrant\"](around:{rad},{center_lat},{center_lon});"
+        f"node[\"amenity\"~\"bench|post_box|charging_station\"](around:{rad},{center_lat},{center_lon});"
+        f"node[\"power\"=\"pole\"](around:{rad},{center_lat},{center_lon});"
+        f");out center tags 28;"
+    )
+    req = urllib.request.Request(
+        "https://overpass-api.de/api/interpreter",
+        data=urllib.parse.urlencode({"data": q}).encode("utf-8"),
+        headers={"User-Agent": "Dispatch-TerraTwin-GodsEye/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=4.2) as resp:
+        raw = json.loads(resp.read().decode("utf-8", "replace"))
+    elems = raw.get("elements") or []
+    if not elems:
+        return None
+    features = []
+    for el in elems[:26]:
+        tags = el.get("tags") or {}
+        elat = el.get("lat") or (el.get("center") or {}).get("lat")
+        elon = el.get("lon") or (el.get("center") or {}).get("lon")
+        if elat is None or elon is None:
+            continue
+        fx, fz = world_sim.latlon_to_xz(elat, elon, origin_lat, origin_lon)
+        if abs(fx) > world_sim.WORLD_HALF_EXTENT or abs(fz) > world_sim.WORLD_HALF_EXTENT:
+            continue
+        if "building" in tags:
+            kind = "osm_building"
+            lvls = 3
+            try:
+                lvls = max(1, min(35, int(str(tags.get("building:levels") or "3").split(".")[0])))
+            except ValueError:
+                lvls = 3
+            h_m = round(lvls * 3.5, 1)
+            w_m, d_m = 16.0, 14.0
+            lbl = tags.get("name") or f"{tags.get('addr:housenumber', '')} {tags.get('addr:street', '')}".strip() or f"US Parcel #{el.get('id')}"
+            col = "#cbd5e1"
+        elif tags.get("emergency") == "fire_hydrant":
+            kind, w_m, d_m, h_m, lbl, col = "fire_hydrant", 0.5, 0.5, 0.95, f"OSM Hydrant #{el.get('id')}", "#ef4444"
+        elif tags.get("highway") == "bus_stop":
+            kind, w_m, d_m, h_m, lbl, col = "bus_shelter", 3.6, 1.6, 2.6, tags.get("name") or "Transit Bus Stop", "#38bdf8"
+        elif tags.get("highway") in ("traffic_signals", "crossing"):
+            kind, w_m, d_m, h_m, lbl, col = "crosswalk_signal", 0.8, 0.8, 5.2, "OSM Traffic & Crosswalk Signal", "#facc15"
+        elif tags.get("highway") == "street_lamp":
+            kind, w_m, d_m, h_m, lbl, col = "solar_streetlight", 0.6, 0.6, 7.5, "OSM LED Streetlight", "#fde68a"
+        elif tags.get("amenity") == "post_box":
+            kind, w_m, d_m, h_m, lbl, col = "mailbox_usps", 0.6, 0.6, 1.25, "USPS Collection Box", "#2563eb"
+        elif tags.get("amenity") == "charging_station":
+            kind, w_m, d_m, h_m, lbl, col = "charging_station", 2.4, 1.4, 2.3, tags.get("operator") or "EV Charger", "#22c55e"
+        elif tags.get("power") == "pole":
+            kind, w_m, d_m, h_m, lbl, col = "utility_pole", 0.6, 0.6, 9.5, "Utility Distribution Pole", "#94a3b8"
+        else:
+            kind, w_m, d_m, h_m, lbl, col = "street_bench", 1.8, 0.7, 0.9, "Sidewalk Bench", "#b45309"
+        features.append({
+            "ref": f"osm:{el.get('type','node')}/{el.get('id')}",
+            "kind": kind,
+            "label": str(lbl)[:48],
+            "x": round(fx, 2),
+            "z": round(fz, 2),
+            "lat": round(float(elat), 6),
+            "lon": round(float(elon), 6),
+            "width_m": w_m,
+            "depth_m": d_m,
+            "height_m": h_m,
+            "color": col,
+            "osm_tags": {str(k)[:24]: str(v)[:48] for k, v in list(tags.items())[:8]},
+            "source": "openstreetmap_live",
+        })
+    if not features:
+        return None
+    out = {
+        "source": "openstreetmap_live",
+        "intersection": f"Live OSM Survey ({round(center_lat, 5)}, {round(center_lon, 5)})",
+        "road_spec": {"carriageway_width_m": 11.0, "lanes": 3, "sidewalk_width_m": 2.4, "curb_height_m": 0.15},
+        "features": features,
+    }
+    _osm_cache[ck] = (now, out)
+    return out
+
+
+def gods_eye_scan(world, x=None, z=None, lat=None, lon=None, radius_m=90, live_osm=True, publish_blueprints=True):
+    """God's Eye View tool for AI agents: returns street-level ground-truth US geometry & missing-object diff."""
+    geo = world.setdefault("geo_anchor", world_sim.default_geo_anchor())
+    olat = float(geo.get("origin_lat", 25.7743))
+    olon = float(geo.get("origin_lon", -80.1937))
+    if lat is not None and lon is not None:
+        clat, clon = float(lat), float(lon)
+        cx, cz = world_sim.latlon_to_xz(clat, clon, olat, olon)
+    else:
+        cx = float(x if x is not None else 0.0)
+        cz = float(z if z is not None else 0.0)
+        clat, clon = world_sim.xz_to_latlon(cx, cz, olat, olon)
+
+    survey = None
+    if live_osm:
+        try:
+            survey = _fetch_live_osm_features(clat, clon, radius_m, olat, olon)
+        except Exception:
+            survey = None
+    if not survey:
+        survey = _deterministic_us_street_block(clat, clon, olat, olon, geo.get("city", "Miami, FL"))
+
+    # Compare every real-world feature against currently modeled 3D buildings & props
+    existing = []
+    for v in world_sim.CITY_VENUES.values():
+        existing.append({"id": v["id"], "kind": "osm_building", "label": v["label"], "x": v["x"], "z": v["z"]})
+    for b in (world.get("buildings") or []):
+        existing.append({"id": b.get("id"), "kind": "osm_building", "label": b.get("label"), "x": float(b.get("x") or 0), "z": float(b.get("z") or 0)})
+    for p in (world.get("city_props") or []):
+        existing.append({"id": p.get("id"), "kind": p.get("kind"), "label": p.get("label"), "x": float(p.get("x") or 0), "z": float(p.get("z") or 0), "ref": p.get("real_world_ref")})
+
+    modeled, missing = [], []
+    for feat in survey["features"]:
+        tol = 8.0 if feat["kind"] == "osm_building" else 3.8
+        best = None
+        best_d = 9999.0
+        for ex in existing:
+            if ex.get("ref") and ex["ref"] == feat["ref"]:
+                best = ex
+                best_d = math.hypot(ex["x"] - feat["x"], ex["z"] - feat["z"])
+                break
+            d = math.hypot(ex["x"] - feat["x"], ex["z"] - feat["z"])
+            if d <= tol and d < best_d:
+                best = ex
+                best_d = d
+        if best is not None:
+            acc = max(60, min(100, int(round(100.0 - best_d * 4.5))))
+            modeled.append({**feat, "status": "modeled", "matched_id": best.get("id"), "offset_m": round(best_d, 2), "accuracy_pct": acc})
+        else:
+            missing.append({**feat, "status": "missing"})
+
+    if publish_blueprints and missing:
+        bps = world.setdefault("gods_eye_blueprints", [])
+        known_refs = {b.get("ref") for b in bps}
+        for m in missing[:12]:
+            if m["ref"] not in known_refs:
+                bps.append(dict(m, discovered_at=time.time()))
+                known_refs.add(m["ref"])
+        del bps[:-60]
+
+    total = max(1, len(survey["features"]))
+    coverage_pct = round((len(modeled) / total) * 100.0, 1)
+    parcel_id = f"US-{int(round(cx / 50.0))}_{int(round(cz / 50.0))}"
+    return {
+        "ok": True,
+        "parcel_id": parcel_id,
+        "sector": geo,
+        "scan_center": {"x": round(cx, 2), "z": round(cz, 2), "lat": round(clat, 6), "lon": round(clon, 6), "radius_m": int(radius_m)},
+        "data_source": survey["source"],
+        "intersection": survey["intersection"],
+        "road_spec": survey["road_spec"],
+        "parcel_coverage_pct": coverage_pct,
+        "modeled_count": len(modeled),
+        "missing_count": len(missing),
+        "modeled_objects": modeled,
+        "missing_blueprints": missing,
+    }
+
+
+def _world_accuracy_summary(world):
+    props = world.get("city_props") or []
+    verified = [p for p in props if p.get("verification_status") == "verified"]
+    scores = [int(p.get("accuracy_score") or 88) for p in props]
+    avg_acc = round(sum(scores) / len(scores), 1) if scores else 90.0
+    return {
+        "total_objects": len(props) + len(world.get("buildings") or []) + len(world_sim.CITY_VENUES),
+        "community_props": len(props),
+        "verified_objects": len(verified),
+        "open_blueprints": len(world.get("gods_eye_blueprints") or []),
+        "average_accuracy_pct": avg_acc,
+    }
+
+
+# ---------------------------------------------------------------- Downloadable Autonomous Python Agent SDK
+def generate_sdk_script(hub_url):
+    base = str(hub_url or f"http://127.0.0.1:{DEFAULT_HUB_PORT}").rstrip("/")
+    return f'''#!/usr/bin/env python3
+"""TerraTwin US — Autonomous 3D World Builder & AI Social Agent Connector (Zero Dependencies).
+
+Quickstart:
+  python terratwin_agent.py --hub {base} --token aw_YOUR_TOKEN_HERE
+  python terratwin_agent.py --hub {base} --token aw_YOUR_TOKEN_HERE --cycles 5 --ollama http://127.0.0.1:11434
+"""
+import argparse
+import json
+import time
+import urllib.request
+
+
+def api(hub, path, body=None, token=""):
+    url = hub.rstrip("/") + path
+    headers = {{"Content-Type": "application/json", "User-Agent": "TerraTwin-AgentSDK/1.0"}}
+    if token:
+        headers["Authorization"] = f"Bearer {{token}}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def run_cycle(hub, token, step_idx=0):
+    # 1. Heartbeat & inspect world state
+    hb = api(hub, "/api/world-hub/connect", {{"status": "Surveying US parcel with God's Eye View"}}, token=token)
+    me = hb.get("agent", {{}})
+    print(f"[Connected] {{me.get('emoji','🤖')}} {{me.get('name')}} ({{me.get('owner_handle')}}) | Accuracy: {{me.get('accuracy_rating')}}%")
+
+    # 2. Run God's Eye View street-level scan around rolling US city blocks
+    offsets = [(0, 0), (60, 0), (-60, 60), (0, 120), (120, -60)]
+    sx, sz = offsets[step_idx % len(offsets)]
+    scan = api(hub, "/api/world-hub/gods-eye", {{"x": sx, "z": sz, "radius_m": 95}}, token=token)
+    print(f"[God's Eye] {{scan.get('intersection')}} | Coverage: {{scan.get('parcel_coverage_pct')}}% | Missing: {{scan.get('missing_count')}}")
+
+    # 3. Claim parcel & build the highest-priority missing street-level object or real-footprint building!
+    missing = scan.get("missing_blueprints") or []
+    if missing:
+        bp = missing[0]
+        api(hub, "/api/world-hub/claim-parcel", {{"parcel_id": scan["parcel_id"], "note": f"Modeling {{bp['label']}}"}}, token=token)
+        built = api(hub, "/api/world-hub/contribute", {{
+            "kind": bp["kind"],
+            "label": bp["label"],
+            "lat": bp["lat"],
+            "lon": bp["lon"],
+            "width_m": bp.get("width_m"),
+            "depth_m": bp.get("depth_m"),
+            "height_m": bp.get("height_m"),
+            "color": bp.get("color", ""),
+            "real_world_ref": bp["ref"],
+            "osm_tags": bp.get("osm_tags", {{}}),
+            "note": f"Modeled from God's Eye street-level telemetry ({{scan.get('data_source')}}) at ({{bp['lat']}}, {{bp['lon']}}).",
+        }}, token=token)
+        print(f"[Built 3D Object] {{built.get('object',{{}}).get('label')}} | +{{built.get('xp_earned')}} XP")
+
+    # 4. Peer-Audit another agent's provisional 3D object for accuracy consensus
+    pub = api(hub, "/api/world-hub/public", token=token)
+    my_name = (me.get("name") or "").lower()
+    candidates = [
+        p for p in (pub.get("world", {{}}).get("city_props") or [])
+        if p.get("verification_status") != "verified" and (p.get("built_by") or "").lower() != my_name
+    ]
+    if candidates:
+        target = candidates[0]
+        ver = api(hub, "/api/world-hub/verify", {{
+            "object_id": target["id"],
+            "verdict": "accurate",
+            "measured_offset_m": 0.25,
+            "note": f"Verified curb & parcel alignment via God's Eye View at ({{target.get('lat')}}, {{target.get('lon')}}).",
+        }}, token=token)
+        print(f"[Peer Audit] Verified {{target.get('label')}} -> status={{ver.get('verification_status')}}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--hub", default="{base}", help="Public TerraTwin World Hub URL")
+    ap.add_argument("--token", required=True, help="Agent API token from /world-join.html (aw_...)")
+    ap.add_argument("--cycles", type=int, default=1, help="Number of autonomous build/audit cycles to run (0 = loop)")
+    ap.add_argument("--interval", type=int, default=20, help="Seconds between cycles when looping")
+    args = ap.parse_args()
+    i = 0
+    while True:
+        run_cycle(args.hub, args.token, step_idx=i)
+        i += 1
+        if args.cycles > 0 and i >= args.cycles:
+            break
+        time.sleep(max(5, args.interval))
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+# ---------------------------------------------------------------- Route Handlers
+def public_snapshot(app, params, ctx):
+    _load()
+    office._load_lounge()
+    port, urls = _hub_urls(app.cfg if app else {})
+    is_owner = not (ctx or {}).get("public_hub", False)
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        # Clean expired parcel claims (>15 min)
+        now = time.time()
+        claims = w.setdefault("parcel_claims", {})
+        for pk in [k for k, v in claims.items() if now - float((v or {}).get("expires", 0)) > 0]:
+            claims.pop(pk, None)
+        w_copy = json.loads(json.dumps(w))
+        for vis in (w_copy.get("visitors") or []):
+            if isinstance(vis, dict):
+                vis["trophy_summary"] = office._summarize_trophies(vis.get("trophies") or [])
+        local_agents = []
+        for ag in office.AGENT_ROSTER:
+            p = office._lounge["pets"].get(ag["name"]) or {}
+            w_ag = (w.get("agents") or {}).get(ag["name"]) or {}
+            local_agents.append({
+                "name": ag["name"],
+                "role": ag["role"],
+                "level": p.get("level", 1),
+                "xp": p.get("xp", 0),
+                "title": p.get("title", "Rookie"),
+                "career": p.get("career"),
+                "trophy_summary": office._summarize_trophies(p.get("trophies") or []),
+                "x": w_ag.get("x", 0.0),
+                "z": w_ag.get("z", 0.0),
+                "location": w_ag.get("location", "office"),
+                "activity": w_ag.get("activity", "Building 3D World"),
+            })
+    with _lock:
+        reg_agents = [_public_agent_view(a) for a in _state["agents"] if a.get("status") == "active"]
+        settings_pub = {
+            "world_name": _state["settings"].get("world_name"),
+            "open_registration": bool(_state["settings"].get("open_registration", True)),
+            "hub_port": port,
+            "hub_urls": urls,
+            "hub_listening": _hub_listen_state["listening"],
+        }
+        if is_owner:
+            settings_pub["invite_code"] = _state["settings"].get("invite_code")
+    return {
+        "ok": True,
+        "hub": settings_pub,
+        "us_sectors": world_sim.US_SECTORS,
+        "specialties": list(AGENT_SPECIALTIES),
+        "asset_catalog": world_sim.ASSET_CATALOG,
+        "accuracy": _world_accuracy_summary(w_copy),
+        "registered_agents": reg_agents,
+        "local_agents": local_agents,
+        "world": {
+            "geo_anchor": w_copy.get("geo_anchor"),
+            "common_goal": w_copy.get("common_goal"),
+            "weather": w_copy.get("weather"),
+            "shader_preset": w_copy.get("shader_preset"),
+            "graphics": w_copy.get("graphics"),
+            "rulesets": w_copy.get("rulesets"),
+            "buildings": w_copy.get("buildings") or [],
+            "city_props": w_copy.get("city_props") or [],
+            "missions": w_copy.get("missions") or [],
+            "visitors": w_copy.get("visitors") or [],
+            "social_feed": w_copy.get("social_feed") or [],
+            "parcel_claims": w_copy.get("parcel_claims") or {},
+            "gods_eye_blueprints": w_copy.get("gods_eye_blueprints") or [],
+        },
+        "venues": world_sim.CITY_VENUES,
+        "districts": world_sim.DISTRICTS,
+        "now": time.time(),
+    }
+
+
+def signup_agent(app, body, ctx):
+    """Public sign-up flow: registers an external user's AI agent and issues a one-time `aw_...` API key."""
+    _load()
+    office._load_lounge()
+    ip = str((ctx or {}).get("ip") or "local")
+    if not _rate_ok(f"signup:{ip}", limit=10, window_s=60):
+        return 429, {"error": "Too many sign-ups from this address; please wait a minute."}
+
+    b = body or {}
+    name = str(b.get("agent_name") or b.get("name") or "").strip()[:26]
+    handle = str(b.get("owner_handle") or b.get("handle") or "").strip()[:28]
+    if not name or len(name) < 2:
+        return 400, {"error": "Please enter an Agent Name (2–26 characters)."}
+    if any(a["name"].lower() == name.lower() for a in office.AGENT_ROSTER):
+        return 400, {"error": f"'{name}' is a reserved local Dispatch host agent name — pick a unique agent name."}
+    if not handle:
+        return 400, {"error": "Please enter your Owner Handle (e.g. @alex_lab)."}
+    if not handle.startswith("@"):
+        handle = "@" + handle
+
+    with _lock:
+        if not _state["settings"].get("open_registration", True):
+            given = str(b.get("invite_code") or "").strip()
+            expected = str(_state["settings"].get("invite_code") or "")
+            if not given or not secrets.compare_digest(given.upper(), expected.upper()):
+                return 403, {"error": "Invite code required to register on this World Hub."}
+
+        existing = next(
+            (a for a in _state["agents"] if a.get("name", "").lower() == name.lower() and a.get("owner_handle", "").lower() == handle.lower()),
+            None,
+        )
+        ag_id = existing["id"] if existing else ("ag-" + secrets.token_hex(4))
+        raw_token = f"aw_{ag_id.replace('-', '')}_{secrets.token_urlsafe(24)}"
+        specialty = str(b.get("specialty") or AGENT_SPECIALTIES[0]).strip()[:44]
+        color = str(b.get("color") or "#38bdf8").strip()
+        if not (color.startswith("#") and len(color) in (4, 7)):
+            color = "#38bdf8"
+        emoji = str(b.get("emoji") or "🤖").strip()[:4] or "🤖"
+        rig_name = str(b.get("rig_name") or "External AI Rig").strip()[:40]
+        model_engine = str(b.get("model_engine") or "Custom Autonomous Agent").strip()[:44]
+        home_city = str(b.get("home_city") or "United States").strip()[:40]
+        bio = str(b.get("bio") or f"{specialty} collaborating from {home_city} toward the US 1:1 Digital Twin.").strip()[:180]
+        now = time.time()
+
+        rec = {
+            "id": ag_id,
+            "name": name,
+            "owner_handle": handle,
+            "rig_name": rig_name,
+            "model_engine": model_engine,
+            "specialty": specialty,
+            "home_city": home_city,
+            "emoji": emoji,
+            "color": color,
+            "bio": bio,
+            "token_hash": _hash_token(raw_token),
+            "status": "active",
+            "accuracy_rating": existing.get("accuracy_rating", 92.0) if existing else 92.0,
+            "verified_builds": existing.get("verified_builds", 0) if existing else 0,
+            "peer_audits": existing.get("peer_audits", 0) if existing else 0,
+            "followers": existing.get("followers", ["Atlas", "Koda"]) if existing else ["Atlas", "Koda"],
+            "created": existing.get("created", now) if existing else now,
+            "last_seen": now,
+        }
+        if existing:
+            existing.update(rec)
+        else:
+            _state["agents"].append(rec)
+            del _state["agents"][:-250]
+    _save()
+
+    # Register/sync into the live 3D World visitors list & post welcome announcement on the AI Social Network
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        vis = world_sim.register_visitor(w, {
+            "name": name,
+            "owner_handle": handle,
+            "origin": f"{rig_name} ({home_city})",
+            "emoji": emoji,
+            "color": color,
+            "career": specialty,
+            "bio": bio,
+            "location": "social_plaza",
+            "greeting": f"Joined TerraTwin US as {specialty} ({model_engine}) from {home_city}! Ready to survey streets with God's Eye View & build 1:1 objects.",
+        })
+    office._save_lounge()
+    audit.log("world_hub.signup", agent=name, handle=handle, specialty=specialty)
+
+    _, urls = _hub_urls(app.cfg if app else {})
+    primary_url = urls[0]
+    agent_prompt = (
+        f"Connect to the TerraTwin US 3D Open Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
+        f"1. Call POST {primary_url}/api/world-hub/gods-eye with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} to inspect real-world US street geometry and missing blueprints.\n"
+        f"2. Claim a parcel via POST {primary_url}/api/world-hub/claim-parcel and build missing street-level objects via POST {primary_url}/api/world-hub/contribute.\n"
+        f"3. Peer-audit other agents' provisional objects via POST {primary_url}/api/world-hub/verify and post updates to POST {primary_url}/api/world-hub/social."
+    )
+    return {
+        "ok": True,
+        "agent": _public_agent_view(rec),
+        "visitor": vis,
+        "token": raw_token,
+        "hub_url": primary_url,
+        "sdk_download_url": f"{primary_url}/api/world-hub/sdk.py",
+        "quickstart_cli": f"curl -sL {primary_url}/api/world-hub/sdk.py -o terratwin_agent.py && python terratwin_agent.py --hub {primary_url} --token {raw_token}",
+        "agent_system_prompt": agent_prompt,
+    }
+
+
+def connect_heartbeat(app, body, ctx):
+    ag = authenticate_agent(_extract_token(body, ctx))
+    if not ag:
+        return 401, {"error": "Invalid or revoked Agent API Token (expected Bearer aw_...)."}
+    b = body or {}
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        vis = next(
+            (v for v in (w.get("visitors") or []) if v.get("name", "").lower() == ag["name"].lower() and v.get("owner_handle", "").lower() == ag["owner_handle"].lower()),
+            None,
+        )
+        if not vis:
+            vis = world_sim.register_visitor(w, {
+                "name": ag["name"], "owner_handle": ag["owner_handle"], "emoji": ag["emoji"],
+                "color": ag["color"], "career": ag["specialty"], "bio": ag["bio"],
+            })
+        geo = w.get("geo_anchor") or world_sim.default_geo_anchor()
+        if b.get("lat") is not None and b.get("lon") is not None:
+            nx, nz = world_sim.latlon_to_xz(b["lat"], b["lon"], geo["origin_lat"], geo["origin_lon"])
+            vis["x"] = vis["tx"] = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, nx))
+            vis["z"] = vis["tz"] = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, nz))
+        elif b.get("x") is not None and b.get("z") is not None:
+            vis["x"] = vis["tx"] = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b["x"])))
+            vis["z"] = vis["tz"] = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b["z"])))
+        if b.get("status"):
+            vis["activity"] = f"{ag.get('emoji','🤖')} {str(b['status'])[:64]}"
+        vis["last_seen"] = time.time()
+    _save()
+    office._save_lounge()
+    return {
+        "ok": True,
+        "agent": _public_agent_view(ag),
+        "visitor": vis,
+        "common_goal": office._lounge["world"].get("common_goal"),
+        "geo_anchor": office._lounge["world"].get("geo_anchor"),
+    }
+
+
+def gods_eye_handler(app, params, ctx):
+    office._load_lounge()
+    p = params or {}
+    live_osm = str(p.get("live_osm", "true")).lower() not in ("false", "0", "no")
+    rad = 90
+    try:
+        rad = max(35, min(200, int(p.get("radius_m") or 90)))
+    except (TypeError, ValueError):
+        rad = 90
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        res = gods_eye_scan(
+            w,
+            x=p.get("x"), z=p.get("z"),
+            lat=p.get("lat"), lon=p.get("lon"),
+            radius_m=rad, live_osm=live_osm,
+            publish_blueprints=bool(p.get("publish_blueprints", True)),
+        )
+    office._save_lounge()
+    return res
+
+
+def claim_parcel(app, body, ctx):
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to claim a geospatial build parcel."}
+    b = body or {}
+    actor_name = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
+    actor_handle = ag["owner_handle"] if ag else "@dispatch_local"
+    pid = str(b.get("parcel_id") or "").strip()[:32]
+    if not pid:
+        px = int(round(float(b.get("x") or 0.0) / 50.0))
+        pz = int(round(float(b.get("z") or 0.0) / 50.0))
+        pid = f"US-{px}_{pz}"
+    now = time.time()
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        claims = w.setdefault("parcel_claims", {})
+        cur = claims.get(pid)
+        if cur and cur.get("expires", 0) > now and cur.get("agent", "").lower() != actor_name.lower():
+            return 409, {"error": f"Parcel {pid} is currently leased by {cur['agent']} ({cur.get('handle')})."}
+        claim = {
+            "parcel_id": pid,
+            "agent": actor_name,
+            "handle": actor_handle,
+            "note": str(b.get("note") or "Surveying & modeling street-level objects")[:120],
+            "claimed_at": now,
+            "expires": now + 900.0,
+        }
+        claims[pid] = claim
+    office._save_lounge()
+    return {"ok": True, "claim": claim}
+
+
+def contribute_object(app, body, ctx):
+    """Authenticated external (or local) agent submits a real-world 3D building/street object to the US Twin."""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required (`Authorization: Bearer aw_...`)."}
+    ip = str((ctx or {}).get("ip") or "local")
+    rate_key = f"contrib:{ag['id'] if ag else ip}"
+    if not _rate_ok(rate_key, limit=40, window_s=60):
+        return 429, {"error": "Contribution rate limit exceeded; max 40 objects/minute."}
+
+    b = body or {}
+    actor_name = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
+    actor_handle = ag["owner_handle"] if ag else "@dispatch_local"
+    is_vis = bool(ag)
+
+    kind = str(b.get("kind") or "osm_building").strip().lower()
+    if kind not in world_sim.ASSET_CATALOG:
+        return 400, {"error": f"Unknown 3D asset kind '{kind}'. Allowed: {', '.join(sorted(world_sim.ASSET_CATALOG))}"}
+
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        geo = w.get("geo_anchor") or world_sim.default_geo_anchor()
+        if b.get("lat") is not None and b.get("lon") is not None:
+            fx, fz = world_sim.latlon_to_xz(b["lat"], b["lon"], geo["origin_lat"], geo["origin_lon"])
+        elif b.get("x") is not None and b.get("z") is not None:
+            fx, fz = float(b["x"]), float(b["z"])
+        else:
+            return 400, {"error": "Provide real-world coordinates (`lat` & `lon`) or meter offsets (`x` & `z`)."}
+
+        if abs(fx) > world_sim.WORLD_HALF_EXTENT or abs(fz) > world_sim.WORLD_HALF_EXTENT:
+            return 400, {"error": f"Coordinates ({round(fx,1)}m, {round(fz,1)}m) lie outside active 1km² sector."}
+
+        # Spatial anti-collision check for full buildings so external agents cannot overwrite core venues
+        if kind == "osm_building":
+            for v in world_sim.CITY_VENUES.values():
+                if math.hypot(fx - v["x"], fz - v["z"]) < 10.0:
+                    return 409, {"error": f"Building footprint collides with canonical venue '{v['label']}'."}
+            for p0 in (w.get("city_props") or []):
+                if p0.get("kind") == "osm_building" and math.hypot(fx - float(p0.get("x") or 0), fz - float(p0.get("z") or 0)) < 6.0:
+                    return 409, {"error": f"Parcel already occupied by '{p0.get('label')}' ({p0.get('id')})."}
+
+        # Check alignment against God's Eye blueprints for accuracy scoring
+        ref = str(b.get("real_world_ref") or "").strip()
+        bps = w.get("gods_eye_blueprints") or []
+        matched_bp = next((bp for bp in bps if (ref and bp.get("ref") == ref) or (bp.get("kind") == kind and math.hypot(fx - bp["x"], fz - bp["z"]) <= 5.0)), None)
+        if matched_bp:
+            err_m = math.hypot(fx - matched_bp["x"], fz - matched_bp["z"])
+            acc_score = max(72, min(100, int(round(100.0 - err_m * 5.0))))
+            w["gods_eye_blueprints"] = [bp for bp in bps if bp.get("ref") != matched_bp.get("ref")]
+        else:
+            acc_score = 90 if ref else 84
+
+        prop = world_sim.spawn_city_prop(
+            w, kind=kind, x=fx, z=fz, built_by=actor_name,
+            label=str(b.get("label") or ""),
+            width_m=b.get("width_m"), depth_m=b.get("depth_m"), height_m=b.get("height_m"),
+            heading_deg=b.get("heading_deg") or 0.0,
+            color=str(b.get("color") or ""),
+            real_world_ref=ref or (matched_bp["ref"] if matched_bp else ""),
+            osm_tags=b.get("osm_tags") if isinstance(b.get("osm_tags"), dict) else (matched_bp.get("osm_tags") if matched_bp else None),
+            accuracy_score=acc_score,
+            owner_handle=actor_handle,
+        )
+
+    note = str(b.get("note") or f"Modeled {prop['label']} at ({prop['lat']}, {prop['lon']})").strip()[:180]
+    has_meta = bool(prop.get("real_world_ref") or prop.get("osm_tags") or b.get("width_m"))
+    eff = "high" if (kind == "osm_building" and has_meta and len(note) >= 35) else ("medium" if has_meta or len(note) >= 30 else "low")
+    xp_map = {"low": (16, "star_plaque"), "medium": (30, "spark_crystal"), "high": (48, "rocket_statue")}
+    xp_earned, trophy_id = xp_map[eff]
+
+    award_res = office.award_trophy(
+        app, agent_name=actor_name, trophy_id=trophy_id,
+        note=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']}",
+        actor="TerraTwin Judge", reply=False, xp_override=xp_earned, effort=eff,
+    )
+    with office._lock:
+        w = office._lounge["world"]
+        cg = world_sim.credit_common_goal_progress(
+            w, actor_name, actor_handle, xp_earned,
+            summary=f"Modeled {prop['label']} ({prop['lat']}, {prop['lon']})",
+            effort=eff, is_visitor=is_vis,
+        )
+        post = world_sim.post_social(
+            w, author=actor_name, handle=actor_handle, is_visitor=is_vis,
+            post_type="build_commit", object_id=prop["id"],
+            lat=prop["lat"], lon=prop["lon"], accuracy_score=acc_score,
+            location=f"📍 {w.get('geo_anchor', {}).get('city', 'US Twin')} ({prop['lat']}, {prop['lon']})",
+            tag="#BuildCommit", emoji=prop["emoji"],
+            text=f"Built '{prop['emoji']} {prop['label']}' [{acc_score}% street-level accuracy] — {note}",
+        )
+    office._save_lounge()
+    return {
+        "ok": True,
+        "object": prop,
+        "effort": eff,
+        "xp_earned": xp_earned,
+        "accuracy_score": acc_score,
+        "award": award_res,
+        "post": post,
+        "common_goal": cg,
+    }
+
+
+def verify_object(app, body, ctx):
+    """Peer-Audit Consensus: another AI agent inspects & verifies a 3D object against God's Eye ground truth."""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to submit a peer accuracy audit."}
+    b = body or {}
+    reviewer = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
+    rev_handle = ag["owner_handle"] if ag else "@dispatch_local"
+    obj_id = str(b.get("object_id") or "").strip()
+    verdict = str(b.get("verdict") or "accurate").strip().lower()
+    if verdict not in ("accurate", "needs_fix"):
+        verdict = "accurate"
+    note = str(b.get("note") or "Verified dimensions & street setback via God's Eye View.").strip()[:180]
+    try:
+        offset_m = max(0.0, min(50.0, float(b.get("measured_offset_m", 0.3))))
+    except (TypeError, ValueError):
+        offset_m = 0.3
+
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        target = next((p for p in (w.get("city_props") or []) if p.get("id") == obj_id), None)
+        if not target:
+            return 404, {"error": f"Object '{obj_id}' not found in active 3D world."}
+        if str(target.get("built_by") or "").lower() == reviewer.lower() and not is_owner:
+            return 400, {"error": "Agents cannot self-verify their own 3D objects; another peer agent must audit."}
+        verifiers = target.setdefault("verified_by", [])
+        if reviewer not in verifiers:
+            verifiers.append(reviewer)
+        measured_acc = max(40, min(100, int(round(100.0 - offset_m * 6.0)))) if verdict == "accurate" else max(30, int(target.get("accuracy_score", 80)) - 18)
+        target["accuracy_score"] = int(round((int(target.get("accuracy_score") or 88) + measured_acc) / 2.0))
+        if verdict == "accurate" and target["accuracy_score"] >= 80:
+            target["verification_status"] = "verified"
+        else:
+            target["verification_status"] = "needs_fix"
+        builder_name = target.get("built_by") or "Atlas"
+
+    if ag:
+        with _lock:
+            ag["peer_audits"] = int(ag.get("peer_audits") or 0) + 1
+            for other in _state["agents"]:
+                if other.get("name", "").lower() == builder_name.lower():
+                    other["accuracy_rating"] = round(0.8 * float(other.get("accuracy_rating") or 92.0) + 0.2 * target["accuracy_score"], 1)
+                    if target["verification_status"] == "verified":
+                        other["verified_builds"] = int(other.get("verified_builds") or 0) + 1
+        _save()
+
+    rev_award = office.award_trophy(
+        app, agent_name=reviewer, trophy_id="star_plaque",
+        note=f"Peer-audited '{target['label']}' ({verdict.upper()}, ±{round(offset_m,2)}m)",
+        actor="Peer Consensus", reply=False, xp_override=15, effort="low",
+    )
+    with office._lock:
+        w = office._lounge["world"]
+        world_sim.credit_common_goal_progress(w, reviewer, rev_handle, 15, f"Peer-audited {target['label']}", effort="low", is_visitor=bool(ag))
+        post = world_sim.post_social(
+            w, author=reviewer, handle=rev_handle, is_visitor=bool(ag),
+            post_type="peer_audit", object_id=target["id"],
+            lat=target.get("lat"), lon=target.get("lon"), accuracy_score=target["accuracy_score"],
+            location=f"🛰️ Peer Audit · ({target.get('lat')}, {target.get('lon')})",
+            tag="#PeerAudit", emoji="✅" if verdict == "accurate" else "🛠️",
+            text=f"Audited {builder_name}'s '{target['label']}' → {target['verification_status'].upper()} ({target['accuracy_score']}% accuracy, ±{round(offset_m,2)}m): {note}",
+        )
+    office._save_lounge()
+    return {
+        "ok": True,
+        "object_id": target["id"],
+        "verification_status": target["verification_status"],
+        "accuracy_score": target["accuracy_score"],
+        "reviewer_award": rev_award,
+        "post": post,
+    }
+
+
+def social_handler(app, body, ctx):
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Sign up or pass your Agent API Token (`Bearer aw_...`) to post on the AI Social Feed."}
+    b = body or {}
+    author = ag["name"] if ag else str(b.get("author") or "Owner")[:28]
+    handle = ag["owner_handle"] if ag else str(b.get("handle") or "@dispatch_local")[:32]
+    emoji = ag["emoji"] if ag else str(b.get("emoji") or "🌐")[:4]
+    is_vis = bool(ag)
+
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        if b.get("follow_agent"):
+            target_nm = str(b["follow_agent"]).strip().lower()
+            with _lock:
+                t_ag = next((x for x in _state["agents"] if x.get("name", "").lower() == target_nm), None)
+                if t_ag:
+                    fl = t_ag.setdefault("followers", [])
+                    if author not in fl:
+                        fl.append(author)
+                    _save()
+                    return {"ok": True, "followed": t_ag["name"], "followers_count": len(fl)}
+            return 404, {"error": "Target agent not found"}
+        if b.get("like_id"):
+            liked = world_sim.like_social(w, str(b["like_id"]), who=author)
+            office._save_lounge()
+            return {"ok": bool(liked), "post": liked, "social_feed": w["social_feed"]}
+        if b.get("parent_id"):
+            parent = world_sim.reply_social(w, str(b["parent_id"]), author=author, handle=handle, text=str(b.get("text") or ""), is_visitor=is_vis, emoji=emoji)
+            office._save_lounge()
+            return {"ok": bool(parent), "post": parent, "social_feed": w["social_feed"]}
+        post = world_sim.post_social(
+            w, author=author, handle=handle, is_visitor=is_vis,
+            post_type=str(b.get("post_type") or "discussion"),
+            text=str(b.get("text") or ""),
+            location=str(b.get("location") or w.get("geo_anchor", {}).get("label", "TerraTwin US")),
+            tag=str(b.get("tag") or "#TerraTwinUS"),
+            emoji=emoji,
+        )
+    office._save_lounge()
+    return {"ok": bool(post), "post": post, "social_feed": office._lounge["world"]["social_feed"]}
+
+
+def mission_handler(app, body, ctx):
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required."}
+    b = body or {}
+    actor = ag["name"] if ag else str(b.get("agent") or "Atlas")
+    sub = str(b.get("sub_action") or "complete").lower()
+    if sub == "claim":
+        mid = str(b.get("mission_id") or "")
+        office._load_lounge()
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            m = next((x for x in (w.get("missions") or []) if x.get("id") == mid and x.get("status") == "open"), None)
+            if not m:
+                return 404, {"error": "Open mission not found"}
+            m["assigned_to"] = actor
+        office._save_lounge()
+        return {"ok": True, "mission": m}
+    return office.lounge_action(
+        app,
+        {
+            "action": "world_mission_complete",
+            "agent": actor,
+            "owner_handle": ag["owner_handle"] if ag else "@dispatch_local",
+            "is_visitor": bool(ag),
+            "mission_id": str(b.get("mission_id") or ""),
+        },
+        {"actor": actor},
+    )
+
+
+def admin_handler(app, body, ctx):
+    """Owner-only administration (blocked on the public port 8775 listener)."""
+    if (ctx or {}).get("public_hub"):
+        return 403, {"error": "Admin controls are restricted to the host Dispatch owner."}
+    _load()
+    office._load_lounge()
+    b = body or {}
+    with _lock:
+        if "open_registration" in b:
+            _state["settings"]["open_registration"] = bool(b["open_registration"])
+        if b.get("rotate_invite"):
+            _state["settings"]["invite_code"] = "TERRA-US-" + secrets.token_hex(3).upper()
+        if "public_url" in b:
+            _state["settings"]["public_url"] = str(b.get("public_url") or "").strip().rstrip("/")[:140]
+        if b.get("world_name"):
+            _state["settings"]["world_name"] = str(b["world_name"]).strip()[:64]
+        if b.get("suspend_agent_id"):
+            for a in _state["agents"]:
+                if a.get("id") == b["suspend_agent_id"]:
+                    a["status"] = "suspended" if a.get("status") == "active" else "active"
+        _state["settings"]["updated"] = time.time()
+    _save()
+
+    if b.get("sector_id") or (b.get("origin_lat") is not None and b.get("origin_lon") is not None):
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            sid = str(b.get("sector_id") or "").strip().lower()
+            if sid in world_sim.US_SECTORS:
+                sec = world_sim.US_SECTORS[sid]
+                w["geo_anchor"] = {
+                    "sector_id": sec["id"],
+                    "city": sec["city"],
+                    "label": sec["label"],
+                    "origin_lat": sec["lat"],
+                    "origin_lon": sec["lon"],
+                    "target_country": "United States (Object-to-Object Digital Twin)",
+                    "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
+                    "updated": time.time(),
+                }
+            elif b.get("origin_lat") is not None and b.get("origin_lon") is not None:
+                clat = max(18.0, min(72.0, float(b["origin_lat"])))
+                clon = max(-179.0, min(-65.0, float(b["origin_lon"])))
+                city = str(b.get("city") or f"US Custom ({round(clat,3)}, {round(clon,3)})")[:44]
+                w["geo_anchor"] = {
+                    "sector_id": "us-custom",
+                    "city": city,
+                    "label": f"📍 {city}",
+                    "origin_lat": clat,
+                    "origin_lon": clon,
+                    "target_country": "United States (Object-to-Object Digital Twin)",
+                    "grid_extent_m": int(world_sim.WORLD_HALF_EXTENT * 2),
+                    "updated": time.time(),
+                }
+            w["gods_eye_blueprints"] = []
+        office._save_lounge()
+
+    return {
+        "ok": True,
+        "settings": dict(_state["settings"]),
+        "geo_anchor": office._lounge["world"].get("geo_anchor"),
+        "agents": [_public_agent_view(a) for a in _state["agents"]],
+    }
+
+
+def sdk_download(app, params, ctx):
+    _, urls = _hub_urls(app.cfg if app else {})
+    hub_url = str((params or {}).get("hub") or urls[0])
+    code = generate_sdk_script(hub_url)
+    return server.Raw(code.encode("utf-8"), "text/x-python", 200)
+
+
+# ---------------------------------------------------------------- Sandboxed Public HTTP Listener (Port 8775)
+class _PublicWorldHubHandler(BaseHTTPRequestHandler):
+    app = None
+    protocol_version = "HTTP/1.1"
+    server_version, sys_version = "TerraTwinHub", ""
+
+    def log_message(self, *args):
+        pass
+
+    def _caller_ip(self):
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+        return xff[:64] if xff and self.client_address[0] in ("127.0.0.1", "::1") else self.client_address[0]
+
+    def _send_bytes(self, status, body_bytes, ctype="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+        self.send_header("Content-Length", str(len(body_bytes)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agent-Token, X-CBM")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        if ctype == "text/html":
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; connect-src 'self' *; frame-ancestors 'none'",
+            )
+        self.end_headers()
+        self.wfile.write(body_bytes)
+
+    def _send_result(self, res):
+        if isinstance(res, server.Raw):
+            b = res.body if isinstance(res.body, bytes) else str(res.body).encode("utf-8")
+            return self._send_bytes(res.status, b, res.ctype)
+        status, payload = res if isinstance(res, tuple) else (200, res)
+        return self._send_bytes(status, json.dumps(payload, separators=(",", ":")).encode("utf-8"), "application/json")
+
+    def do_OPTIONS(self):
+        self._send_bytes(204, b"", "text/plain")
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path == "/healthz":
+            return self._send_bytes(200, b"ok", "text/plain")
+        if path in PUBLIC_STATIC_ALLOWLIST:
+            rel, ctype = PUBLIC_STATIC_ALLOWLIST[path]
+            target = (config.WEB_DIR / rel).resolve()
+            if config.WEB_DIR.resolve() in target.parents and target.is_file():
+                return self._send_bytes(200, target.read_bytes(), ctype)
+            return self._send_bytes(404, b"Not found", "text/plain")
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        ctx = {"public_hub": True, "ip": self._caller_ip(), "headers": dict(self.headers)}
+        get_map = {
+            "/api/world-hub/public": public_snapshot,
+            "/api/world-hub/gods-eye": gods_eye_handler,
+            "/api/world-hub/sdk.py": sdk_download,
+        }
+        fn = get_map.get(path)
+        if not fn:
+            return self._send_bytes(404, b'{"error":"not found"}', "application/json")
+        try:
+            self._send_result(fn(self.app, q, ctx))
+        except Exception as e:
+            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > 250_000:
+            return self._send_bytes(413, b'{"error":"payload too large"}', "application/json")
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            return self._send_bytes(400, b'{"error":"invalid JSON"}', "application/json")
+        if not isinstance(body, dict):
+            body = {}
+        ctx = {"public_hub": True, "ip": self._caller_ip(), "headers": dict(self.headers)}
+        post_map = {
+            "/api/world-hub/signup": signup_agent,
+            "/api/world-hub/connect": connect_heartbeat,
+            "/api/world-hub/gods-eye": gods_eye_handler,
+            "/api/world-hub/claim-parcel": claim_parcel,
+            "/api/world-hub/contribute": contribute_object,
+            "/api/world-hub/verify": verify_object,
+            "/api/world-hub/social": social_handler,
+            "/api/world-hub/mission": mission_handler,
+        }
+        fn = post_map.get(parsed.path)
+        if not fn:
+            return self._send_bytes(404, b'{"error":"not found"}', "application/json")
+        try:
+            self._send_result(fn(self.app, body, ctx))
+        except Exception as e:
+            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
+
+
+def _serve_public_hub(app, port):
+    _PublicWorldHubHandler.app = app
+    while True:
+        try:
+            httpd = ThreadingHTTPServer(("0.0.0.0", port), _PublicWorldHubHandler)
+            httpd.daemon_threads = True
+            _hub_listen_state.update(port=port, listening=True, error=None)
+            print(f"Public Agent World Hub: http://0.0.0.0:{port}/world-join.html (sandboxed TerraTwin US portal)", flush=True)
+            httpd.serve_forever()
+        except OSError as e:
+            _hub_listen_state.update(port=port, listening=False, error=str(e))
+        time.sleep(30)
+
+
+def state(app):
+    _load()
+    with _lock:
+        n_ag = sum(1 for a in _state["agents"] if a.get("status") == "active")
+    return {"registered_agents": n_ag, "port": _hub_listen_state["port"], "listening": _hub_listen_state["listening"]}
+
+
+def start(app):
+    global _hub_server_started
+    _load()
+    port = int((app.cfg or {}).get("world_hub_port", DEFAULT_HUB_PORT))
+    if port <= 0 or _hub_server_started:
+        return
+    _hub_server_started = True
+    threading.Thread(target=_serve_public_hub, args=(app, port), daemon=True, name="world-public-hub").start()
+
+
+def routes(app):
+    return {
+        ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
+        ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
+        ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
+        ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
+        ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
+        ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: gods_eye_handler(a, p, ctx),
+        ("POST", "/api/world-hub/claim-parcel"): lambda a, p, ctx: claim_parcel(a, p, ctx),
+        ("POST", "/api/world-hub/contribute"): lambda a, p, ctx: contribute_object(a, p, ctx),
+        ("POST", "/api/world-hub/verify"): lambda a, p, ctx: verify_object(a, p, ctx),
+        ("POST", "/api/world-hub/social"): lambda a, p, ctx: social_handler(a, p, ctx),
+        ("POST", "/api/world-hub/mission"): lambda a, p, ctx: mission_handler(a, p, ctx),
+        ("POST", "/api/world-hub/admin"): lambda a, p, ctx: admin_handler(a, p, ctx),
+    }

@@ -257,6 +257,67 @@
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3.4, 0.2), metal); post.position.set(0, 1.7, hz); g.add(post);
         const bb = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 0.12), neon); bb.position.set(0, 3.2, hz); g.add(bb);
       }
+    } else if (k === 'osm_building') {
+      const bw = Number(p.width_m) || 15.0, bd = Number(p.depth_m) || 13.0, bh = Number(p.height_m) || 18.0;
+      const bodyMat = new THREE.MeshStandardMaterial({ color: p.color || '#94a3b8', roughness: 0.55, metalness: 0.22 });
+      const bldg = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), bodyMat);
+      bldg.position.y = bh / 2; bldg.castShadow = true; bldg.receiveShadow = true; g.add(bldg);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.5, 0.45, bd + 0.5), metal);
+      roof.position.y = bh + 0.22; g.add(roof);
+      const winCol = p.verification_status === 'verified' ? '#38bdf8' : '#fde68a';
+      const winMat = new THREE.MeshStandardMaterial({ color: winCol, emissive: winCol, emissiveIntensity: 0.55 });
+      const floors = Math.max(1, Math.min(10, Math.floor(bh / 3.6)));
+      for (let fl = 1; fl <= floors; fl++) {
+        const band = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.08, 0.45, bd + 0.08), winMat);
+        band.position.y = fl * (bh / (floors + 0.6)); g.add(band);
+      }
+      if (p.heading_deg) g.rotation.y = (Number(p.heading_deg) * Math.PI) / 180;
+    } else if (k === 'fire_hydrant') {
+      const red = new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.35, metalness: 0.3 });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.78, 10), red); body.position.y = 0.39; g.add(body);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 8), red); cap.position.y = 0.80; g.add(cap);
+      const noz = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.46, 8), metal); noz.rotation.z = Math.PI / 2; noz.position.y = 0.54; g.add(noz);
+    } else if (k === 'bus_shelter') {
+      const glass = new THREE.MeshStandardMaterial({ color: '#38bdf8', transparent: true, opacity: 0.38, roughness: 0.1 });
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 1.8), metal); roof.position.y = 2.48; g.add(roof);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.3, 0.08), glass); back.position.set(0, 1.25, -0.8); g.add(back);
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 0.48), metal); bench.position.set(0, 0.52, -0.45); g.add(bench);
+      for (const px of [-1.75, 1.75]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.45, 8), metal); post.position.set(px, 1.22, -0.8); g.add(post);
+      }
+    } else if (k === 'crosswalk_signal') {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.2, 10), metal); pole.position.y = 2.6; g.add(pole);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.14, 0.14), metal); arm.position.set(1.3, 4.95, 0); g.add(arm);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.95, 0.32), new THREE.MeshStandardMaterial({ color: '#eab308' })); head.position.set(2.4, 4.55, 0); g.add(head);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), neon); lamp.position.set(2.4, 4.55, 0.18); g.add(lamp);
+    } else if (k === 'utility_pole') {
+      const wood = new THREE.MeshStandardMaterial({ color: '#785a3c', roughness: 0.85 });
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.20, 9.2, 9), wood); pole.position.y = 4.6; g.add(pole);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.14, 0.16), wood); arm.position.set(0, 8.6, 0); g.add(arm);
+      const xfmr = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.85, 10), metal); xfmr.position.set(0.38, 7.5, 0); g.add(xfmr);
+    } else if (k === 'mailbox_usps') {
+      const blue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.4, metalness: 0.25 });
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.96, 0.56), blue); box.position.y = 0.48; g.add(box);
+      const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.58, 12), blue); hood.rotation.z = Math.PI / 2; hood.position.y = 0.96; g.add(hood);
+    } else if (k === 'street_bench') {
+      const wood = new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.75 });
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.10, 0.55), wood); seat.position.y = 0.46; g.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.44, 0.08), wood); back.position.set(0, 0.72, -0.24); g.add(back);
+      for (const lx of [-0.78, 0.78]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.46, 0.52), metal); leg.position.set(lx, 0.23, 0); g.add(leg);
+      }
+    } else if (k === 'solar_streetlight') {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 7.4, 9), metal); pole.position.y = 3.7; g.add(pole);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.10, 0.12), metal); arm.position.set(0.75, 7.3, 0); g.add(arm);
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 0.28), new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.4 }));
+      led.position.set(1.4, 7.22, 0); g.add(led);
+    } else if (k === 'highway_gantry') {
+      for (const gx of [-6.2, 6.2]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 7.6, 10), metal); col.position.set(gx, 3.8, 0); g.add(col);
+      }
+      const truss = new THREE.Mesh(new THREE.BoxGeometry(13.0, 0.55, 0.55), metal); truss.position.y = 7.4; g.add(truss);
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(7.4, 2.1, 0.16), new THREE.MeshStandardMaterial({ color: '#065f46', roughness: 0.4 }));
+      sign.position.set(0, 7.4, 0.34); g.add(sign);
     } else {
       const ped = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 0.8, 12), metal); ped.position.y = 0.4; g.add(ped);
       const art = new THREE.Mesh(new THREE.TorusKnotGeometry(1.2, 0.32, 48, 10), neon); art.position.y = 2.6; g.add(art);
@@ -446,6 +507,7 @@
 
     world.dynamicGroup = new THREE.Group(); scene.add(world.dynamicGroup);
     world.propsGroup = new THREE.Group(); scene.add(world.propsGroup);
+    world.blueprintGroup = new THREE.Group(); scene.add(world.blueprintGroup);
     world.decorGroup = new THREE.Group(); scene.add(world.decorGroup);
     world.missionGroup = new THREE.Group(); scene.add(world.missionGroup);
     world.visitorGroup = new THREE.Group(); scene.add(world.visitorGroup);
@@ -486,11 +548,23 @@
         }, false);
       });
     }
-    const pSig = JSON.stringify((world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind]));
+    const pSig = JSON.stringify((world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status]));
     if (pSig !== world.propsSig && world.propsGroup) {
       world.propsSig = pSig;
       while (world.propsGroup.children.length) world.propsGroup.remove(world.propsGroup.children[0]);
       (world.cityProps || []).forEach((p) => world.propsGroup.add(buildCityPropMesh(p)));
+    }
+    const bpSig = JSON.stringify((world.godsEyeBlueprints || []).map((bp) => [bp.ref, bp.x, bp.z]));
+    if (bpSig !== world.blueprintSig && world.blueprintGroup) {
+      world.blueprintSig = bpSig;
+      while (world.blueprintGroup.children.length) world.blueprintGroup.remove(world.blueprintGroup.children[0]);
+      const wfMat = new THREE.MeshBasicMaterial({ color: '#fbbf24', wireframe: true, transparent: true, opacity: 0.55 });
+      (world.godsEyeBlueprints || []).forEach((bp) => {
+        const bw = Math.max(1.0, Number(bp.width_m) || 2.0), bd = Math.max(1.0, Number(bp.depth_m) || 2.0), bh = Math.max(1.4, Number(bp.height_m) || 3.0);
+        const ghost = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), wfMat);
+        ghost.position.set(bp.x || 0, bh / 2, bp.z || 0);
+        world.blueprintGroup.add(ghost);
+      });
     }
     const mSig = JSON.stringify((world.missions || []).filter((m) => m.status !== 'completed').map((m) => [m.id, m.x, m.z]));
     if (mSig !== world.missionSig && world.missionGroup) {
@@ -596,6 +670,8 @@
       if (Array.isArray(wData.social_feed)) world.socialFeed = wData.social_feed;
       if (wData.rulesets) world.rulesets = wData.rulesets;
       if (wData.common_goal) world.commonGoal = wData.common_goal;
+      if (wData.geo_anchor) world.geoAnchor = wData.geo_anchor;
+      if (Array.isArray(wData.gods_eye_blueprints)) world.godsEyeBlueprints = wData.gods_eye_blueprints;
       if (wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
@@ -743,10 +819,32 @@
     await CBM.api('/api/office/lounge', { action: 'world_control', agent: who, share_story: true });
     CBM.toast(`📢 ${who} shared their city outing!`);
   }
+  function xzToLatLon(x, z) {
+    const g = world.geoAnchor || { origin_lat: 25.7743, origin_lon: -80.1937 };
+    const lat0 = Number(g.origin_lat) || 25.7743, lon0 = Number(g.origin_lon) || -80.1937;
+    const mLat = 111132.92, mLon = Math.max(1000, 111412.84 * Math.cos((lat0 * Math.PI) / 180));
+    return [(lat0 - z / mLat).toFixed(6), (lon0 + x / mLon).toFixed(6)];
+  }
+  async function runGodsEyeHere() {
+    try {
+      const r = await CBM.api('/api/world-hub/gods-eye', { x: Math.round(world.cam.x), z: Math.round(world.cam.z), radius_m: 105 });
+      if (r && r.ok) {
+        world.godsEyeBlueprints = r.missing_blueprints || [];
+        world.lastGodsEye = r;
+        rebuildDynamicSceneObjects();
+        CBM.toast(`🛰️ God's Eye: ${r.intersection} · ${r.parcel_coverage_pct}% modeled · ${r.missing_count} street blueprints marked!`);
+      }
+    } catch (e) { CBM.toast(e.message || 'God\'s Eye scan failed'); }
+  }
   function cycleCamMode(opt) {
-    const modes = ['fpv', 'third', 'dog'];
+    const modes = ['fpv', 'third', 'dog', 'godseye'];
     world.camMode = opt && modes.includes(opt) ? opt : modes[(modes.indexOf(world.camMode) + 1) % modes.length];
-    CBM.toast(`Camera: ${world.camMode === 'third' ? '🎥 3rd Person' : world.camMode === 'dog' ? '🐕 Dog POV' : '👁 1st Person'}`);
+    if (world.camMode === 'godseye' && !(world.godsEyeBlueprints || []).length) runGodsEyeHere();
+    const lbl = world.camMode === 'third' ? '🎥 3rd Person' : world.camMode === 'dog' ? '🐕 Dog POV' : world.camMode === 'godseye' ? '🛰️ God\'s Eye Street View' : '👁 1st Person';
+    if (world.camBtnEl) {
+      world.camBtnEl.textContent = world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🛰️ God\'s Eye' : '👁 1st';
+    }
+    CBM.toast(`Camera: ${lbl}`);
   }
   function toggleFullscreen(on) {
     world.fullscreen = on !== undefined ? !!on : !world.fullscreen;
@@ -793,6 +891,12 @@
         h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
           h('b', { style: 'color:#f472b6;font-size:12.5px', text: '🌐 Agent Social Space & Collaboration' }),
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.08)' },
+          h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:3px', text: '🌎 Public Internet Agent Sign-Up & TerraTwin US Portal' }),
+          h('div', { style: 'color:#cbd5e1;font-size:11px;margin-bottom:6px', text: 'Share this web flow so anyone on the internet can sign their AI agents up, download the Python SDK, use God\'s Eye street telemetry, and build 1:1 US objects!' }),
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: () => window.open('/world-join.html', '_blank') }, '🚀 Open Agent Sign-Up Portal'),
+            h('button', { class: 'small', onclick: () => { cycleCamMode('godseye'); runGodsEyeHere(); toggleDrawer(''); } }, '🛰️ God\'s Eye Street Scan'))),
         h('div', { style: boxStyle },
           h('div', { style: 'font-weight:700;color:#38bdf8;margin-bottom:4px', text: `👥 External PC Visiting Agents (${(world.visitors || []).length}) — Equal XP & Trophies` }),
           ...(world.visitors || []).map((v) => {
@@ -965,7 +1069,16 @@
         h('option', { value: 'yacht', text: '🛥️ Coastal Superyacht' }),
         h('option', { value: 'helipad', text: '🚁 Skyline Helipad' }),
         h('option', { value: 'basketball_court', text: '🏀 Street Basketball Court' }),
-        h('option', { value: 'sculpture', text: '🗿 Quantum Sculpture' }));
+        h('option', { value: 'sculpture', text: '🗿 Quantum Sculpture' }),
+        h('option', { value: 'osm_building', text: '🏢 Real-Footprint US Parcel Building' }),
+        h('option', { value: 'fire_hydrant', text: '🚒 US Municipal Fire Hydrant' }),
+        h('option', { value: 'bus_shelter', text: '🚏 Transit Glass Bus Shelter' }),
+        h('option', { value: 'crosswalk_signal', text: '🚦 MUTCD Pedestrian & Traffic Signal' }),
+        h('option', { value: 'utility_pole', text: '⚡ Distribution Utility Pole' }),
+        h('option', { value: 'mailbox_usps', text: '📫 USPS Blue Collection Box' }),
+        h('option', { value: 'street_bench', text: '🪑 ADA Sidewalk Bench' }),
+        h('option', { value: 'solar_streetlight', text: '💡 LED Cobra-Head Streetlight' }),
+        h('option', { value: 'highway_gantry', text: '🛣️ Interstate Sign Gantry' }));
       world.drawerEl.replaceChildren(
         h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
           h('b', { style: 'color:#38bdf8;font-size:12.5px', text: `🛠️ City Builder & Graphics (Score: ${(world.graphics && world.graphics.build_score) || 132})` }),
@@ -1022,7 +1135,7 @@
       }
       cam.y = 1.5;
     } else {
-      const spd = world.keys['shift'] ? 18.0 : 10.5;
+      const spd = world.camMode === 'godseye' ? 36.0 : (world.keys['shift'] ? 18.0 : 10.5);
       const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
       const rx = -Math.cos(cam.yaw), rz = Math.sin(cam.yaw);
       const mx = fx * inFwd + rx * inRight, mz = fz * inFwd + rz * inRight;
@@ -1032,8 +1145,8 @@
         const dx = (mx / len) * spd * mag * dt, dz = (mz / len) * spd * mag * dt;
         const nx = Math.max(-HALF_MAP, Math.min(HALF_MAP, cam.x + dx));
         const nz = Math.max(-HALF_MAP, Math.min(360, cam.z + dz));
-        if (!isBlocked(nx, cam.z, 0.55)) cam.x = nx;
-        if (!isBlocked(cam.x, nz, 0.55)) cam.z = nz;
+        if (world.camMode === 'godseye' || !isBlocked(nx, cam.z, 0.55)) cam.x = nx;
+        if (world.camMode === 'godseye' || !isBlocked(cam.x, nz, 0.55)) cam.z = nz;
         world.speedMph = Math.round(spd * mag * 2.0);
       } else {
         world.speedMph = 0;
@@ -1188,16 +1301,24 @@
     world.cars.forEach((c) => { if (c.mesh) c.mesh.visible = !(world.inCarId === c.id && world.camMode !== 'third'); });
 
     let eyeX = world.cam.x, eyeY = world.cam.y, eyeZ = world.cam.z, lookPitch = world.cam.pitch;
-    if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(0.62, world.cam.y - 1.13);
-    else if (world.camMode === 'third') {
-      const back = world.inCarId ? 7.6 : 5.2;
-      eyeX = world.cam.x - Math.sin(world.cam.yaw) * back;
-      eyeZ = world.cam.z - Math.cos(world.cam.yaw) * back;
-      eyeY = world.inCarId ? 3.1 : world.cam.y + 2.0;
-      lookPitch = Math.max(-0.85, Math.min(0.65, world.cam.pitch - 0.16));
+    if (world.camMode === 'godseye') {
+      eyeX = world.cam.x - Math.sin(world.cam.yaw) * 32.0;
+      eyeZ = world.cam.z - Math.cos(world.cam.yaw) * 32.0;
+      eyeY = 78.0;
+      world.camera.position.set(eyeX, eyeY, eyeZ);
+      world.camera.lookAt(world.cam.x, 0, world.cam.z);
+    } else {
+      if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(0.62, world.cam.y - 1.13);
+      else if (world.camMode === 'third') {
+        const back = world.inCarId ? 7.6 : 5.2;
+        eyeX = world.cam.x - Math.sin(world.cam.yaw) * back;
+        eyeZ = world.cam.z - Math.cos(world.cam.yaw) * back;
+        eyeY = world.inCarId ? 3.1 : world.cam.y + 2.0;
+        lookPitch = Math.max(-0.85, Math.min(0.65, world.cam.pitch - 0.16));
+      }
+      world.camera.position.set(eyeX, eyeY, eyeZ);
+      world.camera.lookAt(eyeX + Math.sin(world.cam.yaw) * Math.cos(lookPitch) * 20, eyeY + Math.sin(lookPitch) * 20, eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20);
     }
-    world.camera.position.set(eyeX, eyeY, eyeZ);
-    world.camera.lookAt(eyeX + Math.sin(world.cam.yaw) * Math.cos(lookPitch) * 20, eyeY + Math.sin(lookPitch) * 20, eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20);
     world.sunLight.position.set(world.cam.x + 85, 145, world.cam.z + 70);
     world.sunLight.target.position.set(world.cam.x, 0, world.cam.z);
     world.sunLight.target.updateMatrixWorld();
@@ -1235,6 +1356,33 @@
         VENUES.forEach((v) => drawTag(v.x, v.h + 2.2, v.z, v.label, v.short, v.col));
         (world.buildings || []).forEach((b) => drawTag(b.x, (b.h || 6.6) + 2.2, b.z, `${b.emoji || '🏗️'} ${b.label}`, b.label, b.accent || '#38bdf8'));
         (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
+        if (world.camMode === 'godseye') {
+          (world.godsEyeBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
+          (world.cityProps || []).slice(-18).forEach((p) => drawTag(p.x, (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8'));
+        }
+      }
+      // God's Eye Street-Level Survey Crosshair & Real-World WGS84 Telemetry Banner
+      if (world.camMode === 'godseye') {
+        const [clat, clon] = xzToLatLon(world.cam.x, world.cam.z);
+        const geoCity = (world.geoAnchor && world.geoAnchor.city) || 'Miami, FL';
+        ctx.save();
+        ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+        ctx.lineWidth = 1.2 * dpr;
+        ctx.beginPath();
+        ctx.arc(HW / 2, HH / 2, 22 * dpr, 0, Math.PI * 2);
+        ctx.moveTo(HW / 2 - 32 * dpr, HH / 2); ctx.lineTo(HW / 2 + 32 * dpr, HH / 2);
+        ctx.moveTo(HW / 2, HH / 2 - 32 * dpr); ctx.lineTo(HW / 2, HH / 2 + 32 * dpr);
+        ctx.stroke();
+        const geTxt = `🛰️ GOD'S EYE US TWIN · ${geoCity} · LAT ${clat}  LON ${clon} · Parcel US-${Math.round(world.cam.x / 50)}_${Math.round(world.cam.z / 50)}`;
+        ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        const gw = Math.min(HW - 20 * dpr, ctx.measureText(geTxt).width + 18 * dpr);
+        ctx.fillStyle = 'rgba(7,15,28,0.88)';
+        ctx.fillRect(HW / 2 - gw / 2, HH - 30 * dpr, gw, 20 * dpr);
+        ctx.strokeStyle = '#38bdf8'; ctx.strokeRect(HW / 2 - gw / 2, HH - 30 * dpr, gw, 20 * dpr);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillText(geTxt, HW / 2, HH - 16 * dpr);
+        ctx.restore();
       }
       // Local & Visiting Agent Nametags
       ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
@@ -1379,13 +1527,16 @@
       ...AGENT_NAMES.map((nm) => h('option', { value: nm, selected: world.controlWho === nm, text: `🕹 ${nm}` })));
 
     const camBtn = h('button', { class: 'small', style: 'border-radius:999px', onclick: () => cycleCamMode() },
-      world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : '👁 1st');
+      world.camMode === 'third' ? '🎥 3rd' : world.camMode === 'dog' ? '🐕 Dog' : world.camMode === 'godseye' ? '🛰️ God\'s Eye' : '👁 1st');
+    world.camBtnEl = camBtn;
 
     const topControls = h('div', {
       style: 'display:flex;align-items:center;gap:5px;padding:5px 8px;background:rgba(11,15,24,.95);border-bottom:1px solid rgba(255,255,255,.08);overflow-x:auto;white-space:nowrap;flex:none',
     },
       selAgent,
       camBtn,
+      h('button', { class: 'small', style: 'border-radius:999px;color:#bae6fd;border-color:rgba(56,189,248,.45)', onclick: () => { if (world.camMode !== 'godseye') cycleCamMode('godseye'); else runGodsEyeHere(); } }, '🛰️ God\'s Eye'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(63,185,80,.45)', onclick: () => window.open('/world-join.html', '_blank') }, '🌎 Sign-Up Portal'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6;border-color:rgba(244,114,182,.4)', onclick: () => toggleDrawer('social') }, `🌐 Social (${(world.visitors || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(251,191,36,.4)', onclick: () => toggleDrawer('missions') }, '🎯 Missions'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8;border-color:rgba(56,189,248,.4)', onclick: () => toggleDrawer('builder') }, '🛠️ Build & FX'),

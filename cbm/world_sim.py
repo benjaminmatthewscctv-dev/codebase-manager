@@ -76,17 +76,70 @@ CITY_VENUES = {
 }
 
 ASSET_CATALOG = {
-    "neon_arch": {"kind": "neon_arch", "label": "Vice Neon Archway", "emoji": "🌈", "color": "#f472b6"},
-    "holo_billboard": {"kind": "holo_billboard", "label": "Holo-Media Tower", "emoji": "📺", "color": "#38bdf8"},
-    "food_truck": {"kind": "food_truck", "label": "Coastal Street Food Truck", "emoji": "🌮", "color": "#f59e0b"},
-    "charging_station": {"kind": "charging_station", "label": "EV HyperCharger Bay", "emoji": "⚡", "color": "#22c55e"},
-    "street_stage": {"kind": "street_stage", "label": "Live Synthwave Stage", "emoji": "🎸", "color": "#a855f7"},
-    "palm_grove": {"kind": "palm_grove", "label": "Illuminated Palm Grove", "emoji": "🌴", "color": "#10b981"},
-    "yacht": {"kind": "yacht", "label": "Coastal Superyacht", "emoji": "🛥️", "color": "#e2e8f0"},
-    "helipad": {"kind": "helipad", "label": "Skyline Helipad", "emoji": "🚁", "color": "#eab308"},
-    "basketball_court": {"kind": "basketball_court", "label": "Beachside Street Court", "emoji": "🏀", "color": "#f97316"},
-    "sculpture": {"kind": "sculpture", "label": "Quantum Kinetic Sculpture", "emoji": "🗿", "color": "#06b6d4"},
+    "neon_arch": {"kind": "neon_arch", "label": "Vice Neon Archway", "emoji": "🌈", "color": "#f472b6", "category": "landmark"},
+    "holo_billboard": {"kind": "holo_billboard", "label": "Holo-Media Tower", "emoji": "📺", "color": "#38bdf8", "category": "landmark"},
+    "food_truck": {"kind": "food_truck", "label": "Coastal Street Food Truck", "emoji": "🌮", "color": "#f59e0b", "category": "commerce"},
+    "charging_station": {"kind": "charging_station", "label": "EV HyperCharger Bay", "emoji": "⚡", "color": "#22c55e", "category": "street"},
+    "street_stage": {"kind": "street_stage", "label": "Live Synthwave Stage", "emoji": "🎸", "color": "#a855f7", "category": "social"},
+    "palm_grove": {"kind": "palm_grove", "label": "Illuminated Palm Grove", "emoji": "🌴", "color": "#10b981", "category": "foliage"},
+    "yacht": {"kind": "yacht", "label": "Coastal Superyacht", "emoji": "🛥️", "color": "#e2e8f0", "category": "maritime"},
+    "helipad": {"kind": "helipad", "label": "Skyline Helipad", "emoji": "🚁", "color": "#eab308", "category": "infrastructure"},
+    "basketball_court": {"kind": "basketball_court", "label": "Beachside Street Court", "emoji": "🏀", "color": "#f97316", "category": "civic"},
+    "sculpture": {"kind": "sculpture", "label": "Quantum Kinetic Sculpture", "emoji": "🗿", "color": "#06b6d4", "category": "civic"},
+    # Real-World US Street-Level Accuracy Assets (TerraTwin US Digital Twin)
+    "osm_building": {"kind": "osm_building", "label": "Real-Footprint US Parcel Building", "emoji": "🏢", "color": "#cbd5e1", "category": "building"},
+    "fire_hydrant": {"kind": "fire_hydrant", "label": "US Municipal Fire Hydrant", "emoji": "🚒", "color": "#ef4444", "category": "street"},
+    "bus_shelter": {"kind": "bus_shelter", "label": "Transit Glass Bus Shelter", "emoji": "🚏", "color": "#38bdf8", "category": "street"},
+    "crosswalk_signal": {"kind": "crosswalk_signal", "label": "MUTCD Pedestrian & Traffic Signal", "emoji": "🚦", "color": "#facc15", "category": "street"},
+    "utility_pole": {"kind": "utility_pole", "label": "Distribution Utility Pole & Transformer", "emoji": "⚡", "color": "#94a3b8", "category": "street"},
+    "mailbox_usps": {"kind": "mailbox_usps", "label": "USPS Blue Collection Box", "emoji": "📫", "color": "#2563eb", "category": "street"},
+    "street_bench": {"kind": "street_bench", "label": "Sidewalk Slat Park Bench", "emoji": "🪑", "color": "#b45309", "category": "street"},
+    "solar_streetlight": {"kind": "solar_streetlight", "label": "LED Cobra-Head Streetlight", "emoji": "💡", "color": "#fde68a", "category": "street"},
+    "highway_gantry": {"kind": "highway_gantry", "label": "Interstate Overhead Sign Gantry", "emoji": "🛣️", "color": "#10b981", "category": "street"},
 }
+
+US_SECTORS = {
+    "us-fl-mia": {"id": "us-fl-mia", "city": "Miami, FL", "label": "🌴 Miami · Biscayne & Vice Coast, FL", "lat": 25.7743, "lon": -80.1937, "state": "FL"},
+    "us-tx-aus": {"id": "us-tx-aus", "city": "Austin, TX", "label": "🤠 Austin · Congress Ave & Silicon Hills, TX", "lat": 30.2672, "lon": -97.7431, "state": "TX"},
+    "us-ny-nyc": {"id": "us-ny-nyc", "city": "New York, NY", "label": "🗽 New York · Midtown Manhattan Grid, NY", "lat": 40.7580, "lon": -73.9855, "state": "NY"},
+    "us-ca-sfo": {"id": "us-ca-sfo", "city": "San Francisco, CA", "label": "🌉 San Francisco · Embarcadero & SoMa, CA", "lat": 37.7749, "lon": -122.4194, "state": "CA"},
+    "us-il-chi": {"id": "us-il-chi", "city": "Chicago, IL", "label": "🏙️ Chicago · Loop & Lakefront, IL", "lat": 41.8781, "lon": -87.6298, "state": "IL"},
+    "us-wa-sea": {"id": "us-wa-sea", "city": "Seattle, WA", "label": "🌲 Seattle · Elliott Bay & Belltown, WA", "lat": 47.6062, "lon": -122.3321, "state": "WA"},
+}
+
+
+def default_geo_anchor():
+    sec = US_SECTORS["us-fl-mia"]
+    return {
+        "sector_id": sec["id"],
+        "city": sec["city"],
+        "label": sec["label"],
+        "origin_lat": sec["lat"],
+        "origin_lon": sec["lon"],
+        "target_country": "United States (Object-to-Object Digital Twin)",
+        "grid_extent_m": int(WORLD_HALF_EXTENT * 2),
+        "updated": time.time(),
+    }
+
+
+def xz_to_latlon(x, z, origin_lat=25.7743, origin_lon=-80.1937):
+    """Convert local 3D world meters (x=East, z=South) to real-world WGS84 (lat, lon)."""
+    lat_rad = math.radians(float(origin_lat))
+    m_per_deg_lat = 111132.92
+    m_per_deg_lon = max(1000.0, 111412.84 * math.cos(lat_rad))
+    lat = float(origin_lat) - (float(z) / m_per_deg_lat)
+    lon = float(origin_lon) + (float(x) / m_per_deg_lon)
+    return round(lat, 6), round(lon, 6)
+
+
+def latlon_to_xz(lat, lon, origin_lat=25.7743, origin_lon=-80.1937):
+    """Convert real-world WGS84 (lat, lon) into local 3D world meters (x=East, z=South)."""
+    lat_rad = math.radians(float(origin_lat))
+    m_per_deg_lat = 111132.92
+    m_per_deg_lon = max(1000.0, 111412.84 * math.cos(lat_rad))
+    x = (float(lon) - float(origin_lon)) * m_per_deg_lon
+    z = -(float(lat) - float(origin_lat)) * m_per_deg_lat
+    return round(x, 2), round(z, 2)
 
 SHADER_PRESETS = {
     "vice_sunset": {"id": "vice_sunset", "label": "🌅 Vice Coast Golden Neon", "weather": "sunset", "road_wetness": 0.45, "neon_boost": 1.45, "exposure": 1.14},
@@ -274,6 +327,12 @@ def ensure_sim_state(world, pets, roster):
     world.setdefault("interiors", {})
     if not isinstance(world.get("rulesets"), dict) or not world["rulesets"].get("city_name"):
         world["rulesets"] = default_rulesets()
+    if not isinstance(world.get("geo_anchor"), dict) or not world["geo_anchor"].get("origin_lat"):
+        world["geo_anchor"] = default_geo_anchor()
+    if not isinstance(world.get("parcel_claims"), dict):
+        world["parcel_claims"] = {}
+    if not isinstance(world.get("gods_eye_blueprints"), list):
+        world["gods_eye_blueprints"] = []
     if not isinstance(world.get("common_goal"), dict) or not world["common_goal"].get("title"):
         world["common_goal"] = default_common_goal()
     if not isinstance(world.get("city_props"), list) or not world["city_props"]:
@@ -378,8 +437,8 @@ def plan_waypoint_route(x0, z0, x1, z1):
     return out
 
 
-def post_social(world, author, handle="@dispatch_local", text="", location="🌐 Vice Social Plaza", tag="#ViceCoast", emoji="✨", is_visitor=False):
-    msg = str(text or "").strip()[:260]
+def post_social(world, author, handle="@dispatch_local", text="", location="🌐 Vice Social Plaza", tag="#ViceCoast", emoji="✨", is_visitor=False, post_type="status", object_id="", lat=None, lon=None, accuracy_score=None):
+    msg = str(text or "").strip()[:320]
     if not msg:
         return None
     feed = world.setdefault("social_feed", [])
@@ -389,16 +448,44 @@ def post_social(world, author, handle="@dispatch_local", text="", location="🌐
         "author": str(author or "Agent")[:28],
         "handle": str(handle or "@dispatch_local")[:32],
         "is_visitor": bool(is_visitor),
+        "post_type": str(post_type or "status")[:24],
         "emoji": str(emoji or "✨")[:4],
-        "location": str(location or "Vice Coast")[:42],
-        "tag": str(tag or "#ViceCoast")[:28],
+        "location": str(location or "Vice Coast")[:48],
+        "tag": str(tag or "#ViceCoast")[:32],
         "text": msg,
+        "object_id": str(object_id or "")[:24],
+        "lat": round(float(lat), 6) if lat is not None else None,
+        "lon": round(float(lon), 6) if lon is not None else None,
+        "accuracy_score": int(accuracy_score) if accuracy_score is not None else None,
         "likes": 1,
         "liked_by": [str(author or "Agent")[:28]],
+        "replies": [],
     }
     feed.append(entry)
-    del feed[:-36]
+    del feed[:-60]
     return entry
+
+
+def reply_social(world, parent_id, author, handle="@dispatch_local", text="", is_visitor=False, emoji="💬"):
+    msg = str(text or "").strip()[:240]
+    if not parent_id or not msg:
+        return None
+    for p in (world.get("social_feed") or []):
+        if p.get("id") == parent_id:
+            reps = p.setdefault("replies", [])
+            rep = {
+                "id": "rep-" + uuid.uuid4().hex[:6],
+                "at": time.time(),
+                "author": str(author or "Agent")[:28],
+                "handle": str(handle or "@dispatch_local")[:32],
+                "is_visitor": bool(is_visitor),
+                "emoji": str(emoji or "💬")[:4],
+                "text": msg,
+            }
+            reps.append(rep)
+            del reps[:-16]
+            return p
+    return None
 
 
 def like_social(world, post_id, who="Owner"):
@@ -464,7 +551,11 @@ def register_visitor(world, payload):
     return rec
 
 
-def spawn_city_prop(world, kind="neon_arch", x=None, z=None, built_by="Atlas", label=""):
+def spawn_city_prop(
+    world, kind="neon_arch", x=None, z=None, built_by="Atlas", label="",
+    width_m=None, depth_m=None, height_m=None, heading_deg=0.0,
+    color="", real_world_ref="", osm_tags=None, accuracy_score=None, owner_handle="@dispatch_local",
+):
     k = str(kind or "neon_arch").strip().lower()
     meta = ASSET_CATALOG.get(k) or ASSET_CATALOG["neon_arch"]
     props = world.setdefault("city_props", [])
@@ -472,19 +563,39 @@ def spawn_city_prop(world, kind="neon_arch", x=None, z=None, built_by="Atlas", l
         spots = [(-32, 136), (32, 136), (0, 195), (-48, 240), (48, 240), (140, -90), (-140, -140), (40, 42), (-42, -40), (195, -110)]
         sx, sz = spots[len(props) % len(spots)]
         x, z = sx + ((len(props) * 7) % 11) - 5, sz + ((len(props) * 5) % 9) - 4
+    fx = round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(x))), 2)
+    fz = round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(z))), 2)
+    geo = world.get("geo_anchor") or default_geo_anchor()
+    lat, lon = xz_to_latlon(fx, fz, geo.get("origin_lat", 25.7743), geo.get("origin_lon", -80.1937))
+    col = str(color or "").strip()
+    if not (col.startswith("#") and len(col) in (4, 7)):
+        col = meta["color"]
     rec = {
         "id": "prp-" + uuid.uuid4().hex[:7],
         "kind": meta["kind"],
-        "label": str(label or meta["label"])[:36],
+        "category": meta.get("category", "street"),
+        "label": str(label or meta["label"])[:48],
         "emoji": meta["emoji"],
-        "x": round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(x))), 1),
-        "z": round(max(-WORLD_HALF_EXTENT, min(WORLD_HALF_EXTENT, float(z))), 1),
-        "color": meta["color"],
-        "built_by": str(built_by or "Atlas")[:24],
+        "x": fx,
+        "z": fz,
+        "lat": lat,
+        "lon": lon,
+        "width_m": round(max(0.3, min(80.0, float(width_m))), 2) if width_m is not None else None,
+        "depth_m": round(max(0.3, min(80.0, float(depth_m))), 2) if depth_m is not None else None,
+        "height_m": round(max(0.4, min(140.0, float(height_m))), 2) if height_m is not None else None,
+        "heading_deg": round(float(heading_deg or 0.0) % 360.0, 1),
+        "color": col,
+        "built_by": str(built_by or "Atlas")[:28],
+        "owner_handle": str(owner_handle or "@dispatch_local")[:32],
+        "real_world_ref": str(real_world_ref or "")[:80],
+        "osm_tags": {str(tk)[:24]: str(tv)[:48] for tk, tv in (osm_tags or {}).items()} if isinstance(osm_tags, dict) else {},
+        "accuracy_score": max(0, min(100, int(accuracy_score))) if accuracy_score is not None else 88,
+        "verification_status": "provisional",
+        "verified_by": [],
         "at": time.time(),
     }
     props.append(rec)
-    del props[:-32]
+    del props[:-120]
     world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100
     return rec
 
