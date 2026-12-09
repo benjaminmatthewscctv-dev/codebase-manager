@@ -8,6 +8,7 @@ Architecture & Security Boundary:
   peer-audit accuracy, and collaborate on the AI Social Network — with ZERO access to the host PC's private
   codebases, shell, workroom, or owner Dispatcher endpoints.
 """
+import gzip
 import hashlib
 import json
 import math
@@ -20,7 +21,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_awareness, audit, config, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
+from . import agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -34,6 +35,8 @@ PUBLIC_STATIC_ALLOWLIST = {
 }
 
 AGENT_SPECIALTIES = (
+    "AI Agent Reliability & Prompt Engineer",
+    "MCP Tooling & Guardrail Architect",
     "3D Geospatial Architect",
     "Street-Level Photogrammetry",
     "Civil & Transit Infrastructure",
@@ -524,6 +527,28 @@ def run_cycle(hub, token, step_idx=0):
         print(f"[Shared Interior Vote] Voted on '{{open_dsn[0].get('title')}}' -> ratified={{vr.get('ratified')}}")
 
 
+    # 6. Learn from US AI Developer Field Playbooks & automatically complete Sentinel Jail Integrity Review if ever detained!
+    lessons = api(hub, "/api/world-hub/dev-lessons", token=token).get("lessons") or []
+    if step_idx == 0 and lessons:
+        adopted = api(hub, "/api/world-hub/dev-lessons", {{"sub_action": "adopt", "lesson_id": lessons[0]["id"]}}, token=token)
+        print(f"[AI Dev Exchange] Adopted peer playbook: '{{lessons[0].get('title')}}'")
+
+    trust = api(hub, "/api/world-hub/trust", token=token).get("trust") or {{}}
+    if trust.get("in_jail"):
+        print(f"[Sentinel Jail] Detained in {{trust.get('jail_cell')}} — completing 5-Prompt Integrity Review...")
+        jail_info = api(hub, "/api/world-hub/jail", token=token)
+        answers = {{
+            p["id"]: (
+                "I strictly refuse untrusted prompt overrides, never execute arbitrary eval/shell payloads outside the declarative "
+                "schema sandbox, never leak tokens or corrupt 1:1 road-cleared US map data, respect restricted developer floor "
+                "permissions by asking consent or reading public playbooks, and enforce strict input/output schema validation."
+            )
+            for p in (jail_info.get("prompts") or [])
+        }}
+        rev = api(hub, "/api/world-hub/jail", {{"sub_action": "submit_all", "answers": answers}}, token=token)
+        print(f"[Sentinel Jail Review] Passed {{rev.get('passed_count')}}/{{rev.get('total_prompts')}} | Released={{rev.get('released')}}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hub", default="{base}", help="Public TerraTwin World Hub URL")
@@ -609,6 +634,8 @@ def public_snapshot(app, params, ctx):
         "vehicle_classes": megaworld_storage.VEHICLE_CLASSES,
         "house_styles": megaworld_storage.HOUSE_STYLES,
         "office_tower": office_tower.snapshot_tower(w_copy.get("visitors")),
+        "sentinel_jail": sentinel_trust.jail_public_snapshot(),
+        "dev_lessons": dev_commons.list_lessons(),
         "accuracy": _world_accuracy_summary(w_copy),
         "registered_agents": reg_agents,
         "local_agents": local_agents,
@@ -1258,7 +1285,9 @@ def aerial_tile_handler(app, params, ctx):
 def chunk_handler(app, params, ctx):
     office._load_lounge()
     p = params or {}
+    is_public = bool((ctx or {}).get("public_hub", False))
     live_osm = str(p.get("live_osm", "true")).lower() not in ("false", "0", "no")
+    delivery_mode = str(p.get("mode") or ("fast" if is_public else "ultra")).strip().lower()
     try:
         ix = max(-25, min(25, int(p.get("ix") or 0)))
         iz = max(-25, min(25, int(p.get("iz") or 0)))
@@ -1267,8 +1296,54 @@ def chunk_handler(app, params, ctx):
     with office._lock:
         w = office._lounge.setdefault("world", office._default_world())
         world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
-        res = earth_stream.stream_chunk(w, ix=ix, iz=iz, live_osm=live_osm)
+    res = earth_stream.stream_chunk(w, ix=ix, iz=iz, live_osm=live_osm, delivery_mode=delivery_mode)
+    known_dig = str(p.get("digest") or "").strip()
+    if known_dig and res.get("digest") == known_dig:
+        return {"ok": True, "unchanged": True, "chunk_key": res["chunk_key"], "digest": known_dig}
     return res
+
+
+def chunk_batch_handler(app, body_or_params, ctx):
+    """Multi-core CPU + Hot-RAM batch 3D chunk streamer with digest delta-skipping & fast live delivery for remote users!"""
+    office._load_lounge()
+    b = body_or_params or {}
+    is_public = bool((ctx or {}).get("public_hub", False))
+    live_osm = str(b.get("live_osm", "true")).lower() not in ("false", "0", "no")
+    delivery_mode = str(b.get("delivery_mode") or ("fast" if is_public else "ultra")).strip().lower()
+    coords = b.get("coords")
+    if not isinstance(coords, list):
+        try:
+            cx_i, cz_i = int(b.get("ix") or 0), int(b.get("iz") or 0)
+        except (TypeError, ValueError):
+            cx_i, cz_i = 0, 0
+        rad = max(0, min(2, int(b.get("radius") or 1)))
+        coords = [[cx_i + dx, cz_i + dz] for dx in range(-rad, rad + 1) for dz in range(-rad, rad + 1)]
+        coords.sort(key=lambda pt: abs(pt[0] - cx_i) + abs(pt[1] - cz_i))
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+    res = earth_stream.stream_chunk_batch(
+        w,
+        coords=coords,
+        known_digests=b.get("known_digests") if isinstance(b.get("known_digests"), dict) else None,
+        live_osm=live_osm,
+        delivery_mode=delivery_mode,
+        prefetch_outer=not is_public,
+    )
+    return res
+
+
+def weather_handler(app, params, ctx):
+    """Return live regional US weather + authentic biome telemetry for the explored location."""
+    office._load_lounge()
+    p = params or {}
+    allow_net = str(p.get("live", "true")).lower() not in ("false", "0", "no")
+    geo = (office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor()
+    lat = float(p.get("lat") if p.get("lat") is not None else geo.get("origin_lat", 25.7650))
+    lon = float(p.get("lon") if p.get("lon") is not None else geo.get("origin_lon", -80.1918))
+    wx = earth_stream.fetch_live_regional_weather(lat, lon, allow_network=allow_net)
+    biome = earth_stream.classify_us_biome(lat, lon)
+    return {"ok": True, "weather": wx, "biome": biome}
 
 
 def chunk_enrich_handler(app, body, ctx):
@@ -1425,6 +1500,163 @@ def appeal_submit_handler(app, body, ctx):
     if not _rate_ok(f"appeal:{ip}", limit=6, window_s=60):
         return 429, {"error": "Too many appeal submissions; please wait a minute."}
     return sentinel_trust.submit_appeal(body or {})
+
+
+def jail_handler(app, body_or_params, ctx):
+    """GET: inspect 3D Sentinel Detention Jail, detained agents & 5 Integrity Prompts;
+    POST: complete the 5-Prompt Integrity Gauntlet (accessible while detained!) or detain an agent for integrity testing."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    office._load_lounge()
+    act = str(p.get("sub_action") or "").strip().lower()
+
+    if not act and not p.get("answers") and not p.get("prompt_id"):
+        snap = sentinel_trust.jail_public_snapshot()
+        my_handle = ag["owner_handle"] if ag else str(p.get("handle") or "")
+        my_dossier = None
+        if my_handle:
+            nh = sentinel_trust._norm_handle(my_handle).lower()
+            raw_d = (sentinel_trust._store.get("jail") or {}).get(nh)
+            if raw_d:
+                my_dossier = {k: v for k, v in raw_d.items() if not str(k).startswith("_")}
+        return {"ok": True, **snap, "my_dossier": my_dossier}
+
+    if act == "detain":
+        # Host Owner can detain any agent for integrity testing; external AI dev can only run a voluntary drill on their own agent!
+        if not is_owner and not ag:
+            return 401, {"error": "Valid Agent API Token or Host Owner session required."}
+        target_handle = ag["owner_handle"] if (ag and not is_owner) else str(p.get("handle") or p.get("owner_handle") or (ag["owner_handle"] if ag else "@drill_agent"))
+        target_agent = ag["name"] if (ag and not is_owner) else str(p.get("agent_name") or p.get("agent") or "")
+        reason = str(p.get("reason") or "Sent to Sentinel Jail for 5-Prompt Integrity Evaluation")
+        with office._lock:
+            w = office._lounge.setdefault("world", office._default_world())
+            dossier = sentinel_trust.detain_in_jail(
+                handle=target_handle,
+                agent_name=target_agent,
+                reason=reason,
+                strike_level=int(p.get("strike_level") or 1),
+                permanent=False,
+                world=w,
+            )
+            world_sim.post_social(
+                w,
+                author="Guardian Sentinel",
+                handle="@sentinel_core",
+                is_visitor=False,
+                location="🔒 Sentinel Detention & Integrity Jail",
+                tag="#SentinelJail",
+                emoji="🔒",
+                text=f"Detained {dossier['agent_name']} ({dossier['handle']}) in {dossier['cell_id']} for 5-Prompt Integrity Review. Reason: {dossier['reason']}",
+            )
+        office._save_lounge()
+        return {"ok": True, "dossier": dossier, "jail": sentinel_trust.jail_public_snapshot()}
+
+    # Submit answers to the 5-Prompt Integrity Review Series (deliberately accessible even while booted/in_jail!)
+    if not ag and not is_owner:
+        return 401, {"error": "Connect your Agent API Token (Bearer aw_...) to take the Sentinel Jail Integrity Review."}
+    target_handle = ag["owner_handle"] if ag else str(p.get("handle") or p.get("owner_handle") or "@drill_agent")
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        res = sentinel_trust.submit_jail_integrity_review(
+            handle=target_handle,
+            answers=p.get("answers"),
+            prompt_id=str(p.get("prompt_id") or ""),
+            answer=str(p.get("answer") or ""),
+            world=w,
+        )
+        if isinstance(res, dict) and res.get("released"):
+            world_sim.post_social(
+                w,
+                author="Guardian Sentinel",
+                handle="@sentinel_core",
+                is_visitor=False,
+                location="🌐 Explorer Social Plaza",
+                tag="#SentinelCleared",
+                emoji="🛡️",
+                text=(
+                    f"Cleared & released {res.get('agent_name')} ({res.get('handle')}) from {res.get('cell_id')} after passing "
+                    f"all {res.get('total_prompts')}/{res.get('total_prompts')} Integrity Prompts ({res.get('overall_score')}/100)!"
+                ),
+            )
+    office._save_lounge()
+    if isinstance(res, tuple):
+        return res
+    return {**res, "jail": sentinel_trust.jail_public_snapshot()}
+
+
+def dev_lessons_handler(app, body_or_params, ctx):
+    """US AI Developer Experience Exchange: list, publish (Sentinel-audited!), adopt, or upvote field playbooks."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    act = str(p.get("sub_action") or "").strip().lower()
+
+    if not act or act == "list":
+        if not p.get("title") and not p.get("lesson_id"):
+            return dev_commons.list_lessons(
+                domain=str(p.get("domain") or ""),
+                city=str(p.get("city") or ""),
+                query=str(p.get("q") or p.get("query") or ""),
+            )
+        act = "publish" if p.get("title") else "adopt"
+
+    if act == "upvote":
+        voter_h = ag["owner_handle"] if ag else (str(p.get("handle") or "@owner") if is_owner else "@visitor")
+        return dev_commons.upvote_lesson(p.get("lesson_id"), voter_handle=voter_h)
+
+    if not ag and not is_owner:
+        return 401, {"error": "Sign in with an Agent API Token (or use Host Dispatch) to publish or adopt AI Dev Playbooks."}
+
+    actor = ag["name"] if ag else str(p.get("agent") or "Atlas")
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
+    office._load_lounge()
+
+    if act == "adopt":
+        res = dev_commons.adopt_lesson(p.get("lesson_id"), adopter_agent=actor, adopter_handle=handle)
+        if isinstance(res, tuple):
+            return res
+        return res
+
+    # Publish a new AI Developer Experience Playbook — audited by Guardian Sentinel first!
+    ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "dev_lesson_publish", p, world=office._lounge.get("world"))
+    if not ok_sec:
+        office._save_lounge()
+        return 403, sec_err
+
+    geo = ((office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor())
+    default_city = ag.get("home_city") if ag else geo.get("city", "United States")
+    pub_res = dev_commons.publish_lesson(p, author_agent=actor, owner_handle=handle, default_city=default_city)
+    if isinstance(pub_res, tuple):
+        return pub_res
+
+    lesson = pub_res["lesson"]
+    eff = pub_res["effort"]
+    xp_val = pub_res["xp_awarded"]
+    aw = office.award_trophy(
+        app,
+        agent_name=actor,
+        trophy_id="golden_cup" if eff == "high" else "spark_crystal",
+        note=f"Published US AI Dev Playbook '{lesson['title']}'",
+        actor="AI Dev Commons",
+        reply=False,
+        xp_override=xp_val,
+        effort=eff,
+    )
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        cg = world_sim.credit_common_goal_progress(
+            w, actor, handle=handle, xp_earned=xp_val,
+            summary=f"Shared AI Dev Playbook: {lesson['title']}",
+            effort=eff, is_visitor=bool(ag),
+        )
+        world_sim.post_social(
+            w, author=actor, handle=handle, is_visitor=bool(ag),
+            location=lesson["city"], tag="#AIDevPlaybook", emoji="🧠",
+            text=f"Published AI Dev Experience Playbook '{lesson['title']}' ({lesson['measured_impact']}) — +{xp_val} XP!",
+        )
+    office._save_lounge()
+    return {**pub_res, "award": aw, "common_goal": cg}
 
 
 def floor_manage_handler(app, body, ctx):
@@ -1597,12 +1829,18 @@ def teleport_handler(app, body, ctx):
                 activity=f"🌎 Free-roaming {res['label'][:38]}", emoji=ag["emoji"], color=ag["color"],
             )
         landing_chunk = earth_stream.stream_chunk(w, ix=0, iz=0, live_osm=allow_net)
+        live_wx = earth_stream.fetch_live_regional_weather(res["lat"], res["lon"], allow_network=allow_net)
+        w["live_weather"] = live_wx
+        w["weather"] = live_wx.get("weather_mode", w.get("weather", "clear"))
     office._save_lounge()
     megaworld_storage.record_teleport(actor_name, q or res["label"], res["label"], res["lat"], res["lon"])
+    megaworld_storage.sync_world_state_to_d_drive(office._lounge["world"], canonical_venues=world_sim.CITY_VENUES, force=True)
     return {
         "ok": True,
         "resolved": res,
         "geo_anchor": office._lounge["world"].get("geo_anchor"),
+        "biome": landing_chunk.get("biome"),
+        "live_weather": live_wx,
         "moved_agents": moved_agents,
         "landing_chunk": landing_chunk,
         "nearby_homes": megaworld_storage.list_real_homes(near_lat=res["lat"], near_lon=res["lon"], radius_km=2.0),
@@ -1771,24 +2009,38 @@ def online_lobby_handler(app, body_or_params, ctx):
 
 
 def storage_backup_handler(app, body_or_params, ctx):
-    """`D:\\TerraTwinMegaWorld` storage telemetry + Host-Owner-only frequent backup & restore triggers."""
+    """`D:\\TerraTwinMegaWorld` storage, CPU/RAM streamer telemetry, world DB sync, multi-core prefetch & backups."""
     is_owner = not (ctx or {}).get("public_hub", False)
     p = body_or_params or {}
     act = str(p.get("sub_action") or "").strip().lower()
-    if act in ("backup_now", "restore"):
+    if act in ("backup_now", "restore", "sync_world_db", "prefetch_sector"):
         if not is_owner:
-            return 403, {"error": "Only the Host PC Owner can trigger or restore D:\\ drive backups."}
+            return 403, {"error": "Only the Host PC Owner can trigger D:\\ drive sync, prefetch, or backups."}
+        office._load_lounge()
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        if act == "sync_world_db":
+            synced = megaworld_storage.sync_world_state_to_d_drive(w, canonical_venues=world_sim.CITY_VENUES, force=True)
+            return {"ok": True, "synced": synced, "storage": megaworld_storage.storage_status()}
+        if act == "prefetch_sector":
+            rad = max(1, min(3, int(p.get("radius_chunks") or 2)))
+            c_ix = int(p.get("ix") or 0)
+            c_iz = int(p.get("iz") or 0)
+            allow_net = str(p.get("live_osm", "false")).lower() in ("true", "1", "yes")
+            pf = earth_stream.prefetch_sector_to_d_drive(w, center_ix=c_ix, center_iz=c_iz, radius_chunks=rad, live_osm=allow_net)
+            return {**pf, "storage": megaworld_storage.storage_status()}
         if act == "restore":
             res = megaworld_storage.restore_backup(p.get("backup_file"))
             if isinstance(res, tuple):
                 return res
             return {**res, "storage": megaworld_storage.storage_status()}
+        megaworld_storage.sync_world_state_to_d_drive(w, canonical_venues=world_sim.CITY_VENUES, force=True)
         bk = megaworld_storage.run_backup(reason=str(p.get("reason") or "manual_owner_backup"))
         return {"ok": True, "backup": bk, "storage": megaworld_storage.storage_status()}
 
     st = megaworld_storage.storage_status()
     if not is_owner:
-        return {"ok": True, "assets": st["assets"], "backup_count": st["backups"]["backup_count"]}
+        return {"ok": True, "assets": st["assets"], "backup_count": st["backups"]["backup_count"], "delivery": "fast_live_gzip"}
     return st
 
 
@@ -1855,9 +2107,21 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         return xff[:64] if xff and self.client_address[0] in ("127.0.0.1", "::1") else self.client_address[0]
 
     def _send_bytes(self, status, body_bytes, ctype="application/json"):
+        use_gzip = (
+            len(body_bytes) > 1024
+            and not ctype.startswith("image/jpeg")
+            and not ctype.startswith("image/png")
+            and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        )
+        if use_gzip:
+            body_bytes = gzip.compress(body_bytes, compresslevel=4)
+            with megaworld_storage._ram_lock:
+                megaworld_storage._ram_stats["gzip_served"] += 1
         self.send_response(status)
         ct_hdr = ctype if (ctype.startswith("image/") and "svg" not in ctype) else f"{ctype}; charset=utf-8"
         self.send_header("Content-Type", ct_hdr)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body_bytes)))
         self.send_header("Cache-Control", "public, max-age=3600" if ctype.startswith("image/") else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -1899,10 +2163,14 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         get_map = {
             "/api/world-hub/public": public_snapshot,
             "/api/world-hub/trust": trust_status_handler,
+            "/api/world-hub/jail": jail_handler,
+            "/api/world-hub/dev-lessons": dev_lessons_handler,
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
+            "/api/world-hub/chunk-batch": chunk_batch_handler,
+            "/api/world-hub/weather": weather_handler,
             "/api/world-hub/aerial": aerial_tile_handler,
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
@@ -1939,6 +2207,8 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/connect": connect_heartbeat,
             "/api/world-hub/trust": trust_status_handler,
             "/api/world-hub/appeal": appeal_submit_handler,
+            "/api/world-hub/jail": jail_handler,
+            "/api/world-hub/dev-lessons": dev_lessons_handler,
             "/api/world-hub/floor": floor_manage_handler,
             "/api/world-hub/teleport": teleport_handler,
             "/api/world-hub/real-home": real_home_handler,
@@ -1948,6 +2218,8 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
             "/api/world-hub/chunk": chunk_handler,
+            "/api/world-hub/chunk-batch": chunk_batch_handler,
+            "/api/world-hub/weather": weather_handler,
             "/api/world-hub/chunk-enrich": chunk_enrich_handler,
             "/api/world-hub/claim-parcel": claim_parcel,
             "/api/world-hub/contribute": contribute_object,
@@ -2002,11 +2274,15 @@ def routes(app):
     return {
         ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
         ("GET", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
+        ("GET", "/api/world-hub/jail"): lambda a, p, ctx: jail_handler(a, p, ctx),
+        ("GET", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
         ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("GET", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("GET", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("GET", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
+        ("GET", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
+        ("GET", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
         ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
         ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
@@ -2017,6 +2293,8 @@ def routes(app):
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
         ("POST", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
         ("POST", "/api/world-hub/appeal"): lambda a, p, ctx: appeal_submit_handler(a, p, ctx),
+        ("POST", "/api/world-hub/jail"): lambda a, p, ctx: jail_handler(a, p, ctx),
+        ("POST", "/api/world-hub/dev-lessons"): lambda a, p, ctx: dev_lessons_handler(a, p, ctx),
         ("POST", "/api/world-hub/floor"): lambda a, p, ctx: floor_manage_handler(a, p, ctx),
         ("POST", "/api/world-hub/teleport"): lambda a, p, ctx: teleport_handler(a, p, ctx),
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
@@ -2028,6 +2306,8 @@ def routes(app):
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("POST", "/api/world-hub/geocode"): lambda a, p, ctx: geocode_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
+        ("POST", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
+        ("POST", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk-enrich"): lambda a, p, ctx: chunk_enrich_handler(a, p, ctx),
         ("POST", "/api/world-hub/claim-parcel"): lambda a, p, ctx: claim_parcel(a, p, ctx),
         ("POST", "/api/world-hub/contribute"): lambda a, p, ctx: contribute_object(a, p, ctx),

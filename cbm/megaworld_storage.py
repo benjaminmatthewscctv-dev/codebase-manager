@@ -1,8 +1,13 @@
-"""D:-Drive Mega-World Asset Vault, Real-Life Home Deeds, GTA-Online Free-Roam Lobby & Frequent Auto-Backups.
+"""D:-Drive Mega-World Asset Vault, Complete Local World DB, CPU/RAM Streaming Engine & Frequent Auto-Backups.
 
-Stores all persistent 1:1 real-world streaming assets directly on `D:\\TerraTwinMegaWorld` so the digital twin can
-scale across cities, neighborhoods, and exact street addresses without crowding memory or core config files:
-- `D:\\TerraTwinMegaWorld\\assets\\chunks\\<shard>\\`       — Streamed 1:1 3D building, road & street-prop chunks
+Stores the complete local copy of the world directly on `D:\\TerraTwinMegaWorld` and utilizes host PC multi-core CPU
+workers + a Hot-RAM LRU ring cache to stream 3D visuals at sub-millisecond latency:
+- `D:\\TerraTwinMegaWorld\\world_db\\world_progress.json`   — Complete world progress, common goal, missions, interiors & rulesets
+- `D:\\TerraTwinMegaWorld\\world_db\\buildings_3d.json`     — Master 3D buildings registry (venues, custom builds, homes & sector counts)
+- `D:\\TerraTwinMegaWorld\\world_db\\locations_atlas.json`  — Master US & Global explored locations, biomes & parcel claims
+- `D:\\TerraTwinMegaWorld\\world_db\\map_manifest.json`     — Spatial digest index of every cached 320m 3D map chunk on `D:\\`
+- `D:\\TerraTwinMegaWorld\\world_db\\weather_cache.json`    — Cached live regional US weather telemetry
+- `D:\\TerraTwinMegaWorld\\assets\\chunks\\<shard>\\`       — Streamed 1:1 3D building, architecture, guardrail, flora & road chunks
 - `D:\\TerraTwinMegaWorld\\assets\\aerial_tiles\\<z>\\`     — Cached satellite/aerial orthophoto tiles (`256x256` JPG)
 - `D:\\TerraTwinMegaWorld\\assets\\meshes\\`                — Custom 3D object/vehicle/building mesh assets
 - `D:\\TerraTwinMegaWorld\\assets\\homes\\real_homes.json`  — User & agent Real-Life Address Home Deeds + 3D specs
@@ -11,6 +16,10 @@ scale across cities, neighborhoods, and exact street addresses without crowding 
 
 Pure Python standard library.
 """
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import gzip
 import hashlib
 import json
 import math
@@ -26,6 +35,13 @@ from . import audit, config, sentinel_trust
 
 DEFAULT_MEGAWORLD_ROOT = Path("D:/TerraTwinMegaWorld") if Path("D:/").exists() else (config.DATA / "TerraTwinMegaWorld")
 MEGAWORLD_ROOT = Path(os.environ.get("TERRATWIN_STORAGE_ROOT") or str(DEFAULT_MEGAWORLD_ROOT))
+
+WORLD_DB_DIR = MEGAWORLD_ROOT / "world_db"
+WORLD_PROGRESS_FILE = WORLD_DB_DIR / "world_progress.json"
+BUILDINGS_DB_FILE = WORLD_DB_DIR / "buildings_3d.json"
+LOCATIONS_DB_FILE = WORLD_DB_DIR / "locations_atlas.json"
+MAP_MANIFEST_FILE = WORLD_DB_DIR / "map_manifest.json"
+WEATHER_CACHE_FILE = WORLD_DB_DIR / "weather_cache.json"
 
 ASSETS_DIR = MEGAWORLD_ROOT / "assets"
 CHUNKS_VAULT_DIR = ASSETS_DIR / "chunks"
@@ -66,13 +82,233 @@ _daemon_started = False
 _homes_state = {"homes": []}
 _lobby_state = {"sessions": {}, "teleport_history": []}
 _meshes_index = {"assets": []}
+_map_manifest = {"chunks": {}, "total_3d_buildings_indexed": 0, "total_road_segments_indexed": 0, "updated_at": 0.0}
+_locations_atlas = {"explored": {}, "updated_at": 0.0}
+_last_progress_sync = 0.0
+
+
+# ---------------------------------------------------------------- Host PC Multi-Core CPU & Hot-RAM Streaming Engine
+class _WinMemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def host_hardware_resources():
+    """Query host PC logical CPU cores and physical RAM (pure stdlib ctypes on Windows) to size the streaming engine."""
+    cores = max(2, int(os.cpu_count() or 4))
+    total_mb, avail_mb, load_pct = 16384.0, 8192.0, 45
+    if os.name == "nt":
+        try:
+            stat = _WinMemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_WinMemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total_mb = round(stat.ullTotalPhys / (1024 ** 2), 1)
+                avail_mb = round(stat.ullAvailPhys / (1024 ** 2), 1)
+                load_pct = int(stat.dwMemoryLoad)
+        except Exception:
+            pass
+    budget_mb = max(128.0, min(1536.0, round(avail_mb * 0.18, 1)))
+    worker_threads = max(4, min(16, cores))
+    return {
+        "cpu_logical_cores": cores,
+        "worker_threads": worker_threads,
+        "ram_total_gb": round(total_mb / 1024.0, 2),
+        "ram_avail_gb": round(avail_mb / 1024.0, 2),
+        "ram_load_pct": load_pct,
+        "hot_cache_budget_mb": budget_mb,
+    }
+
+
+_HW_SPEC = host_hardware_resources()
+CPU_STREAM_POOL = ThreadPoolExecutor(max_workers=_HW_SPEC["worker_threads"], thread_name_prefix="megaworld-cpu")
+_ram_lock = threading.RLock()
+_ram_chunk_cache = OrderedDict()  # key -> {"obj": dict, "json_bytes": bytes, "gzip_bytes": bytes, "digest": str, "bytes": int, "ts": float}
+_ram_tile_cache = OrderedDict()   # key -> {"data": bytes, "ctype": str, "bytes": int, "ts": float}
+_ram_stats = {"bytes_used": 0, "hits": 0, "misses": 0, "prefetched_chunks": 0, "gzip_served": 0}
+
+
+def ram_cache_get_chunk(cache_key):
+    with _ram_lock:
+        entry = _ram_chunk_cache.get(cache_key)
+        if entry is not None:
+            _ram_chunk_cache.move_to_end(cache_key)
+            _ram_stats["hits"] += 1
+            return entry
+        _ram_stats["misses"] += 1
+        return None
+
+
+def ram_cache_put_chunk(cache_key, chunk_dict):
+    """Pre-serialize and pre-GZIP a 3D chunk into Hot RAM so both local and remote users stream in <1ms!"""
+    raw_json = json.dumps(chunk_dict, separators=(",", ":")).encode("utf-8")
+    gz_bytes = gzip.compress(raw_json, compresslevel=4)
+    digest = hashlib.sha1(raw_json).hexdigest()[:12]
+    entry_size = len(raw_json) + len(gz_bytes)
+    budget_bytes = int(_HW_SPEC["hot_cache_budget_mb"] * 1024 * 1024)
+    entry = {
+        "obj": chunk_dict,
+        "json_bytes": raw_json,
+        "gzip_bytes": gz_bytes,
+        "digest": digest,
+        "bytes": entry_size,
+        "ts": time.time(),
+    }
+    with _ram_lock:
+        old = _ram_chunk_cache.pop(cache_key, None)
+        if old:
+            _ram_stats["bytes_used"] = max(0, _ram_stats["bytes_used"] - old["bytes"])
+        _ram_chunk_cache[cache_key] = entry
+        _ram_stats["bytes_used"] += entry_size
+        while _ram_stats["bytes_used"] > budget_bytes and len(_ram_chunk_cache) > 16:
+            _, evicted = _ram_chunk_cache.popitem(last=False)
+            _ram_stats["bytes_used"] = max(0, _ram_stats["bytes_used"] - evicted["bytes"])
+    return entry
+
+
+def ram_cache_invalidate_prefix(prefix=""):
+    with _ram_lock:
+        if not prefix:
+            _ram_chunk_cache.clear()
+            _ram_stats["bytes_used"] = sum(v["bytes"] for v in _ram_tile_cache.values())
+            return
+        for k in [k for k in _ram_chunk_cache if k.startswith(prefix)]:
+            ev = _ram_chunk_cache.pop(k, None)
+            if ev:
+                _ram_stats["bytes_used"] = max(0, _ram_stats["bytes_used"] - ev["bytes"])
+
+
+def ram_cache_get_tile(tile_key):
+    with _ram_lock:
+        entry = _ram_tile_cache.get(tile_key)
+        if entry is not None:
+            _ram_tile_cache.move_to_end(tile_key)
+            _ram_stats["hits"] += 1
+            return entry["data"], entry["ctype"]
+        return None, None
+
+
+def ram_cache_put_tile(tile_key, data_bytes, ctype):
+    sz = len(data_bytes or b"")
+    if sz <= 0 or sz > 2_000_000:
+        return
+    with _ram_lock:
+        old = _ram_tile_cache.pop(tile_key, None)
+        if old:
+            _ram_stats["bytes_used"] = max(0, _ram_stats["bytes_used"] - old["bytes"])
+        _ram_tile_cache[tile_key] = {"data": data_bytes, "ctype": ctype, "bytes": sz, "ts": time.time()}
+        _ram_stats["bytes_used"] += sz
+        while len(_ram_tile_cache) > 600:
+            _, ev = _ram_tile_cache.popitem(last=False)
+            _ram_stats["bytes_used"] = max(0, _ram_stats["bytes_used"] - ev["bytes"])
+
+
+def record_chunk_in_manifest(chunk_key, center_lat, center_lon, biome_id, building_count, road_count, digest):
+    """Index every streamed 3D map chunk in `D:\\TerraTwinMegaWorld\\world_db\\map_manifest.json`."""
+    ensure_vault_dirs()
+    now = time.time()
+    with _lock:
+        chunks = _map_manifest.setdefault("chunks", {})
+        is_new_or_changed = (chunks.get(chunk_key) or {}).get("digest") != digest
+        chunks[chunk_key] = {
+            "lat": round(float(center_lat), 5),
+            "lon": round(float(center_lon), 5),
+            "biome": str(biome_id or "temperate"),
+            "buildings": int(building_count or 0),
+            "roads": int(road_count or 0),
+            "digest": str(digest or ""),
+            "updated_at": now,
+        }
+        if is_new_or_changed:
+            _map_manifest["total_3d_buildings_indexed"] = sum(int(v.get("buildings", 0)) for v in chunks.values())
+            _map_manifest["total_road_segments_indexed"] = sum(int(v.get("roads", 0)) for v in chunks.values())
+            _map_manifest["updated_at"] = now
+            if len(chunks) % 5 == 1 or len(chunks) <= 12:
+                _atomic_write_json(MAP_MANIFEST_FILE, _map_manifest)
+
+
+def sync_world_state_to_d_drive(world_dict, canonical_venues=None, force=False):
+    """Mirror complete world progress, 3D buildings, locations, and interiors onto `D:\\TerraTwinMegaWorld\\world_db\\`."""
+    global _last_progress_sync
+    if not isinstance(world_dict, dict):
+        return None
+    now = time.time()
+    if not force and (now - _last_progress_sync) < 12.0:
+        return None
+    ensure_vault_dirs()
+    _last_progress_sync = now
+    geo = world_dict.get("geo_anchor") or {}
+    loc_key = f"{round(float(geo.get('origin_lat') or 25.765), 3)}_{round(float(geo.get('origin_lon') or -80.1918), 3)}"
+    with _lock:
+        # 1. Locations Atlas on D:\
+        explored = _locations_atlas.setdefault("explored", {})
+        explored[loc_key] = {
+            "city": geo.get("city") or "Miami, FL",
+            "label": geo.get("label") or "Miami, FL",
+            "lat": geo.get("origin_lat", 25.7650),
+            "lon": geo.get("origin_lon", -80.1918),
+            "biome": (world_dict.get("active_biome") or {}).get("id", "subtropical_coastal"),
+            "last_visited": now,
+        }
+        _locations_atlas["active_anchor"] = geo
+        _locations_atlas["parcel_claims"] = world_dict.get("parcel_claims") or {}
+        _locations_atlas["teleport_history"] = (_lobby_state.get("teleport_history") or [])[-40:]
+        _locations_atlas["updated_at"] = now
+        _atomic_write_json(LOCATIONS_DB_FILE, _locations_atlas)
+
+        # 2. Complete 3D Buildings Registry on D:\
+        buildings_payload = {
+            "updated_at": now,
+            "canonical_venues": list((canonical_venues or {}).values()) if isinstance(canonical_venues, dict) else [],
+            "custom_agent_buildings": list(world_dict.get("buildings") or []),
+            "real_life_homes": list(_homes_state.get("homes") or []),
+            "community_3d_props": list(world_dict.get("city_props") or []),
+            "streamed_map_buildings_indexed": int(_map_manifest.get("total_3d_buildings_indexed") or 0),
+            "streamed_chunks_indexed": len(_map_manifest.get("chunks") or {}),
+        }
+        _atomic_write_json(BUILDINGS_DB_FILE, buildings_payload)
+
+        # 3. Complete World Progress & Interiors Mirror on D:\
+        progress_payload = {
+            "updated_at": now,
+            "geo_anchor": geo,
+            "weather": world_dict.get("weather"),
+            "live_weather": world_dict.get("live_weather"),
+            "active_biome": world_dict.get("active_biome"),
+            "common_goal": world_dict.get("common_goal"),
+            "rulesets": world_dict.get("rulesets"),
+            "graphics": world_dict.get("graphics"),
+            "missions": list(world_dict.get("missions") or []),
+            "agents": world_dict.get("agents") or {},
+            "visitors": list(world_dict.get("visitors") or []),
+            "interiors": world_dict.get("interiors") or {},
+            "interior_styles": world_dict.get("interior_styles") or {},
+            "interior_proposals": list(world_dict.get("interior_proposals") or []),
+            "social_feed": list((world_dict.get("social_feed") or [])[-50:]),
+        }
+        _atomic_write_json(WORLD_PROGRESS_FILE, progress_payload)
+        _atomic_write_json(MAP_MANIFEST_FILE, _map_manifest)
+    return {
+        "world_db_dir": str(WORLD_DB_DIR),
+        "explored_locations": len(_locations_atlas.get("explored") or {}),
+        "chunks_indexed": len(_map_manifest.get("chunks") or {}),
+        "buildings_indexed": buildings_payload["streamed_map_buildings_indexed"] + len(buildings_payload["canonical_venues"]) + len(buildings_payload["custom_agent_buildings"]) + len(buildings_payload["real_life_homes"]),
+    }
 
 
 def ensure_vault_dirs():
     """Ensure `D:\\TerraTwinMegaWorld` directories exist and migrate any legacy `data/dispatch/earth_cache` files."""
     global _initialized, _last_backup_at, _last_backup_file
     with _lock:
-        for d in (CHUNKS_VAULT_DIR, TILES_VAULT_DIR, MESHES_VAULT_DIR, HOMES_FILE.parent, LOBBY_FILE.parent, BACKUPS_DIR):
+        for d in (WORLD_DB_DIR, CHUNKS_VAULT_DIR, TILES_VAULT_DIR, MESHES_VAULT_DIR, HOMES_FILE.parent, LOBBY_FILE.parent, BACKUPS_DIR):
             d.mkdir(parents=True, exist_ok=True)
         if _initialized:
             return
@@ -105,6 +341,8 @@ def ensure_vault_dirs():
         _load_json_into(HOMES_FILE, _homes_state)
         _load_json_into(LOBBY_FILE, _lobby_state)
         _load_json_into(MESHES_VAULT_DIR / "index.json", _meshes_index)
+        _load_json_into(MAP_MANIFEST_FILE, _map_manifest)
+        _load_json_into(LOCATIONS_DB_FILE, _locations_atlas)
 
         existing_bks = sorted(BACKUPS_DIR.glob("megaworld_backup_*.zip"), key=lambda p: p.stat().st_mtime)
         if existing_bks:
@@ -460,10 +698,33 @@ def storage_status():
     now = time.time()
     next_in = max(0, int(BACKUP_INTERVAL_S - (now - _last_backup_at))) if _last_backup_at else 0
 
+    hw = host_hardware_resources()
+    with _ram_lock:
+        ram_info = {
+            "chunks_in_ram": len(_ram_chunk_cache),
+            "tiles_in_ram": len(_ram_tile_cache),
+            "ram_cache_mb": round(_ram_stats["bytes_used"] / (1024 ** 2), 2),
+            "budget_mb": hw["hot_cache_budget_mb"],
+            "cache_hits": _ram_stats["hits"],
+            "cache_misses": _ram_stats["misses"],
+            "prefetched_chunks": _ram_stats["prefetched_chunks"],
+        }
+    db_n, db_b = _count_files_and_bytes(WORLD_DB_DIR)
+
     return {
         "ok": True,
         "vault_root": str(MEGAWORLD_ROOT),
+        "world_db_dir": str(WORLD_DB_DIR),
         "disk": disk,
+        "hardware_streamer": {**hw, **ram_info},
+        "world_db": {
+            "explored_locations": len(_locations_atlas.get("explored") or {}),
+            "indexed_chunks": len(_map_manifest.get("chunks") or {}),
+            "indexed_3d_buildings": int(_map_manifest.get("total_3d_buildings_indexed") or 0),
+            "indexed_road_segments": int(_map_manifest.get("total_road_segments_indexed") or 0),
+            "world_db_kb": round(db_b / 1024.0, 1),
+            "files_present": db_n,
+        },
         "assets": {
             "chunks_cached": max(0, chunk_n - (1 if ENRICH_VAULT_FILE.exists() else 0)),
             "chunks_mb": round(chunk_b / (1024 ** 2), 2),
@@ -471,7 +732,7 @@ def storage_status():
             "aerial_tiles_mb": round(tile_b / (1024 ** 2), 2),
             "custom_3d_meshes": max(0, mesh_n - (1 if (MESHES_VAULT_DIR / "index.json").exists() else 0)),
             "real_life_homes": len(_homes_state.get("homes") or []),
-            "total_vault_mb": round((chunk_b + tile_b + mesh_b + bk_total_b) / (1024 ** 2), 2),
+            "total_vault_mb": round((chunk_b + tile_b + mesh_b + db_b + bk_total_b) / (1024 ** 2), 2),
         },
         "backups": {
             "directory": str(BACKUPS_DIR),
@@ -507,6 +768,12 @@ def run_backup(reason="scheduled_auto", extra_files=None):
     zip_path = BACKUPS_DIR / zip_name
 
     candidates = [
+        ("world_db/world_progress.json", WORLD_PROGRESS_FILE),
+        ("world_db/buildings_3d.json", BUILDINGS_DB_FILE),
+        ("world_db/locations_atlas.json", LOCATIONS_DB_FILE),
+        ("world_db/map_manifest.json", MAP_MANIFEST_FILE),
+        ("world_db/weather_cache.json", WEATHER_CACHE_FILE),
+        ("world_db/dev_experience_atlas.json", WORLD_DB_DIR / "dev_experience_atlas.json"),
         ("megaworld/real_homes.json", HOMES_FILE),
         ("megaworld/chunk_enrichments.json", ENRICH_VAULT_FILE),
         ("megaworld/online_roam.json", LOBBY_FILE),
@@ -628,6 +895,8 @@ def restore_backup(backup_filename):
         _load_json_into(HOMES_FILE, _homes_state)
         _load_json_into(LOBBY_FILE, _lobby_state)
         _load_json_into(MESHES_VAULT_DIR / "index.json", _meshes_index)
+        _load_json_into(MAP_MANIFEST_FILE, _map_manifest)
+        _load_json_into(LOCATIONS_DB_FILE, _locations_atlas)
 
     audit.log("megaworld.restore", file=clean_name, restored_count=len(restored))
     return {"ok": True, "restored_from": clean_name, "restored_files": restored}

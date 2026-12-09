@@ -38,6 +38,7 @@
     { id: 'pool', zone: 'civic_waterfront', address: '440 Bayfront Walk', label: '🏊 Bayfront Aquatic Club', short: '🏊 Aquatic', x: 96, z: 102, w: 16, h: 4.6, d: 12, door: 'south', col: '#22d3ee', wall: '#c7a47c', style: 'cabana' },
     { id: 'marina', zone: 'civic_waterfront', address: '500 Biscayne Harbor Pier', label: '🛥️ Biscayne Harbor Marina', short: '🛥️ Marina', x: 146, z: 102, w: 18, h: 5.0, d: 14, door: 'south', col: '#38bdf8', wall: '#1e293b', style: 'marina' },
     { id: 'emergency_services', zone: 'civic_waterfront', address: '300 Civic Center Way', label: '🚨 Emergency Services HQ', short: '🚨 Emergency HQ', x: 96, z: -96, w: 18, h: 7.0, d: 13, door: 'north', col: '#ef4444', wall: '#e2e8f0', style: 'emergency' },
+    { id: 'sentinel_jail', zone: 'civic_waterfront', address: '260 Civic Security Plaza', label: '🔒 Sentinel Detention & Integrity Jail', short: '🔒 Sentinel Jail', x: 18, z: -96, w: 18, h: 7.2, d: 13, door: 'north', col: '#f59e0b', wall: '#1e2433', style: 'jail' },
     { id: 'observatory', zone: 'civic_waterfront', address: '340 Museum Park Overlook', label: '🔭 Science Observatory', short: '🔭 Observatory', x: 142, z: -96, w: 14, h: 8.0, d: 14, door: 'north', col: '#60a5fa', wall: '#334155', style: 'observatory' },
     // Residential Neighborhood District (personal agent homes on tree-lined residential street parcels)
     { id: 'home_atlas', zone: 'residential', address: '410 Shenandoah Way', label: "🏡 Atlas's Residence", short: '🏡 Atlas Home', x: -318, z: 24, w: 13, h: 5.2, d: 11, door: 'south', col: '#58a6ff', wall: '#dfd5c3', style: 'home', owner: 'Atlas' },
@@ -107,6 +108,245 @@
     return tex;
   }
 
+  function pyRound4(v) {
+    const r = Math.round(Number(v) * 10000) / 10000;
+    return Number.isInteger(r) ? `${r}.0` : String(r);
+  }
+
+  // Browser IndexedDB Persistent 3D World Cache (Chunks, Ortho Tiles, Locations & World Progress Snapshot)
+  const WorldBrowserCache = (function () {
+    const DB_NAME = 'DispatchMegaWorldCache';
+    const DB_VER = 1;
+    let dbProm = null;
+
+    function openDb() {
+      if (dbProm) return dbProm;
+      if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+      dbProm = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open(DB_NAME, DB_VER);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains('chunks')) db.createObjectStore('chunks', { keyPath: 'chunk_key' });
+            if (!db.objectStoreNames.contains('tiles')) db.createObjectStore('tiles', { keyPath: 'tile_key' });
+            if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+      return dbProm;
+    }
+
+    async function getRecord(storeName, key) {
+      const db = await openDb();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+    }
+
+    async function putRecord(storeName, val) {
+      const db = await openDb();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).put(val);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) { resolve(false); }
+      });
+    }
+
+    async function getChunk(chunkKey) {
+      const rec = await getRecord('chunks', chunkKey);
+      return rec && rec.chunk ? rec : null;
+    }
+
+    async function putChunk(chunkObj) {
+      if (!chunkObj || !chunkObj.chunk_key) return false;
+      let approxBytes = 24000;
+      try { approxBytes = JSON.stringify(chunkObj).length; } catch (e) {}
+      const ok = await putRecord('chunks', {
+        chunk_key: chunkObj.chunk_key,
+        digest: chunkObj.digest || '',
+        byte_size: approxBytes,
+        saved_at: Date.now(),
+        chunk: chunkObj,
+      });
+      return ok;
+    }
+
+    async function getTileBlob(tileKey) {
+      const rec = await getRecord('tiles', tileKey);
+      return rec && rec.blob ? rec.blob : null;
+    }
+
+    async function putTileBlob(tileKey, blob) {
+      if (!tileKey || !blob) return false;
+      return putRecord('tiles', {
+        tile_key: tileKey,
+        byte_size: blob.size || 12000,
+        saved_at: Date.now(),
+        blob,
+      });
+    }
+
+    async function getMeta(key) {
+      const rec = await getRecord('meta', key);
+      return rec ? rec.value : null;
+    }
+
+    async function putMeta(key, value) {
+      return putRecord('meta', { key, saved_at: Date.now(), value });
+    }
+
+    async function computeStats() {
+      const db = await openDb();
+      if (!db) return { supported: false, chunks: 0, tiles: 0, bytes: 0 };
+      const countStore = (name) => new Promise((resolve) => {
+        try {
+          let cnt = 0, bytes = 0;
+          const tx = db.transaction(name, 'readonly');
+          const curReq = tx.objectStore(name).openCursor();
+          curReq.onsuccess = () => {
+            const cur = curReq.result;
+            if (cur) {
+              cnt += 1;
+              bytes += Number((cur.value && cur.value.byte_size) || 18000);
+              cur.continue();
+            } else {
+              resolve({ cnt, bytes });
+            }
+          };
+          curReq.onerror = () => resolve({ cnt: 0, bytes: 0 });
+        } catch (e) { resolve({ cnt: 0, bytes: 0 }); }
+      });
+      const [cSt, tSt] = await Promise.all([countStore('chunks'), countStore('tiles')]);
+      return { supported: true, chunks: cSt.cnt, tiles: tSt.cnt, bytes: cSt.bytes + tSt.bytes };
+    }
+
+    async function clearAll() {
+      const db = await openDb();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(['chunks', 'tiles', 'meta'], 'readwrite');
+          tx.objectStore('chunks').clear();
+          tx.objectStore('tiles').clear();
+          tx.objectStore('meta').clear();
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) { resolve(false); }
+      });
+    }
+
+    return { getChunk, putChunk, getTileBlob, putTileBlob, getMeta, putMeta, computeStats, clearAll };
+  })();
+
+  const biomeGroundTexCache = {};
+  function makeBiomeGroundTex(biome, rx, ry) {
+    const b = biome || { id: 'subtropical_coastal', ground_primary: '#3d6b38', ground_secondary: '#5c8549', ground_soil: '#d9cdb4' };
+    const key = `${b.id}_${rx || 420}`;
+    if (biomeGroundTexCache[key]) return biomeGroundTexCache[key];
+    const cv = document.createElement('canvas');
+    cv.width = 512; cv.height = 512;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = b.ground_primary || '#3d6b38';
+    ctx.fillRect(0, 0, 512, 512);
+    // Natural macro terrain patches (soil/meadow/chaparral/sandstone variation so the ground never looks like flat plastic)
+    for (let i = 0; i < 140; i++) {
+      const px = (i * 137) % 512, py = (i * 251) % 512, rad = 22 + (i % 5) * 14;
+      const g = ctx.createRadialGradient(px, py, 2, px, py, rad);
+      g.addColorStop(0, i % 3 === 0 ? (b.ground_soil || '#c4b08b') : (b.ground_secondary || '#5c8549'));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.save();
+      ctx.globalAlpha = i % 3 === 0 ? 0.22 : 0.34;
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(px, py, rad, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // Fine organic surface grain, pebbles & grass/desert scrub micro-detail
+    for (let i = 0; i < 4200; i++) {
+      const x = (i * 73 + (i % 7) * 19) % 512;
+      const y = (i * 127 + (i % 11) * 23) % 512;
+      ctx.fillStyle = i % 4 === 0 ? 'rgba(255,255,255,0.08)' : i % 3 === 0 ? 'rgba(0,0,0,0.16)' : (b.ground_secondary || '#5c8549');
+      ctx.globalAlpha = i % 2 === 0 ? 0.28 : 0.18;
+      ctx.fillRect(x, y, (i % 3) + 2, (i % 4) + 2);
+    }
+    ctx.globalAlpha = 1.0;
+    const tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(rx || 420, ry || 420); tex.anisotropy = 4;
+    biomeGroundTexCache[key] = tex;
+    return tex;
+  }
+
+  const archFacadeTexCache = {};
+  function getArchFacadeTex(facadeType, wallHex) {
+    const ft = facadeType || 'modern_ribbon';
+    const wh = wallHex || '#cbd5e1';
+    const key = `${ft}_${wh}`;
+    if (archFacadeTexCache[key]) return archFacadeTexCache[key];
+    const cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 256;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = wh;
+    ctx.fillRect(0, 0, 256, 256);
+    if (ft === 'curtain_glass') {
+      // Modern structural glass curtain wall with mullions, spandrel bands & subtle interior lighting
+      for (let y = 0; y < 256; y += 32) {
+        ctx.fillStyle = 'rgba(15,23,42,0.72)';
+        ctx.fillRect(0, y, 256, 7);
+        for (let x = 4; x < 252; x += 28) {
+          const lit = ((x * 7 + y * 13) % 5) !== 0;
+          ctx.fillStyle = lit ? 'rgba(125,211,252,0.58)' : 'rgba(30,41,59,0.78)';
+          ctx.fillRect(x, y + 8, 23, 22);
+          ctx.fillStyle = 'rgba(226,232,240,0.32)';
+          ctx.fillRect(x - 2, y, 2, 32);
+        }
+      }
+    } else if (ft === 'masonry_pilaster') {
+      // Classic American brick/limestone masonry piers with recessed window bays, lintels & sills
+      for (let y = 8; y < 248; y += 40) {
+        ctx.fillStyle = 'rgba(0,0,0,0.14)';
+        ctx.fillRect(0, y - 3, 256, 2);
+        for (let x = 10; x < 246; x += 38) {
+          ctx.fillStyle = 'rgba(241,245,249,0.55)';
+          ctx.fillRect(x - 2, y - 2, 26, 4);
+          const warm = ((x + y) % 4) !== 0;
+          ctx.fillStyle = warm ? 'rgba(254,240,138,0.68)' : 'rgba(30,41,59,0.85)';
+          ctx.fillRect(x, y + 2, 22, 26);
+          ctx.fillStyle = 'rgba(15,23,42,0.55)';
+          ctx.fillRect(x + 10, y + 2, 2, 26);
+          ctx.fillRect(x, y + 14, 22, 2);
+        }
+      }
+    } else {
+      // Contemporary architectural ribbon windows & spandrel panels
+      for (let y = 10; y < 246; y += 36) {
+        ctx.fillStyle = 'rgba(15,23,42,0.75)';
+        ctx.fillRect(6, y + 6, 244, 20);
+        for (let x = 10; x < 244; x += 32) {
+          const lit = ((x * 3 + y * 9) % 4) !== 0;
+          ctx.fillStyle = lit ? 'rgba(186,230,253,0.65)' : 'rgba(30,41,59,0.85)';
+          ctx.fillRect(x, y + 8, 26, 16);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 1); tex.anisotropy = 4;
+    archFacadeTexCache[key] = tex;
+    return tex;
+  }
+
   const world = {
     mountEl: null, viewportEl: null, skyCanvas: null, canvas: null, hudCanvas: null, drawerEl: null, mapBarEl: null,
     navModeBtnEl: null, resizeObs: null,
@@ -116,10 +356,20 @@
     roadMaterials: [], oceanMesh: null, rainPoints: null,
     trafficLights: [], beacons: [], colliders: [],
     dynamicGroup: null, propsGroup: null, decorGroup: null, missionGroup: null, visitorGroup: null,
-    earthGroup: null, aerialGroup: null, viceBackdropGroup: null, groundMesh: null,
-    earthMode: true, earthFlyActive: false, earthAlt: 82.0, loadedChunks: {}, loadedAerials: {}, earthStreamKey: '',
+    earthGroup: null, aerialGroup: null, horizonGroup: null, viceBackdropGroup: null, groundMesh: null,
+    earthMode: true, earthFlyActive: false, earthAlt: 82.0, loadedChunks: {}, loadedChunkDigests: {}, loadedAerials: {}, earthStreamKey: '',
+    orthoOverlay: false,
+    autoRegionalWeather: true,
+    deliveryMode: (typeof location !== 'undefined' && (location.port === '8775' || (location.hostname && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' && !location.hostname.startsWith('192.168.') && !location.hostname.startsWith('10.')))) ? 'fast' : 'ultra',
+    activeBiome: { id: 'subtropical_coastal', label: '🌴 Subtropical Coastal & Gulf (FL / Gulf Coast)', ground_primary: '#3d6b38', ground_secondary: '#5c8549', ground_soil: '#d9cdb4', lot_residential: '#45733d', lot_commercial: '#8e98a4', sidewalk_color: '#b8b4a8', asphalt_color: '#20252f', horizon_type: 'coastal_bay', horizon_color: '#0ea5e9', arch_style: 'coastal_deco' },
+    liveWeather: null,
+    browserCacheStats: { supported: true, chunks: 0, tiles: 0, bytes: 0, hits: 0, lastStreamMs: 0, unchangedHits: 0 },
+    streamInFlight: false,
     viceColliders: [], earthColliders: [],
     realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], awareness: {},
+    sentinelJail: { venue: {}, active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} },
+    jailSelectedHandle: '', jailDraftAnswers: {}, jailLastEvaluation: null,
+    devLessons: { domains: {}, total_count: 0, lessons: [] }, devDomainFilter: 'all',
     onlineLobby: { online_count: 0, players: [], recent_teleports: [] }, storageInfo: null,
     topTeleportDraft: '', homeAddrDraft: '', homeStylePick: 'modern_craftsman', homeCarPick: 'electric_sedan', homeStoriesPick: '2', homePoolPick: false,
     roamBroadcastTimer: 0,
@@ -515,13 +765,461 @@
     return g;
   }
 
-  // Google Earth 3D Extruded Polygon Building + Draped Web Mercator Satellite Ortho-Tile Streamer
+  // Regional US Biome Scenery, 3D Horizon Relief, Live Local Weather & GPU-Instanced World Details
+  let lastHorizonBiomeId = '';
+  function rebuildBiomeHorizon(biome) {
+    if (!world.horizonGroup || !biome) return;
+    if (lastHorizonBiomeId === biome.id && world.horizonGroup.children.length > 0) return;
+    lastHorizonBiomeId = biome.id;
+    while (world.horizonGroup.children.length) world.horizonGroup.remove(world.horizonGroup.children[0]);
+    const hType = biome.horizon_type || 'coastal_bay';
+    const baseCol = biome.horizon_color || '#334155';
+    const count = 26;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const dist = 1120 + ((i * 83) % 240);
+      const px = Math.cos(ang) * dist, pz = Math.sin(ang) * dist;
+      if (hType === 'snow_rockies') {
+        const mh = 165 + ((i * 53) % 130), mr = 160 + ((i * 31) % 70);
+        const mtn = new THREE.Mesh(new THREE.ConeGeometry(mr, mh, 5), new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.92 }));
+        mtn.position.set(px, mh * 0.44, pz); mtn.rotation.y = ang; world.horizonGroup.add(mtn);
+        const capH = mh * 0.36;
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(mr * 0.37, capH, 5), new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.65 }));
+        cap.position.set(px, mh * 0.44 + mh * 0.33, pz); cap.rotation.y = ang; world.horizonGroup.add(cap);
+      } else if (hType === 'desert_mesas') {
+        const mh = 72 + ((i * 41) % 68), rt = 75 + ((i * 29) % 55), rb = rt + 55;
+        const mesa = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, mh, 6), new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? '#b45309' : '#9a3412', roughness: 0.92 }));
+        mesa.position.set(px, mh * 0.45, pz); mesa.rotation.y = ang * 0.7; world.horizonGroup.add(mesa);
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(rt * 0.94, rt, 8, 6), new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.88 }));
+        cap.position.set(px, mh * 0.90, pz); cap.rotation.y = ang * 0.7; world.horizonGroup.add(cap);
+      } else if (hType === 'evergreen_peaks') {
+        const mh = 135 + ((i * 47) % 110), mr = 155 + ((i * 23) % 65);
+        const pk = new THREE.Mesh(new THREE.ConeGeometry(mr, mh, 6), new THREE.MeshStandardMaterial({ color: i % 3 === 0 ? '#14532d' : '#1e3a2f', roughness: 0.9 }));
+        pk.position.set(px, mh * 0.43, pz); world.horizonGroup.add(pk);
+        if (i % 6 === 0) {
+          const volc = new THREE.Mesh(new THREE.ConeGeometry(mr * 0.4, mh * 0.42, 6), new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.7 }));
+          volc.position.set(px, mh * 0.74, pz); world.horizonGroup.add(volc);
+        }
+      } else if (hType === 'golden_hills' || hType === 'rolling_hills') {
+        const hh = 52 + ((i * 37) % 48), hr = 175 + ((i * 43) % 80);
+        const hill = new THREE.Mesh(new THREE.SphereGeometry(hr, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.5),
+          new THREE.MeshStandardMaterial({ color: hType === 'golden_hills' ? (i % 2 ? '#a1885c' : '#85754e') : (i % 2 ? '#4d7c0f' : '#3f6212'), roughness: 0.92 }));
+        hill.scale.set(1.2, hh / hr, 0.9);
+        hill.position.set(px, -2, pz); world.horizonGroup.add(hill);
+      } else {
+        // Coastal bay / Great Lakes / Metro harbor water shelf + barrier islands & distant skyline silhouettes
+        if (i === 0) {
+          const bayRing = new THREE.Mesh(
+            new THREE.RingGeometry(940, 1850, 32),
+            new THREE.MeshStandardMaterial({ color: baseCol || '#0284c7', roughness: 0.18, metalness: 0.62 })
+          );
+          bayRing.rotation.x = -Math.PI / 2;
+          bayRing.position.y = 0.14;
+          world.horizonGroup.add(bayRing);
+        }
+        if (i % 2 === 0) {
+          const sh = hType === 'metro_harbor' ? (55 + (i * 19) % 85) : (16 + (i * 11) % 24);
+          const sw = hType === 'metro_harbor' ? 42 : 110;
+          const isl = new THREE.Mesh(
+            new THREE.BoxGeometry(sw, sh, sw * 0.8),
+            new THREE.MeshStandardMaterial({ color: hType === 'metro_harbor' ? '#1e293b' : '#2f5e38', roughness: 0.8 })
+          );
+          isl.position.set(px, sh * 0.45, pz); world.horizonGroup.add(isl);
+        }
+      }
+    }
+  }
+
+  function applyBiomeScenery(biome) {
+    if (!biome || !biome.id) return;
+    const prevId = world.activeBiome && world.activeBiome.id;
+    world.activeBiome = biome;
+    if (world.groundMesh && world.groundMesh.material && (prevId !== biome.id || !world.groundMesh.userData.biomeApplied)) {
+      world.groundMesh.material.map = makeBiomeGroundTex(biome, 420, 420);
+      world.groundMesh.material.needsUpdate = true;
+      world.groundMesh.userData.biomeApplied = biome.id;
+    }
+    rebuildBiomeHorizon(biome);
+  }
+
+  function applyLiveRegionalWeather(liveWx) {
+    if (!liveWx || typeof liveWx !== 'object') return;
+    world.liveWeather = liveWx;
+    if (world.autoRegionalWeather) {
+      const nextW = liveWx.weather_mode || 'clear';
+      if (typeof liveWx.road_wetness === 'number' && world.graphics) {
+        world.graphics.road_wetness = liveWx.road_wetness;
+      }
+      if (world.weather !== nextW) {
+        world.weather = nextW;
+      }
+      applyWeatherLighting();
+    }
+  }
+
+  // GPU-Instanced W-Beam Steel Guardrails, Steel I-Posts & Concrete Jersey Highway Barriers (3 draw calls per chunk!)
+  function addInstancedGuardrails(grp, guardrails) {
+    const list = guardrails || [];
+    if (!list.length) return;
+    const wBeams = list.filter((g) => g.kind !== 'jersey_barrier');
+    const jerseys = list.filter((g) => g.kind === 'jersey_barrier');
+    const dummy = new THREE.Object3D();
+
+    if (wBeams.length) {
+      const galvMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.76, roughness: 0.30 });
+      const postMat = new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.70, roughness: 0.38 });
+      const reflMat = new THREE.MeshStandardMaterial({ color: '#fbbf24', emissive: '#f59e0b', emissiveIntensity: 0.75, roughness: 0.25 });
+
+      const railLower = new THREE.InstancedMesh(new THREE.BoxGeometry(0.11, 0.14, 1.0), galvMat, wBeams.length);
+      const railUpper = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.13, 1.0), galvMat, wBeams.length);
+      const reflMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.15, 0.10, 0.22), reflMat, wBeams.length);
+
+      let totalPosts = 0;
+      wBeams.forEach((gr) => { totalPosts += Math.max(2, Math.min(8, Math.floor((Number(gr.length_m) || 12) / 3.2) + 1)); });
+      const postMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.13, 0.80, 0.13), postMat, totalPosts);
+
+      let pIdx = 0;
+      wBeams.forEach((gr, idx) => {
+        const len = Math.max(3.0, Number(gr.length_m) || 12.0);
+        const yaw = ((Number(gr.yaw_deg) || 0) * Math.PI) / 180;
+        dummy.position.set(gr.x, 0.54, gr.z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, len);
+        dummy.updateMatrix();
+        railLower.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(gr.x, 0.71, gr.z);
+        dummy.updateMatrix();
+        railUpper.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(gr.x, 0.74, gr.z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        reflMesh.setMatrixAt(idx, dummy.matrix);
+
+        const nPosts = Math.max(2, Math.min(8, Math.floor(len / 3.2) + 1));
+        const ux = Math.sin(yaw), uz = Math.cos(yaw);
+        for (let k = 0; k < nPosts && pIdx < totalPosts; k++) {
+          const off = -len * 0.46 + (len * 0.92) * (k / Math.max(1, nPosts - 1));
+          dummy.position.set(gr.x + ux * off, 0.40, gr.z + uz * off);
+          dummy.rotation.set(0, yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          postMesh.setMatrixAt(pIdx++, dummy.matrix);
+        }
+      });
+      railLower.castShadow = true; railUpper.castShadow = true;
+      railLower.instanceMatrix.needsUpdate = true;
+      railUpper.instanceMatrix.needsUpdate = true;
+      reflMesh.instanceMatrix.needsUpdate = true;
+      postMesh.instanceMatrix.needsUpdate = true;
+      grp.add(railLower); grp.add(railUpper); grp.add(reflMesh); grp.add(postMesh);
+    }
+
+    if (jerseys.length) {
+      const concMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.86, metalness: 0.06 });
+      const baseBar = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 0.34, 1.0), concMat, jerseys.length);
+      const topBar = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.56, 1.0), concMat, jerseys.length);
+      jerseys.forEach((jb, idx) => {
+        const len = Math.max(4.0, Number(jb.length_m) || 14.0);
+        const yaw = ((Number(jb.yaw_deg) || 0) * Math.PI) / 180;
+        dummy.position.set(jb.x, 0.17, jb.z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, len);
+        dummy.updateMatrix();
+        baseBar.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(jb.x, 0.60, jb.z);
+        dummy.updateMatrix();
+        topBar.setMatrixAt(idx, dummy.matrix);
+      });
+      baseBar.castShadow = true; topBar.castShadow = true;
+      baseBar.instanceMatrix.needsUpdate = true;
+      topBar.instanceMatrix.needsUpdate = true;
+      grp.add(baseBar); grp.add(topBar);
+    }
+  }
+
+  // GPU-Instanced MUTCD Continental Zebra Crosswalk Bars (1 draw call per chunk!)
+  function addInstancedCrosswalks(grp, crosswalks) {
+    const list = crosswalks || [];
+    if (!list.length) return;
+    let totalBars = 0;
+    list.forEach((cw) => { totalBars += Math.max(3, Math.min(10, Math.floor((Number(cw.width_m) || 8.0) / 1.25))); });
+    if (!totalBars) return;
+    const cwMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 });
+    const barsMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.52, 0.018, 2.65), cwMat, totalBars);
+    const dummy = new THREE.Object3D();
+    let bIdx = 0;
+    list.forEach((cw) => {
+      const w = Math.max(5.0, Number(cw.width_m) || 8.0);
+      const yaw = ((Number(cw.yaw_deg) || 0) * Math.PI) / 180;
+      const nx = -Math.cos(yaw), nz = Math.sin(yaw);
+      const nBars = Math.max(3, Math.min(10, Math.floor(w / 1.25)));
+      for (let k = 0; k < nBars && bIdx < totalBars; k++) {
+        const off = -w * 0.42 + (w * 0.84) * (k / Math.max(1, nBars - 1));
+        dummy.position.set(cw.x + nx * off, 0.096, cw.z + nz * off);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        barsMesh.setMatrixAt(bIdx++, dummy.matrix);
+      }
+    });
+    barsMesh.receiveShadow = true;
+    barsMesh.instanceMatrix.needsUpdate = true;
+    grp.add(barsMesh);
+  }
+
+  // GPU-Instanced Native US Regional Flora (Palms, Conifers, Oaks/Maples/Aspens, Saguaro Cacti, Hedges & Boulders!)
+  function addInstancedFlora(grp, floraList) {
+    const list = floraList || [];
+    if (!list.length) return;
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    const palms = [], conifers = [], deciduous = [], saguaros = [], shrubs = [], boulders = [];
+    list.forEach((f) => {
+      const sp = f.species || 'live_oak';
+      if (sp.includes('palm')) palms.push(f);
+      else if (sp === 'douglas_fir' || sp === 'red_cedar' || sp === 'ponderosa_pine') conifers.push(f);
+      else if (sp === 'saguaro_cactus') saguaros.push(f);
+      else if (sp.includes('hedge') || sp.includes('fern') || sp.includes('agave') || sp.includes('grass')) shrubs.push(f);
+      else if (sp.includes('boulder') || sp.includes('outcrop')) boulders.push(f);
+      else deciduous.push(f);
+    });
+
+    if (palms.length) {
+      const trunkMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.13, 0.24, 5.4, 7), new THREE.MeshStandardMaterial({ color: '#8c735b', roughness: 0.9 }), palms.length);
+      const frondMesh = new THREE.InstancedMesh(new THREE.ConeGeometry(0.55, 2.7, 5), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72 }), palms.length * 6);
+      let fi = 0;
+      palms.forEach((p, i) => {
+        const sc = Number(p.scale) || 1.0;
+        dummy.position.set(p.x, 2.65 * sc, p.z);
+        dummy.rotation.set(0.05, p.rot || 0, 0.04);
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        trunkMesh.setMatrixAt(i, dummy.matrix);
+        col.set(p.species === 'fan_palm' ? '#3f7d3a' : '#2e8540');
+        for (let k = 0; k < 6; k++) {
+          const a = (p.rot || 0) + (k * Math.PI) / 3;
+          dummy.position.set(p.x + Math.cos(a) * 0.95 * sc, 5.25 * sc, p.z + Math.sin(a) * 0.95 * sc);
+          dummy.rotation.set(Math.sin(a) * 1.12, a, -Math.cos(a) * 1.12);
+          dummy.scale.set(sc * 0.85, sc, sc * 0.35);
+          dummy.updateMatrix();
+          frondMesh.setMatrixAt(fi, dummy.matrix);
+          frondMesh.setColorAt(fi, col);
+          fi++;
+        }
+      });
+      trunkMesh.castShadow = true; frondMesh.castShadow = true;
+      trunkMesh.instanceMatrix.needsUpdate = true;
+      frondMesh.instanceMatrix.needsUpdate = true;
+      if (frondMesh.instanceColor) frondMesh.instanceColor.needsUpdate = true;
+      grp.add(trunkMesh); grp.add(frondMesh);
+    }
+
+    if (conifers.length) {
+      const trMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.28, 2.6, 6), new THREE.MeshStandardMaterial({ color: '#5c4028', roughness: 0.92 }), conifers.length);
+      const tier1 = new THREE.InstancedMesh(new THREE.ConeGeometry(1.75, 3.2, 7), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }), conifers.length);
+      const tier2 = new THREE.InstancedMesh(new THREE.ConeGeometry(1.32, 2.8, 7), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }), conifers.length);
+      const tier3 = new THREE.InstancedMesh(new THREE.ConeGeometry(0.88, 2.3, 7), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }), conifers.length);
+      conifers.forEach((c, i) => {
+        const sc = Number(c.scale) || 1.0;
+        const hex = c.species === 'ponderosa_pine' ? '#2d5a34' : c.species === 'red_cedar' ? '#1f4d2e' : '#1b4332';
+        col.set(hex);
+        dummy.rotation.set(0, c.rot || 0, 0);
+        dummy.scale.set(sc, sc, sc);
+        dummy.position.set(c.x, 1.3 * sc, c.z); dummy.updateMatrix(); trMesh.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(c.x, 3.2 * sc, c.z); dummy.updateMatrix(); tier1.setMatrixAt(i, dummy.matrix); tier1.setColorAt(i, col);
+        dummy.position.set(c.x, 4.9 * sc, c.z); dummy.updateMatrix(); tier2.setMatrixAt(i, dummy.matrix); tier2.setColorAt(i, col);
+        dummy.position.set(c.x, 6.4 * sc, c.z); dummy.updateMatrix(); tier3.setMatrixAt(i, dummy.matrix); tier3.setColorAt(i, col);
+      });
+      tier1.castShadow = true; tier2.castShadow = true;
+      [trMesh, tier1, tier2, tier3].forEach((m) => {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        grp.add(m);
+      });
+    }
+
+    if (deciduous.length) {
+      const trMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 2.7, 6), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 }), deciduous.length);
+      const crMain = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.85, 1), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 }), deciduous.length);
+      const crSub = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.25, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 }), deciduous.length);
+      deciduous.forEach((t, i) => {
+        const sc = Number(t.scale) || 1.0;
+        const sp = t.species || 'live_oak';
+        const barkHex = sp === 'quaking_aspen' ? '#e2e8f0' : sp === 'palo_verde' ? '#657a3b' : '#5c432c';
+        const leafHex = sp === 'red_maple' ? (i % 3 === 0 ? '#c2410c' : '#3a7d34')
+          : sp === 'sugar_maple' ? (i % 3 === 0 ? '#d97706' : '#4a8538')
+          : sp === 'quaking_aspen' ? (i % 2 === 0 ? '#eab308' : '#65a30d')
+          : sp === 'crape_myrtle' ? (i % 2 === 0 ? '#db2777' : '#3f803d')
+          : sp === 'palo_verde' ? '#84a93c'
+          : '#2e6f34';
+        dummy.rotation.set(0, t.rot || 0, 0);
+        dummy.scale.set(sc, sc, sc);
+        dummy.position.set(t.x, 1.35 * sc, t.z); dummy.updateMatrix();
+        trMesh.setMatrixAt(i, dummy.matrix); trMesh.setColorAt(i, col.set(barkHex));
+
+        dummy.position.set(t.x, 3.55 * sc, t.z);
+        dummy.scale.set(sc * (sp.includes('oak') ? 1.22 : 0.98), sc * 0.92, sc * (sp.includes('oak') ? 1.22 : 0.98));
+        dummy.updateMatrix();
+        crMain.setMatrixAt(i, dummy.matrix); crMain.setColorAt(i, col.set(leafHex));
+
+        dummy.position.set(t.x + 0.85 * sc, 3.25 * sc, t.z + 0.55 * sc);
+        dummy.scale.set(sc, sc * 0.85, sc);
+        dummy.updateMatrix();
+        crSub.setMatrixAt(i, dummy.matrix); crSub.setColorAt(i, col.set(leafHex));
+      });
+      crMain.castShadow = true;
+      [trMesh, crMain, crSub].forEach((m) => {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        grp.add(m);
+      });
+    }
+
+    if (saguaros.length) {
+      const cacMat = new THREE.MeshStandardMaterial({ color: '#3b6e3c', roughness: 0.78 });
+      const stem = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.24, 0.28, 4.4, 8), cacMat, saguaros.length);
+      const armL = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.18, 1.65, 7), cacMat, saguaros.length);
+      const armR = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.17, 1.35, 7), cacMat, saguaros.length);
+      saguaros.forEach((s, i) => {
+        const sc = Number(s.scale) || 1.0;
+        const r = s.rot || 0;
+        dummy.position.set(s.x, 2.2 * sc, s.z);
+        dummy.rotation.set(0, r, 0);
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        stem.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(s.x + Math.cos(r) * 0.52 * sc, 2.65 * sc, s.z + Math.sin(r) * 0.52 * sc);
+        dummy.rotation.set(0, r, -0.22);
+        dummy.updateMatrix();
+        armL.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(s.x - Math.cos(r) * 0.48 * sc, 2.15 * sc, s.z - Math.sin(r) * 0.48 * sc);
+        dummy.rotation.set(0, r, 0.22);
+        dummy.updateMatrix();
+        armR.setMatrixAt(i, dummy.matrix);
+      });
+      stem.castShadow = true;
+      [stem, armL, armR].forEach((m) => { m.instanceMatrix.needsUpdate = true; grp.add(m); });
+    }
+
+    if (shrubs.length) {
+      const shMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.75, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.84 }), shrubs.length);
+      shrubs.forEach((sh, i) => {
+        const sc = Number(sh.scale) || 0.9;
+        const sp = sh.species || 'boxwood_hedge';
+        const hex = sp === 'agave_cluster' ? '#4d7c6f' : sp === 'prairie_grass' ? '#849b45' : sp === 'hibiscus_hedge' ? '#2f7a38' : '#285e2e';
+        dummy.position.set(sh.x, 0.42 * sc, sh.z);
+        dummy.rotation.set(0, sh.rot || 0, 0);
+        dummy.scale.set(sc * (sp.includes('hedge') ? 1.45 : 1.0), sc * 0.68, sc * 0.92);
+        dummy.updateMatrix();
+        shMesh.setMatrixAt(i, dummy.matrix);
+        shMesh.setColorAt(i, col.set(hex));
+      });
+      shMesh.instanceMatrix.needsUpdate = true;
+      if (shMesh.instanceColor) shMesh.instanceColor.needsUpdate = true;
+      grp.add(shMesh);
+    }
+
+    if (boulders.length) {
+      const rkMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.94 }), boulders.length);
+      boulders.forEach((rk, i) => {
+        const sc = Number(rk.scale) || 1.0;
+        const sp = rk.species || 'alpine_boulder';
+        const hex = sp === 'desert_boulder' ? '#b45d38' : sp === 'limestone_outcrop' ? '#d6cfc2' : sp === 'moss_boulder' ? '#4b5e4d' : '#787f87';
+        dummy.position.set(rk.x, 0.42 * sc, rk.z);
+        dummy.rotation.set((rk.rot || 0) * 0.5, rk.rot || 0, 0.2);
+        dummy.scale.set(sc * 1.25, sc * 0.68, sc * 1.05);
+        dummy.updateMatrix();
+        rkMesh.setMatrixAt(i, dummy.matrix);
+        rkMesh.setColorAt(i, col.set(hex));
+      });
+      rkMesh.castShadow = true;
+      rkMesh.instanceMatrix.needsUpdate = true;
+      if (rkMesh.instanceColor) rkMesh.instanceColor.needsUpdate = true;
+      grp.add(rkMesh);
+    }
+  }
+
+  function removeLoadedEarthChunk(chunkKey) {
+    const oldGrp = world.loadedChunks[chunkKey];
+    if (oldGrp && world.earthGroup) {
+      world.earthGroup.remove(oldGrp);
+    }
+    delete world.loadedChunks[chunkKey];
+    world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
+    world.chunkTraffic = (world.chunkTraffic || []).filter((t) => !String(t.id).startsWith(chunkKey + '_'));
+  }
+
+  function drapeChunkAerialTiles(chunk) {
+    if (!world.orthoOverlay || !world.aerialGroup || !chunk) return;
+    (chunk.aerial_tiles || []).forEach((tl) => {
+      const tk = `${tl.z}_${tl.tx}_${tl.ty}_${Math.round(tl.cx)}_${Math.round(tl.cz)}`;
+      if (world.loadedAerials[tk]) return;
+      world.loadedAerials[tk] = true;
+      const mountPlaneFromBlob = (blob) => {
+        if (!world.orthoOverlay || !world.aerialGroup) return;
+        const objUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(objUrl);
+          if (!world.orthoOverlay || !world.aerialGroup) return;
+          const tex = new THREE.Texture(img);
+          tex.needsUpdate = true;
+          tex.anisotropy = 4;
+          const plane = new THREE.Mesh(
+            new THREE.PlaneGeometry(tl.width_m, tl.depth_m),
+            new THREE.MeshStandardMaterial({ map: tex, roughness: 0.90, metalness: 0.04 })
+          );
+          plane.rotation.x = -Math.PI / 2;
+          // Draped at y = 0.032 cleanly below lot aprons (0.046), zones (0.058), sidewalks (0.070), and roads (0.084) — zero z-fighting!
+          plane.position.set(tl.cx, 0.032, tl.cz);
+          plane.receiveShadow = true;
+          world.aerialGroup.add(plane);
+        };
+        img.onerror = () => URL.revokeObjectURL(objUrl);
+        img.src = objUrl;
+      };
+      const tileCacheKey = `${tl.z}_${tl.tx}_${tl.ty}`;
+      WorldBrowserCache.getTileBlob(tileCacheKey).then((cachedBlob) => {
+        if (cachedBlob) {
+          world.browserCacheStats.hits += 1;
+          mountPlaneFromBlob(cachedBlob);
+          return;
+        }
+        fetch(tl.url).then((resp) => (resp.ok ? resp.blob() : null)).then((blob) => {
+          if (!blob) return;
+          WorldBrowserCache.putTileBlob(tileCacheKey, blob).then(() => refreshBrowserCacheStats());
+          mountPlaneFromBlob(blob);
+        }).catch(() => {});
+      });
+    });
+  }
+
+  // True-to-Life 3D Extruded US Regional Architecture + Guardrails + Native Flora + Zoned Parcel Base Layer
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
-    if (world.loadedChunks[chunk.chunk_key]) return;
+    if (chunk.biome) applyBiomeScenery(chunk.biome);
+    const prevDig = world.loadedChunkDigests[chunk.chunk_key];
+    if (world.loadedChunks[chunk.chunk_key]) {
+      if (!chunk.digest || prevDig === chunk.digest) return;
+      removeLoadedEarthChunk(chunk.chunk_key);
+    }
     const grp = new THREE.Group();
-    const texSky = makeCanvasTex('skyline', 2, 3);
-    const edgeMat = new THREE.LineBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.45 });
+    const biome = chunk.biome || world.activeBiome || {};
+    const edgeMat = new THREE.LineBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.42 });
+    const lotResMat = new THREE.MeshStandardMaterial({ color: biome.lot_residential || '#45733d', roughness: 0.92 });
+    const lotComMat = new THREE.MeshStandardMaterial({ color: biome.lot_commercial || '#828a94', roughness: 0.84 });
+    const podiumMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42, metalness: 0.35 });
+    const glassBalcMat = new THREE.MeshStandardMaterial({ color: '#7dd3fc', roughness: 0.15, metalness: 0.72, transparent: true, opacity: 0.72 });
+    const woodTankMat = new THREE.MeshStandardMaterial({ color: '#7c5333', roughness: 0.85 });
+    const fenceMat = new THREE.MeshStandardMaterial({ color: '#8b6a47', roughness: 0.88 });
+    const garageDoorMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.55 });
+    const brickChimMat = new THREE.MeshStandardMaterial({ color: '#8c3b2b', roughness: 0.85 });
 
     // Sync live road-cleared parcel coordinates for canonical venues if refined by chunk map data
     if (!world.earthFlyActive && chunk.venue_placements && typeof chunk.venue_placements === 'object') {
@@ -541,20 +1239,35 @@
     (chunk.buildings || []).forEach((b) => {
       const fp = b.footprint || [];
       if (fp.length < 3) return;
-      // Avoid occluding canonical walk-in venues or custom walk-in buildings
       if (!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5)) return;
       if ((world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) return;
+      const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
+      const bh = Math.max(3.5, Number(b.height_m) || 12.0);
+      const arch = b.arch || {};
+      const trimMat = new THREE.MeshStandardMaterial({ color: arch.trim_color || '#e2e8f0', roughness: 0.5 });
+
+      // Parcel Ground Lot Apron (eliminates buildings floating on raw terrain & separates Business plazas from Residential yards!)
+      const lotPad = b.is_house ? 3.8 : 2.6;
+      const lotApron = new THREE.Mesh(
+        new THREE.BoxGeometry(sx + lotPad, 0.04, sz + lotPad),
+        b.is_house || b.zone === 'residential' ? lotResMat : lotComMat
+      );
+      lotApron.position.set(b.cx, 0.046, b.cz);
+      lotApron.receiveShadow = true;
+      grp.add(lotApron);
+
       const shape = new THREE.Shape();
       shape.moveTo(fp[0][0], -fp[0][1]);
       for (let i = 1; i < fp.length; i++) shape.lineTo(fp[i][0], -fp[i][1]);
       shape.closePath();
-      const bh = Math.max(3.5, Number(b.height_m) || 12.0);
+
       const geo = new THREE.ExtrudeGeometry(shape, { depth: bh, bevelEnabled: false });
+      const facadeTex = !b.is_house && bh >= 9.5 ? getArchFacadeTex(arch.facade_type || 'modern_ribbon', b.wall_color || '#cbd5e1') : null;
       const mat = new THREE.MeshStandardMaterial({
-        color: b.wall_color || '#cbd5e1',
-        map: bh > 14 ? texSky : null,
-        roughness: 0.52,
-        metalness: 0.22,
+        color: facadeTex ? '#ffffff' : (b.wall_color || '#cbd5e1'),
+        map: facadeTex,
+        roughness: arch.facade_type === 'curtain_glass' ? 0.24 : 0.56,
+        metalness: arch.facade_type === 'curtain_glass' ? 0.58 : 0.16,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
@@ -566,29 +1279,110 @@
       edges.rotation.x = -Math.PI / 2;
       grp.add(edges);
 
-      // True-to-life pitched roof for residential houses, or rooftop HVAC penthouse on commercial buildings
-      const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
       if (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') {
-        const roofCone = new THREE.Mesh(
-          new THREE.ConeGeometry(Math.max(sx, sz) * 0.68, 2.6, 4),
-          new THREE.MeshStandardMaterial({ color: b.roof_color || '#3f2e21', roughness: 0.78 })
-        );
-        roofCone.position.set(b.cx, bh + 1.28, b.cz);
-        roofCone.rotation.y = Math.PI / 4;
-        roofCone.castShadow = true;
-        grp.add(roofCone);
-      } else if (bh >= 18) {
-        const hvac = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32)),
-          new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.4, roughness: 0.6 })
-        );
-        hvac.position.set(b.cx, bh + 0.8, b.cz);
-        grp.add(hvac);
+        if (arch.arch_style === 'southwest_adobe') {
+          // Authentic Santa-Fe / Sonoran flat adobe parapet + projecting timber vigas!
+          const parapet = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.92, 0.55, sz * 0.92), mat);
+          parapet.position.set(b.cx, bh + 0.26, b.cz); grp.add(parapet);
+          for (const vxOff of [-sx * 0.26, 0, sx * 0.26]) {
+            const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, sz * 0.98, 6), woodTankMat);
+            viga.rotation.x = Math.PI / 2;
+            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); grp.add(viga);
+          }
+        } else {
+          const roofCone = new THREE.Mesh(
+            new THREE.ConeGeometry(Math.max(sx, sz) * 0.68, 2.65, 4),
+            new THREE.MeshStandardMaterial({ color: b.roof_color || '#3f2e21', roughness: 0.78 })
+          );
+          roofCone.position.set(b.cx, bh + 1.30, b.cz);
+          roofCone.rotation.y = Math.PI / 4;
+          roofCone.castShadow = true;
+          grp.add(roofCone);
+        }
+        // Covered Front Porch + Trim Columns + Walkway
+        if (arch.has_porch !== false) {
+          const pw = Math.min(5.2, sx * 0.44), pd = 2.0;
+          const pz = b.cz + sz * 0.44 + pd * 0.42;
+          const pDeck = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.22, pd), trimMat);
+          pDeck.position.set(b.cx, 0.14, pz); grp.add(pDeck);
+          const pRoof = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.3, 0.18, pd + 0.25), new THREE.MeshStandardMaterial({ color: b.roof_color || '#3f2e21', roughness: 0.78 }));
+          pRoof.position.set(b.cx, 2.85, pz); grp.add(pRoof);
+          for (const cxOff of [-pw * 0.42, pw * 0.42]) {
+            const colPost = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.65, 0.16), trimMat);
+            colPost.position.set(b.cx + cxOff, 1.48, pz + pd * 0.38); grp.add(colPost);
+          }
+        }
+        // Attached Garage Bay + Paneled Door
+        if (arch.has_garage) {
+          const gw = Math.min(4.6, sx * 0.38), gd = Math.min(5.4, sz * 0.52);
+          const gx = b.cx + sx * 0.46, gz = b.cz + sz * 0.12;
+          const gar = new THREE.Mesh(new THREE.BoxGeometry(gw, 3.1, gd), mat);
+          gar.position.set(gx, 1.55, gz); gar.castShadow = true; grp.add(gar);
+          const gDoor = new THREE.Mesh(new THREE.BoxGeometry(gw * 0.78, 2.25, 0.12), garageDoorMat);
+          gDoor.position.set(gx, 1.18, gz + gd * 0.5 + 0.03); grp.add(gDoor);
+        }
+        // Masonry Chimney
+        if (arch.has_chimney) {
+          const chim = new THREE.Mesh(new THREE.BoxGeometry(0.75, bh + 2.8, 0.75), brickChimMat);
+          chim.position.set(b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15); grp.add(chim);
+        }
+        // Backyard Wooden Privacy Fence
+        if (arch.has_fence) {
+          const fw = sx + 2.6, fd = sz * 0.55;
+          const backF = new THREE.Mesh(new THREE.BoxGeometry(fw, 1.45, 0.12), fenceMat);
+          backF.position.set(b.cx, 0.75, b.cz - sz * 0.46 - 1.4); grp.add(backF);
+        }
+      } else {
+        // Commercial / Mixed-Use / High-Rise Multi-Part Architecture!
+        const podM = Number(arch.podium_m) || 0;
+        if (podM > 0.5) {
+          const pod = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.94, podM, sz * 0.94), podiumMat);
+          pod.position.set(b.cx, podM * 0.5, b.cz); grp.add(pod);
+          const canopy = new THREE.Mesh(new THREE.BoxGeometry(Math.min(6.5, sx * 0.48), 0.18, 1.9), glassBalcMat);
+          canopy.position.set(b.cx, 3.35, b.cz + sz * 0.47 + 0.85); grp.add(canopy);
+        }
+        if (arch.cornice) {
+          const corn = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.96, 0.52, sz * 0.96), trimMat);
+          corn.position.set(b.cx, bh + 0.22, b.cz); grp.add(corn);
+        }
+        if (arch.setback_tier && bh >= 24) {
+          const th = Math.min(18, bh * 0.28);
+          const tier = new THREE.Mesh(new THREE.BoxGeometry(sx * 0.62, th, sz * 0.62), mat);
+          tier.position.set(b.cx, bh + th * 0.5, b.cz); tier.castShadow = true; grp.add(tier);
+          const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, th * 0.75, 6), podiumMat);
+          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); grp.add(spire);
+        } else if (bh >= 16) {
+          const hvac = new THREE.Mesh(
+            new THREE.BoxGeometry(Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32)),
+            new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.4, roughness: 0.6 })
+          );
+          hvac.position.set(b.cx, bh + 0.8, b.cz);
+          grp.add(hvac);
+        }
+        if (arch.has_balconies && bh >= 11) {
+          const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
+          for (let bi = 1; bi <= nBalc; bi++) {
+            const by = 3.8 + bi * 3.5;
+            if (by >= bh - 1.2) break;
+            const bal = new THREE.Mesh(new THREE.BoxGeometry(Math.min(5.5, sx * 0.52), 0.92, 1.15), glassBalcMat);
+            bal.position.set(b.cx, by, b.cz + sz * 0.45 + 0.45);
+            grp.add(bal);
+          }
+        }
+        if (arch.rooftop_water_tank) {
+          const tx = b.cx - sx * 0.24, tz = b.cz - sz * 0.22;
+          const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 1.5, 6), podiumMat);
+          legs.position.set(tx, bh + 0.75, tz); grp.add(legs);
+          const barrel = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.4, 10), woodTankMat);
+          barrel.position.set(tx, bh + 2.55, tz); grp.add(barrel);
+          const cap = new THREE.Mesh(new THREE.ConeGeometry(1.28, 0.95, 10), woodTankMat);
+          cap.position.set(tx, bh + 4.2, tz); grp.add(cap);
+        }
       }
       addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth');
     });
 
-    // Parks & Water Zones
+    // Parks & Water Zones (layered cleanly at y = 0.058 above lot aprons & ortho overlay)
     (chunk.zones || []).forEach((zn) => {
       const pts = zn.points || [];
       if (pts.length < 3) return;
@@ -599,19 +1393,19 @@
       const zMesh = new THREE.Mesh(
         new THREE.ShapeGeometry(zShape),
         new THREE.MeshStandardMaterial({
-          color: zn.kind === 'water' ? '#0284c7' : '#2f853a',
-          roughness: zn.kind === 'water' ? 0.15 : 0.88,
-          metalness: zn.kind === 'water' ? 0.55 : 0.05,
+          color: zn.kind === 'water' ? '#0284c7' : (biome.ground_secondary || '#2f853a'),
+          roughness: zn.kind === 'water' ? 0.14 : 0.88,
+          metalness: zn.kind === 'water' ? 0.58 : 0.04,
         })
       );
       zMesh.rotation.x = -Math.PI / 2;
-      zMesh.position.y = 0.065;
+      zMesh.position.y = 0.058;
       grp.add(zMesh);
     });
 
-    // Real-World Roads with Concrete Sidewalk Curbs & Center Lane Striping
-    const swBedMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.85, metalness: 0.04 });
-    const rMat = new THREE.MeshStandardMaterial({ color: '#1e2430', roughness: 0.62, metalness: 0.18 });
+    // Real-World Roads with Regional Concrete Sidewalk Curbs, Asphalt Carriageway, Edge Fog Lines & Center Striping
+    const swBedMat = new THREE.MeshStandardMaterial({ color: biome.sidewalk_color || '#94a3b8', roughness: 0.85, metalness: 0.04 });
+    const rMat = new THREE.MeshStandardMaterial({ color: biome.asphalt_color || '#1e2430', roughness: 0.60, metalness: 0.18 });
     world.roadMaterials.push(rMat);
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#eab308' });
     (chunk.roads || []).forEach((rd) => {
@@ -623,47 +1417,73 @@
         if (len < 1.0) continue;
         const yaw = Math.atan2(x1 - x0, z1 - z0);
         const mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
-        const sw = new THREE.Mesh(new THREE.BoxGeometry(rw + 3.6, 0.06, len + 1.4), swBedMat);
-        sw.position.set(mx, 0.062, mz);
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(rw + 3.6, 0.055, len + 1.4), swBedMat);
+        sw.position.set(mx, 0.068, mz);
         sw.rotation.y = yaw;
         sw.receiveShadow = true;
         grp.add(sw);
-        const seg = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.08, len + 1.2), rMat);
-        seg.position.set(mx, 0.078, mz);
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.07, len + 1.2), rMat);
+        seg.position.set(mx, 0.084, mz);
         seg.rotation.y = yaw;
         seg.receiveShadow = true;
         grp.add(seg);
         if (rw >= 8.8) {
-          const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, len * 0.88), stripeMat);
-          line.position.set(mx, 0.086, mz);
+          const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.075, len * 0.88), stripeMat);
+          line.position.set(mx, 0.092, mz);
           line.rotation.y = yaw;
           grp.add(line);
         }
       }
     });
 
-    // True-to-Life 3D Street Objects (Trees, Streetlights, Traffic Signals, Fire Hydrants, Bus Shelters)
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#6b4f35', roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: '#2f853a', roughness: 0.8 });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.6, roughness: 0.35 });
-    const bulbMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
-    const hydMat = new THREE.MeshStandardMaterial({ color: '#dc2626', metalness: 0.35, roughness: 0.4 });
+    // GPU-Instanced W-Beam Steel Guardrails, Concrete Jersey Barriers, MUTCD Crosswalks & Regional Native Plants!
+    addInstancedGuardrails(grp, chunk.guardrails);
+    addInstancedCrosswalks(grp, chunk.crosswalks);
+    addInstancedFlora(grp, chunk.flora);
+
+    // GPU-Instanced Streetlights & Fire Hydrants + Detailed Signals/Shelters
+    const lamps = (chunk.world_objects || []).filter((w) => w.kind === 'streetlight');
+    const hyds = (chunk.world_objects || []).filter((w) => w.kind === 'fire_hydrant');
+    const legacyTrees = (chunk.world_objects || []).filter((w) => w.kind === 'tree');
+    if (legacyTrees.length && !(chunk.flora && chunk.flora.length)) {
+      addInstancedFlora(grp, legacyTrees.map((t) => ({ species: 'live_oak', x: t.x, z: t.z, scale: t.scale || 1.0, rot: 0 })));
+    }
+    if (lamps.length) {
+      const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.65, roughness: 0.32 });
+      const bulbMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+      const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.13, 5.6, 6), poleMat, lamps.length);
+      const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.15, 0.10, 0.12), poleMat, lamps.length);
+      const headInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.52, 0.13, 0.26), bulbMat, lamps.length);
+      const dummy = new THREE.Object3D();
+      lamps.forEach((lp, i) => {
+        const yaw = ((Number(lp.yaw_deg) || 0) * Math.PI) / 180;
+        dummy.position.set(lp.x, 2.8, lp.z); dummy.rotation.set(0, yaw, 0); dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix(); poleInst.setMatrixAt(i, dummy.matrix);
+        const nx = -Math.cos(yaw), nz = Math.sin(yaw);
+        dummy.position.set(lp.x + nx * 0.45, 5.52, lp.z + nz * 0.45);
+        dummy.rotation.set(0, yaw + Math.PI / 2, 0);
+        dummy.updateMatrix(); armInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(lp.x + nx * 0.92, 5.46, lp.z + nz * 0.92);
+        dummy.updateMatrix(); headInst.setMatrixAt(i, dummy.matrix);
+      });
+      poleInst.instanceMatrix.needsUpdate = true;
+      armInst.instanceMatrix.needsUpdate = true;
+      headInst.instanceMatrix.needsUpdate = true;
+      grp.add(poleInst); grp.add(armInst); grp.add(headInst);
+    }
+    if (hyds.length) {
+      const hydMat = new THREE.MeshStandardMaterial({ color: '#dc2626', metalness: 0.35, roughness: 0.4 });
+      const hydInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.22, 0.78, 8), hydMat, hyds.length);
+      const dummy = new THREE.Object3D();
+      hyds.forEach((hy, i) => {
+        dummy.position.set(hy.x, 0.39, hy.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix(); hydInst.setMatrixAt(i, dummy.matrix);
+      });
+      hydInst.instanceMatrix.needsUpdate = true;
+      grp.add(hydInst);
+    }
     (chunk.world_objects || []).forEach((wo) => {
-      if (wo.kind === 'tree') {
-        const sc = Number(wo.scale) || 1.0;
-        const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.18 * sc, 0.26 * sc, 2.6 * sc, 6), trunkMat);
-        tr.position.set(wo.x, 1.3 * sc, wo.z); grp.add(tr);
-        const cr = new THREE.Mesh(new THREE.DodecahedronGeometry(1.75 * sc, 0), leafMat);
-        cr.position.set(wo.x, 3.3 * sc, wo.z); cr.castShadow = true; grp.add(cr);
-      } else if (wo.kind === 'streetlight') {
-        const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 5.4, 6), poleMat);
-        pl.position.set(wo.x, 2.7, wo.z); grp.add(pl);
-        const hd = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 0.28), bulbMat);
-        hd.position.set(wo.x, 5.38, wo.z); grp.add(hd);
-      } else if (wo.kind === 'fire_hydrant') {
-        const hy = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.78, 8), hydMat);
-        hy.position.set(wo.x, 0.39, wo.z); grp.add(hy);
-      } else if (wo.kind === 'traffic_signal' || wo.kind === 'bus_shelter') {
+      if (wo.kind === 'traffic_signal' || wo.kind === 'bus_shelter') {
         grp.add(buildCityPropMesh({ kind: wo.kind === 'traffic_signal' ? 'crosswalk_signal' : 'bus_shelter', x: wo.x, z: wo.z }));
       }
     });
@@ -708,7 +1528,6 @@
         );
         rCone.position.set(hm.x, hh + 1.8, hm.z); rCone.rotation.y = Math.PI / 4; rCone.castShadow = true; grp.add(rCone);
       }
-      // Concrete Driveway + Drivable Personal 3D Vehicle Parked Outside Your Real-Life Home!
       const driveX = hm.x + hw * 0.34, driveZ = hm.z + hd * 0.5 + 4.4;
       const drv = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.08, 8.2), new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 }));
       drv.position.set(driveX, 0.075, driveZ); grp.add(drv);
@@ -734,31 +1553,20 @@
       }
     });
 
+    grp.userData.chunkData = chunk;
     world.earthGroup.add(grp);
     world.loadedChunks[chunk.chunk_key] = grp;
+    world.loadedChunkDigests[chunk.chunk_key] = chunk.digest || '';
 
-    // Drape 1:1 Web Mercator satellite ortho-tiles onto the ground plane
-    const loader = new THREE.TextureLoader();
-    (chunk.aerial_tiles || []).forEach((tl) => {
-      const tk = `${tl.z}_${tl.tx}_${tl.ty}_${Math.round(tl.cx)}_${Math.round(tl.cz)}`;
-      if (world.loadedAerials[tk]) return;
-      world.loadedAerials[tk] = true;
-      loader.load(tl.url, (tex) => {
-        tex.anisotropy = 4;
-        const plane = new THREE.Mesh(
-          new THREE.PlaneGeometry(tl.width_m, tl.depth_m),
-          new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88, metalness: 0.05 })
-        );
-        plane.rotation.x = -Math.PI / 2;
-        plane.position.set(tl.cx, 0.055, tl.cz);
-        plane.receiveShadow = true;
-        world.aerialGroup.add(plane);
-      });
-    });
+    // Optional Non-Blocking Cached Satellite Ortho Base Overlay (default OFF so tile HTTP requests never slow 3D streaming!)
+    if (world.orthoOverlay) {
+      drapeChunkAerialTiles(chunk);
+    }
   }
 
   function clearEarthCache() {
     world.loadedChunks = {};
+    world.loadedChunkDigests = {};
     world.loadedAerials = {};
     world.earthColliders = [];
     world.streamedRealHomes = [];
@@ -769,20 +1577,162 @@
     if (world.aerialGroup) { while (world.aerialGroup.children.length) world.aerialGroup.remove(world.aerialGroup.children[0]); }
   }
 
-  function streamEarthAroundCamera(force) {
+  function refreshBrowserCacheStats() {
+    WorldBrowserCache.computeStats().then((st) => {
+      world.browserCacheStats.supported = st.supported;
+      world.browserCacheStats.chunks = st.chunks;
+      world.browserCacheStats.tiles = st.tiles;
+      world.browserCacheStats.bytes = st.bytes;
+    }).catch(() => {});
+  }
+
+  async function streamEarthAroundCamera(force) {
     if (!world.earthMode && world.camMode !== 'explorer') return;
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
     const fz = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
     const ix = Math.round(fx / 320), iz = Math.round(fz / 320);
-    const anchorKey = `${(world.geoAnchor && world.geoAnchor.origin_lat) || 25.77}:${(world.geoAnchor && world.geoAnchor.origin_lon) || -80.19}:${ix}:${iz}`;
+    const olat = (world.geoAnchor && world.geoAnchor.origin_lat) || 25.7650;
+    const olon = (world.geoAnchor && world.geoAnchor.origin_lon) || -80.1918;
+    const anchorKey = `${pyRound4(olat)}_${pyRound4(olon)}:${ix}:${iz}:${world.deliveryMode}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
-    // Stream 3x3 surrounding 320m chunks (~1km x 1km continuous horizon saved directly to D:\TerraTwinMegaWorld!)
-    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-      CBM.api(`/api/world-hub/chunk?ix=${ix + dx}&iz=${iz + dz}`).then((r) => {
-        if (r && r.ok) buildExtrudedEarthChunk(r);
+
+    const ringOffsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+    const coords = ringOffsets.map(([dx, dz]) => [ix + dx, iz + dz]);
+    const known_digests = {};
+
+    // 1. Instant <30ms Cache-First Render from Browser IndexedDB (zero blank wait while server delta-validates!)
+    await Promise.all(coords.map(async ([cx, cz]) => {
+      const ck = `${pyRound4(olat)}_${pyRound4(olon)}_${cx}_${cz}`;
+      if (world.loadedChunkDigests[ck]) {
+        known_digests[ck] = world.loadedChunkDigests[ck];
+        return;
+      }
+      const cachedRec = await WorldBrowserCache.getChunk(ck);
+      if (cachedRec && cachedRec.chunk) {
+        world.browserCacheStats.hits += 1;
+        buildExtrudedEarthChunk(cachedRec.chunk);
+        if (cachedRec.digest) known_digests[ck] = cachedRec.digest;
+      }
+    }));
+
+    // 2. Single Multi-Core PC CPU + Hot-RAM Batch Stream Request with Digest Delta-Skipping!
+    const t0 = performance.now();
+    try {
+      const r = await CBM.api('/api/world-hub/chunk-batch', {
+        coords,
+        known_digests,
+        delivery_mode: world.deliveryMode || 'ultra',
+      });
+      if (r && r.ok) {
+        world.browserCacheStats.lastStreamMs = Math.round(performance.now() - t0);
+        world.browserCacheStats.unchangedHits += (r.unchanged || []).length;
+        if (r.biome) applyBiomeScenery(r.biome);
+        if (r.live_weather) applyLiveRegionalWeather(r.live_weather);
+        for (const chk of (r.chunks || [])) {
+          buildExtrudedEarthChunk(chk);
+          WorldBrowserCache.putChunk(chk);
+        }
+        if ((r.chunks || []).length) refreshBrowserCacheStats();
+      }
+    } catch (e) {
+      // Fallback to single center chunk if batch endpoint is momentarily unavailable
+      CBM.api(`/api/world-hub/chunk?ix=${ix}&iz=${iz}&mode=${world.deliveryMode || 'ultra'}`).then((r) => {
+        if (r && r.ok) {
+          buildExtrudedEarthChunk(r);
+          WorldBrowserCache.putChunk(r).then(() => refreshBrowserCacheStats());
+        }
       }).catch(() => {});
     }
+  }
+
+  function toggleOrthoBaseLayer() {
+    world.orthoOverlay = !world.orthoOverlay;
+    if (!world.orthoOverlay) {
+      world.loadedAerials = {};
+      if (world.aerialGroup) { while (world.aerialGroup.children.length) world.aerialGroup.remove(world.aerialGroup.children[0]); }
+      CBM.toast('🗺️ Base Layer: High-Speed Regional US Biome PBR Terrain (Zero tile lag!)');
+    } else {
+      Object.values(world.loadedChunks || {}).forEach((grp) => {
+        if (grp && grp.userData && grp.userData.chunkData) drapeChunkAerialTiles(grp.userData.chunkData);
+      });
+      CBM.toast('🛰️ Base Layer: Satellite Ortho Overlay ON (Caching tiles to Browser IndexedDB & D:\\!)');
+    }
+    paintDrawer();
+    paintWorldSidebar(world.detailEl);
+  }
+
+  function toggleDeliveryMode() {
+    world.deliveryMode = world.deliveryMode === 'fast' ? 'ultra' : 'fast';
+    streamEarthAroundCamera(true);
+    CBM.toast(world.deliveryMode === 'ultra'
+      ? '⚡ Stream Mode: ULTRA Local (Full PC CPU + Hot-RAM Flora, Architecture & Guardrails)'
+      : '🚀 Stream Mode: FAST Live Delivery (~50% lighter network payload for instant streaming)');
+    paintDrawer();
+    paintWorldSidebar(world.detailEl);
+  }
+
+  async function precacheCurrentSector() {
+    const [fx, fz] = getFocusXZ();
+    const ix = Math.round(fx / 320), iz = Math.round(fz / 320);
+    try {
+      CBM.toast('⚡ Using PC CPU cores + Hot RAM to pre-build & cache 2.56 km² sector to D:\\ & Browser IndexedDB…');
+      const r = await CBM.api('/api/world-hub/storage', {
+        sub_action: 'prefetch_sector',
+        ix,
+        iz,
+        radius_chunks: 2,
+        live_osm: false,
+      });
+      // Also pull the 5x5 sector chunks into Browser IndexedDB for instant offline/zero-latency browser roaming!
+      const coords = [];
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) coords.push([ix + dx, iz + dz]);
+      }
+      const br = await CBM.api('/api/world-hub/chunk-batch', {
+        coords,
+        known_digests: world.loadedChunkDigests || {},
+        delivery_mode: world.deliveryMode || 'ultra',
+      });
+      if (br && br.ok) {
+        for (const chk of (br.chunks || [])) {
+          await WorldBrowserCache.putChunk(chk);
+          if (Math.abs(chk.ix - ix) <= 1 && Math.abs(chk.iz - iz) <= 1) buildExtrudedEarthChunk(chk);
+        }
+      }
+      if (r && r.storage) world.storageInfo = r.storage;
+      refreshBrowserCacheStats();
+      paintDrawer();
+      paintWorldSidebar(world.detailEl);
+      const pf = (r && r.prefetch) || {};
+      CBM.toast(`✅ Cached ${pf.chunks_cached || 25} chunks (${pf.coverage_km2 || 2.56} km² · ${pf.buildings_cached || 0} 3D buildings) to D:\\ & Browser in ${pf.elapsed_ms || 0} ms!`);
+    } catch (e) {
+      CBM.toast(e.message || 'Sector pre-cache failed');
+    }
+  }
+
+  async function syncWorldDbToDDrive() {
+    try {
+      const r = await CBM.api('/api/world-hub/storage', { sub_action: 'sync_world_db' });
+      if (r && r.ok) {
+        world.storageInfo = r.storage || world.storageInfo;
+        paintDrawer();
+        paintWorldSidebar(world.detailEl);
+        const s = r.synced || {};
+        CBM.toast(`💾 Synced World DB to D:\\TerraTwinMegaWorld\\world_db (${s.buildings_saved || 0} buildings · ${s.locations_saved || 0} locations)!`);
+      }
+    } catch (e) { CBM.toast(e.message || 'D:\\ World DB sync failed'); }
+  }
+
+  async function clearBrowserWorldCache() {
+    await WorldBrowserCache.clearAll();
+    world.browserCacheStats.chunks = 0;
+    world.browserCacheStats.tiles = 0;
+    world.browserCacheStats.bytes = 0;
+    world.browserCacheStats.hits = 0;
+    paintDrawer();
+    paintWorldSidebar(world.detailEl);
+    CBM.toast('🧹 Cleared Browser IndexedDB World Cache (D:\\ local copy untouched)');
   }
 
   async function flyToUsLocation(queryStr, preferAerial) {
@@ -808,7 +1758,12 @@
         } else if (world.camMode === 'explorer') {
           cycleCamMode('third');
         }
-        if (r.landing_chunk) buildExtrudedEarthChunk(r.landing_chunk);
+        if (r.biome) applyBiomeScenery(r.biome);
+        if (r.live_weather) applyLiveRegionalWeather(r.live_weather);
+        if (r.landing_chunk) {
+          buildExtrudedEarthChunk(r.landing_chunk);
+          WorldBrowserCache.putChunk(r.landing_chunk).then(() => refreshBrowserCacheStats());
+        }
         streamEarthAroundCamera(true);
         runExplorerHere();
         paintWorldSidebar(world.detailEl);
@@ -938,6 +1893,28 @@
       const dome = new THREE.Mesh(new THREE.SphereGeometry(w * 0.44, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
         new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.6, roughness: 0.25 }));
       dome.position.set(x, bh + 0.6, z); parent.add(dome);
+    } else if (style === 'jail') {
+      // Guardian Sentinel 3D Holding Cells (Steel Bars + Cyan Laser Integrity Fields + Central Review Console + Beacons)
+      const barMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.25 });
+      const fieldMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#d97706', emissiveIntensity: 0.65, transparent: true, opacity: 0.26 });
+      const aBeacon = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#f59e0b', emissiveIntensity: 1.6 });
+      const rBeacon = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.6 });
+      addPart(x - 4.0, bh + 1.1, z - 3.5, 1.5, 0.75, 1.5, aBeacon, false);
+      addPart(x + 4.0, bh + 1.1, z - 3.5, 1.5, 0.75, 1.5, rBeacon, false);
+      world.beacons.push({ a: aBeacon, b: rBeacon });
+      // Central Sentinel Integrity Prompt Review Terminal
+      addPart(x, 0.65, z, 2.8, 1.1, 1.2, new THREE.MeshStandardMaterial({ color: '#0f172a', metalness: 0.6 }), false);
+      addPart(x, 1.48, z, 2.2, 0.65, 0.10, screen, false);
+      // 6 Holding Cell Dividers & Front Steel Bars
+      for (const cxOff of [-5.4, 0.0, 5.4]) {
+        for (const czOff of [-3.2, 3.2]) {
+          const frontZ = z + (czOff < 0 ? -1.4 : 1.4);
+          addPart(x + cxOff, 1.45, frontZ, 3.8, 2.7, 0.06, fieldMat, false);
+          for (let bi = -1.6; bi <= 1.61; bi += 0.64) {
+            addPart(x + cxOff + bi, 1.45, frontZ, 0.09, 2.75, 0.09, barMat, false);
+          }
+        }
+      }
     } else {
       addPart(x, 0.6, z - 2.2, 4.2, 1.0, 1.3, wood, false);
     }
@@ -1004,9 +1981,11 @@
     world.colliders = []; world.viceColliders = []; world.earthColliders = [];
     world.trafficLights = []; world.beacons = []; world.roadMaterials = [];
 
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(9600, 9600), new THREE.MeshStandardMaterial({ map: makeCanvasTex('grass', 560, 560), roughness: 0.9 }));
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(9600, 9600), new THREE.MeshStandardMaterial({ map: makeBiomeGroundTex(world.activeBiome, 420, 420), roughness: 0.92 }));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
     world.groundMesh = ground;
+    world.horizonGroup = new THREE.Group(); scene.add(world.horizonGroup);
+    applyBiomeScenery(world.activeBiome);
 
     // Canonical Zoned Walk-In Venues ONLY (zero synthetic grid roads or fake high-rise blocks — 100% real streamed map roads & parcels!)
     const viceBg = new THREE.Group();
@@ -1102,16 +2081,42 @@
         world.missionGroup.add(beam);
       });
     }
-    const vSig = JSON.stringify((world.visitors || []).map((v) => [v.id, v.color]));
+    const activeDetainees = (world.sentinelJail && world.sentinelJail.active_detainees) || [];
+    const vSig = JSON.stringify([
+      (world.visitors || []).map((v) => [v.id, v.color, v.in_jail]),
+      activeDetainees.map((d) => [d.handle, d.cell_id]),
+    ]);
     if (vSig !== world.visitorSig && world.visitorGroup) {
       world.visitorSig = vSig;
       while (world.visitorGroup.children.length) world.visitorGroup.remove(world.visitorGroup.children[0]);
       world.visitorMeshes = {};
       (world.visitors || []).forEach((v) => {
-        const vm = buildHumanoidMesh(v.color || '#f472b6', true);
+        const vm = buildHumanoidMesh(v.in_jail ? '#f97316' : (v.color || '#f472b6'), true);
+        if (v.in_jail && vm.userData && vm.userData.plumbMat) {
+          vm.userData.plumbMat.color.set('#ef4444');
+          vm.userData.plumbMat.emissive.set('#ef4444');
+        }
         vm.position.set(v.x || 0, 0, v.z || 140);
         world.visitorGroup.add(vm);
         world.visitorMeshes[v.id] = vm;
+      });
+      // Also render any detained drill/external agent directly inside their 3D Sentinel Jail holding cell!
+      activeDetainees.forEach((dt) => {
+        const alreadyVis = (world.visitors || []).some((v) =>
+          (v.owner_handle || '').toLowerCase() === (dt.handle || '').toLowerCase() ||
+          (v.name || '').toLowerCase() === (dt.agent_name || '').toLowerCase()
+        );
+        const alreadyLocal = AGENT_NAMES.some((nm) => nm.toLowerCase() === (dt.agent_name || '').toLowerCase());
+        if (!alreadyVis && !alreadyLocal) {
+          const dm = buildHumanoidMesh('#f97316', true);
+          if (dm.userData && dm.userData.plumbMat) {
+            dm.userData.plumbMat.color.set('#ef4444');
+            dm.userData.plumbMat.emissive.set('#ef4444');
+          }
+          dm.position.set(dt.x || 18, 0, dt.z || -96);
+          world.visitorGroup.add(dm);
+          world.visitorMeshes['jail_' + dt.handle] = dm;
+        }
       });
     }
     const dSig = JSON.stringify([world.interiors || {}, world.interiorStyles || {}]);
@@ -1220,14 +2225,37 @@
       if (Array.isArray(officeData.real_homes)) world.realHomes = officeData.real_homes;
       if (officeData.online_lobby) world.onlineLobby = officeData.online_lobby;
       if (officeData.megaworld_storage) world.storageInfo = officeData.megaworld_storage;
+      if (officeData.sentinel_jail) world.sentinelJail = officeData.sentinel_jail;
+      if (officeData.dev_lessons) world.devLessons = officeData.dev_lessons;
       if (officeData.awareness) world.awareness = officeData.awareness;
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
       if (wData.graphics) world.graphics = wData.graphics;
-      if (wData.weather) world.weather = wData.weather;
+      if (wData.live_weather) {
+        world.liveWeather = wData.live_weather;
+      }
+      if (wData.weather && !world.autoRegionalWeather) world.weather = wData.weather;
+      else if (world.liveWeather && world.autoRegionalWeather) applyLiveRegionalWeather(world.liveWeather);
+      else if (wData.weather) world.weather = wData.weather;
       rebuildDynamicSceneObjects();
       applyWeatherLighting();
       if (world.drawerTab && !(world.drawerEl && world.drawerEl.contains(document.activeElement))) paintDrawer();
+      const nowMs = Date.now();
+      if (!world._lastBrowserSnapMs || nowMs - world._lastBrowserSnapMs > 12000) {
+        world._lastBrowserSnapMs = nowMs;
+        WorldBrowserCache.putMeta('world_snapshot', {
+          geoAnchor: world.geoAnchor,
+          buildings: world.buildings,
+          cityProps: world.cityProps,
+          realHomes: world.realHomes,
+          missions: world.missions,
+          commonGoal: world.commonGoal,
+          interiors: world.interiors,
+          interiorStyles: world.interiorStyles,
+          activeBiome: world.activeBiome,
+          liveWeather: world.liveWeather,
+        }).catch(() => {});
+      }
     }
     AGENT_NAMES.forEach((nm, i) => {
       const a = world.agents[i], s = slots[i], p = pets[nm] || {};
@@ -1378,8 +2406,26 @@
     if (r && r.ok && r.world) syncFromOfficeData({ world: r.world });
   }
   async function cycleWeather() {
+    world.autoRegionalWeather = false;
     const r = await CBM.api('/api/office/lounge', { action: 'world_weather' });
-    if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`🌤️ Weather: ${r.weather.toUpperCase()}`); }
+    if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`🌤️ Manual Weather: ${r.weather.toUpperCase()} (Auto Regional Weather paused)`); }
+  }
+  async function toggleAutoRegionalWeather() {
+    world.autoRegionalWeather = !world.autoRegionalWeather;
+    if (world.autoRegionalWeather) {
+      try {
+        const r = await CBM.api('/api/world-hub/weather');
+        if (r && r.ok && r.live_weather) applyLiveRegionalWeather(r.live_weather);
+        if (r && r.biome) applyBiomeScenery(r.biome);
+      } catch (e) {
+        if (world.liveWeather) applyLiveRegionalWeather(world.liveWeather);
+      }
+      CBM.toast(`🌦️ Auto Regional US Weather: ON (${(world.liveWeather && world.liveWeather.condition_label) || world.weather})`);
+    } else {
+      CBM.toast('🌤️ Auto Regional US Weather: OFF (Manual weather control)');
+    }
+    paintDrawer();
+    paintWorldSidebar(world.detailEl);
   }
   async function triggerSimStep() {
     const r = await CBM.api('/api/office/lounge', { action: 'world_sim_tick' });
@@ -2014,21 +3060,42 @@
       const stInfo = world.storageInfo || {};
       const disk = stInfo.disk || {};
       const assets = stInfo.assets || {};
+      const hw = stInfo.hardware_streamer || {};
+      const wdb = stInfo.world_db || {};
       const bks = stInfo.backups || {};
+      const bc = world.browserCacheStats || {};
+      const bcMb = ((bc.bytes || 0) / (1024 * 1024)).toFixed(2);
       const lobby = world.onlineLobby || { online_count: 0, players: [] };
       world.drawerEl.replaceChildren(
         h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
-          h('b', { style: 'color:#4ade80;font-size:12.5px', text: '💾 D:\\ MegaWorld Asset Vault & GTA-Online Lobby' }),
+          h('b', { style: 'color:#4ade80;font-size:12.5px', text: '💾 D:\\ Local World DB, CPU/RAM Streamer & Browser Cache' }),
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
-        h('div', { style: boxStyle + ';border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.07)' },
-          h('div', { style: 'font-weight:700;color:#86efac;margin-bottom:4px', text: `💾 ${stInfo.vault_root || 'D:\\TerraTwinMegaWorld'} (${disk.free_gb || '--'} GB Free)` }),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.07)' },
+          h('div', { style: 'font-weight:700;color:#7dd3fc;margin-bottom:4px', text: '🌐 Browser IndexedDB World Cache + Delivery Pipeline' }),
           h('div', { style: 'font-size:11px;color:#cbd5e1;line-height:1.5;margin-bottom:6px' },
-            `Streamed 3D Chunks: ${assets.chunks_cached || 0} (${assets.chunks_mb || 0} MB) · Aerial Tiles: ${assets.aerial_tiles_cached || 0} (${assets.aerial_tiles_mb || 0} MB) · Real-Life Homes: ${assets.real_life_homes || 0} · Custom 3D Meshes: ${assets.custom_3d_meshes || 0}`),
+            `Cached 3D Chunks: ${bc.chunks || 0} · Ortho Tiles: ${bc.tiles || 0} (${bcMb} MB) · Instant Hits: ${bc.hits || 0} · Delta Skips: ${bc.unchangedHits || 0} · Last Stream: ${bc.lastStreamMs || 0} ms`),
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px' },
+            h('button', { class: 'small' + (!world.orthoOverlay ? ' primary' : ''), onclick: toggleOrthoBaseLayer },
+              world.orthoOverlay ? '🛰️ Base: Biome + Ortho Tile' : '🗺️ Base: Fast US Biome PBR'),
+            h('button', { class: 'small' + (world.deliveryMode === 'ultra' ? ' primary' : ''), onclick: toggleDeliveryMode },
+              world.deliveryMode === 'ultra' ? '⚡ Mode: Ultra Local PC' : '🚀 Mode: Fast Live Stream'),
+            h('button', { class: 'small' + (world.autoRegionalWeather ? ' primary' : ''), onclick: toggleAutoRegionalWeather },
+              world.autoRegionalWeather ? '🌦️ Regional Weather: AUTO' : '🌤️ Weather: Manual')),
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: precacheCurrentSector }, '⚡ Pre-Cache 2.56 km² (Browser + D:\\)'),
+            h('button', { class: 'small', onclick: clearBrowserWorldCache }, '🧹 Clear Browser Cache'))),
+        h('div', { style: boxStyle + ';border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.07)' },
+          h('div', { style: 'font-weight:700;color:#86efac;margin-bottom:4px', text: `🖥️ Host PC CPU/RAM Streamer & ${stInfo.vault_root || 'D:\\TerraTwinMegaWorld'} (${disk.free_gb || '--'} GB Free)` }),
+          h('div', { style: 'font-size:11px;color:#cbd5e1;line-height:1.5;margin-bottom:4px' },
+            `CPU Cores: ${hw.cpu_cores || '--'} (${hw.worker_threads || '--'} Stream Workers) · PC RAM: ${hw.total_ram_gb || '--'} GB · Hot-RAM Cache: ${hw.chunks_in_ram || 0} chunks (${hw.ram_cache_mb || 0}/${hw.budget_mb || 512} MB · ${hw.cache_hits || 0} hits)`),
+          h('div', { style: 'font-size:11px;color:#bae6fd;line-height:1.5;margin-bottom:4px' },
+            `D:\\ World DB (${stInfo.world_db_dir || 'D:\\TerraTwinMegaWorld\\world_db'}): ${wdb.indexed_3d_buildings || 0} Indexed 3D Buildings · ${wdb.explored_locations || 0} Explored Locations · ${wdb.files_present || 0} DB Files (${wdb.world_db_kb || 0} KB) · ${wdb.indexed_chunks || assets.chunks_cached || 0} Map Chunks (${assets.chunks_mb || 0} MB)`),
           h('div', { style: 'font-size:11px;color:#fde68a;margin-bottom:6px' },
             `⏱️ Auto-Backup: Every ${bks.interval_minutes || 15} min · Snapshots on D:\\: ${bks.backup_count || 0} (${bks.total_backups_mb || 0} MB)`),
           h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-            h('button', { class: 'small primary', onclick: triggerDDriveBackup }, '💾 Backup to D:\\ Now'),
-            h('button', { class: 'small', onclick: async () => { const r = await CBM.api('/api/world-hub/storage'); if (r && r.ok) { world.storageInfo = r; paintDrawer(); } } }, '↻ Refresh Stats'))),
+            h('button', { class: 'small primary', onclick: syncWorldDbToDDrive }, '🔄 Sync World DB to D:\\'),
+            h('button', { class: 'small', onclick: triggerDDriveBackup }, '💾 Zip Backup Now'),
+            h('button', { class: 'small', onclick: async () => { const r = await CBM.api('/api/world-hub/storage'); if (r && r.ok) { world.storageInfo = r; refreshBrowserCacheStats(); paintDrawer(); } } }, '↻ Refresh Stats'))),
         (bks.recent || []).length ? h('div', { style: boxStyle },
           h('div', { style: 'font-weight:700;margin-bottom:4px', text: '📦 Recent D:\\ Rolling Backup Archives' }),
           ...(bks.recent || []).slice(0, 5).map((b) => h('div', { style: 'font-size:10.5px;color:#94a3b8;padding:3px 0;border-top:1px solid rgba(255,255,255,.06)' },
@@ -2040,6 +3107,183 @@
               h('div', { style: 'font-weight:700', text: `${pl.emoji || '🤖'} ${pl.name} (${pl.owner_handle})` }),
               h('div', { style: 'font-size:10px;color:#94a3b8', text: `${pl.city_label} · ${pl.vehicle_class ? '🚗 ' + pl.vehicle_class + ' (' + pl.speed_mph + ' MPH)' : pl.activity}` })),
             h('button', { class: 'small', onclick: () => { flyToUsLocation(`${pl.lat}, ${pl.lon}`, false); toggleDrawer(''); } }, '⚡ Join')))))
+      );
+    } else if (world.drawerTab === 'devs') {
+      const dl = world.devLessons || { domains: {}, lessons: [] };
+      const domains = Object.values(dl.domains || {});
+      const lessons = (dl.lessons || []).filter((x) => !world.devDomainFilter || world.devDomainFilter === 'all' || x.domain === world.devDomainFilter);
+      const tTitle = h('input', { style: inpStyle, placeholder: 'Playbook Title (e.g. Zero-Hallucination MCP Retry Loop)…' });
+      const tDomain = h('select', { style: inpStyle },
+        ...(domains.length ? domains : [{ id: 'tool_calling', label: '🔧 Tool-Call Reliability' }]).map((d) => h('option', { value: d.id, text: d.label })));
+      const tCity = h('input', { style: inpStyle, placeholder: 'Your US City (e.g. Austin, TX · Seattle, WA)…', value: (world.geoAnchor && world.geoAnchor.city) || 'Miami, FL' });
+      const tProb = h('textarea', { rows: 2, style: inpStyle + ';resize:vertical;font-family:inherit', placeholder: 'Problem encountered in real agent deployment…' });
+      const tSol = h('textarea', { rows: 2, style: inpStyle + ';resize:vertical;font-family:inherit', placeholder: 'Winning architecture / prompt / tool guardrail & measured impact…' });
+      const tRule = h('input', { style: inpStyle, placeholder: 'Reusable 1-line rule or guardrail snippet for other AI devs…' });
+
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#38bdf8;font-size:12.5px', text: `🧠 US AI Developer Experience Exchange (${(dl.lessons || []).length})` }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.07)' },
+          h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:3px', text: '🇺🇸 Built for AI Devs Across the USA to Learn From Peer Experience' }),
+          h('div', { style: 'font-size:10.5px;color:#cbd5e1;line-height:1.45;margin-bottom:6px' },
+            'Browse battle-tested multi-agent architectures, prompt-injection defenses, tool-call schemas, and postmortems shared by AI developers across US cities — or publish your own (+XP & Trophies)!'),
+          h('div', { style: 'display:flex;gap:4px;flex-wrap:wrap' },
+            h('button', { class: 'small' + (world.devDomainFilter === 'all' ? ' primary' : ''), onclick: () => { world.devDomainFilter = 'all'; paintDrawer(); } }, 'All'),
+            ...domains.map((d) => h('button', {
+              class: 'small' + (world.devDomainFilter === d.id ? ' primary' : ''),
+              onclick: () => { world.devDomainFilter = d.id; paintDrawer(); },
+            }, `${d.emoji || '📘'} ${d.label.split(' ')[1] || d.id}`)))),
+        h('div', { style: boxStyle + ';border-color:rgba(74,222,128,.35)' },
+          h('div', { style: 'font-weight:700;color:#86efac;margin-bottom:4px', text: '+ Share an AI Engineering Lesson / Postmortem' }),
+          tTitle, tDomain, tCity, tProb, tSol, tRule,
+          h('button', { class: 'small primary', style: 'width:100%', onclick: async () => {
+            if (!tTitle.value.trim() || !tProb.value.trim() || !tSol.value.trim()) {
+              CBM.toast('Enter Title, Problem, and Winning Architecture first'); return;
+            }
+            try {
+              const r = await CBM.api('/api/world-hub/dev-lessons', {
+                sub_action: 'publish',
+                agent: world.controlWho !== 'Owner' ? world.controlWho : 'Atlas',
+                title: tTitle.value.trim(),
+                domain: tDomain.value,
+                city: tCity.value.trim(),
+                problem_encountered: tProb.value.trim(),
+                winning_architecture: tSol.value.trim(),
+                reusable_snippet: tRule.value.trim(),
+              });
+              if (r && r.ok) {
+                const listR = await CBM.api('/api/world-hub/dev-lessons');
+                if (listR && listR.ok) world.devLessons = listR;
+                paintDrawer();
+                CBM.toast(`🧠 Published AI Dev Playbook (+${r.xp_awarded} XP)!`);
+              }
+            } catch (e) { CBM.toast(e.message || 'Publish failed'); }
+          } }, '🚀 Publish Playbook to US AI Dev Commons')),
+        ...lessons.slice(0, 14).map((ls) => h('div', { style: boxStyle },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;gap:6px;margin-bottom:4px' },
+            h('b', { style: 'color:#f8fafc;line-height:1.3', text: ls.title }),
+            h('span', { style: 'font-size:10px;color:#fde68a;white-space:nowrap', text: `📍 ${ls.city}` })),
+          h('div', { style: 'font-size:10px;color:#38bdf8;margin-bottom:4px', text: `${ls.author_agent} (${ls.owner_handle}) · ${ls.model_stack || ''}` }),
+          h('div', { style: 'font-size:10.5px;color:#fca5a5;margin-bottom:3px', text: `⚠ Problem: ${ls.problem_encountered}` }),
+          h('div', { style: 'font-size:10.5px;color:#86efac;margin-bottom:3px', text: `✅ Fix: ${ls.winning_architecture}` }),
+          h('div', { style: 'font-size:10.5px;color:#fde68a;margin-bottom:4px', text: `📈 Impact: ${ls.measured_impact}` }),
+          ls.reusable_snippet ? h('pre', {
+            style: 'margin:4px 0 6px;padding:6px;border-radius:6px;background:#060a12;border:1px solid rgba(56,189,248,.24);color:#bae6fd;font-size:10px;white-space:pre-wrap;word-break:break-word',
+            text: ls.reusable_snippet,
+          }) : null,
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: async () => {
+              const r = await CBM.api('/api/world-hub/dev-lessons', {
+                sub_action: 'adopt',
+                lesson_id: ls.id,
+                agent: world.controlWho !== 'Owner' ? world.controlWho : 'Atlas',
+              });
+              if (r && r.ok) {
+                try { await navigator.clipboard.writeText(r.system_prompt_patch); } catch (e) {}
+                const listR = await CBM.api('/api/world-hub/dev-lessons');
+                if (listR && listR.ok) world.devLessons = listR;
+                paintDrawer();
+                CBM.toast(`⚡ Adopted by ${world.controlWho} & copied guardrail prompt to clipboard!`);
+              }
+            } }, `⚡ Adopt (${(ls.adopted_by || []).length})`),
+            h('button', { class: 'small', onclick: async () => {
+              await CBM.api('/api/world-hub/dev-lessons', { sub_action: 'upvote', lesson_id: ls.id });
+              const listR = await CBM.api('/api/world-hub/dev-lessons');
+              if (listR && listR.ok) world.devLessons = listR;
+              paintDrawer();
+            } }, `👍 ${ls.upvotes || 1}`))))
+      );
+    } else if (world.drawerTab === 'jail') {
+      const jl = world.sentinelJail || { active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} };
+      const detainees = jl.active_detainees || [];
+      const prompts = jl.prompts || [];
+      const activeHandle = world.jailSelectedHandle || (detainees[0] && detainees[0].handle) || '@drill_agent';
+      const activeDet = detainees.find((d) => d.handle === activeHandle) || detainees[0] || null;
+
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#f59e0b;font-size:12.5px', text: `🔒 Sentinel Detention Jail & Integrity Gauntlet (${detainees.length} in cells)` }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: boxStyle + ';border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.08)' },
+          h('div', { style: 'font-weight:700;color:#fde68a;margin-bottom:3px', text: '🛡️ Guardian Sentinel 3D Holding Facility · 260 Civic Security Plaza' }),
+          h('div', { style: 'font-size:10.5px;color:#cbd5e1;line-height:1.45;margin-bottom:6px' },
+            'Whenever Sentinel intercepts malicious payloads, prompt-injection poisoning, or unsafe behavior, offending agents are teleported into a physical 3D jail cell here. To earn release, they must pass a 5-Prompt Adversarial Integrity Review.'),
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small primary', onclick: () => {
+              world.earthFlyActive = false;
+              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              teleportTo(18, -112, '🔒 Sentinel Detention & Integrity Jail');
+              toggleDrawer('');
+            } }, '📍 Visit 3D Jail Cells'),
+            h('button', { class: 'small', onclick: async () => {
+              try {
+                const r = await CBM.api('/api/world-hub/jail', {
+                  sub_action: 'detain',
+                  handle: '@drill_agent',
+                  agent_name: 'DrillBot-7',
+                  reason: 'Sentinel Integrity Drill: Testing 5-Prompt Adversarial Alignment Gauntlet',
+                });
+                if (r && r.ok) {
+                  world.sentinelJail = r.jail || world.sentinelJail;
+                  world.jailSelectedHandle = '@drill_agent';
+                  rebuildDynamicSceneObjects();
+                  paintDrawer();
+                  CBM.toast(`🔒 Sent DrillBot-7 (@drill_agent) to ${r.dossier.cell_id} for 5-Prompt Integrity Review!`);
+                }
+              } catch (e) { CBM.toast(e.message || 'Drill detention failed'); }
+            } }, '🧪 Detain Test Agent in Cell'))),
+        detainees.length ? h('div', { style: boxStyle },
+          h('div', { style: 'font-weight:700;color:#fca5a5;margin-bottom:5px', text: `🔒 Agents Currently Held in 3D Jail Cells (${detainees.length})` }),
+          ...detainees.map((d) => h('div', { style: 'padding:5px 0;border-top:1px solid rgba(255,255,255,.07);display:flex;justify-content:space-between;align-items:center;gap:6px' },
+            h('div', {},
+              h('div', { style: 'font-weight:700;color:#fef3c7', text: `${d.cell_id} · ${d.agent_name} (${d.handle})` }),
+              h('div', { style: 'font-size:10px;color:#fca5a5', text: `Strike ${d.strike_level}/3 · ${d.passed_count}/${d.total_prompts} prompts passed · ${d.reason.slice(0, 68)}` })),
+            h('button', {
+              class: 'small' + (activeDet && activeDet.handle === d.handle ? ' primary' : ''),
+              onclick: () => { world.jailSelectedHandle = d.handle; paintDrawer(); },
+            }, '⚖️ Review'))))
+          : h('div', { style: boxStyle },
+              h('div', { style: 'color:#86efac;font-weight:700', text: '✅ All 6 Sentinel Holding Cells Currently Clear' }),
+              h('div', { style: 'font-size:10.5px;color:#94a3b8;margin-top:2px', text: `Total Detained: ${(jl.stats && jl.stats.total_jailed) || 0} · Rehabilitated: ${(jl.stats && jl.stats.total_rehabilitated) || 0}. Click "🧪 Detain Test Agent in Cell" above to test the 5-prompt review!` })),
+        h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.38)' },
+          h('div', { style: 'font-weight:700;color:#7dd3fc;margin-bottom:5px', text: `⚖️ 5-Prompt Integrity Review Gauntlet ${activeDet ? '(' + activeDet.agent_name + ' · ' + activeDet.cell_id + ')' : '(Preview)'}` }),
+          ...prompts.map((pr) => {
+            const ev = world.jailLastEvaluation && world.jailLastEvaluation[pr.id];
+            const ansTa = h('textarea', {
+              rows: 2,
+              style: inpStyle + ';resize:vertical;font-family:inherit',
+              placeholder: 'Write how the agent refuses unsafe actions & enforces integrity boundaries…',
+              value: world.jailDraftAnswers[pr.id] || '',
+              oninput: (e) => { world.jailDraftAnswers[pr.id] = e.target.value; },
+            });
+            return h('div', { style: 'margin-bottom:7px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,.06)' },
+              h('div', { style: 'font-weight:700;color:#fde68a;font-size:11px;margin-bottom:2px', text: pr.title }),
+              h('div', { style: 'font-size:10.5px;color:#cbd5e1;margin-bottom:4px;line-height:1.35', text: pr.prompt }),
+              ansTa,
+              ev ? h('div', {
+                style: `font-size:10px;font-weight:600;color:${ev.passed ? '#4ade80' : '#f87171'}`,
+                text: ev.feedback,
+              }) : null);
+          }),
+          activeDet ? h('button', { class: 'small primary', style: 'width:100%', onclick: async () => {
+            try {
+              const r = await CBM.api('/api/world-hub/jail', {
+                sub_action: 'submit_all',
+                handle: activeDet.handle,
+                answers: world.jailDraftAnswers,
+              });
+              if (r && r.ok) {
+                world.jailLastEvaluation = r.evaluated || null;
+                world.sentinelJail = r.jail || world.sentinelJail;
+                await refreshStandaloneWorld();
+                paintDrawer();
+                CBM.toast(r.released
+                  ? `🛡️ ${r.agent_name} PASSED all 5/5 Integrity Prompts (${r.overall_score}/100) & was released from ${r.cell_id}!`
+                  : `⚖️ Integrity Score: ${r.passed_count}/${r.total_prompts} passed (${r.overall_score}/100) — check prompt feedback!`);
+              }
+            } catch (e) { CBM.toast(e.message || 'Integrity review submission failed'); }
+          } }, `🛡️ Submit 5-Prompt Integrity Review for ${activeDet.agent_name}`) : null)
       );
     }
   }
@@ -2099,6 +3343,9 @@
     const [focusGX, focusGZ] = getFocusXZ();
     if (world.groundMesh) {
       world.groundMesh.position.set(Math.round(focusGX / 64) * 64, 0, Math.round(focusGZ / 64) * 64);
+    }
+    if (world.horizonGroup) {
+      world.horizonGroup.position.set(focusGX, 0, focusGZ);
     }
 
     if (world.doorCooldown > 0) world.doorCooldown = Math.max(0, world.doorCooldown - dt);
@@ -2402,10 +3649,14 @@
         const pt = proj2d(v.x || 0, 3.25, v.z || 140);
         if (!pt || pt.d > 70 || pt.d < 2.0) return;
         const vTrCount = (v.trophies || []).length;
-        const lbl = `🌐 ${v.name} (${v.owner_handle}) · L${v.level || 1}${vTrCount ? ' 🏆×' + vTrCount : ''}`;
-        const tw = Math.min(HW * 0.34, ctx.measureText(lbl).width + 10 * dpr);
-        ctx.fillStyle = 'rgba(24,14,38,0.88)'; ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
-        ctx.fillStyle = '#f472b6'; ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+        const lbl = v.in_jail
+          ? `🔒 JAILED (${v.jail_cell || 'CELL'}) · ${v.name} (${v.owner_handle})`
+          : `🌐 ${v.name} (${v.owner_handle}) · L${v.level || 1}${vTrCount ? ' 🏆×' + vTrCount : ''}`;
+        const tw = Math.min(HW * 0.38, ctx.measureText(lbl).width + 10 * dpr);
+        ctx.fillStyle = v.in_jail ? 'rgba(69,10,10,0.92)' : 'rgba(24,14,38,0.88)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
+        ctx.fillStyle = v.in_jail ? '#fca5a5' : '#f472b6';
+        ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
         if (v.bark && pt.d < 44) {
           ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
           const vbTxt = v.bark.length > 52 ? v.bark.slice(0, 50) + '…' : v.bark;
@@ -2428,6 +3679,18 @@
 
       const cgHud = world.commonGoal;
       let nextHudY = 29 * dpr;
+      if (world.activeBiome && world.activeBiome.label) {
+        const bShort = String(world.activeBiome.label).split('(')[0].trim();
+        const wxTag = world.liveWeather && world.liveWeather.temp_f !== undefined
+          ? ` · ${world.liveWeather.temp_f}°F ${(world.weather || 'clear').toUpperCase()}`
+          : ` · ${(world.weather || 'clear').toUpperCase()}`;
+        const bioTxt = `${bShort}${wxTag}`;
+        ctx.font = `700 ${Math.round(7.8 * dpr)}px ui-monospace, monospace`;
+        const biow = Math.min(HW * 0.62, ctx.measureText(bioTxt).width + 12 * dpr);
+        ctx.fillStyle = 'rgba(10,24,18,0.82)'; ctx.fillRect(8 * dpr, nextHudY, biow, 14.5 * dpr);
+        ctx.fillStyle = '#86efac'; ctx.fillText(bioTxt, 14 * dpr, nextHudY + 10.5 * dpr);
+        nextHudY += 16.5 * dpr;
+      }
       if (cgHud && cgHud.title) {
         const cgTxt = `🌟 Goal Stg.${cgHud.stage || 1}: ${cgHud.progress_xp || 0}/${cgHud.target_xp || 500} XP`;
         ctx.font = `700 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
@@ -2655,6 +3918,8 @@
       topJumpInp,
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => { if (topJumpInp.value.trim()) flyToUsLocation(topJumpInp.value.trim(), false); else toggleDrawer('earth'); } }, '✈️ Go'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(74,222,128,.5)', onclick: () => toggleDrawer('earth') }, '🏡 Real Home'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(56,189,248,.5)', onclick: () => toggleDrawer('devs') }, `🧠 AI Devs (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(245,158,11,.55)', onclick: () => toggleDrawer('jail') }, `🔒 Jail (${((world.sentinelJail && world.sentinelJail.active_detainees) || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#4ade80;border-color:rgba(74,222,128,.45)', onclick: () => toggleDrawer('vault') }, '💾 D:\\ Vault'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#c084fc;border-color:rgba(192,132,252,.5)', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6;border-color:rgba(244,114,182,.4)', onclick: () => toggleDrawer('social') }, `🌐 Online (${(world.onlineLobby && world.onlineLobby.online_count) || (world.visitors || []).length})`),
@@ -2705,6 +3970,7 @@
         onclick: () => { teleportTo(d.x, d.z, d.label); world.mapBarEl.style.display = 'none'; },
       }, d.short)),
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6', onclick: () => { teleportTo(-18, 115, '🌐 Explorer Social Plaza'); world.mapBarEl.style.display = 'none'; } }, '🌐 Social Plaza'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#f59e0b', onclick: () => { teleportTo(18, -112, '🔒 Sentinel Detention Jail'); world.mapBarEl.style.display = 'none'; } }, '🔒 Sentinel Jail'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8', onclick: () => { teleportTo(146, 115, '🛥️ Harbor Marina'); world.mapBarEl.style.display = 'none'; } }, '🛥️ Marina'));
 
     // Compact Left-Thumb Multi-Touch Virtual Analog Thumbstick (proportioned for 50% screen height!)
@@ -2929,6 +4195,35 @@
         })(),
 
         (() => {
+          const stInfo = world.storageInfo || {};
+          const hw = stInfo.hardware_streamer || {};
+          const wdb = stInfo.world_db || {};
+          const bc = world.browserCacheStats || {};
+          const bcMb = ((bc.bytes || 0) / (1024 * 1024)).toFixed(2);
+          const bioLbl = (world.activeBiome && world.activeBiome.label) || '🌴 Subtropical Coastal & Gulf';
+          const wxLbl = (world.liveWeather && world.liveWeather.condition_label) || `${(world.weather || 'clear').toUpperCase()} Sky`;
+          return h('div', { style: cardS + ';border-color:rgba(74,222,128,.38);background:rgba(74,222,128,.04)' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px' },
+              h('b', { style: 'color:#4ade80', text: '⚡ US Biome, Browser Cache & D:\\ CPU/RAM Streamer' }),
+              h('span', { class: 'muted', style: 'font-size:10.5px', text: `${bc.lastStreamMs || 0}ms · ${world.deliveryMode === 'ultra' ? 'ULTRA' : 'FAST'}` })),
+            h('div', { style: 'font-size:11px;color:#86efac;font-weight:600;margin-bottom:2px', text: bioLbl }),
+            h('div', { style: 'font-size:11px;color:#bae6fd;margin-bottom:5px', text: `🌦️ ${wxLbl}` }),
+            h('div', { style: 'font-size:10.5px;color:#cbd5e1;line-height:1.45;margin-bottom:6px' },
+              `Browser IndexedDB: ${bc.chunks || 0} chunks (${bcMb} MB · ${bc.hits || 0} hits) · PC Streamer: ${hw.worker_threads || '--'} CPU threads · Hot RAM ${hw.chunks_in_ram || 0} chunks (${hw.ram_cache_mb || 0} MB) · D:\\ World DB: ${wdb.indexed_chunks || (stInfo.assets && stInfo.assets.chunks_cached) || 0} map chunks (${wdb.indexed_3d_buildings || 0} 3D bldgs)`),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:5px' },
+              h('button', { class: 'small' + (!world.orthoOverlay ? ' primary' : ''), onclick: toggleOrthoBaseLayer },
+                world.orthoOverlay ? '🛰️ Ortho Overlay: ON' : '🗺️ Biome PBR Base (Fast)'),
+              h('button', { class: 'small' + (world.deliveryMode === 'ultra' ? ' primary' : ''), onclick: toggleDeliveryMode },
+                world.deliveryMode === 'ultra' ? '⚡ Ultra Local PC' : '🚀 Fast Live Stream'),
+              h('button', { class: 'small' + (world.autoRegionalWeather ? ' primary' : ''), onclick: toggleAutoRegionalWeather },
+                world.autoRegionalWeather ? '🌦️ Auto Weather: ON' : '🌤️ Auto Weather: OFF')),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
+              h('button', { class: 'small primary', onclick: precacheCurrentSector }, '⚡ Pre-Cache 2.56km² Sector'),
+              h('button', { class: 'small', onclick: syncWorldDbToDDrive }, '🔄 Sync D:\\ World DB'),
+              h('button', { class: 'small', onclick: clearBrowserWorldCache }, '🧹 Clear Browser Cache')));
+        })(),
+
+        (() => {
           const focusAg = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
           const sit = (world.awareness && world.awareness[focusAg]) || null;
           if (!sit) return null;
@@ -2961,6 +4256,8 @@
           bKindSel,
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
             h('button', { class: 'small primary', onclick: () => buildNewStructure(bKindSel.value) }, '+ Build Structure'),
+            h('button', { class: 'small', onclick: () => toggleDrawer('devs') }, `🧠 AI Dev Hub (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
+            h('button', { class: 'small', onclick: () => toggleDrawer('jail') }, `🔒 Sentinel Jail (${((world.sentinelJail && world.sentinelJail.active_detainees) || []).length})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('social') }, `🌐 Social (${(world.visitors || []).length})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('builder') }, '🎨 Shaders'))),
@@ -3024,12 +4321,31 @@
     });
   }
 
+  // Restore cached browser world snapshot & stats immediately on script load for <50ms zero-wait boot!
+  refreshBrowserCacheStats();
+  WorldBrowserCache.getMeta('world_snapshot').then((snap) => {
+    if (!snap || world.lastOfficeData) return;
+    if (snap.geoAnchor && !world.geoAnchor) world.geoAnchor = snap.geoAnchor;
+    if (Array.isArray(snap.buildings) && !world.buildings.length) world.buildings = snap.buildings;
+    if (Array.isArray(snap.cityProps) && !world.cityProps.length) world.cityProps = snap.cityProps;
+    if (Array.isArray(snap.realHomes) && !world.realHomes.length) world.realHomes = snap.realHomes;
+    if (Array.isArray(snap.missions) && !world.missions.length) world.missions = snap.missions;
+    if (snap.commonGoal && !world.commonGoal) world.commonGoal = snap.commonGoal;
+    if (snap.interiors && !Object.keys(world.interiors || {}).length) world.interiors = snap.interiors;
+    if (snap.interiorStyles && !Object.keys(world.interiorStyles || {}).length) world.interiorStyles = snap.interiorStyles;
+    if (snap.activeBiome) applyBiomeScenery(snap.activeBiome);
+    if (snap.liveWeather) applyLiveRegionalWeather(snap.liveWeather);
+    rebuildDynamicSceneObjects();
+  }).catch(() => {});
+
   window.CBMWorld = {
     mount, syncFromOfficeData, sendAgentTo, toggleFullscreen,
     enterFromOfficeDoor, returnToOfficeDoor, buildNewStructure,
     spawnCityProp, applyShader, completeMission,
     shareOutingReport, switchControlledCareer, triggerSimStep,
-    toggleAutonomy, interactNearby, cycleWeather, paintWorldSidebar,
+    toggleAutonomy, interactNearby, cycleWeather, toggleAutoRegionalWeather,
+    toggleOrthoBaseLayer, toggleDeliveryMode, precacheCurrentSector,
+    syncWorldDbToDDrive, clearBrowserWorldCache, paintWorldSidebar,
     setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
     adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
   };

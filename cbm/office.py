@@ -529,6 +529,7 @@ WORLD_ZONES = {
     "store": {"id": "store", "label": "Brickell Market Plaza", "emoji": "🛒", "x": 18.0, "z": 22.0, "boost": {"happiness": 18, "spark": 10, "bond": 8, "xp": 8}},
     "gym": {"id": "gym", "label": "Downtown Athletic Club", "emoji": "🏋️", "x": -58.0, "z": -16.0, "boost": {"energy": 14, "spark": 20, "happiness": 12, "xp": 14}},
     "pool": {"id": "pool", "label": "Bayfront SunDeck Pool", "emoji": "🏊", "x": 96.0, "z": 102.0, "boost": {"happiness": 24, "energy": 16, "xp": 10}},
+    "sentinel_jail": {"id": "sentinel_jail", "label": "Sentinel Detention & Integrity Jail", "emoji": "🔒", "x": 18.0, "z": -96.0, "boost": {}},
 }
 
 BUILDING_BLUEPRINTS = {
@@ -1489,6 +1490,12 @@ def _save_lounge():
         tmp = p.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.replace(tmp, p)
+        if p == (config.DATA / "office_lounge.json"):
+            try:
+                from . import megaworld_storage
+                megaworld_storage.sync_world_state_to_d_drive(data["world"], canonical_venues=world_sim.CITY_VENUES, force=False)
+            except Exception:
+                pass
     except OSError:
         pass
 
@@ -2936,9 +2943,15 @@ def snapshot(app, ctx):
             "roster": AGENT_ROSTER,
         }
     try:
-        from . import agent_awareness, office_tower, sentinel_trust
+        from . import agent_awareness, dev_commons, megaworld_storage, office_tower, sentinel_trust
         tower_snap = office_tower.snapshot_tower(w_snap.get("visitors"))
         sentinel_snap = sentinel_trust.owner_trust_dashboard()
+        jail_snap = sentinel_trust.jail_public_snapshot()
+        dev_lessons_snap = dev_commons.list_lessons()
+        mw_storage_snap = megaworld_storage.storage_status()
+        real_homes_snap = megaworld_storage.list_real_homes()
+        geo_s = w_snap.get("geo_anchor") or world_sim.default_geo_anchor()
+        online_lobby_snap = megaworld_storage.snapshot_online_lobby(geo_s.get("origin_lat"), geo_s.get("origin_lon"))
         awareness_snap = {
             a["name"]: agent_awareness.sense_situation(
                 a["name"], w_snap, pets=lounge_view.get("pets"),
@@ -2949,6 +2962,11 @@ def snapshot(app, ctx):
     except Exception:
         tower_snap = {"floor_count": 1, "floors": [], "agent_floors": {}, "pending_requests": [], "recent_elevator": []}
         sentinel_snap = {"ok": False, "stats": {}, "users": [], "appeals": [], "quarantine": []}
+        jail_snap = {"venue": {}, "active_detainees": [], "recent_rehabilitated": [], "prompts": [], "stats": {}}
+        dev_lessons_snap = {"ok": True, "domains": {}, "total_count": 0, "lessons": []}
+        mw_storage_snap = None
+        real_homes_snap = []
+        online_lobby_snap = {"online_count": 0, "players": []}
         awareness_snap = {}
     return {
         "max_agents": MAX_AGENTS,
@@ -2960,6 +2978,11 @@ def snapshot(app, ctx):
         "lounge": lounge_view,
         "tower": tower_snap,
         "sentinel": sentinel_snap,
+        "sentinel_jail": jail_snap,
+        "dev_lessons": dev_lessons_snap,
+        "megaworld_storage": mw_storage_snap,
+        "real_homes": real_homes_snap,
+        "online_lobby": online_lobby_snap,
         "awareness": awareness_snap,
         "summary": {
             "running": running_n,
@@ -4006,7 +4029,7 @@ def world_state(app, ctx):
         for p in pets_out.values():
             if isinstance(p, dict):
                 p["trophy_summary"] = _summarize_trophies(p.get("trophies") or [])
-        from . import agent_awareness, interiors as int_mod, megaworld_storage
+        from . import agent_awareness, dev_commons, interiors as int_mod, megaworld_storage, sentinel_trust
         geo = w_out.get("geo_anchor") or world_sim.default_geo_anchor()
         real_homes_now = megaworld_storage.list_real_homes()
         awareness_map = {
@@ -4025,6 +4048,8 @@ def world_state(app, ctx):
             "world": w_out,
             "pets": pets_out,
             "awareness": awareness_map,
+            "sentinel_jail": sentinel_trust.jail_public_snapshot(),
+            "dev_lessons": dev_commons.list_lessons(),
             "real_homes": real_homes_now,
             "online_lobby": megaworld_storage.snapshot_online_lobby(geo.get("origin_lat"), geo.get("origin_lon")),
             "megaworld_storage": megaworld_storage.storage_status(),

@@ -72,6 +72,288 @@ _STREET_ADDR_RE = re.compile(r"^\s*(\d{1,6})\s+([A-Za-z0-9.\-'\s]{3,})")
 _lock = threading.RLock()
 _enrich_loaded = False
 _enrichments = {"chunks": {}, "queue": []}
+_weather_mem_cache = {}
+
+# ---------------------------------------------------------------- Authentic US Regional Biomes, Scenery, Ground & Architecture
+US_BIOMES = {
+    "subtropical_coastal": {
+        "id": "subtropical_coastal",
+        "label": "🌴 Subtropical Coastal & Gulf (FL / Gulf Coast)",
+        "ground_primary": "#3d6b38",
+        "ground_secondary": "#5c8549",
+        "ground_soil": "#d9cdb4",
+        "lot_residential": "#45733d",
+        "lot_commercial": "#8e98a4",
+        "sidewalk_color": "#b8b4a8",
+        "asphalt_color": "#20252f",
+        "horizon_type": "coastal_bay",
+        "horizon_color": "#0ea5e9",
+        "arch_style": "coastal_deco",
+        "flora": ("palm_royal", "palm_coconut", "hibiscus_hedge", "live_oak"),
+        "commercial_walls": ("#e2e8f0", "#bae6fd", "#f5ebe0", "#cbd5e1"),
+        "residential_walls": ("#f5ebe0", "#fef3c7", "#e2d5c3", "#e0f2fe"),
+        "residential_roofs": ("#9a3412", "#7c2d12", "#475569", "#3f2e21"),
+        "default_temp_f": 82,
+        "default_weather": "clear",
+    },
+    "arid_southwest": {
+        "id": "arid_southwest",
+        "label": "🌵 Sonoran & Mojave Desert Southwest (AZ / NV / NM)",
+        "ground_primary": "#b8875e",
+        "ground_secondary": "#caa17a",
+        "ground_soil": "#9e6744",
+        "lot_residential": "#c29972",
+        "lot_commercial": "#94887c",
+        "sidewalk_color": "#c4b29d",
+        "asphalt_color": "#262528",
+        "horizon_type": "desert_mesas",
+        "horizon_color": "#b45309",
+        "arch_style": "southwest_adobe",
+        "flora": ("saguaro_cactus", "agave_cluster", "desert_boulder", "palo_verde"),
+        "commercial_walls": ("#d6b499", "#c99673", "#cbd5e1", "#b08968"),
+        "residential_walls": ("#d9a37c", "#e6ccb2", "#c88d67", "#ddb892"),
+        "residential_roofs": ("#7c2d12", "#5c3a21", "#9a3412", "#44403c"),
+        "default_temp_f": 94,
+        "default_weather": "clear",
+    },
+    "pacific_northwest": {
+        "id": "pacific_northwest",
+        "label": "🌲 Pacific Northwest Evergreen (WA / OR)",
+        "ground_primary": "#284d2c",
+        "ground_secondary": "#38633b",
+        "ground_soil": "#4b5548",
+        "lot_residential": "#2f5733",
+        "lot_commercial": "#6e7885",
+        "sidewalk_color": "#8d96a0",
+        "asphalt_color": "#1a1f28",
+        "horizon_type": "evergreen_peaks",
+        "horizon_color": "#1e3a2f",
+        "arch_style": "pnw_timber_glass",
+        "flora": ("douglas_fir", "red_cedar", "fern_cluster", "moss_boulder"),
+        "commercial_walls": ("#64748b", "#94a3b8", "#785a3c", "#475569"),
+        "residential_walls": ("#6b7280", "#8b6b4e", "#94a3b8", "#cbd5e1"),
+        "residential_roofs": ("#1e293b", "#27272a", "#334155", "#14532d"),
+        "default_temp_f": 56,
+        "default_weather": "overcast",
+    },
+    "rocky_mountain_alpine": {
+        "id": "rocky_mountain_alpine",
+        "label": "🏔️ Rocky Mountain & High Plains (CO / UT / WY / MT)",
+        "ground_primary": "#5a6e42",
+        "ground_secondary": "#7d8c57",
+        "ground_soil": "#8c7f70",
+        "lot_residential": "#617548",
+        "lot_commercial": "#828a94",
+        "sidewalk_color": "#a3a8b0",
+        "asphalt_color": "#1f232b",
+        "horizon_type": "snow_rockies",
+        "horizon_color": "#64748b",
+        "arch_style": "mountain_brick",
+        "flora": ("ponderosa_pine", "quaking_aspen", "alpine_boulder", "fern_cluster"),
+        "commercial_walls": ("#9a4a3a", "#94a3b8", "#cbd5e1", "#785a3c"),
+        "residential_walls": ("#8c6d53", "#cbd5e1", "#a3523f", "#d6ccc2"),
+        "residential_roofs": ("#1e293b", "#3f2e21", "#27272a", "#334155"),
+        "default_temp_f": 61,
+        "default_weather": "clear",
+    },
+    "mediterranean_california": {
+        "id": "mediterranean_california",
+        "label": "☀️ California Coastal & Chaparral (CA)",
+        "ground_primary": "#6d7d44",
+        "ground_secondary": "#999b59",
+        "ground_soil": "#c4b08b",
+        "lot_residential": "#5b7a44",
+        "lot_commercial": "#949ba3",
+        "sidewalk_color": "#bdb8ae",
+        "asphalt_color": "#222630",
+        "horizon_type": "golden_hills",
+        "horizon_color": "#a1885c",
+        "arch_style": "california_modern",
+        "flora": ("fan_palm", "coast_live_oak", "agave_cluster", "hibiscus_hedge"),
+        "commercial_walls": ("#e2e8f0", "#cbd5e1", "#93c5fd", "#d6ccc2"),
+        "residential_walls": ("#f5ebe0", "#cbd5e1", "#e2d5c3", "#fef3c7"),
+        "residential_roofs": ("#9a3412", "#1e293b", "#7c2d12", "#334155"),
+        "default_temp_f": 74,
+        "default_weather": "sunset",
+    },
+    "northeast_metropolitan": {
+        "id": "northeast_metropolitan",
+        "label": "🗽 Northeast & Mid-Atlantic Metro (NY / MA / PA / DC)",
+        "ground_primary": "#385e38",
+        "ground_secondary": "#4c7549",
+        "ground_soil": "#787c82",
+        "lot_residential": "#3f693e",
+        "lot_commercial": "#727b86",
+        "sidewalk_color": "#8f97a1",
+        "asphalt_color": "#1c2028",
+        "horizon_type": "metro_harbor",
+        "horizon_color": "#334155",
+        "arch_style": "northeast_brownstone",
+        "flora": ("american_elm", "red_maple", "boxwood_hedge", "live_oak"),
+        "commercial_walls": ("#94a3b8", "#b4654e", "#cbd5e1", "#64748b"),
+        "residential_walls": ("#8c4a38", "#a85c48", "#cbd5e1", "#7c5547"),
+        "residential_roofs": ("#1e293b", "#27272a", "#334155", "#3f2e21"),
+        "default_temp_f": 64,
+        "default_weather": "clear",
+    },
+    "midwest_heartland": {
+        "id": "midwest_heartland",
+        "label": "🌾 Midwest Prairie & Great Lakes (IL / MI / OH / MN)",
+        "ground_primary": "#3c6936",
+        "ground_secondary": "#558046",
+        "ground_soil": "#6e685f",
+        "lot_residential": "#45733e",
+        "lot_commercial": "#7b848f",
+        "sidewalk_color": "#9ca3af",
+        "asphalt_color": "#1e232c",
+        "horizon_type": "prairie_lake",
+        "horizon_color": "#2563eb",
+        "arch_style": "chicago_masonry",
+        "flora": ("bur_oak", "sugar_maple", "boxwood_hedge", "prairie_grass"),
+        "commercial_walls": ("#b85d43", "#94a3b8", "#cbd5e1", "#78716c"),
+        "residential_walls": ("#b85d43", "#e2d5c3", "#cbd5e1", "#d6c7b2"),
+        "residential_roofs": ("#27272a", "#3f2e21", "#1e293b", "#44403c"),
+        "default_temp_f": 63,
+        "default_weather": "clear",
+    },
+    "southern_piedmont_texan": {
+        "id": "southern_piedmont_texan",
+        "label": "🤠 Southern Piedmont & Texas Hill Country (TX / GA / TN)",
+        "ground_primary": "#4e7338",
+        "ground_secondary": "#6d8c49",
+        "ground_soil": "#b5835a",
+        "lot_residential": "#52783c",
+        "lot_commercial": "#8c9298",
+        "sidewalk_color": "#c2bcb0",
+        "asphalt_color": "#21252e",
+        "horizon_type": "rolling_hills",
+        "horizon_color": "#4d7c0f",
+        "arch_style": "texas_limestone",
+        "flora": ("live_oak", "crape_myrtle", "limestone_outcrop", "hibiscus_hedge"),
+        "commercial_walls": ("#e6dec8", "#93c5fd", "#b85d43", "#cbd5e1"),
+        "residential_walls": ("#ebe3ce", "#b85d43", "#e2d5c3", "#d6ccc2"),
+        "residential_roofs": ("#3f2e21", "#27272a", "#5c3a21", "#1e293b"),
+        "default_temp_f": 80,
+        "default_weather": "clear",
+    },
+}
+
+
+def classify_us_biome(lat, lon):
+    """Map real-world `(lat, lon)` across the United States (and global equivalents) to an authentic regional biome."""
+    la, lo = float(lat), float(lon)
+    # Continental USA & North America regional boundaries
+    if 18.0 <= la <= 52.0 and -130.0 <= lo <= -65.0:
+        if la < 31.2 and lo > -96.2:
+            return US_BIOMES["subtropical_coastal"]
+        if lo <= -116.8 and la >= 41.8:
+            return US_BIOMES["pacific_northwest"]
+        if lo <= -115.2 and la < 41.8 and (lo <= -117.0 or la >= 36.5):
+            if lo > -116.4 and la < 37.5:
+                return US_BIOMES["arid_southwest"]
+            return US_BIOMES["mediterranean_california"]
+        if -116.8 < lo <= -102.8 and la < 36.8:
+            return US_BIOMES["arid_southwest"]
+        if -116.8 < lo <= -103.5 and la >= 36.8:
+            return US_BIOMES["rocky_mountain_alpine"]
+        if la >= 38.4 and lo >= -80.8:
+            return US_BIOMES["northeast_metropolitan"]
+        if la >= 38.2 and -103.5 < lo < -80.8:
+            return US_BIOMES["midwest_heartland"]
+        return US_BIOMES["southern_piedmont_texan"]
+    # Global latitude/climate equivalents when exploring outside North America
+    if abs(la) < 26.5 and 30.0 <= lo <= 65.0:
+        return US_BIOMES["arid_southwest"]
+    if abs(la) < 28.0:
+        return US_BIOMES["subtropical_coastal"]
+    if abs(la) >= 48.0:
+        return US_BIOMES["northeast_metropolitan"]
+    return US_BIOMES["mediterranean_california"]
+
+
+def fetch_live_regional_weather(lat, lon, allow_network=True):
+    """Fetch real-time local weather for `(lat, lon)` (Open-Meteo, zero key, cached 15m in RAM & D:\\) with regional fallback."""
+    la, lo = round(float(lat), 2), round(float(lon), 2)
+    ck = f"{la}:{lo}"
+    now = time.time()
+    cached = _weather_mem_cache.get(ck)
+    if cached and (now - cached.get("fetched_at", 0)) < 900.0:
+        return cached
+
+    biome = classify_us_biome(la, lo)
+    if allow_network:
+        try:
+            q_url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}"
+                f"&current=temperature_2m,precipitation,rain,snowfall,cloud_cover,wind_speed_10m,is_day"
+                f"&temperature_unit=fahrenheit&wind_speed_unit=mph"
+            )
+            req = urllib.request.Request(q_url, headers={"User-Agent": "Dispatch-TerraTwin-Explorer/2.0"})
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "replace"))
+            cur = raw.get("current") or {}
+            if cur:
+                temp_f = round(float(cur.get("temperature_2m", biome["default_temp_f"])), 1)
+                rain_mm = float(cur.get("rain") or cur.get("precipitation") or 0.0)
+                snow_cm = float(cur.get("snowfall") or 0.0)
+                clouds = int(float(cur.get("cloud_cover") or 20))
+                wind_mph = round(float(cur.get("wind_speed_10m") or 7.0), 1)
+                is_day = int(cur.get("is_day", 1)) == 1
+                if snow_cm > 0.05:
+                    w_mode, cond, wet = "overcast", f"❄️ {temp_f}°F · Live Snowfall ({wind_mph} MPH wind)", 0.65
+                elif rain_mm > 0.08:
+                    w_mode, cond, wet = "rain", f"🌧️ {temp_f}°F · Live Rain ({wind_mph} MPH wind)", 0.92
+                elif not is_day:
+                    w_mode, cond, wet = "night", f"🌙 {temp_f}°F · Local Night Sky ({clouds}% cloud)", 0.25
+                elif clouds >= 72:
+                    w_mode, cond, wet = "overcast", f"☁️ {temp_f}°F · Overcast ({wind_mph} MPH wind)", 0.28
+                else:
+                    w_mode, cond, wet = "clear", f"☀️ {temp_f}°F · Clear Regional Sky ({wind_mph} MPH wind)", 0.08
+                rec = {
+                    "ok": True,
+                    "source": "open_meteo_live",
+                    "biome_id": biome["id"],
+                    "biome_label": biome["label"],
+                    "weather_mode": w_mode,
+                    "temp_f": temp_f,
+                    "wind_mph": wind_mph,
+                    "cloud_cover_pct": clouds,
+                    "precipitation_mm": round(rain_mm, 2),
+                    "snowfall_cm": round(snow_cm, 2),
+                    "is_day": is_day,
+                    "road_wetness": wet,
+                    "condition_label": cond,
+                    "fetched_at": now,
+                }
+                _weather_mem_cache[ck] = rec
+                try:
+                    megaworld_storage._atomic_write_json(megaworld_storage.WEATHER_CACHE_FILE, _weather_mem_cache)
+                except Exception:
+                    pass
+                return rec
+        except Exception:
+            pass
+
+    w_mode = biome["default_weather"]
+    temp_f = float(biome["default_temp_f"])
+    rec = {
+        "ok": True,
+        "source": "regional_climate_model",
+        "biome_id": biome["id"],
+        "biome_label": biome["label"],
+        "weather_mode": w_mode,
+        "temp_f": temp_f,
+        "wind_mph": 8.5,
+        "cloud_cover_pct": 68 if w_mode == "overcast" else 18,
+        "precipitation_mm": 0.0,
+        "snowfall_cm": 0.0,
+        "is_day": True,
+        "road_wetness": 0.35 if w_mode == "overcast" else 0.10,
+        "condition_label": f"{temp_f}°F · {biome['label'].split('(')[0].strip()}",
+        "fetched_at": now,
+    }
+    _weather_mem_cache[ck] = rec
+    return rec
 
 
 def _load_enrichments():
@@ -183,13 +465,18 @@ def fetch_aerial_tile(z, tx, ty, allow_network=True):
         cache_path = TILES_DIR / f"{zi}_{xi}_{yi}.jpg"
     else:
         cache_path = megaworld_storage.tile_file_path(zi, xi, yi, "jpg")
+    cached_bytes, cached_ct = megaworld_storage.ram_cache_get_tile(f"{zi}_{xi}_{yi}")
+    if cached_bytes:
+        return cached_bytes, cached_ct
     if cache_path.is_file() and cache_path.stat().st_size > 200:
-        return cache_path.read_bytes(), "image/jpeg"
+        raw_d = cache_path.read_bytes()
+        megaworld_storage.ram_cache_put_tile(f"{zi}_{xi}_{yi}", raw_d, "image/jpeg")
+        return raw_d, "image/jpeg"
     if allow_network:
         url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zi}/{yi}/{xi}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"})
-            with urllib.request.urlopen(req, timeout=4.2) as resp:
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
                 data = resp.read()
                 ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
             if data and len(data) > 200 and "image" in ctype:
@@ -198,6 +485,7 @@ def fetch_aerial_tile(z, tx, ty, allow_network=True):
                     megaworld_storage.mark_dirty()
                 except OSError:
                     pass
+                megaworld_storage.ram_cache_put_tile(f"{zi}_{xi}_{yi}", data, ctype)
                 return data, ctype
         except Exception:
             pass
@@ -603,14 +891,50 @@ def _facade_and_roof(tags, height_m, el_id=0):
     return "#cbd5e1", "#334155", roof_shape, False
 
 
-def _synthesize_street_life(roads, buildings, seed):
-    """Populate real-world roads with true-to-life 3D parked cars, trees, streetlights, fire hydrants, and traffic lanes!"""
+def _building_architecture_details(biome, bzone, height_m, is_house, seed_val):
+    """Derive rich true-to-life US regional architectural metadata for 3D procedural facade & roof rendering."""
+    arch = biome["arch_style"]
+    levels = max(1, int(round(height_m / 3.45)))
+    if is_house:
+        return {
+            "arch_style": arch,
+            "levels": min(3, levels),
+            "has_porch": arch not in ("southwest_adobe", "california_modern") or (seed_val % 2 == 0),
+            "has_garage": (seed_val % 3) != 0,
+            "has_chimney": arch in ("northeast_brownstone", "chicago_masonry", "mountain_brick", "pnw_timber_glass") and (seed_val % 2 == 0),
+            "has_fence": (seed_val % 2) == 0,
+            "window_style": "shuttered" if arch in ("northeast_brownstone", "chicago_masonry", "texas_limestone") else "modern_casement",
+            "trim_color": "#f8fafc" if arch != "southwest_adobe" else "#7c4a2d",
+        }
+    is_tower = height_m >= 24.0
+    has_balconies = (bzone == "residential") or (arch in ("coastal_deco", "california_modern") and levels >= 4 and (seed_val % 2 == 0))
+    return {
+        "arch_style": arch,
+        "levels": levels,
+        "facade_type": "curtain_glass" if (is_tower and arch not in ("northeast_brownstone", "southwest_adobe")) else ("masonry_pilaster" if arch in ("northeast_brownstone", "chicago_masonry", "mountain_brick") else "modern_ribbon"),
+        "podium_m": round(4.2 if levels >= 4 else 0.0, 1),
+        "cornice": arch in ("northeast_brownstone", "chicago_masonry", "mountain_brick", "texas_limestone") or not is_tower,
+        "setback_tier": is_tower and levels >= 8 and (seed_val % 2 == 0),
+        "has_balconies": has_balconies,
+        "rooftop_water_tank": arch == "northeast_brownstone" and levels >= 5 and (seed_val % 3 == 0),
+        "trim_color": "#1e293b" if is_tower else "#e2e8f0",
+    }
+
+
+def _synthesize_street_life(roads, buildings, seed, biome=None):
+    """Populate real-world roads & parcels with biome-accurate plants/trees/boulders, W-beam steel guardrails,
+    Jersey barriers, MUTCD crosswalks, streetlights, hydrants, parked cars, and live traffic lanes!"""
+    biome = biome or US_BIOMES["subtropical_coastal"]
+    flora_types = biome["flora"]
     street_objs = []
+    flora_objs = []
+    guardrails = []
+    crosswalks = []
     parked_cars = []
     traffic_lanes = []
     veh_list = list(megaworld_storage.VEHICLE_CLASSES.values())
 
-    for ri, rd in enumerate(roads[:32]):
+    for ri, rd in enumerate(roads[:36]):
         pts = rd.get("points") or []
         if len(pts) < 2:
             continue
@@ -619,7 +943,6 @@ def _synthesize_street_life(roads, buildings, seed):
         curb_offset = rw * 0.5 + 1.4
         car_offset = rw * 0.5 - 1.15
 
-        # Register drivable live NPC traffic lane on primary/secondary/residential roads >= 45m long
         seg_len_total = sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1))
         if seg_len_total >= 45.0 and len(traffic_lanes) < 18:
             vc = veh_list[(seed + ri * 3) % len(veh_list)]
@@ -631,8 +954,7 @@ def _synthesize_street_life(roads, buildings, seed):
                 "points": pts[:20],
             })
 
-        # Place realistic 3D streetlights, trees, hydrants, and parked 3D cars along the road segments
-        for si in range(min(6, len(pts) - 1)):
+        for si in range(min(7, len(pts) - 1)):
             x0, z0 = pts[si]
             x1, z1 = pts[si + 1]
             dx, dz = x1 - x0, z1 - z0
@@ -640,10 +962,40 @@ def _synthesize_street_life(roads, buildings, seed):
             if slen < 18.0:
                 continue
             ux, uz = dx / slen, dz / slen
-            nx, nz = -uz, ux  # perpendicular curb normal
+            nx, nz = -uz, ux
             yaw_deg = round(math.degrees(math.atan2(ux, uz)), 1)
 
-            steps = max(1, min(5, int(slen // 28.0)))
+            # Add MUTCD pedestrian crosswalk at start of primary/secondary/residential blocks (inset 7m from intersection)
+            if si == 0 and slen >= 34.0 and hw in ("primary", "secondary", "tertiary", "residential") and len(crosswalks) < 28:
+                cwx = round(x0 + ux * 9.5, 2)
+                cwz = round(z0 + uz * 9.5, 2)
+                if not _point_inside_buildings(cwx, cwz, buildings, pad_m=2.0):
+                    crosswalks.append({
+                        "x": cwx,
+                        "z": cwz,
+                        "width_m": round(rw * 0.92, 2),
+                        "yaw_deg": yaw_deg,
+                    })
+
+            # Add W-beam steel guardrails (or concrete Jersey barriers) along primary/trunk/motorway corridors & outer shoulders!
+            if hw in ("motorway", "trunk", "primary") and slen >= 26.0 and len(guardrails) < 64:
+                gr_kind = "jersey_barrier" if hw in ("motorway", "trunk") else "w_beam"
+                gr_span = min(22.0, slen * 0.42)
+                for side_g in (1.0, -1.0):
+                    if (ri + si + (1 if side_g > 0 else 0)) % 2 != 0 and hw == "primary":
+                        continue
+                    gx = round(x0 + dx * 0.5 + nx * (rw * 0.5 + 0.68) * side_g, 2)
+                    gz = round(z0 + dz * 0.5 + nz * (rw * 0.5 + 0.68) * side_g, 2)
+                    if not _point_inside_buildings(gx, gz, buildings, pad_m=2.5):
+                        guardrails.append({
+                            "kind": gr_kind,
+                            "x": gx,
+                            "z": gz,
+                            "length_m": round(gr_span, 1),
+                            "yaw_deg": yaw_deg,
+                        })
+
+            steps = max(1, min(6, int(slen // 24.0)))
             for k in range(steps):
                 t = (k + 0.5) / steps
                 bx = x0 + dx * t
@@ -660,16 +1012,31 @@ def _synthesize_street_life(roads, buildings, seed):
                             "z": lz,
                             "yaw_deg": yaw_deg,
                         })
-                    trx = round(bx - nx * (curb_offset + 1.4) * side, 2)
-                    trz = round(bz - nz * (curb_offset + 1.4) * side, 2)
-                    if not _point_inside_buildings(trx, trz, buildings, pad_m=1.3):
-                        street_objs.append({
-                            "id": f"tree-{ri}-{si}-{k}",
-                            "kind": "tree",
+                # Biome-authentic native trees, cacti, palms, shrubs, hedges & boulders on both street parkways!
+                if len(flora_objs) < 220:
+                    sp_main = flora_types[(seed + ri + k) % len(flora_types)]
+                    sp_under = flora_types[(seed + ri + k + 2) % len(flora_types)]
+                    trx = round(bx - nx * (curb_offset + 1.55) * side, 2)
+                    trz = round(bz - nz * (curb_offset + 1.55) * side, 2)
+                    if not _point_inside_buildings(trx, trz, buildings, pad_m=1.4):
+                        flora_objs.append({
+                            "species": sp_main,
                             "x": trx,
                             "z": trz,
-                            "scale": round(0.85 + ((seed + k * 7) % 5) * 0.12, 2),
+                            "scale": round(0.86 + ((seed + k * 7) % 6) * 0.11, 2),
+                            "rot": round(((seed + k * 37) % 360) * 0.01745, 2),
                         })
+                    shx = round(bx + nx * (curb_offset + 1.85) * side + ux * 3.2, 2)
+                    shz = round(bz + nz * (curb_offset + 1.85) * side + uz * 3.2, 2)
+                    if not _point_inside_buildings(shx, shz, buildings, pad_m=1.1):
+                        flora_objs.append({
+                            "species": sp_under,
+                            "x": shx,
+                            "z": shz,
+                            "scale": round(0.75 + ((seed + k * 11) % 5) * 0.10, 2),
+                            "rot": round(((seed + k * 19) % 360) * 0.01745, 2),
+                        })
+
                 if k == 0 and (ri + si) % 3 == 0 and len(street_objs) < 120:
                     hx_p = round(bx + nx * (curb_offset + 0.4), 2)
                     hz_p = round(bz + nz * (curb_offset + 0.4), 2)
@@ -680,7 +1047,6 @@ def _synthesize_street_life(roads, buildings, seed):
                             "x": hx_p,
                             "z": hz_p,
                         })
-                # Curbside drivable parked 3D vehicles on residential/secondary/tertiary streets!
                 if hw in ("residential", "secondary", "tertiary", "service") and (k + ri + si) % 2 == 0 and len(parked_cars) < 22:
                     cx_p = round(bx + nx * car_offset * side, 2)
                     cz_p = round(bz + nz * car_offset * side, 2)
@@ -695,7 +1061,7 @@ def _synthesize_street_life(roads, buildings, seed):
                             "z": cz_p,
                             "yaw_deg": yaw_deg if side > 0 else round((yaw_deg + 180.0) % 360.0, 1),
                         })
-    return street_objs, parked_cars, traffic_lanes
+    return street_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes
 
 
 def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
@@ -791,22 +1157,29 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
             })
     if not buildings and not roads:
         return None
+    biome = classify_us_biome((south + north) * 0.5, (west + east) * 0.5)
     # Filter out any malformed OSM footprint that overlaps an active road carriageway so roads never cut through buildings
     if roads and buildings:
         buildings = [
             b for b in buildings
             if not box_intersects_roads(b["cx"], b["cz"], b["span_x"] * 0.82, b["span_z"] * 0.82, roads, setback_m=0.35)
         ]
+    for bi_idx, b in enumerate(buildings):
+        b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), b["height_m"], b["is_house"], bi_idx + len(b.get("id", "")))
     seed = int(abs(round(south * 10000 + west * 10000)))
-    synth_objs, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed)
+    synth_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed, biome=biome)
     clean_nodes = [nd for nd in osm_nodes[:80] if not _point_inside_buildings(nd["x"], nd["z"], buildings, pad_m=0.8)]
     merged_objs = (clean_nodes + synth_objs)[:140]
     return {
         "source": "openstreetmap_3d_live",
+        "biome_id": biome["id"],
         "buildings": buildings[:160],
         "roads": roads[:90],
         "zones": zones[:30],
         "world_objects": merged_objs,
+        "flora": flora_objs,
+        "guardrails": guardrails,
+        "crosswalks": crosswalks,
         "parked_cars": parked_cars,
         "traffic_lanes": traffic_lanes,
     }
@@ -868,23 +1241,30 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
                        [round(cx + 38.0, 1), round(cz + 114.0, 1)], [round(cx - 94.0, 1), round(cz + 114.0, 1)]],
         })
 
+    clat_b, clon_b = world_sim.xz_to_latlon(cx, cz, origin_lat, origin_lon)
+    biome = classify_us_biome(clat_b, clon_b)
+    com_walls = biome["commercial_walls"]
+    res_walls = biome["residential_walls"]
+    res_roofs = biome["residential_roofs"]
+
     for ri, (bz, st_label) in enumerate(lot_rows_z):
         for ci, bx in enumerate(lot_cols_x):
             bzone = classify_landuse_zone(bx, bz)
             is_house = (bzone == "residential")
+            s_val = seed + ri * 7 + ci * 13
             if is_house:
                 w = 12.0 + ((seed + ri * 3 + ci * 5) % 4) * 1.1
                 d = 10.5 + ((seed + ri * 7 + ci * 3) % 3) * 1.0
                 h_m = round(6.2 + ((seed + ri + ci) % 2) * 2.8, 1)
-                wall_col = ("#e2d5c3", "#f1f5f9", "#d6c7b2", "#dce4ee")[(seed + ri + ci) % 4]
-                roof_col = ("#3f2e21", "#1e293b", "#7c2d12", "#334155")[(seed + ri + ci) % 4]
-                roof_shape = "gable" if (ri + ci) % 2 == 0 else "hip"
+                wall_col = res_walls[s_val % len(res_walls)]
+                roof_col = res_roofs[s_val % len(res_roofs)]
+                roof_shape = "flat" if biome["arch_style"] == "southwest_adobe" else ("gable" if (ri + ci) % 2 == 0 else "hip")
                 bkind = "house"
             elif bzone == "business":
                 w = 15.5 + ((seed + ri * 5 + ci * 7) % 4) * 2.2
                 d = 13.5 + ((seed + ri * 3 + ci * 5) % 3) * 1.8
                 h_m = round(18.0 + ((seed + ri * 11 + ci * 17) % 8) * 5.2, 1)
-                wall_col = ("#93c5fd", "#cbd5e1", "#7dd3fc", "#94a3b8")[(seed + ri + ci) % 4]
+                wall_col = com_walls[s_val % len(com_walls)]
                 roof_col = "#0f172a"
                 roof_shape = "flat"
                 bkind = "office" if h_m >= 24.0 else "commercial"
@@ -892,7 +1272,7 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
                 w = 14.0 + ((seed + ri + ci) % 3) * 2.0
                 d = 12.0 + ((seed + ri * 2 + ci) % 3) * 1.5
                 h_m = round(10.5 + ((seed + ri * 5 + ci) % 4) * 3.4, 1)
-                wall_col = ("#cbd5e1", "#c26d53", "#e2e8f0")[(seed + ri + ci) % 3]
+                wall_col = com_walls[s_val % len(com_walls)]
                 roof_col = "#1e293b"
                 roof_shape = "flat"
                 bkind = "civic"
@@ -917,6 +1297,7 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
                 "is_house": is_house,
                 "zone": bzone,
                 "kind": bkind,
+                "arch": _building_architecture_details(biome, bzone, h_m, is_house, s_val),
                 "footprint": [
                     [round(bx - hw, 2), round(bz - hd, 2)],
                     [round(bx + hw, 2), round(bz - hd, 2)],
@@ -924,33 +1305,48 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
                     [round(bx - hw, 2), round(bz + hd, 2)],
                 ],
             })
-    synth_objs, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed)
+    synth_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed, biome=biome)
     return {
-        "source": "us_zoned_urban_grid_v2",
+        "source": "us_zoned_urban_grid_v3",
+        "biome_id": biome["id"],
         "buildings": buildings,
         "roads": roads,
         "zones": zones,
         "world_objects": synth_objs,
+        "flora": flora_objs,
+        "guardrails": guardrails,
+        "crosswalks": crosswalks,
         "parked_cars": parked_cars,
         "traffic_lanes": traffic_lanes,
     }
 
 
-def stream_chunk(world, ix=0, iz=0, live_osm=True):
-    """Stream one `320m x 320m` 1:1 3D chunk `(ix, iz)` saved on `D:\\TerraTwinMegaWorld`,
-    merging real-world 3D buildings, street objects, drivable vehicles, crowd enrichments, and Real-Life Homes!"""
+def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
+    """Stream one `320m x 320m` 1:1 3D chunk `(ix, iz)` backed by Hot-RAM LRU + `D:\\TerraTwinMegaWorld`,
+    including US regional biome ground/scenery, W-beam guardrails, crosswalks, native flora, and 3D architecture!"""
     _load_enrichments()
     geo = world.setdefault("geo_anchor", world_sim.default_geo_anchor())
-    olat = float(geo.get("origin_lat", 25.7743))
-    olon = float(geo.get("origin_lon", -80.1937))
+    olat = float(geo.get("origin_lat", 25.7650))
+    olon = float(geo.get("origin_lon", -80.1918))
     ix_i, iz_i = int(ix), int(iz)
     cx = round(ix_i * CHUNK_SIZE_M, 2)
     cz = round(iz_i * CHUNK_SIZE_M, 2)
     clat, clon = world_sim.xz_to_latlon(cx, cz, olat, olon)
+    biome = classify_us_biome(clat, clon)
+    world["active_biome"] = {"id": biome["id"], "label": biome["label"]}
     chunk_key = f"{round(olat, 4)}_{round(olon, 4)}_{ix_i}_{iz_i}"
-    cache_key_hash = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:16]
+    mode_tag = "fast" if str(delivery_mode).lower() == "fast" else "ultra"
+    homes_count = len(megaworld_storage._homes_state.get("homes") or [])
+    bldg_rev = len(world.get("buildings") or [])
+    ram_key = f"{chunk_key}:{mode_tag}:{homes_count}:{bldg_rev}"
+    use_default_vault = (CHUNKS_DIR == megaworld_storage.CHUNKS_VAULT_DIR)
+    if use_default_vault:
+        hit = megaworld_storage.ram_cache_get_chunk(ram_key)
+        if hit is not None:
+            return hit["obj"]
 
-    if CHUNKS_DIR != megaworld_storage.CHUNKS_VAULT_DIR:
+    cache_key_hash = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:16]
+    if not use_default_vault:
         CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
         cfile = CHUNKS_DIR / f"{cache_key_hash}.json"
     else:
@@ -960,7 +1356,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True):
     if cfile.is_file():
         try:
             loaded = json.loads(cfile.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and loaded.get("source") != "us_urban_grid_fallback":
+            if isinstance(loaded, dict) and loaded.get("source") not in ("us_urban_grid_fallback", "us_zoned_urban_grid_v2"):
                 geom_data = loaded
         except Exception:
             geom_data = None
@@ -984,13 +1380,18 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True):
 
     if not geom_data:
         geom_data = _procedural_us_3d_chunk(cx, cz, olat, olon)
-    elif "world_objects" not in geom_data:
-        # Backfill older cached chunk files with street objects & vehicles seamlessly
+    elif "flora" not in geom_data or "guardrails" not in geom_data:
         seed = int(abs(round(olat * 1000 + ix_i * 17 + iz_i * 31)))
-        so, pc, tl = _synthesize_street_life(geom_data.get("roads") or [], geom_data.get("buildings") or [], seed)
+        so, fl, gr, cw, pc, tl = _synthesize_street_life(geom_data.get("roads") or [], geom_data.get("buildings") or [], seed, biome=biome)
         geom_data["world_objects"] = so
+        geom_data["flora"] = fl
+        geom_data["guardrails"] = gr
+        geom_data["crosswalks"] = cw
         geom_data["parked_cars"] = pc
         geom_data["traffic_lanes"] = tl
+        for bi_idx, b in enumerate(geom_data.get("buildings") or []):
+            if "arch" not in b:
+                b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), float(b.get("height_m") or 12), bool(b.get("is_house")), bi_idx)
 
     with _lock:
         enr = _enrichments["chunks"].get(chunk_key) or {}
@@ -1081,27 +1482,141 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True):
             b = {**b, **{k: ov[k] for k in ("height_m", "wall_color", "roof_color", "name") if k in ov}}
         out_buildings.append(b)
 
+    flora_out = geom_data.get("flora") or []
+    wobjs_out = geom_data.get("world_objects") or []
+    if mode_tag == "fast":
+        # Fast remote delivery mode: stream 100% of roads, buildings, guardrails, crosswalks & primary trees at ~50% smaller payload!
+        flora_out = flora_out[::2]
+        wobjs_out = wobjs_out[:60]
+
     tiles = aerial_tiles_for_box(cx, cz, olat, olon, span_m=CHUNK_SIZE_M, zoom=AERIAL_ZOOM)
-    return {
+    payload = {
         "ok": True,
         "chunk_key": chunk_key,
         "ix": ix_i,
         "iz": iz_i,
+        "delivery_mode": mode_tag,
         "center": {"x": cx, "z": cz, "lat": clat, "lon": clon},
         "size_m": CHUNK_SIZE_M,
         "source": geom_data.get("source"),
         "vault_root": str(megaworld_storage.MEGAWORLD_ROOT),
+        "biome": biome,
         "aerial_tiles": tiles,
         "buildings": out_buildings,
         "roads": roads_list,
         "zones": geom_data.get("zones") or [],
-        "world_objects": geom_data.get("world_objects") or [],
+        "world_objects": wobjs_out,
+        "flora": flora_out,
+        "guardrails": geom_data.get("guardrails") or [],
+        "crosswalks": geom_data.get("crosswalks") or [],
         "parked_cars": geom_data.get("parked_cars") or [],
         "traffic_lanes": geom_data.get("traffic_lanes") or [],
         "real_homes": chunk_real_homes,
         "venue_placements": venue_placements,
         "extra_street_objects": extra_props,
         "enriched_by": enr.get("enriched_by") or [],
+    }
+    if use_default_vault:
+        entry = megaworld_storage.ram_cache_put_chunk(ram_key, payload)
+        payload["digest"] = entry["digest"]
+        megaworld_storage.record_chunk_in_manifest(
+            chunk_key, clat, clon, biome["id"], len(out_buildings), len(roads_list), entry["digest"]
+        )
+    else:
+        payload["digest"] = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:12]
+    return payload
+
+
+def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, delivery_mode="ultra", prefetch_outer=True):
+    """Multi-Core CPU Parallel Chunk Batch Streamer with Digest Delta-Skipping & Background Ring Prefetch!"""
+    known = known_digests if isinstance(known_digests, dict) else {}
+    clean_coords = []
+    seen = set()
+    for item in (coords or [])[:25]:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            pair = (max(-30, min(30, int(item[0]))), max(-30, min(30, int(item[1]))))
+            if pair not in seen:
+                seen.add(pair)
+                clean_coords.append(pair)
+    if not clean_coords:
+        clean_coords = [(0, 0)]
+
+    t0 = time.perf_counter()
+    futures = [
+        (ix_c, iz_c, megaworld_storage.CPU_STREAM_POOL.submit(stream_chunk, world, ix_c, iz_c, live_osm, delivery_mode))
+        for (ix_c, iz_c) in clean_coords
+    ]
+    chunks_out = []
+    unchanged_keys = []
+    active_biome = None
+    for ix_c, iz_c, fut in futures:
+        chk = fut.result(timeout=12.0)
+        if not active_biome and chk.get("biome"):
+            active_biome = chk["biome"]
+        ck = chk["chunk_key"]
+        dig = chk.get("digest", "")
+        if dig and known.get(ck) == dig:
+            unchanged_keys.append(ck)
+        else:
+            chunks_out.append(chk)
+
+    # Asynchronous background CPU+RAM lookahead prefetch onto D:\ for neighboring ring chunks!
+    if prefetch_outer and CHUNKS_DIR == megaworld_storage.CHUNKS_VAULT_DIR and clean_coords:
+        c0x, c0z = clean_coords[0]
+        outer = [
+            (c0x + dx, c0z + dz)
+            for dx in range(-2, 3) for dz in range(-2, 3)
+            if (c0x + dx, c0z + dz) not in seen
+        ][:12]
+        def _bg_prefetch():
+            for ox, oz in outer:
+                try:
+                    stream_chunk(world, ox, oz, live_osm=False, delivery_mode="ultra")
+                    with megaworld_storage._ram_lock:
+                        megaworld_storage._ram_stats["prefetched_chunks"] += 1
+                except Exception:
+                    pass
+        megaworld_storage.CPU_STREAM_POOL.submit(_bg_prefetch)
+
+    geo = world.get("geo_anchor") or world_sim.default_geo_anchor()
+    live_wx = fetch_live_regional_weather(geo.get("origin_lat", 25.765), geo.get("origin_lon", -80.1918), allow_network=live_osm)
+    world["live_weather"] = live_wx
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {
+        "ok": True,
+        "delivery_mode": delivery_mode,
+        "elapsed_ms": elapsed_ms,
+        "cpu_workers": megaworld_storage._HW_SPEC["worker_threads"],
+        "biome": active_biome,
+        "live_weather": live_wx,
+        "chunks": chunks_out,
+        "unchanged": unchanged_keys,
+    }
+
+
+def prefetch_sector_to_d_drive(world, center_ix=0, center_iz=0, radius_chunks=2, live_osm=False):
+    """Fan out across all host PC CPU worker threads to pre-build & persist an entire US sector onto D:\\ & Hot RAM!"""
+    t0 = time.perf_counter()
+    coords = [
+        (int(center_ix) + dx, int(center_iz) + dz)
+        for dx in range(-int(radius_chunks), int(radius_chunks) + 1)
+        for dz in range(-int(radius_chunks), int(radius_chunks) + 1)
+    ]
+    futs = [megaworld_storage.CPU_STREAM_POOL.submit(stream_chunk, world, ix_c, iz_c, live_osm, "ultra") for (ix_c, iz_c) in coords]
+    built = 0
+    bldgs_total = 0
+    for f in futs:
+        c = f.result(timeout=20.0)
+        built += 1
+        bldgs_total += len(c.get("buildings") or [])
+    megaworld_storage.sync_world_state_to_d_drive(world, canonical_venues=world_sim.CITY_VENUES, force=True)
+    return {
+        "ok": True,
+        "chunks_cached": built,
+        "buildings_cached": bldgs_total,
+        "coverage_km2": round((built * (CHUNK_SIZE_M ** 2)) / 1_000_000.0, 2),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "cpu_workers": megaworld_storage._HW_SPEC["worker_threads"],
     }
 
 
@@ -1153,6 +1668,7 @@ def enrich_chunk(world, chunk_key, agent_name, handle, building_overrides=None, 
                 q["status"] = "detailed"
                 q["claimed_by"] = tag_who
         _save_enrichments()
+    megaworld_storage.ram_cache_invalidate_prefix(ck)
     return {
         "chunk_key": ck,
         "overrides_applied": len(building_overrides or {}),

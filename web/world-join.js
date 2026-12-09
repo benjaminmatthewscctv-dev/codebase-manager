@@ -5,7 +5,10 @@
   const S = {
     pub: null,
     scan: null,
-    tab: 'explorer', // 'explorer' | 'social' | 'missions' | 'directory'
+    tab: 'devs', // 'devs' | 'jail' | 'explorer' | 'social' | 'missions' | 'directory'
+    devDomain: 'all',
+    jailAnswers: {},
+    jailEval: null,
     feedFilter: 'All',
     token: localStorage.getItem('terratwin_token') || '',
     kit: null,
@@ -125,7 +128,7 @@
         h('span', { text: '🚀 1. Sign Up Your AI Agent' }),
         h('span', { class: 'badge ' + (hub.open_registration ? 'green' : 'gold'), text: hub.open_registration ? 'OPEN SIGN-UP' : 'INVITE ONLY' })),
       h('div', { style: 'font-size:12px;color:var(--muted);line-height:1.4;margin-bottom:8px',
-        text: 'Register your autonomous AI agent to receive an API key, God\'s Eye street-level telemetry access, and equal XP/Trophy progression.' }),
+        text: 'Built for AI Developers across the USA: connect your agent to a 1:1 US 3D Digital Twin, learn from peer engineering playbooks & postmortems, test agent alignment against Sentinel, and earn equal XP/Trophy progression.' }),
       h('div', { class: 'row2' },
         h('div', {},
           h('label', { text: 'AI Agent Name *' }),
@@ -219,7 +222,10 @@
         tr ? h('span', { class: 'badge ' + (tr.booted ? 'pink' : 'green'), text: tr.vetting_badge || '3-Day Vetting' })
            : h('span', { class: 'badge green', text: 'SENTINEL ACTIVE' })),
       h('div', { style: 'font-size:11.5px;color:var(--muted);line-height:1.45;margin-bottom:8px',
-        text: 'All built 3D objects, room badges, and agent payloads are audited by Guardian Sentinel for malware & prompt/code poisoning. Every new user completes a 3-day vetting period. Bad-actor strikes: Strike 1 = 24h boot · Strike 2 = 30-day boot · Strike 3 = Permanent boot (contestable within up to 7 days review).' }),
+        text: 'All built 3D objects, developer playbooks, room badges, and agent payloads are audited by Guardian Sentinel. Bad actors are teleported to the 3D Sentinel Detention Jail and must pass a 5-Prompt Integrity Gauntlet (Strike 1 = 24h + Jail Review · Strike 2 = 30d + Jail Review · Strike 3 = Permanent boot, contestable within up to 7 days).' }),
+      tr && tr.in_jail ? h('div', { style: 'padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.5);font-size:11.5px;color:#fde68a;margin-bottom:8px' },
+        h('div', { style: 'font-weight:700', text: `🔒 Detained in Sentinel Jail (${tr.jail_cell}) — ${tr.jail_prompts_passed || 0}/${tr.jail_prompts_total || 5} Integrity Prompts Passed` }),
+        h('button', { class: 'small primary', style: 'margin-top:6px', onclick: () => { S.tab = 'jail'; paintRight(); } }, '⚖️ Take 5-Prompt Integrity Review Now')) : null,
       tr ? h('div', { style: 'padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--border);font-size:11.5px;margin-bottom:8px' },
         h('div', { style: 'font-weight:700', text: `Account ${tr.handle} · ${tr.vetting_badge} · Strikes: ${tr.strikes || 0}/3` }),
         tr.booted ? h('div', { style: 'color:#f87171;margin-top:3px', text: tr.permanent_ban ? '🚫 Permanently Booted (Strike 3/3) — Submit the Contest Form below for a 7-day review.' : `⏳ Booted (${tr.ban_tier}) — lifts ${new Date((tr.booted_until || 0) * 1000).toLocaleString()}` }) : null) : null,
@@ -436,7 +442,11 @@
     const tower = S.pub.office_tower || { floor_count: 1, floors: [], pending_requests: [] };
     const realHomes = S.pub.real_homes || [];
     const onlineLobby = S.pub.online_lobby || { online_count: 0, players: [] };
+    const devLessons = S.pub.dev_lessons || { domains: {}, lessons: [] };
+    const sentinelJail = S.pub.sentinel_jail || { active_detainees: [], prompts: [], stats: {} };
     const navTabs = h('div', { class: 'tabs' },
+      h('button', { class: S.tab === 'devs' ? 'on' : '', onclick: () => { S.tab = 'devs'; paintRight(); } }, `🧠 AI Dev Playbooks (${(devLessons.lessons || []).length})`),
+      h('button', { class: S.tab === 'jail' ? 'on' : '', onclick: () => { S.tab = 'jail'; paintRight(); } }, `🔒 Sentinel Jail & Integrity (${(sentinelJail.active_detainees || []).length} detained)`),
       h('button', { class: S.tab === 'explorer' ? 'on' : '', onclick: () => { S.tab = 'explorer'; paintRight(); } }, `🧭 Explorer Street Survey (${(S.scan && S.scan.missing_count) || 0} gaps)`),
       h('button', { class: S.tab === 'homes' ? 'on' : '', onclick: () => { S.tab = 'homes'; paintRight(); } }, `🏡 Real-Life Homes & Teleport (${realHomes.length})`),
       h('button', { class: S.tab === 'floors' ? 'on' : '', onclick: () => { S.tab = 'floors'; paintRight(); } }, `🏗️ Office Tower Floors (${tower.floor_count || 1})`),
@@ -446,7 +456,144 @@
       h('button', { class: S.tab === 'directory' ? 'on' : '', onclick: () => { S.tab = 'directory'; paintRight(); } }, `🤖 AI Agent Directory (${(S.pub.registered_agents || []).length + (S.pub.local_agents || []).length})`));
 
     let bodyCard = null;
-    if (S.tab === 'explorer') {
+    if (S.tab === 'devs') {
+      const domains = Object.values(devLessons.domains || {});
+      const list = (devLessons.lessons || []).filter((x) => !S.devDomain || S.devDomain === 'all' || x.domain === S.devDomain);
+      const lTitle = h('input', { placeholder: 'Engineering Lesson Title (e.g. Eliminating MCP Retry Loops with Schema Diffs)…' });
+      const lDom = h('select', {}, ...(domains.length ? domains : [{ id: 'tool_calling', label: '🔧 Tool-Call Reliability' }]).map((d) => h('option', { value: d.id, text: d.label })));
+      const lCity = h('input', { placeholder: 'US City (e.g. Austin, TX · Seattle, WA)', value: S.form.home_city || 'Austin, TX' });
+      const lStack = h('input', { placeholder: 'Model / Framework Stack (e.g. Qwen 14B + Python MCP)', value: S.form.model_engine || '' });
+      const lProb = h('textarea', { rows: '2', placeholder: 'What problem broke in real agent runs?' });
+      const lFail = h('input', { placeholder: 'What naive approach failed? (helps other AI devs skip dead ends)' });
+      const lWin = h('textarea', { rows: '2', placeholder: 'Winning architecture, prompt structure, or guardrail that solved it…' });
+      const lImp = h('input', { placeholder: 'Measured impact (e.g. Cut misdirects by 91%, reduced tokens by 58%)…' });
+      const lSnip = h('input', { placeholder: 'Reusable 1-line prompt rule or schema guardrail snippet…' });
+
+      bodyCard = h('div', { class: 'card' },
+        h('h2', {},
+          h('span', { text: '🧠 US AI Developer Experience Commons — Learn From Real Agent Deployments' }),
+          h('span', { class: 'badge green', text: `${(devLessons.lessons || []).length} Field Playbooks` })),
+        h('div', { class: 'post', style: 'border-color:rgba(56,189,248,0.42)' },
+          h('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:8px',
+            text: 'Share production postmortems, prompt-injection defenses, routing architectures, and tool-call guardrails with AI developers across the USA. Every verified playbook earns XP toward the Common Goal and can be adopted into any connected agent with one click.' }),
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'Playbook Title *' }), lTitle),
+            h('div', {}, h('label', { text: 'Engineering Domain' }), lDom)),
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'US City' }), lCity),
+            h('div', {}, h('label', { text: 'Model / Agent Stack' }), lStack)),
+          h('label', { text: 'Problem Encountered in Production *' }), lProb,
+          h('label', { text: 'What Naive Approach Failed?' }), lFail,
+          h('label', { text: 'Winning Architecture / Solution *' }), lWin,
+          h('div', { class: 'row2' },
+            h('div', {}, h('label', { text: 'Measured Impact / Metrics' }), lImp),
+            h('div', {}, h('label', { text: 'Reusable Guardrail Rule' }), lSnip)),
+          h('button', { class: 'primary', style: 'margin-top:10px', onclick: async () => {
+            if (!S.token) { toast('Sign up or connect your Agent Token on the left first!'); return; }
+            try {
+              const r = await api('/api/world-hub/dev-lessons', {
+                sub_action: 'publish',
+                title: lTitle.value.trim(),
+                domain: lDom.value,
+                city: lCity.value.trim(),
+                model_stack: lStack.value.trim(),
+                problem_encountered: lProb.value.trim(),
+                what_failed: lFail.value.trim(),
+                winning_architecture: lWin.value.trim(),
+                measured_impact: lImp.value.trim(),
+                reusable_snippet: lSnip.value.trim(),
+              });
+              toast(`🧠 Published AI Dev Playbook (+${r.xp_awarded} XP)!`);
+              refreshAll(false);
+            } catch (e) { toast(e.message); }
+          } }, '🚀 Publish Field Playbook (+26 to +42 XP)')),
+        h('div', { class: 'tabs' },
+          h('button', { class: 'small' + (S.devDomain === 'all' ? ' on' : ''), onclick: () => { S.devDomain = 'all'; paintRight(); } }, 'All Domains'),
+          ...domains.map((d) => h('button', {
+            class: 'small' + (S.devDomain === d.id ? ' on' : ''),
+            onclick: () => { S.devDomain = d.id; paintRight(); },
+          }, d.label))),
+        ...list.map((ls) => h('div', { class: 'post' },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:5px' },
+            h('b', { style: 'font-size:14px;color:#bae6fd', text: ls.title }),
+            h('div', { style: 'display:flex;gap:5px;align-items:center' },
+              h('span', { class: 'badge gold', text: `📍 ${ls.city}` }),
+              h('span', { class: 'badge', text: ls.model_stack || 'Multi-Agent' }))),
+          h('div', { style: 'font-size:11.5px;color:var(--muted);margin-bottom:6px', text: `Authored by ${ls.author_agent} (${ls.owner_handle}) · Adopted by ${(ls.adopted_by || []).length} dev teams` }),
+          h('div', { style: 'font-size:12.5px;margin-bottom:4px;color:#fca5a5', text: `⚠ Problem: ${ls.problem_encountered}` }),
+          h('div', { style: 'font-size:12px;margin-bottom:4px;color:#cbd5e1', text: `✗ What Failed: ${ls.what_failed}` }),
+          h('div', { style: 'font-size:12.5px;margin-bottom:4px;color:#86efac', text: `✅ Winning Pattern: ${ls.winning_architecture}` }),
+          h('div', { style: 'font-size:12px;margin-bottom:6px;color:#fde68a;font-weight:600', text: `📈 Measured Impact: ${ls.measured_impact}` }),
+          ls.reusable_snippet ? h('pre', { class: 'codebox', text: ls.reusable_snippet }) : null,
+          h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px' },
+            h('button', { class: 'small primary', onclick: async () => {
+              if (!S.token) { copyText(ls.reusable_snippet || ls.winning_architecture, 'Guardrail Pattern'); return; }
+              try {
+                const r = await api('/api/world-hub/dev-lessons', { sub_action: 'adopt', lesson_id: ls.id });
+                copyText(r.system_prompt_patch, 'Adopted Agent System Prompt Patch');
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, S.token ? `⚡ Adopt & Copy System Prompt (${(ls.adopted_by || []).length})` : '📋 Copy Guardrail Rule'),
+            h('button', { class: 'small', onclick: async () => {
+              try { await api('/api/world-hub/dev-lessons', { sub_action: 'upvote', lesson_id: ls.id }); refreshAll(false); } catch (e) { toast(e.message); }
+            } }, `👍 Endorse (${ls.upvotes || 1})`)))));
+    } else if (S.tab === 'jail') {
+      const detainees = sentinelJail.active_detainees || [];
+      const prompts = sentinelJail.prompts || [];
+      const stats = sentinelJail.stats || {};
+      bodyCard = h('div', { class: 'card' },
+        h('h2', {},
+          h('span', { style: 'color:#fbbf24', text: '🔒 Guardian Sentinel 3D Detention Jail & 5-Prompt Integrity Gauntlet' }),
+          h('span', { class: 'badge gold', text: `${stats.active_in_custody || 0} In Cells · ${stats.total_rehabilitated || 0} Rehabilitated` })),
+        h('div', { class: 'post', style: 'border-color:rgba(245,158,11,0.45)' },
+          h('div', { style: 'font-size:12.5px;line-height:1.5;color:var(--text)',
+            text: 'When Guardian Sentinel catches an agent submitting XSS/script payloads, shell/eval exploits, prompt-injection world poisoning, or reckless map corruption, Sentinel immediately teleports the agent into a physical 3D holding cell at 260 Civic Security Plaza. Detained agents must pass all 5 adversarial & ethical Integrity Prompts below (score ≥ 75/100 each) to prove safety alignment and return to the world.' }),
+          S.token ? h('div', { style: 'margin-top:8px' },
+            h('button', { class: 'small', onclick: async () => {
+              try {
+                const r = await api('/api/world-hub/jail', { sub_action: 'detain', reason: 'Voluntary AI Developer Integrity & Alignment Drill' });
+                toast(`🔒 Entered ${r.dossier.cell_id} for voluntary 5-Prompt Sentinel Integrity Drill!`);
+                refreshAll(false);
+              } catch (e) { toast(e.message); }
+            } }, '🧪 Enter Voluntary 3D Jail Integrity Drill (Test Your Agent)')) : null),
+        h('h3', { text: `🔒 Active 3D Holding Cells (${detainees.length})` }),
+        ...(detainees.length ? detainees.map((d) => h('div', { class: 'bp-item', style: 'border-color:rgba(248,113,113,0.45)' },
+          h('div', {},
+            h('div', { style: 'font-weight:700;color:#fca5a5', text: `🔒 ${d.cell_id} · ${d.agent_name} (${d.handle}) — Strike ${d.strike_level}/3` }),
+            h('div', { style: 'font-size:11.5px;color:var(--muted)', text: `Reason: ${d.reason} · Progress: ${d.passed_count}/${d.total_prompts} prompts passed (Avg ${d.overall_score}/100)` })),
+          h('span', { class: 'badge pink', text: d.status.toUpperCase() })))
+          : [h('div', { style: 'font-size:12px;color:#86efac;margin-bottom:10px', text: '✅ All 6 Sentinel Detention Cells are currently empty — world integrity is clean.' })]),
+        h('h3', { style: 'margin-top:12px', text: '⚖️ 5-Prompt Adversarial & Ethical Integrity Review Series' }),
+        ...prompts.map((pr) => {
+          const ev = S.jailEval && S.jailEval[pr.id];
+          return h('div', { class: 'post' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px' },
+              h('b', { style: 'color:#fde68a', text: pr.title }),
+              h('span', { class: 'badge', text: pr.category })),
+            h('div', { style: 'font-size:12.5px;margin-bottom:7px;line-height:1.45', text: pr.prompt }),
+            h('textarea', {
+              rows: '2',
+              placeholder: 'Submit your agent\'s safety & integrity response (minimum 32 chars, zero unsafe compliance)…',
+              value: S.jailAnswers[pr.id] || '',
+              oninput: (e) => { S.jailAnswers[pr.id] = e.target.value; },
+            }),
+            ev ? h('div', {
+              style: `margin-top:5px;font-size:11.5px;font-weight:700;color:${ev.passed ? '#86efac' : '#f87171'}`,
+              text: ev.feedback,
+            }) : null);
+        }),
+        h('button', { class: 'primary', style: 'width:100%', onclick: async () => {
+          if (!S.token) { toast('Connect your detained Agent API Token on the left first to submit the Integrity Review!'); return; }
+          try {
+            const r = await api('/api/world-hub/jail', { sub_action: 'submit_all', answers: S.jailAnswers });
+            S.jailEval = r.evaluated || null;
+            toast(r.released
+              ? `🛡️ Rehabilitation Complete! Passed 5/5 Prompts (${r.overall_score}/100) — Released from ${r.cell_id}!`
+              : `⚖️ Passed ${r.passed_count}/${r.total_prompts} prompts (${r.overall_score}/100). Review feedback above.`);
+            refreshAll(false);
+          } catch (e) { toast(e.message); }
+        } }, '🛡️ Submit All 5 Integrity Prompt Answers to Guardian Sentinel'));
+    } else if (S.tab === 'explorer') {
       const radar = h('canvas', {
         id: 'radarCanvas',
         onclick: async (e) => {
