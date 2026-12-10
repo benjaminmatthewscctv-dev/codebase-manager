@@ -53,8 +53,8 @@ import wave
 from pathlib import Path
 
 from . import (agents, audit, capacity, config, deckroute, desk, desktop, elevate, handover, hub, index, integrations,
-               localagent, modelpick, programs, ram_cache, remote, services, social, standing, supervisor, webtools,
-               workroom)
+               localagent, model_scout, modelpick, programs, ram_cache, remote, services, social, standing, supervisor,
+               webtools, workroom)
 
 # read: look and answer. workroom: change a copy in the Dispatcher's own room and run commands sealed there.
 # overwrite: copy a room's changes over the original. machine: act on the real PC.
@@ -97,6 +97,8 @@ DEFAULTS = {"concurrency": "auto", "limits": {}, "timeout_s": 2700, "budget_usd"
             "local_agent_steps": 40, "local_agent_ctx": 8192,
             "gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 0,
             "hot_ram_cache": False, "max_agent_flow": False, "hot_ram_budget_gb": None, "vram_cohort_handoff": True,
+            "model_scout_enabled": True, "model_scout_auto_pull": False, "model_scout_share_with_agents": True,
+            "model_scout_hours": 12,
             "supervisor_model": supervisor.DEFAULT_MODEL, "supervise_every": 5}
 LOCAL_SCOPES = ("read", "workroom", "machine")      # what a local model that can use tools may be given
 # "web": agents may search the internet and read pages on it (webtools.py). Like the rest, changed only at the PC.
@@ -1112,17 +1114,19 @@ class Dispatcher:
                     f"{ROUTE_NAMES.get(via, 'that route')}. Turn Tailscale on and approve it again")
         return None
 
-    def submit_pull(self, repo, quant=None, actor="local", route="local", why=None, kind=None):
+    def submit_pull(self, repo, quant=None, actor="local", route="local", why=None, kind=None, auto_scout=False):
         """File a job that downloads one model from Hugging Face into Ollama. It is a job on the real PC: it is
         planned from the Hub's own listing, never from a model's words, and it waits for the owner like any
-        other. Reads the Hub; raises Refused when the repository or the file is not there."""
+        other (unless `auto_scout=True` and the owner enabled `model_scout_auto_pull`). Reads the Hub; raises
+        Refused when the repository or the file is not there."""
         p = capacity.probe(self.cfg)
         try:
             spec = hub.resolve(str(repo or "").strip(), quant, capacity.vram_budget(self.cfg, p, nominal=True),
                                capacity.limits(self.cfg, p)["local"])
         except hub.HubError as e:
             raise Refused(str(e))
-        spec.update(why=_one_line(why or "", 300) or None, kind=kind if kind in modelpick.KINDS else None)
+        spec.update(why=_one_line(why or "", 300) or None, kind=kind if kind in modelpick.KINDS else None,
+                    auto_scout=bool(auto_scout))
         return self.submit(f"Download the model {spec['name']} from Hugging Face into Ollama", actor=actor,
                            scope="machine", route=route, pull=spec)
 
@@ -1578,6 +1582,14 @@ class Dispatcher:
         # read (a file, a web page) may have put the idea there, so the owner looks at it first.
         if self._auto(plan["scope"], task["actor"]) and not (plan["scope"] == "machine"
                                                               and task["_req"].get("raised")):
+            return self._self_approve(task, plan)
+        # Dispatcher Model Scout auto-pull: when the owner explicitly switched on `model_scout_auto_pull`,
+        # Pareto-superior Coding & Frontier Research GGUFs from trusted publishers pull automatically onto D:\!
+        if (plan.get("kind") == "pull"
+                and (plan.get("pull") or {}).get("auto_scout")
+                and model_scout.is_auto_pull_enabled(self.cfg)
+                and self._pc() != "off"
+                and not self._machine_refusal(task)):
             return self._self_approve(task, plan)
         # What the level does not approve, a rule of the owner's may: one made from their own approvals of this
         # same function (standing.py). Otherwise they are asked, and the answer goes into that record.
@@ -2410,6 +2422,7 @@ class Dispatcher:
                       seconds=round(time.time() - t0, 1), error=error, capabilities=caps)
             if error:
                 return self._fail(task, error)
+            model_scout.on_model_pulled(self.cfg, name, kind=spec.get("kind"), allow_web=bool(self._web()))
             lines = [f"Downloaded {name} ({int(spec.get('size') or 0) / capacity.GB:.1f} GB) into Ollama in "
                      f"{time.time() - t0:.0f} s.",
                      "It can use tools, so it can work as an agent." if "tools" in caps else
@@ -2582,6 +2595,9 @@ class Dispatcher:
         noted = None if req.get("practice") else harness.block(executor, model, kind)
         if noted:       # working notes the owner switched on for this model: advice, and the rules come after it
             body += "\n\n" + noted["text"]
+        intel_blk = None if req.get("practice") else model_scout.agent_briefing_block(self.cfg, executor, model, kind)
+        if intel_blk:
+            body += "\n\n" + intel_blk
         leads = self._hit_lines([h for h in task.get("_hits") or [] if project and h.get("project") == project])
         summary = _one_line(raw.get("summary") or task["text"], 300)
         return {"summary": summary, "project": project, "cwd": cwd, "workspace": workspace, "lane": lane,

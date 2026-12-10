@@ -213,10 +213,12 @@
     const s = rc.settings, t1 = rc.tier1_storage || {}, t2 = rc.tier2_hot_ram || {}, t3 = rc.tier3_gpu_vram || {}, stt = rc.stats || {};
     const flow = (o.machine && o.machine.flow) || {};
     const gate = flow.gate || {};
+    const ms = o.model_scout || {}, mss = ms.settings || {};
     return box('3-Tier Memory (D:\\ Storage → Hot CPU RAM → GPU VRAM) & Dispatcher Flow',
       h('div', { class: 'cr-line' },
         pill(s.enabled ? `Hot RAM: ${t2.pinned_gb || 0} / ${t2.budget_gb || 24} GB pinned` : 'Hot RAM Cache: off', s.enabled ? 'ok' : 'warn'),
         pill(s.max_agent_flow ? 'Max-Agent Flow: ON' : 'Max-Agent Flow: standard (12)', s.max_agent_flow ? 'ok' : ''),
+        pill(mss.auto_pull ? `Auto-Pull Scout: ON (${(ms.dossiers || []).length} dossiers)` : 'Model Scout: ask first', mss.auto_pull ? 'ok' : ''),
         gate.active_model ? pill(`VRAM Active: ${gate.active_model} (${gate.inside}/${t3.parallel_slots || 1})`, 'ok') : null,
         (t2.warming || []).length ? pill(`Warming: ${t2.warming[0]}`, 'warn') : null),
       h('div', { class: 'cr-sub', text: `Tier 1 Storage: ${t1.primary_root || 'D:\\ollama\\models'} (${t1.d_free_gb || '?'} GB free on D:\\) · Tier 2 Hot CPU RAM: ${t2.pinned_count || 0} model(s) pinned (${t2.ram_free_gb || '?'} GB free of ${t2.ram_total_gb || '?'} GB) · Tier 3 GPU VRAM: ${t3.card || 'GPU'} (${t3.vram_total_gb || '?'} GB, ${t3.parallel_slots || 1} parallel VRAM slot(s)) · Hot-RAM Hits: ${stt.ram_hits || 0}` }),
@@ -435,6 +437,80 @@
             : null) : null)));
   }
 
+  function modelScoutBox(m) {
+    const ms = m.model_scout;
+    if (!ms || !ms.settings) return null;
+    const can = m.can_change, s = ms.settings;
+    const cands = ms.candidates || {};
+    const dossiers = ms.dossiers || [];
+    const setMs = (patch, msg) => act(async () => {
+      const updated = await pc('/api/crew/model-scout', patch);
+      if (st.models) st.models.model_scout = updated;
+      return updated;
+    }, msg);
+
+    const renderCand = (c, trLabel) => h('div', { class: 'cr-row' },
+      h('div', { class: 'cr-line' },
+        pill(trLabel, 'ok'),
+        h('b', { class: 'mono', text: `${c.repo}:${c.quant}` }),
+        pill(`${c.params}B${c.is_moe ? ' MoE (' + c.active_params_b + 'B active)' : ''}`, 'ok'),
+        pill(`${c.size_gb} GB · ${c.parallel_vram_slots} VRAM Agent Slots`, ''),
+        pill(`Pareto ${c.pareto_score} (${c.pareto_gain >= 0 ? '+' : ''}${c.pareto_gain})`, c.pareto_gain >= s.min_pareto_gain ? 'ok' : '')),
+      h('div', { class: 'cr-sub', text: c.why || '' }),
+      Object.keys(c.benchmarks || {}).length
+        ? h('div', { class: 'cr-sub', text: 'Web Benchmarks: ' + Object.entries(c.benchmarks).map(([k, v]) => `${k}: ${v}%`).join(' · ') })
+        : null,
+      (c.review_highlights || []).length
+        ? h('div', { class: 'cr-sub', text: 'Web Review: "' + c.review_highlights[0].slice(0, 210) + '"' })
+        : null,
+      can ? h('div', { class: 'cr-acts' },
+        h('button', {
+          class: 'small primary',
+          onclick: () => setMs({ action: 'pull_candidate', repo: c.repo, quant: c.quant, track: c.track, why: c.why },
+            (r) => s.auto_pull ? `Auto-pulling ${c.name} onto D:\\ (${r.task && r.task.id})` : `Queued pull ${r.task && r.task.id} for approval`),
+        }, s.auto_pull ? '⬇️ Auto-Pull onto D:\\ & Warm RAM' : '⬇️ File Pull Job')) : null);
+
+    return box('Coding & Groundbreaking Research Model Scout (Web Reviews, Max-Params × Max-Agents & Auto-Pull)',
+      h('div', { class: 'cr-line' },
+        pill(s.auto_pull ? 'Auto-Pull Upgrades: ON' : 'Auto-Pull: Ask First', s.auto_pull ? 'ok' : 'warn'),
+        pill(s.share_with_agents ? 'Agent Intelligence Briefings: ON' : 'Agent Briefings: OFF', s.share_with_agents ? 'ok' : ''),
+        ms.last_scout_at ? pill(`Last Scouted: ${since(ms.last_scout_at)} ago`, '') : pill('Not scouted yet', 'warn'),
+        ms.busy ? pill('Scouting Web & Hugging Face…', 'warn') : null),
+      h('p', { class: 'cr-sub', text: 'Scouts Hugging Face + public web reviews/benchmarks for newer Coding (SWE-bench, LiveCodeBench, tool-calling) and Groundbreaking Research (GPQA, AIME, STEM, MoE 30B-A3B) GGUF models that maximize BOTH total parameters and parallel GPU VRAM agent slots on D:\\. Researched strengths & performance dossiers are injected directly into your agents.' }),
+      can ? h('div', { class: 'cr-acts' },
+        h('button', { class: 'primary', disabled: ms.busy ? true : null, onclick: () => setMs({ action: 'scout_now', fresh_web: true }, (r) => `Scouted web & Hub (${((r.triggered_pulls || []).length)} auto-pull(s) triggered)`) },
+          ms.busy ? 'Scouting Web & Hub…' : '🔍 Scout Web Reviews & Check Upgrades Now'),
+        h('button', { class: 'small', onclick: () => setMs({ auto_pull: !s.auto_pull }, s.auto_pull ? 'Auto-pull switched to Ask First' : 'Auto-pull switched ON for Coding & Research upgrades') },
+          s.auto_pull ? 'Auto-Pull: ON (Click for Ask First)' : 'Switch ON Auto-Pull'),
+        h('button', { class: 'small', onclick: () => setMs({ share_with_agents: !s.share_with_agents }, s.share_with_agents ? 'Stopped injecting dossiers into agent briefs' : 'Sharing web model dossiers with all agents') },
+          s.share_with_agents ? 'Feed Dossiers to Agents: ON' : 'Feed Dossiers to Agents: OFF')) : null,
+      ms.last_error ? h('div', { class: 'cr-sub bad', text: ms.last_error }) : null,
+      ((cands.coding || []).length || (cands.frontier_research || []).length)
+        ? h('div', {},
+            h('div', { class: 'cr-sub', style: 'margin-top:8px;font-weight:700', text: 'Top Pareto-Ranked Upgrades Found on Hugging Face (100% GPU VRAM Fit):' }),
+            ...(cands.coding || []).slice(0, 2).map((c) => renderCand(c, '💻 Coding')),
+            ...(cands.frontier_research || []).slice(0, 2).map((c) => renderCand(c, '📡 Frontier Research')))
+        : h('div', { class: 'cr-sub', text: 'Click "Scout Web Reviews & Check Upgrades Now" to scan Hugging Face & public benchmark reviews for Coding and Frontier Research upgrades.' }),
+      dossiers.length
+        ? h('details', { style: 'margin-top:8px' },
+            h('summary', { text: `Web-Researched Model Intelligence Dossiers Shared With Agents (${dossiers.length})` }),
+            dossiers.slice(0, 12).map((d) => {
+              const par = d.pareto || {};
+              const bStr = Object.entries(d.benchmarks || {}).map(([k, v]) => `${k} ${v}%`).join(' · ');
+              return h('div', { class: 'cr-row' },
+                h('div', { class: 'cr-line' },
+                  h('b', { class: 'mono', text: d.model }),
+                  pill(`${par.total_params_b || '?'}B${par.is_moe ? ' MoE' : ''}`, 'ok'),
+                  pill(`${par.parallel_vram_slots || 0} VRAM Slots`, ''),
+                  pill(`Pareto ${par.pareto_score || 0}`, '')),
+                h('div', { class: 'cr-sub', text: 'Strengths: ' + ((d.strengths || []).join('; ') || 'General agentic work') }),
+                bStr ? h('div', { class: 'cr-sub', text: 'Benchmarks: ' + bStr }) : null,
+                (d.caveats || []).length ? h('div', { class: 'cr-sub', text: 'Agent Hint: ' + d.caveats[0] }) : null,
+                (d.review_highlights || []).length ? h('div', { class: 'cr-sub', text: 'Web Review: "' + d.review_highlights[0].slice(0, 200) + '"' }) : null);
+            }))
+        : null);
+  }
+
   function models() {
     const m = st.models;
     if (!m) return [none('Asking Ollama what is installed…')];
@@ -444,6 +520,8 @@
     if (picks.error) out.push(h('div', { class: 'cr-warn', text: 'The choice could not be worked out: ' + picks.error }));
     const rcBox = ramCacheModelsBox(m);
     if (rcBox) out.push(rcBox);
+    const msBox = modelScoutBox(m);
+    if (msBox) out.push(msBox);
     out.push(box('How a local model is chosen',
       h('div', { class: 'cr-acts' },
         h('button', { class: m.mode !== 'fixed' ? 'primary' : '', disabled: can ? null : true, onclick: () => act(async () => { st.models = await pc('/api/crew/models', { mode: 'auto' }); }, 'The best installed model for each kind of job') }, 'Best for the job'),

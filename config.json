@@ -18,6 +18,10 @@
     "hot_ram_cache": true,
     "max_agent_flow": true,
     "hot_ram_budget_gb": 24.0,
-    "vram_cohort_handoff": true
+    "vram_cohort_handoff": true,
+    "model_scout_enabled": true,
+    "model_scout_auto_pull": true,
+    "model_scout_share_with_agents": true,
+    "model_scout_hours": 12
   }
 }

@@ -32,8 +32,8 @@ import time
 import uuid
 from urllib.parse import quote
 
-from . import (assign, audit, capacity, config, desk, desktop, dispatch, elevate, harness, hub, index, modelpick,
-               practice, programs, ram_cache, remote, schedule, services, social, studio)
+from . import (assign, audit, capacity, config, desk, desktop, dispatch, elevate, harness, hub, index, model_scout,
+               modelpick, practice, programs, ram_cache, remote, schedule, services, social, studio)
 from .workroom import Refused
 
 LIMIT_KEYS = ("total",) + capacity.KINDS
@@ -304,6 +304,7 @@ def overview(app, ctx):
             "machine": {"threads": cap["threads"], "memory": cap["memory"], "card": cap["card"], "vram": cap["vram"],
                         "ollama": cap["ollama"], "flow": cap.get("flow"), "lines": cap["lines"]},
             "ram_cache": ram_cache.status(app.cfg, include_models=False),
+            "model_scout": model_scout.status(app.cfg),
             "jobs": live[::-1], "recent": recent, "picks": _pick_view(d),
             "control": {"level": d.settings["level"], "pc_control": d._pc(), "web": d._web(),
                         "web_can_change": route == "local"},
@@ -327,6 +328,7 @@ def models(app, ctx):
                           for m in av.get("info") or []],
             "local": {"available": bool(av.get("available")), "why": av.get("why") or ""},
             "ram_cache": ram_cache.status(app.cfg, include_models=True),
+            "model_scout": model_scout.status(app.cfg),
             "hub": {"auto": bool(hub._opt(app.cfg, "hub_auto")), "hours": hub._opt(app.cfg, "hub_hours"),
                     "looked": {k: {"at": v.get("at"), "error": v.get("error"), "items": v.get("items") or []}
                                for k, v in s["looked"].items() if isinstance(v, dict)},
@@ -385,6 +387,71 @@ def manage_ram_cache(app, body, ctx):
         raise Refused(str(e))
 
     return {**ram_cache.status(app.cfg, include_models=True), **result_meta, "flow": d.capacity_view().get("flow")}
+
+
+def manage_model_scout(app, body, ctx):
+    """Configure or run the Coding & Groundbreaking Research Model Scout, Web Review Harvester & Auto-Puller."""
+    _may_change(ctx)
+    body = body if isinstance(body, dict) else {}
+    d = dispatch.get(app.cfg)
+    action = str(body.get("action") or "").strip().lower()
+    extra = {}
+
+    patch = {}
+    for k in ("enabled", "auto_pull", "share_with_agents", "web_reviews"):
+        if k in body:
+            if not isinstance(body[k], bool):
+                raise Refused(f"{k} must be true or false")
+            patch[k] = body[k]
+    if "interval_hours" in body:
+        try:
+            patch["interval_hours"] = float(body["interval_hours"])
+        except (TypeError, ValueError):
+            raise Refused("interval_hours must be a number")
+    if "min_pareto_gain" in body:
+        try:
+            patch["min_pareto_gain"] = float(body["min_pareto_gain"])
+        except (TypeError, ValueError):
+            raise Refused("min_pareto_gain must be a number")
+    if patch:
+        model_scout.save_settings(app.cfg, patch)
+        audit.log("crew.model_scout.settings", actor=ctx.get("actor", "local"), patch=patch, route=_route(ctx))
+
+    if action == "scout_now":
+        res = model_scout.scout_and_pull(
+            app.cfg,
+            dispatcher=d,
+            fresh_web=bool(body.get("fresh_web", True)),
+            allow_auto_pull=bool(body.get("allow_auto_pull", True)),
+        )
+        return res
+    if action == "research_model":
+        m_name = str(body.get("model") or "").strip()
+        if not m_name:
+            raise Refused("model name is required")
+        tr = str(body.get("track") or "coding")
+        dos = model_scout.research_model_on_web(app.cfg, m_name, track=tr, allow_web=bool(d._web()))
+        with model_scout._lock:
+            st_s = model_scout._load_state()
+            st_s["dossiers"][dos["key"]] = dos
+            model_scout._save_state(st_s)
+        extra["dossier"] = dos
+    elif action == "pull_candidate":
+        repo = str(body.get("repo") or "").strip()
+        quant = str(body.get("quant") or "").strip() or None
+        tr = str(body.get("track") or "coding")
+        hub_kind = "code" if tr == "coding" else "reasoning"
+        why = str(body.get("why") or f"Selected from Model Scout ({tr})")
+        auto_ok = bool(model_scout.load_settings(app.cfg).get("auto_pull"))
+        task = d.submit_pull(
+            repo, quant, actor=ctx.get("actor", "local"), route=_route(ctx), why=why, kind=hub_kind, auto_scout=auto_ok
+        )
+        hub.offered(repo, task["id"])
+        extra["task"] = d._view(task)
+    elif action:
+        raise Refused(f"unknown model_scout action '{action}'")
+
+    return {**model_scout.status(app.cfg), **extra}
 
 
 # ---------------------------------------------------------------- the studio, asked through its own API
@@ -846,6 +913,8 @@ def routes(app):
         ("GET", "/api/crew/models"): _wrap(lambda app, p, ctx: models(app, ctx)),
         ("GET", "/api/crew/ram-cache"): _wrap(lambda app, p, ctx: ram_cache.status(app.cfg, include_models=True)),
         ("POST", "/api/crew/ram-cache"): _wrap(manage_ram_cache),
+        ("GET", "/api/crew/model-scout"): _wrap(lambda app, p, ctx: model_scout.status(app.cfg)),
+        ("POST", "/api/crew/model-scout"): _wrap(manage_model_scout),
         ("POST", "/api/crew/limits"): _wrap(set_limits),
         ("POST", "/api/crew/models"): _wrap(set_models),
         ("POST", "/api/crew/internet"): _wrap(set_internet),

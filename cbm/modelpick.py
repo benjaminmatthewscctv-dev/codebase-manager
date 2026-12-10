@@ -56,7 +56,8 @@ _CODE_RE = re.compile(r"\b(code|bug|bugs|function|class|method|refactor|compile|
                       r"regex|sql|json|yaml|dockerfile|makefile)\b", re.I)
 _REASON_RE = re.compile(r"\b(why|explain|analy[sz]e|analysis|compare|comparison|plan|design|architecture|"
                         r"trade-?offs?|investigate|diagnose|root cause|review|evaluate|assess|strategy|"
-                        r"think (?:through|about)|pros and cons|what would happen)\b", re.I)
+                        r"think (?:through|about)|pros and cons|what would happen|research|hypothesis|experiment|"
+                        r"spatial sensing|wi-?fi|csi|tomography|physics|scientific|groundbreaking|frontier)\b", re.I)
 _CODER_RE = re.compile(r"coder|code|devstral|codestral|starcoder|codegemma|granite-code", re.I)
 _THINKER_RE = re.compile(r"(?:^|[-_/:])r1(?:$|[-_:])|reason|think|cogito|gpt-oss|qwq|magistral", re.I)
 _ABLITERATED_RE = re.compile(r"obliterat|abliterat|uncensored", re.I)
@@ -211,6 +212,15 @@ def score(f, kind, resident=None, preferred=None, practice=None):
     if said:
         pts += extra
         why.append(said)
+    try:
+        from . import model_scout
+        sc_pts, sc_why = model_scout.dossier_bonus_points(f["name"], kind)
+        if sc_pts:
+            pts += sc_pts
+            if sc_why:
+                why.append(f"web dossier ({sc_why})")
+    except Exception:
+        pass
     return round(pts, 1), why
 
 
