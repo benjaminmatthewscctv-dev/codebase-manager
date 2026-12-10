@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cbm import agent_arena, agent_awareness, audit, dev_commons, earth_stream, guard, megaworld_storage, office, office_tower, sentinel_trust, workroom, world_hub, world_sim
+from cbm import agent_arena, agent_awareness, audit, dev_commons, earth_stream, guard, megaworld_storage, office, office_tower, review_vault, sentinel_trust, workroom, world_hub, world_sim
 
 
 class _FakeDispatch:
@@ -1487,6 +1487,169 @@ class WorldHubTests(unittest.TestCase):
                 agent_arena.ARENA_FILE = orig_arena
                 agent_arena._loaded = False
                 web3_ledger.reset_for_tests(orig_ledger)
+
+    def test_admin_and_assigned_reviewer_vault_folder_organizer_and_building_improvements(self):
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td) / "mw_review"
+            org_root = vault / "organized_workspace"
+            wr_root = Path(td) / "workroom_test"
+            (wr_root / "wifi_sensing_pipeline").mkdir(parents=True, exist_ok=True)
+            (wr_root / "wifi_sensing_pipeline" / "csi_radar.py").write_text(
+                "def estimate_doppler(phase_rad: float) -> float:\n    return round(phase_rad * 0.06, 4)\n",
+                encoding="utf-8",
+            )
+            orig_vault_state = review_vault.VAULT_STATE_FILE
+            orig_org_root = review_vault.ORGANIZED_ROOT
+            orig_wr_root = review_vault.WORKROOM_ROOT
+            try:
+                with mock.patch.object(office, "_lounge_path", lambda: Path(td) / "office_lounge.json"), \
+                        mock.patch.object(world_hub, "HUB_FILE", Path(td) / "world_hub.json"), \
+                        mock.patch.object(office_tower, "TOWER_FILE", Path(td) / "office_tower.json"), \
+                        mock.patch.object(sentinel_trust, "TRUST_FILE", Path(td) / "sentinel_trust.json"), \
+                        mock.patch.object(sentinel_trust, "AUDIT_LOG", Path(td) / "sentinel_audits.jsonl"), \
+                        mock.patch.object(dev_commons, "DEV_ATLAS_FILE", vault / "world_db" / "dev_experience_atlas.json"), \
+                        mock.patch.object(dev_commons, "TOOL_CAPSULES_FILE", vault / "world_db" / "tool_capsules.json"), \
+                        mock.patch.object(megaworld_storage, "MEGAWORLD_ROOT", vault), \
+                        mock.patch.object(megaworld_storage, "HOMES_FILE", vault / "homes.json"), \
+                        mock.patch.object(megaworld_storage, "LOBBY_FILE", vault / "lobby.json"), \
+                        mock.patch.object(megaworld_storage, "BACKUPS_DIR", vault / "backups"), \
+                        mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                    dev_commons._loaded = False
+                    dev_commons._capsules_loaded = False
+                    sentinel_trust._loaded = False
+                    office_tower._loaded = False
+                    office._lounge_loaded = False
+                    office._lounge.update(
+                        enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                        turn=0, pending_query="", pending_topic="",
+                        messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                        world=office._default_world(),
+                        layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                        pets=office._default_pets(),
+                    )
+                    world_hub._loaded = False
+                    world_hub._state["agents"] = []
+                    world_hub._state["settings"]["open_registration"] = True
+                    review_vault.reset_for_tests(
+                        state_file=vault / "world_db" / "review_vault_state.json",
+                        organized_root=org_root,
+                        workroom_root=wr_root,
+                    )
+
+                    # Seed a custom agent-built building + greenery prop + car in the world
+                    b_res = office.lounge_action(_App, {"action": "world_build", "agent": "Atlas", "kind": "data_center", "x": 42, "z": 28}, {"actor": "Atlas"})
+                    self.assertTrue(b_res["ok"])
+                    built_id = b_res["building"]["id"]
+                    p_res = office.lounge_action(_App, {"action": "world_prop", "agent": "Nova", "kind": "neon_arch", "x": 18, "z": 32}, {"actor": "Nova"})
+                    self.assertTrue(p_res["ok"])
+                    prop_item_id = f"prop:{p_res['prop']['id']}"
+
+                    # 1. Access Control: Unauthenticated & unassigned registered public users receive 403 Forbidden!
+                    anon_try = world_hub.review_vault_handler(_App, {}, {"public_hub": True, "headers": {}})
+                    self.assertEqual(anon_try[0], 403)
+
+                    unassigned = world_hub.signup_agent(_App, {
+                        "agent_name": "RandomGuest",
+                        "owner_handle": "@random_guest",
+                        "specialty": "3D Architect",
+                    }, {"public_hub": True, "ip": "198.51.100.41", "headers": {}})
+                    ctx_unassigned = {"public_hub": True, "ip": "198.51.100.41", "headers": {"Authorization": f"Bearer {unassigned['token']}"}}
+                    self.assertEqual(world_hub.review_vault_handler(_App, {}, ctx_unassigned)[0], 403)
+
+                    reviewer_user = world_hub.signup_agent(_App, {
+                        "agent_name": "LeadAuditor",
+                        "owner_handle": "@assigned_auditor",
+                        "specialty": "Code & 3D Asset Reviewer",
+                    }, {"public_hub": True, "ip": "198.51.100.42", "headers": {}})
+                    ctx_reviewer = {"public_hub": True, "ip": "198.51.100.42", "headers": {"Authorization": f"Bearer {reviewer_user['token']}"}}
+                    self.assertEqual(world_hub.review_vault_handler(_App, {}, ctx_reviewer)[0], 403)
+
+                    # 2. Host Admin grants `@assigned_auditor` Reviewer access -> `@assigned_auditor` now gets 200 OK while `@random_guest` stays 403!
+                    grant = world_hub.review_vault_handler(_App, {
+                        "sub_action": "assign_reviewer",
+                        "handle": "@assigned_auditor",
+                        "can_delete": True,
+                        "note": "Lead Code & 3D Asset Reviewer",
+                    }, {"public_hub": False})
+                    self.assertTrue(grant["ok"])
+                    # Assigned reviewer cannot assign other reviewers (Admin-only)
+                    self.assertEqual(world_hub.review_vault_handler(_App, {"sub_action": "assign_reviewer", "handle": "@random_guest"}, ctx_reviewer)[0], 403)
+                    self.assertEqual(world_hub.review_vault_handler(_App, {}, ctx_unassigned)[0], 403)
+
+                    # 3. Folder Organization Engine: Greenery in `3d_assets/greenery`, Cars in `3d_assets/cars`, Code in `code/tool_capsules`, Software in `software/workroom_projects`!
+                    dash = world_hub.review_vault_handler(_App, {}, ctx_reviewer)
+                    self.assertTrue(dash["ok"])
+                    self.assertEqual(dash["viewer"]["role"], "assigned_reviewer")
+                    self.assertTrue((org_root / "3d_assets" / "greenery").is_dir())
+                    self.assertTrue((org_root / "3d_assets" / "cars").is_dir())
+                    self.assertTrue((org_root / "3d_assets" / "buildings").is_dir())
+                    self.assertTrue((org_root / "code" / "tool_capsules").is_dir())
+                    self.assertTrue((org_root / "software" / "workroom_projects").is_dir())
+                    self.assertGreater(len(list((org_root / "3d_assets" / "greenery").glob("*.json"))), 0)
+                    self.assertGreater(len(list((org_root / "3d_assets" / "cars").glob("*.json"))), 0)
+                    self.assertGreater(len(list((org_root / "code" / "tool_capsules").glob("*.py"))), 0)
+                    self.assertEqual(len(list((org_root / "software" / "workroom_projects").glob("*.json"))), 1)
+
+                    # 4. Search + Source Inspection of Workroom Software Built
+                    sw_search = world_hub.review_vault_handler(_App, {"q": "wifi_sensing_pipeline"}, ctx_reviewer)
+                    self.assertEqual(sw_search["filtered_count"], 1)
+                    sw_id = sw_search["items"][0]["id"]
+                    insp = world_hub.review_vault_handler(_App, {"sub_action": "inspect", "item_id": sw_id}, ctx_reviewer)
+                    self.assertTrue(insp["ok"])
+                    self.assertIn("estimate_doppler", insp["item"]["source_files"][0]["content"])
+
+                    # 5. Re-categorize an asset into `greenery` -> physical file moves to `3d_assets/greenery/` and old file is cleaned!
+                    prop_before = next(x for x in dash["items"] if x["id"] == prop_item_id)
+                    old_file = org_root / prop_before["organized_path"]
+                    self.assertTrue(old_file.is_file())
+                    moved = world_hub.review_vault_handler(_App, {
+                        "sub_action": "review",
+                        "item_id": prop_item_id,
+                        "status": "approved",
+                        "category": "greenery",
+                        "note": "Re-filed under living archway greenery",
+                    }, ctx_reviewer)
+                    self.assertTrue(moved["ok"])
+                    self.assertEqual(moved["item"]["category"], "greenery")
+                    self.assertEqual(moved["item"]["review_status"], "approved")
+                    new_file = org_root / moved["item"]["organized_path"]
+                    self.assertTrue(new_file.is_file())
+                    self.assertIn("3d_assets/greenery/", moved["item"]["organized_path"])
+                    self.assertFalse(old_file.is_file())
+
+                    # 6. Delete removes the asset from live 3D world state AND cleans its organized folder file!
+                    deleted = world_hub.review_vault_handler(_App, {
+                        "sub_action": "delete",
+                        "item_id": prop_item_id,
+                    }, ctx_reviewer)
+                    self.assertTrue(deleted["ok"])
+                    self.assertFalse(new_file.is_file())
+                    self.assertFalse(any(p.get("id") == p_res["prop"]["id"] for p in office._lounge["world"]["city_props"]))
+
+                    # 7. Agents return to currently built buildings & improve them (`Lv.1 -> Lv.2 -> Lv.3`)
+                    imp1 = world_hub.review_vault_handler(_App, {
+                        "sub_action": "improve_building",
+                        "building_id": built_id,
+                        "agent": "Atlas",
+                    }, {"public_hub": False})
+                    self.assertTrue(imp1["ok"])
+                    self.assertEqual(imp1["upgrade"]["detail_level"], 2)
+                    imp2 = office.lounge_action(_App, {
+                        "action": "world_improve_building",
+                        "building_id": built_id,
+                        "agent": "Nova",
+                    }, {"actor": "Nova"})
+                    self.assertTrue(imp2["ok"])
+                    self.assertEqual(imp2["upgrade"]["detail_level"], 3)
+                    b_after = next(b for b in office._lounge["world"]["buildings"] if b["id"] == built_id)
+                    self.assertEqual(b_after["detail_level"], 3)
+            finally:
+                review_vault.reset_for_tests(
+                    state_file=orig_vault_state,
+                    organized_root=orig_org_root,
+                    workroom_root=orig_wr_root,
+                )
 
 
 if __name__ == "__main__":

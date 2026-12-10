@@ -70,6 +70,7 @@
     sentinelAdmin: null, strikeHandleDraft: '', strikeReasonDraft: '',
     web3Wallet: (() => { try { return JSON.parse(localStorage.getItem('dispatch_web3_wallet') || 'null'); } catch (e) { return null; } })(),
     web3Proof: null, web3Busy: false, deedLabelDraft: '',
+    reviewVault: null, reviewQuery: '', reviewCategory: 'all', reviewStatus: 'all', reviewInspect: null, reviewerHandleDraft: '',
     fpv: false, fpvSlot: 1, fpvYaw: 0, fpvPitch: -0.04, fpvKeys: {}, fpvLook: null, fpvGrab: null, fpvTarget: null,
     dispatcher: { x: 0.06, y: 0.90, tx: 0.06, ty: 0.90, active: false, visible: false, say: '', phase: 0 },
     noteText: '', noteTarget: 'Office', craftText: '', craftGift: '', skinHint: '', skinBusy: '',
@@ -272,6 +273,41 @@
     } catch (e) {
       st.err = e.message || 'Could not seal block';
       paint();
+    }
+  }
+
+  async function fetchReviewVault(opts) {
+    try {
+      const o = opts || {};
+      const q = o.query !== undefined ? o.query : st.reviewQuery;
+      const cat = o.category !== undefined ? o.category : st.reviewCategory;
+      const rst = o.status !== undefined ? o.status : st.reviewStatus;
+      st.reviewVault = await CBM.api('/api/world-hub/review-vault', {
+        sub_action: 'list',
+        query: q,
+        category: cat,
+        review_status: rst,
+      });
+      paint();
+    } catch (e) {
+      st.err = e.message || 'Could not load Review Vault';
+      paint();
+    }
+  }
+
+  async function runReviewVaultAction(payload, toastMsg) {
+    try {
+      const r = await CBM.api('/api/world-hub/review-vault', payload);
+      if (payload.sub_action === 'inspect' && r && r.item) {
+        st.reviewInspect = r.item;
+        paint();
+        return;
+      }
+      if (toastMsg) CBM.toast(toastMsg);
+      await fetchReviewVault();
+      await fetchOffice();
+    } catch (e) {
+      CBM.toast(e.message || 'Review Vault action failed');
     }
   }
 
@@ -3012,6 +3048,8 @@
 
     const officeTabsBar = h('div', { class: 'of-tabs-bar' },
       h('button', { class: st.officeTab === 'stage' ? 'on' : '', onclick: () => { st.officeTab = 'stage'; paint(); } }, `🏢 Office Floor (FL ${activeFlNum})`),
+      h('button', { class: st.officeTab === 'review' ? 'on' : '', onclick: () => { st.officeTab = 'review'; fetchReviewVault(); paint(); } },
+        `🗂️ Review & Vault (${(st.reviewVault && st.reviewVault.total_count) || 'Admin'})`),
       h('button', { class: st.officeTab === 'web3' ? 'on' : '', onclick: () => { st.officeTab = 'web3'; paint(); } },
         `⛓️ Web3 & DePIN (#${(d.web3_telemetry && d.web3_telemetry.block_height) || 0})`),
       h('button', { class: st.officeTab === 'tower' ? 'on' : '', onclick: () => { st.officeTab = 'tower'; paint(); } },
@@ -3349,6 +3387,139 @@
               h('button', { class: 'small', onclick: () => verifyWeb3Tx(dd.tx_hash) }, '✓ Deed Proof'))))) : null))
     ) : null;
 
+    // Admin & Assigned-Reviewer Code, Software & 3D Asset Review Dashboard + Folder Organization Engine
+    const rv = st.reviewVault || { folders: [], items: [], assigned_reviewers: [], class_counts: {}, status_counts: {} };
+    const reviewTab = st.officeTab === 'review' ? h('section', { class: 'w3-console' },
+      h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px' },
+        h('div', {},
+          h('b', { style: 'font-size:14.5px;color:#7dd3fc', text: '🗂️ Admin & Assigned-Reviewer Vault · Code, Software Built & 3D Assets' }),
+          h('div', { style: 'color:var(--muted);font-size:11.5px', text: `Tidy Folder Engine: ${rv.organized_root || 'D:\\TerraTwinMegaWorld\\organized_workspace'} (Greenery, Cars, Buildings, Street Infra, Props, Code Capsules & Software each sorted into dedicated folders)` })),
+        h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' },
+          h('button', { class: 'small', onclick: () => fetchReviewVault() }, '↻ Refresh Catalog'),
+          h('button', { class: 'small primary', onclick: () => runReviewVaultAction({ sub_action: 'organize' }, '🧹 Organized all Code, Software, Greenery, Cars & 3D Assets into tidy folders!') }, '🧹 Auto-Organize All Folders'))),
+
+      // Admin-Only Assigned Reviewer Access Bar
+      h('div', { class: 'w3-box' },
+        h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px' },
+          h('b', { style: 'color:#34d399;font-size:12px', text: '🔒 Authorized Reviewers (Admins & Assigned Users Only):' }),
+          h('span', { class: 'of-pill run', text: '👑 @owner (Host Admin)' }),
+          ...((rv.assigned_reviewers || []).map((ar) => h('span', { class: 'of-pill accent', style: 'gap:6px' },
+            `👤 ${ar.handle}`,
+            h('button', {
+              style: 'background:none;border:0;color:#fb7185;cursor:pointer;padding:0 2px;font-weight:800',
+              title: 'Revoke reviewer access',
+              onclick: () => runReviewVaultAction({ sub_action: 'revoke_reviewer', handle: ar.handle }, `Revoked reviewer ${ar.handle}`),
+            }, '×')))),
+          h('input', {
+            value: st.reviewerHandleDraft,
+            placeholder: 'Assign @username reviewer…',
+            style: 'width:185px;margin-left:auto;padding:4px 8px;border-radius:7px;background:var(--code-bg);border:1px solid var(--border);font-size:11.5px',
+            oninput: (e) => { st.reviewerHandleDraft = e.target.value; },
+            onkeydown: (e) => {
+              if (e.key === 'Enter' && st.reviewerHandleDraft.trim()) {
+                const v = st.reviewerHandleDraft.trim(); st.reviewerHandleDraft = '';
+                runReviewVaultAction({ sub_action: 'assign_reviewer', handle: v, can_delete: true }, `Assigned ${v} to Review Dashboard!`);
+              }
+            },
+          }),
+          h('button', { class: 'small', onclick: () => {
+            if (!st.reviewerHandleDraft.trim()) return;
+            const v = st.reviewerHandleDraft.trim(); st.reviewerHandleDraft = '';
+            runReviewVaultAction({ sub_action: 'assign_reviewer', handle: v, can_delete: true }, `Assigned ${v} to Review Dashboard!`);
+          } }, '+ Assign Reviewer'))),
+
+      // Tidy Folder Tiles (Greenery, Cars, Buildings, Code, Software, etc.)
+      h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:7px' },
+        h('div', {
+          class: 'w3-kpi',
+          style: st.reviewCategory === 'all' ? 'border-color:#38bdf8;box-shadow:0 0 14px rgba(56,189,248,.18)' : '',
+          onclick: () => { st.reviewCategory = 'all'; fetchReviewVault({ category: 'all' }); },
+        },
+          h('div', { class: 'w3-kpi-lbl', text: '📁 ALL FOLDERS' }),
+          h('div', { class: 'w3-kpi-val', text: String(rv.total_count || 0) }),
+          h('div', { class: 'w3-kpi-sub', text: `Code ${(rv.class_counts && rv.class_counts.code) || 0} · Soft ${(rv.class_counts && rv.class_counts.software) || 0} · 3D ${(rv.class_counts && rv.class_counts['3d_asset']) || 0}` })),
+        ...((rv.folders || []).map((fd) => h('div', {
+          class: 'w3-kpi',
+          style: st.reviewCategory === fd.category ? 'border-color:#38bdf8;box-shadow:0 0 14px rgba(56,189,248,.18)' : '',
+          onclick: () => { st.reviewCategory = fd.category; fetchReviewVault({ category: fd.category }); },
+        },
+          h('div', { class: 'w3-kpi-lbl', text: fd.label }),
+          h('div', { class: 'w3-kpi-val', text: `${fd.count} items` }),
+          h('div', { class: 'w3-kpi-sub', title: fd.full_path, text: `📂 ${fd.folder}/` }))))),
+
+      // Search & Status Filter Bar
+      h('div', { class: 'w3-box' },
+        h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center' },
+          h('input', {
+            value: st.reviewQuery,
+            placeholder: '🔍 Search code, software builds, greenery, cars, buildings, authors, or folder paths…',
+            style: 'flex:1 1 260px;padding:6px 10px;border-radius:8px;background:var(--code-bg);border:1px solid var(--border);font-size:12.5px',
+            oninput: (e) => { st.reviewQuery = e.target.value; },
+            onkeydown: (e) => { if (e.key === 'Enter') fetchReviewVault(); },
+          }),
+          h('button', { class: 'small primary', onclick: () => fetchReviewVault() }, 'Search'),
+          st.reviewQuery ? h('button', { class: 'small', onclick: () => { st.reviewQuery = ''; fetchReviewVault({ query: '' }); } }, 'Clear') : null,
+          ...[['all', 'All'], ['pending', `Pending (${(rv.status_counts && rv.status_counts.pending) || 0})`], ['approved', `✓ Approved (${(rv.status_counts && rv.status_counts.approved) || 0})`], ['needs_changes', `⚠ Needs Fix (${(rv.status_counts && rv.status_counts.needs_changes) || 0})`]].map(([sk, sl]) =>
+            h('button', {
+              class: 'small' + (st.reviewStatus === sk ? ' primary' : ''),
+              onclick: () => { st.reviewStatus = sk; fetchReviewVault({ status: sk }); },
+            }, sl)))),
+
+      // Code / 3D Asset Source Inspector Drawer
+      st.reviewInspect ? h('div', { class: 'w3-box', style: 'border-color:rgba(56,189,248,.52)' },
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px' },
+          h('b', { style: 'color:#7dd3fc', text: `🔍 Inspecting: ${st.reviewInspect.title} (📂 ${st.reviewInspect.organized_path})` }),
+          h('button', { class: 'small', onclick: () => { st.reviewInspect = null; paint(); } }, '✕ Close Inspector')),
+        st.reviewInspect.source_files && st.reviewInspect.source_files.length
+          ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+              ...st.reviewInspect.source_files.map((sf) => h('div', {},
+                h('div', { class: 'mono', style: 'font-size:11px;color:#34d399;margin-bottom:3px', text: `📄 ${sf.path}` }),
+                h('pre', { class: 'src', style: 'max-height:220px;padding:8px 10px;white-space:pre-wrap', text: sf.content }))))
+          : h('pre', { class: 'src', style: 'max-height:260px;padding:8px 10px;white-space:pre-wrap',
+              text: st.reviewInspect.code_preview || JSON.stringify(st.reviewInspect.asset_spec || st.reviewInspect, null, 2) })) : null,
+
+      // Categorized Items List with Move-Folder, Approve/Flag, Building Upgrade & Delete
+      h('div', { class: 'w3-box' },
+        h('b', { style: 'color:#eaf2ff;font-size:12.5px', text: `📋 Catalog Items (${(rv.items || []).length} shown)` }),
+        ...((rv.items || []).length ? (rv.items || []).map((it) => {
+          const catSel = h('select', {
+            value: it.category,
+            style: 'font-size:11px;padding:2px 6px;border-radius:6px;background:var(--code-bg);border:1px solid var(--border)',
+            title: 'Move item to a different organized folder on disk',
+            onchange: (e) => runReviewVaultAction({ sub_action: 'move_folder', item_id: it.id, category: e.target.value }, `📂 Moved '${it.title}' → ${e.target.value}`),
+          }, ...((rv.folders || []).map((fd) => h('option', { value: fd.category, selected: fd.category === it.category, text: `📂 ${fd.folder}` }))));
+
+          return h('div', { class: 'w3-tx-row' },
+            h('div', { style: 'flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:3px' },
+              h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:6px' },
+                h('span', { class: 'of-pill accent', text: `${it.emoji} ${it.category_label}` }),
+                h('span', {
+                  class: 'of-pill ' + (it.review_status === 'approved' ? 'run' : it.review_status === 'needs_changes' ? 'warn' : ''),
+                  text: it.review_status.toUpperCase(),
+                }),
+                it.detail_level ? h('span', { class: 'of-pill run', text: `🏛️ Detail Lv.${it.detail_level}/5` }) : null,
+                h('b', { style: 'font-size:12.5px', text: it.title })),
+              h('div', { style: 'color:var(--muted);font-size:11.5px', text: `${it.summary} · By ${it.author} (${it.handle})` }),
+              h('div', { class: 'mono', style: 'font-size:10.5px;color:#38bdf8', text: `Organized Path: ${it.organized_path}` })),
+            h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:5px' },
+              catSel,
+              h('button', { class: 'small', onclick: () => runReviewVaultAction({ sub_action: 'inspect', item_id: it.id }) }, '🔍 Inspect'),
+              it.building_id ? h('button', {
+                class: 'small',
+                style: 'border-color:rgba(168,85,247,.5);color:#d8b4fe',
+                title: 'Send an agent back to this building to upgrade its 3D architectural detail!',
+                onclick: () => runReviewVaultAction({ sub_action: 'improve_building', building_id: it.building_id, agent: AGENT_NAMES[(st.selected || 1) - 1] || 'Atlas' }, `🏛️ Agent returned to '${it.title}' & upgraded architectural detail!`),
+              }, '🏛️ +Detail') : null,
+              h('button', { class: 'small primary', onclick: () => runReviewVaultAction({ sub_action: 'review', item_id: it.id, status: 'approved' }, `✓ Approved '${it.title}'`) }, '✓ Approve'),
+              h('button', { class: 'small', onclick: () => runReviewVaultAction({ sub_action: 'review', item_id: it.id, status: 'needs_changes' }, `⚠ Flagged '${it.title}' for changes`) }, '⚠ Flag'),
+              it.source_type !== 'canonical_venue' ? h('button', {
+                class: 'small',
+                style: 'border-color:rgba(251,113,133,.45);color:#fb7185',
+                onclick: () => runReviewVaultAction({ sub_action: 'delete', item_id: it.id }, `🗑️ Deleted '${it.title}' & cleaned folder`),
+              }, '🗑️ Delete') : null));
+        }) : [h('div', { class: 'of-empty', text: 'No matching items in this folder/query.' })]))
+    ) : null;
+
     st.main.replaceChildren(h('div', { class: 'of-wrap' },
       web3Ribbon,
       bar,
@@ -3357,6 +3528,7 @@
       rewardsPanel,
       ctxPanel,
       st.err ? h('div', { class: 'of-pill warn', text: st.err }) : null,
+      st.officeTab === 'review' ? reviewTab : null,
       st.officeTab === 'web3' ? web3Tab : null,
       st.officeTab === 'chat' ? auditChatTab : null,
       st.officeTab === 'tower' ? towerTab : null,

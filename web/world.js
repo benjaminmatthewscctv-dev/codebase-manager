@@ -632,71 +632,93 @@
   function buildVehicleMesh(hexColor, isPolice, classId) {
     const g = new THREE.Group();
     const cls = classId || (isPolice ? 'police_cruiser' : 'electric_sedan');
-    const paint = new THREE.MeshStandardMaterial({ color: hexColor || '#38bdf8', metalness: 0.68, roughness: 0.22 });
-    const glass = new THREE.MeshStandardMaterial({ color: '#8ad4ff', metalness: 0.85, roughness: 0.10 });
-    const dark = new THREE.MeshStandardMaterial({ color: '#11151d', roughness: 0.85 });
-    const chrome = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.85, roughness: 0.2 });
+    const paint = new THREE.MeshStandardMaterial({ color: hexColor || '#38bdf8', metalness: 0.72, roughness: 0.19, envMapIntensity: 1.35 });
+    const glass = new THREE.MeshStandardMaterial({ color: '#8ad4ff', metalness: 0.88, roughness: 0.08, envMapIntensity: 1.45 });
+    const dark = new THREE.MeshStandardMaterial({ color: '#11151d', roughness: 0.78 });
+    const chrome = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.88, roughness: 0.18, envMapIntensity: 1.3 });
 
     const len = cls === 'pickup_truck' || cls === 'cargo_van' ? 5.3 : cls === 'offroad_suv' ? 4.9 : 4.6;
     const wid = cls === 'pickup_truck' || cls === 'offroad_suv' ? 2.25 : 2.15;
     const bodyH = cls === 'cargo_van' ? 1.55 : cls === 'offroad_suv' || cls === 'pickup_truck' ? 0.86 : cls === 'gt_coupe' ? 0.62 : 0.72;
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(wid, bodyH, len), paint);
+    // Soft-beveled sculpted vehicle body shell + front/rear rounded bumpers
+    const body = new THREE.Mesh(getSoftBoxGeo(wid, bodyH, len, 0.16), paint);
     body.position.y = 0.36 + bodyH / 2; body.castShadow = true; body.receiveShadow = true; g.add(body);
+    const frontBump = new THREE.Mesh(getSoftBoxGeo(wid * 0.96, 0.24, 0.28, 0.08), dark);
+    frontBump.position.set(0, 0.44, len / 2 + 0.04); g.add(frontBump);
+    const rearBump = new THREE.Mesh(getSoftBoxGeo(wid * 0.96, 0.24, 0.26, 0.08), dark);
+    rearBump.position.set(0, 0.44, -len / 2 - 0.04); g.add(rearBump);
 
     if (cls === 'pickup_truck') {
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.88, 0.68, 2.2), glass);
-      cab.position.set(0, 0.36 + bodyH + 0.32, 0.45); cab.castShadow = true; g.add(cab);
-      const bedInner = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.84, 0.18, 2.0), dark);
+      const cab = new THREE.Mesh(getSoftBoxGeo(wid * 0.88, 0.68, 2.2, 0.14), glass);
+      cab.position.set(0, 0.36 + bodyH + 0.30, 0.45); cab.castShadow = true; g.add(cab);
+      const bedInner = new THREE.Mesh(getSoftBoxGeo(wid * 0.84, 0.18, 2.0, 0.05), dark);
       bedInner.position.set(0, 0.36 + bodyH + 0.02, -1.45); g.add(bedInner);
     } else if (cls === 'cargo_van') {
-      const windshield = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.88, 0.62, 0.9), glass);
-      windshield.position.set(0, 1.48, len * 0.42); g.add(windshield);
+      const windshield = new THREE.Mesh(getSoftBoxGeo(wid * 0.88, 0.62, 0.9, 0.12), glass);
+      windshield.position.set(0, 1.48, len * 0.41); g.add(windshield);
     } else if (cls === 'offroad_suv') {
-      const suvCab = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.88, 0.72, len * 0.66), glass);
-      suvCab.position.set(0, 0.36 + bodyH + 0.34, -0.2); suvCab.castShadow = true; g.add(suvCab);
-      const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.24, 12), dark);
+      const suvCab = new THREE.Mesh(getSoftBoxGeo(wid * 0.88, 0.72, len * 0.66, 0.15), glass);
+      suvCab.position.set(0, 0.36 + bodyH + 0.32, -0.2); suvCab.castShadow = true; g.add(suvCab);
+      const roofRack = new THREE.Mesh(getSoftBoxGeo(wid * 0.76, 0.08, len * 0.52, 0.03), dark);
+      roofRack.position.set(0, 0.36 + bodyH + 0.70, -0.2); g.add(roofRack);
+      const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.24, 14), dark);
       spare.rotation.x = Math.PI / 2; spare.position.set(0, 1.05, -len / 2 - 0.12); g.add(spare);
     } else {
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.88, cls === 'gt_coupe' ? 0.48 : 0.58, 2.25), glass);
-      cabin.position.set(0, 0.36 + bodyH + 0.26, -0.15); cabin.castShadow = true; g.add(cabin);
+      const cabH = cls === 'gt_coupe' ? 0.48 : 0.58;
+      const cabin = new THREE.Mesh(getSoftBoxGeo(1.88, cabH, 2.25, 0.16), glass);
+      cabin.position.set(0, 0.36 + bodyH + 0.24, -0.15); cabin.castShadow = true; g.add(cabin);
+      const roofCap = new THREE.Mesh(getSoftBoxGeo(1.74, 0.09, 1.72, 0.04), paint);
+      roofCap.position.set(0, 0.36 + bodyH + 0.24 + cabH * 0.48, -0.18); g.add(roofCap);
       if (cls === 'gt_coupe') {
-        const wing = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.08, 0.34), dark);
+        const wing = new THREE.Mesh(getSoftBoxGeo(2.05, 0.08, 0.34, 0.03), dark);
         wing.position.set(0, 0.36 + bodyH + 0.28, -len / 2 + 0.22); g.add(wing);
       }
     }
 
-    // Side mirrors & grille
+    // Soft-edged side mirrors & chrome intake grille
     for (const sx of [-wid / 2 - 0.08, wid / 2 + 0.08]) {
-      const mir = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.22), paint);
+      const mir = new THREE.Mesh(getSoftBoxGeo(0.18, 0.13, 0.24, 0.045), paint);
       mir.position.set(sx, 1.05, 0.85); g.add(mir);
     }
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.62, 0.26, 0.08), chrome);
-    grille.position.set(0, 0.62, len / 2 + 0.02); g.add(grille);
+    const grille = new THREE.Mesh(getSoftBoxGeo(wid * 0.62, 0.26, 0.10, 0.04), chrome);
+    grille.position.set(0, 0.60, len / 2 + 0.04); g.add(grille);
 
     if (isPolice || cls === 'police_cruiser') {
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(wid + 0.04, 0.22, len + 0.02), new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3 }));
+      const stripe = new THREE.Mesh(getSoftBoxGeo(wid + 0.04, 0.22, len * 0.94, 0.05), new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.28 }));
       stripe.position.y = 0.68; g.add(stripe);
-      const redBar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.2, 0.28), new THREE.MeshStandardMaterial({ color: '#ff2233', emissive: '#ff2233', emissiveIntensity: 1.5 }));
+      const redBar = new THREE.Mesh(getSoftBoxGeo(0.65, 0.2, 0.28, 0.06), new THREE.MeshStandardMaterial({ color: '#ff2233', emissive: '#ff2233', emissiveIntensity: 1.5 }));
       redBar.position.set(-0.36, 1.72, -0.15); g.add(redBar);
-      const blueBar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.2, 0.28), new THREE.MeshStandardMaterial({ color: '#2288ff', emissive: '#2288ff', emissiveIntensity: 1.5 }));
+      const blueBar = new THREE.Mesh(getSoftBoxGeo(0.65, 0.2, 0.28, 0.06), new THREE.MeshStandardMaterial({ color: '#2288ff', emissive: '#2288ff', emissiveIntensity: 1.5 }));
       blueBar.position.set(0.36, 1.72, -0.15); g.add(blueBar);
       world.beacons.push({ a: redBar.material, b: blueBar.material });
     }
     const wheels = [];
     const wRad = cls === 'offroad_suv' || cls === 'pickup_truck' ? 0.42 : 0.36;
-    const wGeo = new THREE.CylinderGeometry(wRad, wRad, 0.28, 12);
+    const wGeo = new THREE.CylinderGeometry(wRad, wRad, 0.28, 16);
     wGeo.rotateZ(Math.PI / 2);
+    const rimGeo = new THREE.CylinderGeometry(wRad * 0.62, wRad * 0.62, 0.30, 12);
+    rimGeo.rotateZ(Math.PI / 2);
+    const archGeo = getSoftBoxGeo(0.14, 0.22, wRad * 2.15, 0.05);
     const wOffZ = len * 0.31, wOffX = wid * 0.49;
     for (const [wx, wz] of [[-wOffX, wOffZ], [wOffX, wOffZ], [-wOffX, -wOffZ], [wOffX, -wOffZ]]) {
-      const w = new THREE.Mesh(wGeo, dark);
-      w.position.set(wx, wRad, wz); w.castShadow = true; g.add(w);
-      wheels.push(w);
+      const wheelGrp = new THREE.Group();
+      wheelGrp.position.set(wx, wRad, wz);
+      const tire = new THREE.Mesh(wGeo, dark);
+      tire.castShadow = true;
+      wheelGrp.add(tire);
+      const rim = new THREE.Mesh(rimGeo, chrome);
+      wheelGrp.add(rim);
+      g.add(wheelGrp);
+      wheels.push(wheelGrp);
+      const arch = new THREE.Mesh(archGeo, dark);
+      arch.position.set(wx * 0.96, wRad + 0.28, wz);
+      g.add(arch);
     }
-    const head = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.82, 0.18, 0.12), new THREE.MeshBasicMaterial({ color: '#fffbe6' }));
-    head.position.set(0, 0.68, len / 2 + 0.02); g.add(head);
-    const tail = new THREE.Mesh(new THREE.BoxGeometry(wid * 0.82, 0.18, 0.12), new THREE.MeshBasicMaterial({ color: '#ff2a2a' }));
-    tail.position.set(0, 0.68, -len / 2 - 0.02); g.add(tail);
+    const head = new THREE.Mesh(getSoftBoxGeo(wid * 0.82, 0.16, 0.12, 0.045), new THREE.MeshBasicMaterial({ color: '#fffbe6' }));
+    head.position.set(0, 0.68, len / 2 + 0.04); g.add(head);
+    const tail = new THREE.Mesh(getSoftBoxGeo(wid * 0.82, 0.16, 0.12, 0.045), new THREE.MeshBasicMaterial({ color: '#ff2a2a' }));
+    tail.position.set(0, 0.68, -len / 2 - 0.04); g.add(tail);
     g.userData.wheels = wheels;
     g.userData.body = body;
     g.userData.paint = paint;
@@ -707,21 +729,32 @@
 
   function buildHumanoidMesh(hexColor, isVisitor) {
     const g = new THREE.Group();
-    const outfit = new THREE.MeshStandardMaterial({ color: hexColor, roughness: 0.5 });
-    const pants = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.75 });
-    const skin = new THREE.MeshStandardMaterial({ color: '#f1d4be', roughness: 0.6 });
-    const lLeg = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.74, 0.26), pants); lLeg.position.set(-0.18, 0.37, 0); lLeg.castShadow = true; g.add(lLeg);
-    const rLeg = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.74, 0.26), pants); rLeg.position.set(0.18, 0.37, 0); rLeg.castShadow = true; g.add(rLeg);
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.84, 0.40), outfit); torso.position.set(0, 1.14, 0); torso.castShadow = true; g.add(torso);
-    const lArm = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.72, 0.22), outfit); lArm.position.set(-0.45, 1.12, 0); lArm.castShadow = true; g.add(lArm);
-    const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.72, 0.22), outfit); rArm.position.set(0.45, 1.12, 0); rArm.castShadow = true; g.add(rArm);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.48, 0.48), skin); head.position.set(0, 1.84, 0); head.castShadow = true; g.add(head);
-    const hat = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.54), new THREE.MeshStandardMaterial({ color: isVisitor ? '#f472b6' : '#0f172a', roughness: 0.35 }));
-    hat.position.set(0, 2.12, 0.03); g.add(hat);
+    const outfit = new THREE.MeshStandardMaterial({ color: hexColor, roughness: 0.44, metalness: 0.08 });
+    const pants = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.72 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.55 });
+    const skin = new THREE.MeshStandardMaterial({ color: '#f1d4be', roughness: 0.54 });
+    const lLeg = new THREE.Mesh(getSoftBoxGeo(0.24, 0.72, 0.26, 0.065), pants); lLeg.position.set(-0.18, 0.40, 0); lLeg.castShadow = true; g.add(lLeg);
+    const rLeg = new THREE.Mesh(getSoftBoxGeo(0.24, 0.72, 0.26, 0.065), pants); rLeg.position.set(0.18, 0.40, 0); rLeg.castShadow = true; g.add(rLeg);
+    const shoeGeo = getSoftBoxGeo(0.26, 0.13, 0.34, 0.05);
+    const lShoe = new THREE.Mesh(shoeGeo, shoeMat); lShoe.position.set(0, -0.34, 0.03); lLeg.add(lShoe);
+    const rShoe = new THREE.Mesh(shoeGeo, shoeMat); rShoe.position.set(0, -0.34, 0.03); rLeg.add(rShoe);
+    const torso = new THREE.Mesh(getSoftBoxGeo(0.68, 0.84, 0.40, 0.10), outfit); torso.position.set(0, 1.15, 0); torso.castShadow = true; g.add(torso);
+    const collar = new THREE.Mesh(getSoftBoxGeo(0.36, 0.10, 0.30, 0.04), pants); collar.position.set(0, 1.56, 0.01); g.add(collar);
+    const lArm = new THREE.Mesh(getSoftBoxGeo(0.21, 0.72, 0.22, 0.065), outfit); lArm.position.set(-0.46, 1.13, 0); lArm.castShadow = true; g.add(lArm);
+    const rArm = new THREE.Mesh(getSoftBoxGeo(0.21, 0.72, 0.22, 0.065), outfit); rArm.position.set(0.46, 1.13, 0); rArm.castShadow = true; g.add(rArm);
+    const head = new THREE.Mesh(getSoftBoxGeo(0.48, 0.50, 0.48, 0.13), skin); head.position.set(0, 1.86, 0); head.castShadow = true; g.add(head);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: '#0f172a' });
+    for (const ex of [-0.10, 0.10]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), eyeMat);
+      eye.position.set(ex, 0.03, 0.23);
+      head.add(eye);
+    }
+    const hat = new THREE.Mesh(getSoftBoxGeo(0.52, 0.16, 0.56, 0.06), new THREE.MeshStandardMaterial({ color: isVisitor ? '#f472b6' : '#0f172a', roughness: 0.35 }));
+    hat.position.set(0, 2.13, 0.03); g.add(hat);
     const pHex = isVisitor ? '#f472b6' : '#22c55e';
     const plumbMat = new THREE.MeshStandardMaterial({ color: pHex, emissive: pHex, emissiveIntensity: 0.95, roughness: 0.2 });
     const plumbob = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), plumbMat);
-    plumbob.scale.set(0.75, 1.45, 0.75); plumbob.position.set(0, 2.68, 0); g.add(plumbob);
+    plumbob.scale.set(0.75, 1.45, 0.75); plumbob.position.set(0, 2.70, 0); g.add(plumbob);
     g.userData = { lLeg, rLeg, lArm, rArm, torso, head, plumbob, plumbMat };
     return g;
   }
@@ -766,17 +799,21 @@
       }
     } else if (k === 'osm_building') {
       const bw = Number(p.width_m) || 15.0, bd = Number(p.depth_m) || 13.0, bh = Number(p.height_m) || 18.0;
-      const bodyMat = new THREE.MeshStandardMaterial({ color: p.color || '#94a3b8', roughness: 0.55, metalness: 0.22 });
-      const bldg = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), bodyMat);
+      const bodyMat = new THREE.MeshStandardMaterial({ color: p.color || '#94a3b8', roughness: 0.50, metalness: 0.26, envMapIntensity: 1.25 });
+      const bldg = new THREE.Mesh(getSoftBoxGeo(bw, bh, bd, 0.22), bodyMat);
       bldg.position.y = bh / 2; bldg.castShadow = true; bldg.receiveShadow = true; g.add(bldg);
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.5, 0.45, bd + 0.5), metal);
+      const roof = new THREE.Mesh(getSoftBoxGeo(bw + 0.55, 0.46, bd + 0.55, 0.10), metal);
       roof.position.y = bh + 0.22; g.add(roof);
       const winCol = p.verification_status === 'verified' ? '#38bdf8' : '#fde68a';
-      const winMat = new THREE.MeshStandardMaterial({ color: winCol, emissive: winCol, emissiveIntensity: 0.55 });
+      const winMat = new THREE.MeshStandardMaterial({ color: winCol, emissive: winCol, emissiveIntensity: 0.55, roughness: 0.2, metalness: 0.5 });
       const floors = Math.max(1, Math.min(10, Math.floor(bh / 3.6)));
       for (let fl = 1; fl <= floors; fl++) {
-        const band = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.08, 0.45, bd + 0.08), winMat);
+        const band = new THREE.Mesh(getSoftBoxGeo(bw + 0.10, 0.45, bd + 0.10, 0.06), winMat);
         band.position.y = fl * (bh / (floors + 0.6)); g.add(band);
+      }
+      const pLvl = getBuildingDetailLevel(p.id, p);
+      if (pLvl >= 2) {
+        renderBuildingUpgradeDetails(g, { x: 0, z: 0, w: bw, h: bh, d: bd, door: 'south', col: winCol }, pLvl);
       }
       if (p.heading_deg) g.rotation.y = (Number(p.heading_deg) * Math.PI) / 180;
     } else if (k === 'fire_hydrant') {
@@ -848,7 +885,7 @@
     const glow = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.95, roughness: 0.2 });
 
     const box = (w, h, d, x, y, z, mat) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      const m = new THREE.Mesh(getSoftBoxGeo(w, h, d, Math.min(0.06, Math.min(w, h, d) * 0.24)), mat);
       m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; g.add(m); return m;
     };
 
@@ -1504,13 +1541,149 @@
     });
   }
 
-  // Shared Geometry & Material Pool + Zero-GC Scratch Vector (Three.js Open-World GameDev Skill)
+  // Shared Geometry & Material Pool + Soft-Edge Beveled Geometry + Zero-GC Scratch Vector
   let _unitBoxGeo = null;
+  const _softBoxPool = new Map();
   const _pooledStdMats = new Map();
   let _hudScratchVec3 = null;
   function getUnitBoxGeo() {
     if (!_unitBoxGeo) _unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
     return _unitBoxGeo;
+  }
+  function getSoftBoxGeo(w, h, d, radius) {
+    const minDim = Math.min(w, h, d);
+    if (minDim < 0.06) return new THREE.BoxGeometry(w, h, d);
+    const maxR = Math.max(0.012, minDim * 0.28);
+    const r = Math.max(0.012, Math.min(maxR, radius !== undefined ? radius : minDim * 0.14));
+    const key = `${w.toFixed(2)}_${h.toFixed(2)}_${d.toFixed(2)}_${r.toFixed(3)}`;
+    let geo = _softBoxPool.get(key);
+    if (geo) return geo;
+    const bev = Math.min(r * 0.52, d * 0.35, w * 0.35, h * 0.35);
+    const iw = Math.max(0.02, w - bev * 2);
+    const ih = Math.max(0.02, h - bev * 2);
+    const idp = Math.max(0.01, d - bev * 2);
+    const cr = Math.min(r * 0.75, iw * 0.45, ih * 0.45);
+    const hw = iw * 0.5, hh = ih * 0.5;
+    const sh = new THREE.Shape();
+    sh.moveTo(-hw + cr, -hh);
+    sh.lineTo(hw - cr, -hh);
+    sh.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+    sh.lineTo(hw, hh - cr);
+    sh.quadraticCurveTo(hw, hh, hw - cr, hh);
+    sh.lineTo(-hw + cr, hh);
+    sh.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+    sh.lineTo(-hw, -hh + cr);
+    sh.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+    geo = new THREE.ExtrudeGeometry(sh, {
+      depth: idp,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      steps: 1,
+      bevelSize: bev,
+      bevelThickness: bev,
+      curveSegments: 3,
+    });
+    geo.center();
+    geo.computeVertexNormals();
+    if (_softBoxPool.size < 360) _softBoxPool.set(key, geo);
+    return geo;
+  }
+  function addSoftBox(parent, x, y, z, w, h, d, mat, castShadow, radius) {
+    const m = new THREE.Mesh(getSoftBoxGeo(w, h, d, radius), mat);
+    m.position.set(x, y, z);
+    if (castShadow) { m.castShadow = true; m.receiveShadow = true; }
+    parent.add(m);
+    return m;
+  }
+  function getBuildingDetailLevel(id, bObj) {
+    const direct = Number((bObj && bObj.detail_level) || 0);
+    const upRec = world.buildingUpgrades && id ? world.buildingUpgrades[id] : null;
+    const upLvl = Number((upRec && upRec.detail_level) || 0);
+    return Math.max(1, Math.min(5, Math.max(direct, upLvl, 1)));
+  }
+  function renderBuildingUpgradeDetails(parent, b, level) {
+    const lv = Math.max(1, Math.min(5, Number(level) || 1));
+    if (lv < 2) return;
+    const bx = b.x || 0, bz = b.z || 0, bw = b.w || 14, bh = b.h || 6.6, bd = b.d || 12;
+    const door = b.door || 'south';
+    const trimMat = getPooledStdMat('#e2e8f0', 0.36, 0.42);
+    const darkSteel = getPooledStdMat('#1e293b', 0.34, 0.68);
+    const warmSconce = new THREE.MeshStandardMaterial({ color: '#fef3c7', emissive: '#fbbf24', emissiveIntensity: 1.35, roughness: 0.2 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: '#7dd3fc', roughness: 0.12, metalness: 0.84, transparent: true, opacity: 0.72, envMapIntensity: 1.45 });
+    const leafMat = getPooledStdMat('#228b3b', 0.76, 0.04);
+    const planterMat = getPooledStdMat('#64748b', 0.65, 0.12);
+    const dirZ = door === 'north' ? -1 : door === 'south' ? 1 : 0;
+    const dirX = door === 'west' ? -1 : door === 'east' ? 1 : 0;
+    const doorX = bx + dirX * (bw * 0.5 + 0.35);
+    const doorZ = bz + dirZ * (bd * 0.5 + 0.35);
+
+    // Lv.2: Soft-beveled perimeter cornice moulding, cantilevered entrance glass canopy & twin warm doorway sconces
+    addSoftBox(parent, bx, bh + 0.74, bz, bw + 1.35, 0.30, bd + 1.35, trimMat, true, 0.09);
+    const canW = dirZ !== 0 ? 5.2 : 1.9, canD = dirZ !== 0 ? 1.9 : 5.2;
+    addSoftBox(parent, doorX + dirX * 0.55, Math.min(bh - 0.5, 3.65), doorZ + dirZ * 0.55, canW, 0.16, canD, glassMat, true, 0.05);
+    addSoftBox(parent, doorX + dirX * 0.55, Math.min(bh - 0.38, 3.74), doorZ + dirZ * 0.55, canW + 0.14, 0.07, canD + 0.14, darkSteel, false, 0.03);
+    for (const sgn of [-1, 1]) {
+      const sx = dirZ !== 0 ? doorX + sgn * 2.45 : doorX;
+      const sz = dirX !== 0 ? doorZ + sgn * 2.45 : doorZ;
+      addSoftBox(parent, sx, 2.35, sz, 0.24, 0.52, 0.24, warmSconce, false, 0.06);
+    }
+
+    if (lv >= 3) {
+      // Lv.3: Mullioned reflective curtain-glass window bays, upper glass balcony & lush sidewalk greenery planters
+      const winY = Math.max(2.4, bh * 0.54);
+      for (const sgn of [-1, 1]) {
+        if (dirZ !== 0) {
+          addSoftBox(parent, bx + sgn * (bw * 0.30), winY, bz + dirZ * (bd * 0.5 + 0.06), Math.max(1.8, bw * 0.22), Math.min(2.6, bh * 0.42), 0.14, glassMat, false, 0.04);
+          addSoftBox(parent, bx + sgn * (bw * 0.5 + 0.06), winY, bz, 0.14, Math.min(2.6, bh * 0.42), Math.max(2.2, bd * 0.46), glassMat, false, 0.04);
+        } else {
+          addSoftBox(parent, bx, winY, bz + sgn * (bd * 0.5 + 0.06), Math.max(2.2, bw * 0.46), Math.min(2.6, bh * 0.42), 0.14, glassMat, false, 0.04);
+        }
+        // Soft-beveled concrete curb planter + manicured greenery shrubs flanking doorway
+        const px = dirZ !== 0 ? doorX + sgn * 3.35 : doorX + dirX * 0.7;
+        const pz = dirX !== 0 ? doorZ + sgn * 3.35 : doorZ + dirZ * 0.7;
+        addSoftBox(parent, px, 0.34, pz, 1.45, 0.58, 1.10, planterMat, true, 0.10);
+        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 1), leafMat);
+        bush.position.set(px, 0.92, pz); bush.scale.set(1.15, 0.88, 0.95); bush.castShadow = true;
+        parent.add(bush);
+      }
+      if (bh >= 5.6) {
+        addSoftBox(parent, doorX + dirX * 0.65, Math.min(bh - 0.85, 4.85), doorZ + dirZ * 0.65,
+          dirZ !== 0 ? Math.min(7.2, bw * 0.52) : 1.5, 0.88, dirX !== 0 ? Math.min(7.2, bd * 0.52) : 1.5, glassMat, false, 0.06);
+      }
+    }
+
+    if (lv >= 4) {
+      // Lv.4: Rooftop HVAC chiller units, angled photovoltaic solar array & timber/steel sky-pergola
+      const roofY = bh + 0.86;
+      addSoftBox(parent, bx - bw * 0.24, roofY + 0.58, bz - bd * 0.22, Math.min(3.2, bw * 0.26), 1.15, Math.min(2.4, bd * 0.22), darkSteel, true, 0.12);
+      const fan = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.12, 12), trimMat);
+      fan.position.set(bx - bw * 0.24, roofY + 1.18, bz - bd * 0.22); parent.add(fan);
+      const solarMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.16, metalness: 0.76, envMapIntensity: 1.4 });
+      for (const sOff of [-1.2, 1.2]) {
+        const pnl = new THREE.Mesh(getSoftBoxGeo(Math.min(3.6, bw * 0.28), 0.10, 1.65, 0.03), solarMat);
+        pnl.position.set(bx + bw * 0.20, roofY + 0.52, bz + sOff);
+        pnl.rotation.x = 0.28;
+        pnl.castShadow = true;
+        parent.add(pnl);
+      }
+    }
+
+    if (lv >= 5) {
+      // Lv.5: Illuminated soft-beveled penthouse crown, corner architectural uplights & IEEE 802.11bf Wi-Fi CSI sensing dome!
+      const crownCol = b.col || '#38bdf8';
+      const crownGlow = new THREE.MeshStandardMaterial({ color: crownCol, emissive: crownCol, emissiveIntensity: 0.95, roughness: 0.2, metalness: 0.4 });
+      const crownH = Math.min(2.4, Math.max(1.35, bh * 0.24));
+      addSoftBox(parent, bx, bh + 0.85 + crownH * 0.5, bz, bw * 0.46, crownH, bd * 0.46, glassMat, true, 0.16);
+      addSoftBox(parent, bx, bh + 0.85 + crownH + 0.14, bz, bw * 0.50, 0.24, bd * 0.50, crownGlow, false, 0.08);
+      const mastY = bh + 0.95 + crownH;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.14, 1.75, 10), trimMat);
+      mast.position.set(bx, mastY + 0.88, bz); parent.add(mast);
+      const radome = new THREE.Mesh(new THREE.SphereGeometry(0.68, 16, 12), new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.22, metalness: 0.32, envMapIntensity: 1.3 }));
+      radome.position.set(bx, mastY + 1.85, bz); parent.add(radome);
+      const csiRing = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.055, 8, 22), crownGlow);
+      csiRing.rotation.x = Math.PI / 2;
+      csiRing.position.set(bx, mastY + 1.85, bz); parent.add(csiRing);
+    }
   }
   function getPooledStdMat(color, roughness, metalness) {
     const k = `${color}|${roughness}|${metalness}`;
@@ -1619,7 +1792,13 @@
       for (let i = 1; i < fp.length; i++) shape.lineTo(fp[i][0], -fp[i][1]);
       shape.closePath();
 
-      const geo = new THREE.ExtrudeGeometry(shape, { depth: bh, bevelEnabled: false });
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: bh,
+        bevelEnabled: true,
+        bevelThickness: 0.15,
+        bevelSize: 0.11,
+        bevelSegments: 2,
+      });
       const facadeTex = !b.is_house && bh >= 9.5 ? getArchFacadeTex(arch.facade_type || 'modern_ribbon', b.wall_color || '#cbd5e1') : null;
       const mat = facadeTex ? new THREE.MeshStandardMaterial({
         color: '#ffffff',
@@ -1686,7 +1865,17 @@
           addPooledBox(detailGrp, b.cx, 3.35, b.cz + sz * 0.47 + 0.85, Math.min(6.5, sx * 0.48), 0.18, 1.9, glassBalcMat, false);
         }
         if (arch.cornice) {
-          addPooledBox(detailGrp, b.cx, bh + 0.22, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false);
+          addSoftBox(detailGrp, b.cx, bh + 0.24, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false, 0.10);
+        }
+        // Street-level soft-beveled concrete greenery planters flanking major commercial facades (LOD0)
+        if (sx >= 11 && bh >= 9) {
+          const plMat = getPooledStdMat('#64748b', 0.68, 0.10);
+          const lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
+          for (const sgn of [-1, 1]) {
+            const px = b.cx + sgn * Math.min(4.2, sx * 0.28), pz = b.cz + sz * 0.48 + 0.72;
+            addSoftBox(detailGrp, px, 0.28, pz, 1.35, 0.48, 0.92, plMat, false, 0.08);
+            addSoftBox(detailGrp, px, 0.68, pz, 1.15, 0.46, 0.76, lfMat, false, 0.18);
+          }
         }
         if (arch.setback_tier && bh >= 24) {
           const th = Math.min(18, bh * 0.28);
@@ -2191,17 +2380,25 @@
     const floorMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 3, 3), roughness: 0.72 });
     const accMat = new THREE.MeshStandardMaterial({ color: col || '#38bdf8', emissive: col || '#38bdf8', emissiveIntensity: 0.85 });
 
-    const addPart = (px, py, pz, sx, sy, sz, mat, collide) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+    const addPart = (px, py, pz, sx, sy, sz, mat, collide, bevelR) => {
+      const r = bevelR !== undefined ? bevelR : Math.min(0.11, Math.min(sx, sy, sz) * 0.22);
+      const m = new THREE.Mesh(getSoftBoxGeo(sx, sy, sz, r), mat);
       m.position.set(px, py, pz); m.castShadow = true; m.receiveShadow = true;
       parent.add(m);
       if (collide && registerColliders) addCollider(px, pz, sx, sz);
       return m;
     };
 
-    addPart(x, 0.1, z, w - 0.1, 0.2, d - 0.1, floorMat, false);
-    addPart(x, bh + 0.35, z, w + 0.9, 0.7, d + 0.9, roofMat, false);
-    addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false);
+    addPart(x, 0.1, z, w - 0.1, 0.2, d - 0.1, floorMat, false, 0.04);
+    addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14);
+    addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false, 0.03);
+    // Soft-beveled architectural corner pilasters for richer baseline depth
+    const pilMat = getPooledStdMat('#334155', 0.52, 0.28);
+    for (const cxS of [-1, 1]) {
+      for (const czS of [-1, 1]) {
+        addPart(x + cxS * (w * 0.5 + 0.06), bh * 0.5, z + czS * (d * 0.5 + 0.06), 0.46, bh + 0.15, 0.46, pilMat, false, 0.09);
+      }
+    }
 
     const wallDoor = (axis, pos, span) => {
       const sideW = Math.max(1.0, (span - dw) / 2), off = dw / 2 + sideW / 2;
@@ -2301,6 +2498,10 @@
       }
     } else {
       addPart(x, 0.6, z - 2.2, 4.2, 1.0, 1.3, wood, false);
+    }
+    const detailLv = getBuildingDetailLevel(b.id, b);
+    if (detailLv >= 2) {
+      renderBuildingUpgradeDetails(parent, b, detailLv);
     }
   }
 
@@ -2421,8 +2622,14 @@
 
   function rebuildDynamicSceneObjects() {
     if (!world.scene) return;
-    const bSig = JSON.stringify((world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door]));
-    const pSig = JSON.stringify((world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status]));
+    const upSig = JSON.stringify(world.buildingUpgrades || {});
+    if (upSig !== world._venueUpgradeSig) {
+      const hadPrev = world._venueUpgradeSig !== undefined;
+      world._venueUpgradeSig = upSig;
+      if (hadPrev) rebuildCanonicalVenues();
+    }
+    const bSig = JSON.stringify([(world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door, b.detail_level || 1]), upSig]);
+    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, p.detail_level || 1]), upSig]);
     const needDynColliders = (bSig !== world.dynamicSig) || (pSig !== world.propsSig);
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
@@ -2431,6 +2638,7 @@
         const bw = b.w || 14, bh = b.h || 6.6, bd = b.d || 12;
         const isRes = b.zone === 'residential' || Boolean(b.owner);
         addWalkInBuilding(world.dynamicGroup, {
+          id: b.id, detail_level: b.detail_level || 1,
           x: b.x, z: b.z, w: bw, h: bh, d: bd, door: b.door || 'south',
           wall: b.color || (isRes ? '#e2d5c3' : '#273142'), col: b.accent || '#38bdf8',
           style: isRes ? 'home' : b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom',
@@ -2631,6 +2839,7 @@
     const wData = (officeData.lounge && officeData.lounge.world) || officeData.world;
     if (wData) {
       if (Array.isArray(wData.buildings)) world.buildings = wData.buildings;
+      if (wData.building_upgrades && typeof wData.building_upgrades === 'object') world.buildingUpgrades = wData.building_upgrades;
       if (Array.isArray(wData.city_props)) world.cityProps = wData.city_props;
       if (Array.isArray(wData.missions)) world.missions = wData.missions;
       if (Array.isArray(wData.visitors)) world.visitors = wData.visitors;
@@ -2774,6 +2983,33 @@
     const bz = Math.max(-420, Math.min(420, Math.round((world.cam.z + Math.cos(world.cam.yaw) * 18) * 10) / 10));
     const r = await CBM.api('/api/office/lounge', { action: 'world_build', agent: who, kind, x: bx, z: bz });
     if (r && r.ok && r.world) { syncFromOfficeData({ world: r.world }); CBM.toast(`🏗️ Built ${r.building.emoji} ${r.building.label}!`); }
+  }
+  async function improveExistingBuildingInWorld(explicitTargetId) {
+    const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
+    let targetId = explicitTargetId || '';
+    if (!targetId) {
+      if (world.insideBuilding && world.insideBuilding.id) {
+        targetId = world.insideBuilding.id;
+      } else {
+        const [fx, fz] = getFocusXZ();
+        const candidates = [
+          ...(world.buildings || []).map((b) => ({ id: b.id, x: b.x || 0, z: b.z || 0, lv: getBuildingDetailLevel(b.id, b) })),
+          ...(world.cityProps || []).filter((p) => p.kind === 'osm_building').map((p) => ({ id: p.id, x: p.x || 0, z: p.z || 0, lv: getBuildingDetailLevel(p.id, p) })),
+          ...VENUES.map((v) => ({ id: v.id, x: v.x, z: v.z, lv: getBuildingDetailLevel(v.id, v) })),
+        ].filter((c) => c.id && c.lv < 5);
+        candidates.sort((a, b) => Math.hypot(a.x - fx, a.z - fz) - Math.hypot(b.x - fx, b.z - fz));
+        if (candidates[0]) targetId = candidates[0].id;
+      }
+    }
+    const r = await CBM.api('/api/office/lounge', { action: 'world_improve_building', agent: who, building_id: targetId });
+    if (r && r.ok && r.world) {
+      syncFromOfficeData({ world: r.world });
+      paintWorldSidebar(world.detailEl);
+      const u = r.upgrade || {};
+      CBM.toast(`🏛️ ${who} returned to ${u.label || 'building'} & upgraded it to Lv.${u.detail_level || 2} (${u.tier_name || 'Refined'})!`);
+    } else if (r && r.error) {
+      CBM.toast(r.error);
+    }
   }
   async function spawnCityProp(kind) {
     const who = world.controlWho !== 'Owner' ? world.controlWho : 'Atlas';
@@ -4604,13 +4840,27 @@
         ctx.restore();
       };
       if (!world.insideBuilding) {
-        if (!world.earthFlyActive) VENUES.forEach((v) => drawTag(v.x, v.h + 2.2, v.z, v.label, v.short, v.col));
+        if (!world.earthFlyActive) {
+          VENUES.forEach((v) => {
+            const vLv = getBuildingDetailLevel(v.id, v);
+            const lvTag = vLv >= 2 ? ` · Lv.${vLv}` : '';
+            drawTag(v.x, v.h + 2.2 + (vLv >= 5 ? 2.4 : 0), v.z, `${v.label}${lvTag}`, `${v.short}${lvTag}`, v.col);
+          });
+        }
         (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
-        (world.buildings || []).forEach((b) => drawTag(b.x, (b.h || 6.6) + 2.2, b.z, `${b.emoji || '🏗️'} ${b.label}`, b.label, b.accent || '#38bdf8'));
+        (world.buildings || []).forEach((b) => {
+          const bLv = getBuildingDetailLevel(b.id, b);
+          const lvTag = bLv >= 2 ? ` · Lv.${bLv}` : '';
+          drawTag(b.x, (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
+        });
         (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
         if (world.camMode === 'explorer') {
           (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
-          (world.cityProps || []).slice(-18).forEach((p) => drawTag(p.x, (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8'));
+          (world.cityProps || []).slice(-18).forEach((p) => {
+            const pLv = getBuildingDetailLevel(p.id, p);
+            const lvTag = pLv >= 2 ? ` · Lv.${pLv}` : '';
+            drawTag(p.x, (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label}${lvTag} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%${lvTag}`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8');
+          });
         }
       }
       // Explorer 3D Map / Panned Focus Crosshair & Real-World WGS84 Telemetry Banner
@@ -5302,6 +5552,7 @@
           bKindSel,
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px' },
             h('button', { class: 'small primary', onclick: () => buildNewStructure(bKindSel.value) }, '+ Build Structure'),
+            h('button', { class: 'small', style: 'border-color:rgba(52,211,153,.48);color:#6ee7b7', title: 'Send agent back to nearest/current building to upgrade its 3D detail tier (Lv.1 → Lv.5)', onclick: () => improveExistingBuildingInWorld('') }, '🏛️ Improve Building (+Detail)'),
             h('button', { class: 'small', style: 'border-color:rgba(56,189,248,.48);color:#7dd3fc', onclick: () => toggleDrawer('web3') }, `⛓️ Web3 & Deeds (#${(world.web3Telemetry && world.web3Telemetry.block_height) ?? 0})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('devs') }, `🧠 AI Dev Hub (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
             h('button', { class: 'small', onclick: () => toggleDrawer('arena') }, `🧰 Tools & Arena (${(world.toolCapsules && (world.toolCapsules.capsules || []).length) || 3})`),
@@ -5393,7 +5644,7 @@
   window.CBMWorld = {
     mount, syncFromOfficeData, sendAgentTo, toggleFullscreen,
     enterFromOfficeDoor, returnToOfficeDoor, buildNewStructure,
-    spawnCityProp, applyShader, completeMission,
+    improveExistingBuildingInWorld, spawnCityProp, applyShader, completeMission,
     shareOutingReport, switchControlledCareer, triggerSimStep,
     toggleAutonomy, interactNearby, cycleWeather, toggleAutoRegionalWeather,
     toggleOrthoBaseLayer, toggleDeliveryMode, precacheCurrentSector,

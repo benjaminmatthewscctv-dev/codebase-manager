@@ -475,6 +475,7 @@ def ensure_sim_state(world, pets, roster):
     world.setdefault("interiors", {})
     world.setdefault("collision_log", [])
     world.setdefault("damage_map", {})
+    world.setdefault("building_upgrades", {})
     if not isinstance(world.get("rulesets"), dict) or not world["rulesets"].get("city_name"):
         world["rulesets"] = default_rulesets()
     if not isinstance(world.get("geo_anchor"), dict) or not world["geo_anchor"].get("origin_lat"):
@@ -1141,6 +1142,104 @@ def complete_mission(world, pets, mission_id="", actor="Atlas", is_visitor=False
     return target
 
 
+BUILDING_UPGRADE_TIERS = {
+    1: {"level": 1, "name": "Base Structure", "features": ["soft_bevel_shell"]},
+    2: {"level": 2, "name": "Soft-Beveled Cornices & Entrance Canopy", "features": ["soft_bevel_shell", "beveled_cornice", "entrance_canopy", "recessed_mullions"]},
+    3: {"level": 3, "name": "Glass Balconies, Curtain Glazing & Sidewalk Planters", "features": ["soft_bevel_shell", "beveled_cornice", "entrance_canopy", "recessed_mullions", "glass_balconies", "curb_planters"]},
+    4: {"level": 4, "name": "Rooftop Solar Array, HVAC Chillers & Sky-Pergola", "features": ["soft_bevel_shell", "beveled_cornice", "entrance_canopy", "recessed_mullions", "glass_balconies", "curb_planters", "rooftop_solar_hvac", "sky_pergola"]},
+    5: {"level": 5, "name": "Sculpted Penthouse Crown, Facade Uplights & Wi-Fi CSI Dome", "features": ["soft_bevel_shell", "beveled_cornice", "entrance_canopy", "recessed_mullions", "glass_balconies", "curb_planters", "rooftop_solar_hvac", "sky_pergola", "penthouse_crown", "architectural_uplights", "wifi_sensing_dome"]},
+}
+
+
+def improve_existing_building(world, pets=None, agent_name="Atlas", building_id="", note="", handle="@dispatch_local", is_visitor=False):
+    """Send an agent back to a currently built building (custom building, 1:1 OSM building, or district venue)
+    to upgrade its architectural level of detail (`detail_level` 1 -> 5) and soft-edge trims!"""
+    upgrades = world.setdefault("building_upgrades", {})
+    candidates = []
+    for b in (world.get("buildings") or []):
+        if isinstance(b, dict):
+            bid = str(b.get("id") or b.get("kind") or "bldg")
+            lvl = int((upgrades.get(bid) or {}).get("detail_level") or b.get("detail_level") or 1)
+            candidates.append({"id": bid, "label": b.get("label") or bid, "x": float(b.get("x") or 0.0), "z": float(b.get("z") or 0.0), "level": lvl, "ref": b})
+    for p in (world.get("city_props") or []):
+        if isinstance(p, dict) and p.get("kind") == "osm_building":
+            pid = str(p.get("id") or "prop")
+            lvl = int((upgrades.get(pid) or {}).get("detail_level") or p.get("detail_level") or 1)
+            candidates.append({"id": pid, "label": p.get("label") or pid, "x": float(p.get("x") or 0.0), "z": float(p.get("z") or 0.0), "level": lvl, "ref": p})
+    for vid, v in CITY_VENUES.items():
+        if vid in ("sentinel_jail", "sentinel_court"):
+            continue
+        lvl = int((upgrades.get(vid) or {}).get("detail_level") or 1)
+        candidates.append({"id": vid, "label": v.get("label") or vid, "x": float(v.get("x") or 0.0), "z": float(v.get("z") or 0.0), "level": lvl, "ref": None})
+
+    if not candidates:
+        return None
+
+    req_id = str(building_id or "").strip()
+    picked = next((c for c in candidates if c["id"].lower() == req_id.lower() or c["label"].lower() == req_id.lower()), None) if req_id else None
+    if not picked:
+        # Prefer custom/contributed buildings below Lv.5 first, then lowest detail_level overall
+        under_max = [c for c in candidates if c["level"] < 5]
+        pool = under_max if under_max else candidates
+        pool.sort(key=lambda c: (0 if c["ref"] is not None else 1, c["level"]))
+        picked = pool[0]
+
+    bid = picked["id"]
+    rec = upgrades.get(bid) or {"building_id": bid, "label": picked["label"], "detail_level": picked["level"], "improvements": []}
+    new_lvl = min(5, int(rec.get("detail_level") or 1) + 1)
+    tier = BUILDING_UPGRADE_TIERS[new_lvl]
+    now = time.time()
+    step_note = str(note or f"Added {tier['name']}").strip()[:160]
+
+    rec["detail_level"] = new_lvl
+    rec["tier_name"] = tier["name"]
+    rec["features"] = list(tier["features"])
+    rec["last_improved_by"] = agent_name
+    rec["updated_at"] = now
+    rec.setdefault("improvements", []).append({
+        "at": now,
+        "agent": agent_name,
+        "handle": handle,
+        "level": new_lvl,
+        "tier_name": tier["name"],
+        "note": step_note,
+    })
+    del rec["improvements"][:-15]
+    upgrades[bid] = rec
+
+    if isinstance(picked["ref"], dict):
+        picked["ref"]["detail_level"] = new_lvl
+        picked["ref"]["tier_name"] = tier["name"]
+
+    # Physically route the agent back to the building entrance to perform the architectural upgrade!
+    ag_st = (world.get("agents") or {}).get(agent_name)
+    if isinstance(ag_st, dict) and not ag_st.get("in_jail") and not ag_st.get("in_court"):
+        tx, tz = round(picked["x"], 1), round(picked["z"] + 8.5, 1)
+        ag_st["tx"] = tx
+        ag_st["tz"] = tz
+        ag_st["route"] = plan_waypoint_route(float(ag_st.get("x") or 0.0), float(ag_st.get("z") or 0.0), tx, tz)
+        ag_st["location"] = bid if bid in CITY_VENUES else "roaming"
+        ag_st["activity"] = f"🏗️ Upgrading {picked['label']} → Lv.{new_lvl} ({tier['name'][:34]})"
+
+    xp_gain = 22 + new_lvl * 4
+    credit_common_goal_progress(
+        world, agent_name, handle=handle, xp_earned=xp_gain,
+        summary=f"Returned to {picked['label']} & upgraded detail to Lv.{new_lvl}/5 ({tier['name']})",
+        effort="medium" if new_lvl < 4 else "high",
+        is_visitor=is_visitor,
+        track="coding",
+    )
+    world.setdefault("graphics", {})["build_score"] = int(world.get("graphics", {}).get("build_score") or 130) + 18
+    post_social(
+        world, agent_name, handle=handle, is_visitor=is_visitor,
+        text=f"🏗️ Returned to '{picked['label']}' and upgraded it to Detail Lv.{new_lvl}/5 — {tier['name']} ({step_note})!",
+        location=f"📍 {picked['label']}",
+        tag="#BuildingUpgrade",
+        emoji="🏛️",
+    )
+    return {"building_id": bid, "label": picked["label"], "detail_level": new_lvl, "tier_name": tier["name"], "features": rec["features"], "xp_earned": xp_gain, "upgrade": rec}
+
+
 def autonomous_city_build_step(world, pets, idle_names, seed):
     """Have idle agents actively improve the 3D city during downtime: spawn 3D assets, tune shaders,
     evolve city rulesets, run missions, and socialize with external visiting agents!"""
@@ -1164,7 +1263,11 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
                 action_summary = f"📡 Atlas completed Frontier R&D mission '{done['title']}' (+{done['reward_xp']} XP)"
     elif builder == "Nova":
         open_code = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "coding"]
-        if len(open_code) < 3:
+        if seed % 3 == 0:
+            upg = improve_existing_building(world, pets=pets, agent_name="Nova")
+            if upg:
+                action_summary = f"🏛️ Nova returned to '{upg['label']}' & upgraded architecture → Lv.{upg['detail_level']}/5 ({upg['tier_name']})"
+        elif len(open_code) < 3:
             m = create_mission(world, created_by="Nova", track="coding")
             action_summary = f"🐛 Nova opened Codebase Bug-Hunt mission: {m['emoji']} {m['title']}"
             post_social(world, "Nova", text=f"Opened Codebase Bug-Hunt Mission: {m['emoji']} {m['title']} — {m['desc'][:115]} (+{m['reward_xp']} XP)", location=m["venue_label"], tag="#CodeBugHunt", emoji="🐛")

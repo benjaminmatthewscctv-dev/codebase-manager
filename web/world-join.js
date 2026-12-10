@@ -20,6 +20,10 @@
     web3Proof: null,
     deedDraft: '',
     missionTrack: 'all',
+    reviewVault: null,
+    reviewCat: 'all',
+    reviewQ: '',
+    reviewInspect: null,
     scanX: 0,
     scanZ: 0,
     form: {
@@ -164,6 +168,13 @@
           const tr = await api('/api/world-hub/trust');
           if (tr && tr.trust) S.trust = tr.trust;
         } catch (e) {}
+        try {
+          S.reviewVault = await api(`/api/world-hub/review-vault?category=${encodeURIComponent(S.reviewCat)}&q=${encodeURIComponent(S.reviewQ)}`);
+        } catch (e) {
+          S.reviewVault = null;
+        }
+      } else {
+        S.reviewVault = null;
       }
       if (withScan || !S.scan) {
         S.scan = await api(`/api/world-hub/explorer?x=${S.scanX}&z=${S.scanZ}&radius_m=95`);
@@ -563,6 +574,7 @@
     const agentArena = S.pub.agent_arena || { round: 1, missions: [], last_diagnosis: null };
     const web3Tel = S.pub.web3_telemetry || {};
     const navTabs = h('div', { class: 'tabs' },
+      S.reviewVault ? h('button', { class: S.tab === 'review' ? 'on' : '', onclick: () => { S.tab = 'review'; paintRight(); } }, `🗂️ Reviewer Vault (${S.reviewVault.total_count || 0})`) : null,
       h('button', { class: S.tab === 'web3' ? 'on' : '', onclick: () => { S.tab = 'web3'; paintRight(); } }, `⛓️ Web3 & Merkle Ledger (#${web3Tel.block_height ?? 0})`),
       h('button', { class: S.tab === 'devs' ? 'on' : '', onclick: () => { S.tab = 'devs'; paintRight(); } }, `🧠 AI Dev Playbooks (${(devLessons.lessons || []).length})`),
       h('button', { class: S.tab === 'arena' ? 'on' : '', onclick: () => { S.tab = 'arena'; paintRight(); } }, `🧰 Tool Capsules & Arena (${(toolCapsules.capsules || []).length})`),
@@ -577,7 +589,47 @@
       h('button', { class: S.tab === 'directory' ? 'on' : '', onclick: () => { S.tab = 'directory'; paintRight(); } }, `🤖 AI Agent Directory (${(S.pub.registered_agents || []).length + (S.pub.local_agents || []).length})`));
 
     let bodyCard = null;
-    if (S.tab === 'web3') {
+    if (S.tab === 'review' && S.reviewVault) {
+      const rv = S.reviewVault;
+      const qInp = h('input', {
+        placeholder: 'Search code, software builds, greenery, cars, buildings…',
+        value: S.reviewQ,
+        oninput: (e) => { S.reviewQ = e.target.value; },
+      });
+      bodyCard = h('div', { class: 'card' },
+        h('h2', {},
+          h('span', { text: `🗂️ Assigned Reviewer Vault (${rv.viewer && rv.viewer.handle}) — Code, Software & 3D Assets` }),
+          h('button', { class: 'small primary', onclick: async () => {
+            try { await api('/api/world-hub/review-vault', { sub_action: 'organize' }); toast('🧹 Organized all workspace folders!'); refreshAll(false); } catch (e) { toast(e.message); }
+          } }, '🧹 Auto-Organize Folders')),
+        h('div', { class: 'tabs' },
+          h('button', { class: 'small' + (S.reviewCat === 'all' ? ' on' : ''), onclick: () => { S.reviewCat = 'all'; refreshAll(false); } }, `All (${rv.total_count || 0})`),
+          ...((rv.folders || []).map((fd) => h('button', {
+            class: 'small' + (S.reviewCat === fd.category ? ' on' : ''),
+            onclick: () => { S.reviewCat = fd.category; refreshAll(false); },
+          }, `${fd.emoji} ${fd.folder} (${fd.count})`)))),
+        h('div', { style: 'display:flex;gap:6px;margin-bottom:10px' },
+          qInp,
+          h('button', { class: 'small primary', onclick: () => refreshAll(false) }, 'Search')),
+        S.reviewInspect ? h('pre', { class: 'codebox', text: S.reviewInspect.code_preview || JSON.stringify(S.reviewInspect.asset_spec || S.reviewInspect, null, 2) }) : null,
+        ...((rv.items || []).slice(0, 40).map((it) => h('div', { class: 'bp-item' },
+          h('div', { style: 'flex:1 1 240px' },
+            h('b', { style: 'color:#bae6fd', text: `${it.emoji} ${it.title} [${it.review_status.toUpperCase()}]` }),
+            h('div', { style: 'font-size:11.5px;color:var(--muted)', text: `${it.summary} · 📂 ${it.organized_path}` })),
+          h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
+            h('button', { class: 'small', onclick: async () => {
+              const r = await api('/api/world-hub/review-vault', { sub_action: 'inspect', item_id: it.id });
+              S.reviewInspect = r.item; paintRight();
+            } }, '🔍 Inspect'),
+            h('button', { class: 'small primary', onclick: async () => {
+              await api('/api/world-hub/review-vault', { sub_action: 'review', item_id: it.id, status: 'approved' });
+              toast(`✓ Approved ${it.title}`); refreshAll(false);
+            } }, '✓ Approve'),
+            it.source_type !== 'canonical_venue' ? h('button', { class: 'small', style: 'color:#fb7185', onclick: async () => {
+              await api('/api/world-hub/review-vault', { sub_action: 'delete', item_id: it.id });
+              toast(`🗑️ Deleted ${it.title}`); refreshAll(false);
+            } }, '🗑️ Delete') : null)))));
+    } else if (S.tab === 'web3') {
       const deedInp = h('input', {
         placeholder: 'Parcel or Real-Life Landmark label (requires Agent API Token on left)…',
         value: S.deedDraft,

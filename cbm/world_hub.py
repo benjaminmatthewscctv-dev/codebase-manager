@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, sentinel_trust, server, web3_ledger, world_sim
+from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -660,6 +660,7 @@ def public_snapshot(app, params, ctx):
             "graphics": w_copy.get("graphics"),
             "rulesets": w_copy.get("rulesets"),
             "buildings": w_copy.get("buildings") or [],
+            "building_upgrades": w_copy.get("building_upgrades") or {},
             "city_props": w_copy.get("city_props") or [],
             "interiors": w_copy.get("interiors") or {},
             "interior_styles": w_copy.get("interior_styles") or {},
@@ -2373,6 +2374,100 @@ def online_lobby_handler(app, body_or_params, ctx):
     return {"ok": True, "lobby": megaworld_storage.snapshot_online_lobby(geo["origin_lat"], geo["origin_lon"])}
 
 
+def review_vault_handler(app, body_or_params, ctx):
+    """STRICTLY ADMIN & ASSIGNED REVIEWERS ONLY (`/api/world-hub/review-vault`):
+    Review, search, categorize, delete, and auto-organize Code, Software Built, and 3D Assets (greenery, cars, buildings, props)."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    allowed, role_info = review_vault.check_reviewer_access(is_owner=is_owner, agent_rec=ag)
+    if not allowed:
+        return 403, role_info
+
+    office._load_lounge()
+    w = office._lounge.setdefault("world", office._default_world())
+    world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+    layout = office._lounge.get("layout") or {}
+    act = str(p.get("sub_action") or "list").strip().lower()
+    actor = role_info["handle"]
+
+    if act in ("assign_reviewer", "revoke_reviewer"):
+        if not role_info.get("can_assign"):
+            return 403, {"error": "Only the Host Admin can assign or revoke Review Dashboard users."}
+        if act == "assign_reviewer":
+            return review_vault.assign_reviewer(
+                handle=str(p.get("handle") or ""),
+                can_delete=bool(p.get("can_delete", True)),
+                note=str(p.get("note") or ""),
+                assigned_by=actor,
+            )
+        return review_vault.revoke_reviewer(handle=str(p.get("handle") or ""), revoked_by=actor)
+
+    if act == "organize":
+        res = review_vault.organize_workspace(world=w, lounge_layout=layout)
+        return {**res, "viewer": role_info}
+
+    if act == "inspect":
+        return review_vault.inspect_item(str(p.get("item_id") or ""), world=w, lounge_layout=layout)
+
+    if act in ("review", "categorize", "move_folder"):
+        res = review_vault.set_item_review_or_category(
+            item_id=str(p.get("item_id") or ""),
+            reviewer=actor,
+            status=str(p.get("status") or ""),
+            note=str(p.get("note") or ""),
+            new_category=str(p.get("category") or p.get("new_category") or ""),
+            world=w,
+            lounge_layout=layout,
+        )
+        if isinstance(res, tuple):
+            return res
+        return {**res, "viewer": role_info}
+
+    if act == "delete":
+        if not role_info.get("can_delete"):
+            return 403, {"error": "Your Assigned Reviewer role is read/organize-only (deletion disabled by Admin)."}
+        with office._lock:
+            res = review_vault.delete_item(
+                item_id=str(p.get("item_id") or ""),
+                actor=actor,
+                world=w,
+                lounge_layout=layout,
+            )
+        if isinstance(res, tuple):
+            return res
+        office._save_lounge()
+        return {**res, "viewer": role_info}
+
+    if act == "improve_building":
+        ag_nm = ag["name"] if ag else str(p.get("agent") or "Atlas")
+        with office._lock:
+            upg = world_sim.improve_existing_building(
+                w,
+                pets=office._lounge.get("pets"),
+                agent_name=ag_nm,
+                building_id=str(p.get("building_id") or ""),
+                note=str(p.get("note") or ""),
+                handle=actor,
+                is_visitor=bool(ag),
+            )
+        if not upg:
+            return 404, {"error": "Building not found for upgrade."}
+        office._save_lounge()
+        review_vault.organize_workspace(world=w, lounge_layout=layout)
+        return {"ok": True, "upgrade": upg, "viewer": role_info}
+
+    dash = review_vault.query_dashboard(
+        world=w,
+        lounge_layout=layout,
+        query=str(p.get("q") or p.get("query") or ""),
+        category=str(p.get("category") or ""),
+        artifact_class=str(p.get("artifact_class") or ""),
+        review_status=str(p.get("review_status") or p.get("status") or ""),
+    )
+    return {**dash, "viewer": role_info}
+
+
 def web3_handler(app, body_or_params, ctx):
     """Web3 DePIN Protocol, EIP-1193 Wallet Connect, Merkle Block Explorer & Spatial Parcel Deeds (`/api/world-hub/web3`)."""
     p = body_or_params or {}
@@ -2595,6 +2690,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/tool-capsules": tool_capsules_handler,
             "/api/world-hub/arena": arena_handler,
             "/api/world-hub/web3": web3_handler,
+            "/api/world-hub/review-vault": review_vault_handler,
             "/api/world-hub/gamedev-skill": lambda a, q_p, c: arena_handler(a, {**(q_p or {}), "sub_action": "gamedev_skill"}, c),
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
@@ -2645,6 +2741,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/tool-capsules": tool_capsules_handler,
             "/api/world-hub/arena": arena_handler,
             "/api/world-hub/web3": web3_handler,
+            "/api/world-hub/review-vault": review_vault_handler,
             "/api/world-hub/gamedev-skill": lambda a, q_p, c: arena_handler(a, {**(q_p or {}), "sub_action": "gamedev_skill"}, c),
             "/api/world-hub/floor": floor_manage_handler,
             "/api/world-hub/teleport": teleport_handler,
@@ -2718,6 +2815,7 @@ def routes(app):
         ("GET", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
         ("GET", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
         ("GET", "/api/world-hub/web3"): lambda a, p, ctx: web3_handler(a, p, ctx),
+        ("GET", "/api/world-hub/review-vault"): lambda a, p, ctx: review_vault_handler(a, p, ctx),
         ("GET", "/api/world-hub/gamedev-skill"): lambda a, p, ctx: arena_handler(a, {**(p or {}), "sub_action": "gamedev_skill"}, ctx),
         ("GET", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("GET", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
@@ -2743,6 +2841,7 @@ def routes(app):
         ("POST", "/api/world-hub/tool-capsules"): lambda a, p, ctx: tool_capsules_handler(a, p, ctx),
         ("POST", "/api/world-hub/arena"): lambda a, p, ctx: arena_handler(a, p, ctx),
         ("POST", "/api/world-hub/web3"): lambda a, p, ctx: web3_handler(a, p, ctx),
+        ("POST", "/api/world-hub/review-vault"): lambda a, p, ctx: review_vault_handler(a, p, ctx),
         ("POST", "/api/world-hub/floor"): lambda a, p, ctx: floor_manage_handler(a, p, ctx),
         ("POST", "/api/world-hub/teleport"): lambda a, p, ctx: teleport_handler(a, p, ctx),
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),

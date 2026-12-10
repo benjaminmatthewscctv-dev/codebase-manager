@@ -1411,6 +1411,8 @@ def _load_lounge():
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
                         if isinstance(raw["world"].get("damage_map"), dict):
                             base_w["damage_map"] = raw["world"]["damage_map"]
+                        if isinstance(raw["world"].get("building_upgrades"), dict):
+                            base_w["building_upgrades"] = raw["world"]["building_upgrades"]
                         if isinstance(raw["world"].get("geo_anchor"), dict) and raw["world"]["geo_anchor"].get("origin_lat"):
                             base_w["geo_anchor"] = raw["world"]["geo_anchor"]
                         if isinstance(raw["world"].get("parcel_claims"), dict):
@@ -3563,6 +3565,24 @@ def lounge_action(app, body, ctx):
             rep = world_sim.repair_world_damage(w)
         _save_lounge()
         return {"ok": True, **rep, "world": _lounge["world"]}
+    if action == "world_improve_building":
+        who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
+        actor = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            upg = world_sim.improve_existing_building(
+                w,
+                pets=_lounge["pets"],
+                agent_name=actor,
+                building_id=str(b.get("building_id") or ""),
+                note=str(b.get("note") or ""),
+            )
+        if not upg:
+            return 404, {"error": "No buildings available to upgrade."}
+        _boost_pet(actor, spark=10, happiness=8, xp=upg["xp_earned"])
+        _save_lounge()
+        return {"ok": True, "upgrade": upg, "world": _lounge["world"]}
     if action == "world_prop":
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
         builder = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == who.lower()), "Atlas")
