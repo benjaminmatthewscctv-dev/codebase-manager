@@ -95,6 +95,20 @@ US_BIOMES = {
         "residential_roofs": ("#9a3412", "#7c2d12", "#475569", "#3f2e21"),
         "default_temp_f": 82,
         "default_weather": "clear",
+        "base_elevation_asl_m": 4.0,
+        "terrain_profile": {
+            "relief_amp_m": 6.5,
+            "hill_freq": 0.0034,
+            "ridge_sharpness": 0.14,
+            "terrace_strength": 0.0,
+            "min_y_m": -0.8,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.42,
+            "shore_color": "#e5d5b5",
+            "upland_color": "#4f8243",
+            "rock_color": "#8f98a0",
+            "snow_color": "#f8fafc",
+        },
     },
     "arid_southwest": {
         "id": "arid_southwest",
@@ -115,6 +129,20 @@ US_BIOMES = {
         "residential_roofs": ("#7c2d12", "#5c3a21", "#9a3412", "#44403c"),
         "default_temp_f": 94,
         "default_weather": "clear",
+        "base_elevation_asl_m": 340.0,
+        "terrain_profile": {
+            "relief_amp_m": 24.0,
+            "hill_freq": 0.0041,
+            "ridge_sharpness": 0.34,
+            "terrace_strength": 0.46,
+            "min_y_m": -2.2,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.24,
+            "shore_color": "#d4a373",
+            "upland_color": "#a4623e",
+            "rock_color": "#8c4a2d",
+            "snow_color": "#f5ebe0",
+        },
     },
     "pacific_northwest": {
         "id": "pacific_northwest",
@@ -135,6 +163,20 @@ US_BIOMES = {
         "residential_roofs": ("#1e293b", "#27272a", "#334155", "#14532d"),
         "default_temp_f": 56,
         "default_weather": "overcast",
+        "base_elevation_asl_m": 58.0,
+        "terrain_profile": {
+            "relief_amp_m": 28.0,
+            "hill_freq": 0.0044,
+            "ridge_sharpness": 0.30,
+            "terrace_strength": 0.08,
+            "min_y_m": -1.6,
+            "snowline_y_m": 46.0,
+            "rock_slope_thresh": 0.30,
+            "shore_color": "#64746a",
+            "upland_color": "#2f5e35",
+            "rock_color": "#525b66",
+            "snow_color": "#f1f5f9",
+        },
     },
     "rocky_mountain_alpine": {
         "id": "rocky_mountain_alpine",
@@ -155,6 +197,20 @@ US_BIOMES = {
         "residential_roofs": ("#1e293b", "#3f2e21", "#27272a", "#334155"),
         "default_temp_f": 61,
         "default_weather": "clear",
+        "base_elevation_asl_m": 1610.0,
+        "terrain_profile": {
+            "relief_amp_m": 44.0,
+            "hill_freq": 0.0046,
+            "ridge_sharpness": 0.44,
+            "terrace_strength": 0.10,
+            "min_y_m": -2.8,
+            "snowline_y_m": 30.0,
+            "rock_slope_thresh": 0.23,
+            "shore_color": "#8c8273",
+            "upland_color": "#647848",
+            "rock_color": "#6b7280",
+            "snow_color": "#f8fafc",
+        },
     },
     "mediterranean_california": {
         "id": "mediterranean_california",
@@ -175,6 +231,20 @@ US_BIOMES = {
         "residential_roofs": ("#9a3412", "#1e293b", "#7c2d12", "#334155"),
         "default_temp_f": 74,
         "default_weather": "sunset",
+        "base_elevation_asl_m": 42.0,
+        "terrain_profile": {
+            "relief_amp_m": 26.0,
+            "hill_freq": 0.0045,
+            "ridge_sharpness": 0.26,
+            "terrace_strength": 0.12,
+            "min_y_m": -1.4,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.29,
+            "shore_color": "#dfd0b2",
+            "upland_color": "#9b9a58",
+            "rock_color": "#8f8373",
+            "snow_color": "#f8fafc",
+        },
     },
     "northeast_metropolitan": {
         "id": "northeast_metropolitan",
@@ -195,6 +265,20 @@ US_BIOMES = {
         "residential_roofs": ("#1e293b", "#27272a", "#334155", "#3f2e21"),
         "default_temp_f": 64,
         "default_weather": "clear",
+        "base_elevation_asl_m": 16.0,
+        "terrain_profile": {
+            "relief_amp_m": 13.5,
+            "hill_freq": 0.0039,
+            "ridge_sharpness": 0.20,
+            "terrace_strength": 0.24,
+            "min_y_m": -1.0,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.32,
+            "shore_color": "#949ca6",
+            "upland_color": "#466e43",
+            "rock_color": "#646d78",
+            "snow_color": "#f1f5f9",
+        },
     },
     "midwest_heartland": {
         "id": "midwest_heartland",
@@ -215,6 +299,20 @@ US_BIOMES = {
         "residential_roofs": ("#27272a", "#3f2e21", "#1e293b", "#44403c"),
         "default_temp_f": 63,
         "default_weather": "clear",
+        "base_elevation_asl_m": 182.0,
+        "terrain_profile": {
+            "relief_amp_m": 9.5,
+            "hill_freq": 0.0033,
+            "ridge_sharpness": 0.15,
+            "terrace_strength": 0.06,
+            "min_y_m": -1.0,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.36,
+            "shore_color": "#a89f8d",
+            "upland_color": "#4f7a42",
+            "rock_color": "#73787d",
+            "snow_color": "#f8fafc",
+        },
     },
     "southern_piedmont_texan": {
         "id": "southern_piedmont_texan",
@@ -235,8 +333,235 @@ US_BIOMES = {
         "residential_roofs": ("#3f2e21", "#27272a", "#5c3a21", "#1e293b"),
         "default_temp_f": 80,
         "default_weather": "clear",
+        "base_elevation_asl_m": 165.0,
+        "terrain_profile": {
+            "relief_amp_m": 21.0,
+            "hill_freq": 0.0042,
+            "ridge_sharpness": 0.25,
+            "terrace_strength": 0.18,
+            "min_y_m": -1.5,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.27,
+            "shore_color": "#d6c8ad",
+            "upland_color": "#6a8a47",
+            "rock_color": "#b5aa95",
+            "snow_color": "#f8fafc",
+        },
     },
 }
+
+
+LANDSCAPE_SCENERY_PRESETS = {
+    "auto_regional": {
+        "id": "auto_regional",
+        "label": "🧭 Auto Regional Landscape (GPS Matched)",
+        "biome_id": None,
+        "relief_mult": 1.0,
+    },
+    "rolling_hill_country": {
+        "id": "rolling_hill_country",
+        "label": "🤠 Rolling Hill Country & Limestone Valleys",
+        "biome_id": "southern_piedmont_texan",
+        "relief_mult": 1.15,
+    },
+    "alpine_mountain_pass": {
+        "id": "alpine_mountain_pass",
+        "label": "🏔️ Alpine Mountain Pass & Snowy Ridges",
+        "biome_id": "rocky_mountain_alpine",
+        "relief_mult": 1.2,
+    },
+    "california_coastal_hills": {
+        "id": "california_coastal_hills",
+        "label": "☀️ Golden Coastal Hills & Ocean Bluffs",
+        "biome_id": "mediterranean_california",
+        "relief_mult": 1.15,
+    },
+    "pacific_forest_ridge": {
+        "id": "pacific_forest_ridge",
+        "label": "🌲 Evergreen Forest Ridges & Fjord Hills",
+        "biome_id": "pacific_northwest",
+        "relief_mult": 1.15,
+    },
+    "desert_canyon_mesa": {
+        "id": "desert_canyon_mesa",
+        "label": "🌵 Red-Rock Canyon, Washes & Mesas",
+        "biome_id": "arid_southwest",
+        "relief_mult": 1.2,
+    },
+    "coastal_bay_bluffs": {
+        "id": "coastal_bay_bluffs",
+        "label": "🌴 Subtropical Coastal Bay & Causeways",
+        "biome_id": "subtropical_coastal",
+        "relief_mult": 1.25,
+    },
+    "urban_harbor_terraces": {
+        "id": "urban_harbor_terraces",
+        "label": "🗽 Harbor Terraces & River Palisades",
+        "biome_id": "northeast_metropolitan",
+        "relief_mult": 1.15,
+    },
+    "heartland_river_valley": {
+        "id": "heartland_river_valley",
+        "label": "🌾 Prairie Bluffs & Great Lakes Valley",
+        "biome_id": "midwest_heartland",
+        "relief_mult": 1.15,
+    },
+}
+
+
+def list_scenery_presets():
+    return [
+        {"id": k, "label": v["label"], "biome_id": v["biome_id"]}
+        for k, v in LANDSCAPE_SCENERY_PRESETS.items()
+    ]
+
+
+def resolve_world_scenery_biome(lat, lon, world=None):
+    """Resolve active biome from GPS coordinates or explicit `world['scenery_override']` landscape preset."""
+    preset_id = str((world or {}).get("scenery_override") or "auto_regional").strip().lower()
+    preset = LANDSCAPE_SCENERY_PRESETS.get(preset_id)
+    if preset and preset.get("biome_id") and preset["biome_id"] in US_BIOMES:
+        base = dict(US_BIOMES[preset["biome_id"]])
+        tp = dict(base.get("terrain_profile") or {})
+        tp["relief_amp_m"] = round(float(tp.get("relief_amp_m", 16.0)) * float(preset.get("relief_mult", 1.0)), 2)
+        base["terrain_profile"] = tp
+        base["scenery_preset"] = preset_id
+        base["scenery_label"] = preset["label"]
+        return base
+    base = dict(classify_us_biome(lat, lon))
+    base["scenery_preset"] = "auto_regional"
+    base["scenery_label"] = base["label"]
+    return base
+
+
+def build_terrain_params(olat, olon, biome, relief_scale=1.0, base_asl_m=None):
+    """Deterministic continuous 3D terrain parameters shared 1:1 between Python and Three.js `world.js`."""
+    tp = (biome or {}).get("terrain_profile") or {}
+    r_scale = max(0.0, min(3.0, float(relief_scale if relief_scale is not None else 1.0)))
+    amp = round(float(tp.get("relief_amp_m", 14.0)) * r_scale, 3)
+    sx = round((round(float(olat), 3) * 137.5) % 1000.0, 3)
+    sz = round((round(float(olon), 3) * 193.7) % 1000.0, 3)
+    asl = float(base_asl_m) if base_asl_m is not None else float((biome or {}).get("base_elevation_asl_m", 18.0))
+    return {
+        "amp": amp,
+        "relief_scale": round(r_scale, 2),
+        "hill_freq": float(tp.get("hill_freq", 0.0039)),
+        "ridge_sharpness": float(tp.get("ridge_sharpness", 0.22)),
+        "terrace_strength": float(tp.get("terrace_strength", 0.08)),
+        "min_y_m": round(float(tp.get("min_y_m", -1.4)) * min(1.5, max(0.4, r_scale)), 2),
+        "snowline_y_m": float(tp.get("snowline_y_m", 999.0)),
+        "rock_slope_thresh": float(tp.get("rock_slope_thresh", 0.28)),
+        "seed_x": sx,
+        "seed_z": sz,
+        "base_asl_m": round(asl, 1),
+        "ground_primary": (biome or {}).get("ground_primary", "#3d6b38"),
+        "ground_secondary": (biome or {}).get("ground_secondary", "#5c8549"),
+        "ground_soil": (biome or {}).get("ground_soil", "#c4b08b"),
+        "shore_color": tp.get("shore_color", "#dfd0b2"),
+        "upland_color": tp.get("upland_color", "#5c8549"),
+        "rock_color": tp.get("rock_color", "#6b7280"),
+        "snow_color": tp.get("snow_color", "#f8fafc"),
+    }
+
+
+def sample_terrain_elevation(wx, wz, terrain_params):
+    """Evaluate continuous 3D ground elevation `y` (meters relative to local ground datum) at world `(wx, wz)`.
+    Zero chunk-boundary seams because height depends purely on global `(wx, wz)` + `terrain_params`."""
+    tp = terrain_params or {}
+    amp = float(tp.get("amp", 0.0))
+    if amp <= 0.01:
+        return 0.0
+    x = float(wx)
+    z = float(wz)
+    freq = float(tp.get("hill_freq", 0.0039))
+    u = (x + float(tp.get("seed_x", 0.0))) * freq
+    v = (z + float(tp.get("seed_z", 0.0))) * freq
+
+    h1 = math.sin(u) * math.cos(v * 0.88) + 0.55 * math.sin(u * 0.62 + v * 0.74)
+    h2 = 0.48 * math.sin(u * 2.35 + 1.1) * math.cos(v * 2.15 - 0.7) + 0.24 * math.cos((u - v) * 3.1)
+    h3 = 0.14 * math.sin(u * 5.2 + v * 4.1)
+
+    ridge_blend = float(tp.get("ridge_sharpness", 0.22))
+    ridge = (1.0 - abs(math.sin(u * 1.45 - v * 1.15))) * 2.0 - 1.0
+    raw = (h1 * 0.58 + h2 * 0.72 + h3 * 0.50) * (1.0 - ridge_blend) + ridge * ridge_blend
+
+    terrace = float(tp.get("terrace_strength", 0.0))
+    if terrace > 0.01:
+        steps = 3.5
+        scaled = raw * steps
+        fl = math.floor(scaled)
+        frac = scaled - fl
+        terraced = (fl + 0.5 * (1.0 - math.cos(math.pi * frac))) / steps
+        raw = raw * (1.0 - terrace) + terraced * terrace
+
+    plaza_atten = 0.55 + 0.45 * min(1.0, math.hypot(x, z) / 48.0)
+    y = (raw * 0.5 + 0.36) * amp * plaza_atten
+    min_y = float(tp.get("min_y_m", -1.5))
+    return round(max(min_y, y), 3)
+
+
+def build_chunk_elevation_grid(cx, cz, terrain_params, subdivisions=16):
+    """Sample a `(subdivisions+1) x (subdivisions+1)` seamless 3D terrain heightfield covering a 320m chunk."""
+    subs = max(4, min(32, int(subdivisions)))
+    half = CHUNK_SIZE_M * 0.5
+    step = CHUNK_SIZE_M / float(subs)
+    rows = []
+    min_y = 1e9
+    max_y = -1e9
+    for rz in range(subs + 1):
+        wz = (cz - half) + rz * step
+        row = []
+        for rx in range(subs + 1):
+            wx = (cx - half) + rx * step
+            hy = round(sample_terrain_elevation(wx, wz, terrain_params), 2)
+            if hy < min_y:
+                min_y = hy
+            if hy > max_y:
+                max_y = hy
+            row.append(hy)
+        rows.append(row)
+    center_y = round(sample_terrain_elevation(cx, cz, terrain_params), 2)
+    return {
+        "subdivisions": subs,
+        "step_m": round(step, 2),
+        "min_y_m": round(min_y, 2),
+        "max_y_m": round(max_y, 2),
+        "relief_span_m": round(max_y - min_y, 2),
+        "center_y_m": center_y,
+        "base_asl_m": terrain_params.get("base_asl_m", 18.0),
+        "heights": rows,
+    }
+
+
+def set_world_scenery(world, preset_id="auto_regional", relief_scale=None):
+    """Switch active 3D world landscape scenery preset and/or terrain elevation relief multiplier."""
+    pid = str(preset_id or "auto_regional").strip().lower()
+    if pid not in LANDSCAPE_SCENERY_PRESETS:
+        pid = "auto_regional"
+    world["scenery_override"] = pid
+    if relief_scale is not None:
+        try:
+            world["terrain_relief_scale"] = round(max(0.0, min(2.6, float(relief_scale))), 2)
+        except (TypeError, ValueError):
+            pass
+    else:
+        world.setdefault("terrain_relief_scale", 1.0)
+    geo = world.get("geo_anchor") or world_sim.default_geo_anchor()
+    biome = resolve_world_scenery_biome(geo.get("origin_lat", 25.765), geo.get("origin_lon", -80.1918), world=world)
+    world["active_biome"] = {
+        "id": biome["id"],
+        "label": biome["label"],
+        "scenery_preset": pid,
+        "scenery_label": biome.get("scenery_label", biome["label"]),
+        "terrain_relief_scale": world.get("terrain_relief_scale", 1.0),
+    }
+    megaworld_storage.ram_cache_invalidate_prefix("")
+    return {
+        "scenery_preset": pid,
+        "terrain_relief_scale": world.get("terrain_relief_scale", 1.0),
+        "biome": biome,
+        "presets": list_scenery_presets(),
+    }
 
 
 def classify_us_biome(lat, lon):
@@ -294,6 +619,7 @@ def fetch_live_regional_weather(lat, lon, allow_network=True):
             cur = raw.get("current") or {}
             if cur:
                 temp_f = round(float(cur.get("temperature_2m", biome["default_temp_f"])), 1)
+                elev_asl = round(float(raw.get("elevation", biome.get("base_elevation_asl_m", 18.0))), 1)
                 rain_mm = float(cur.get("rain") or cur.get("precipitation") or 0.0)
                 snow_cm = float(cur.get("snowfall") or 0.0)
                 clouds = int(float(cur.get("cloud_cover") or 20))
@@ -322,6 +648,7 @@ def fetch_live_regional_weather(lat, lon, allow_network=True):
                     "snowfall_cm": round(snow_cm, 2),
                     "is_day": is_day,
                     "road_wetness": wet,
+                    "elevation_asl_m": elev_asl,
                     "condition_label": cond,
                     "fetched_at": now,
                 }
@@ -349,6 +676,7 @@ def fetch_live_regional_weather(lat, lon, allow_network=True):
         "snowfall_cm": 0.0,
         "is_day": True,
         "road_wetness": 0.35 if w_mode == "overcast" else 0.10,
+        "elevation_asl_m": float(biome.get("base_elevation_asl_m", 18.0)),
         "condition_label": f"{temp_f}°F · {biome['label'].split('(')[0].strip()}",
         "fetched_at": now,
     }
@@ -1332,13 +1660,23 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     cx = round(ix_i * CHUNK_SIZE_M, 2)
     cz = round(iz_i * CHUNK_SIZE_M, 2)
     clat, clon = world_sim.xz_to_latlon(cx, cz, olat, olon)
-    biome = classify_us_biome(clat, clon)
-    world["active_biome"] = {"id": biome["id"], "label": biome["label"]}
+    biome = resolve_world_scenery_biome(clat, clon, world=world)
+    scenery_tag = str(world.get("scenery_override") or "auto_regional")
+    relief_scale = float(world.get("terrain_relief_scale", 1.0))
+    base_asl = (world.get("live_weather") or {}).get("elevation_asl_m", biome.get("base_elevation_asl_m", 18.0))
+    terrain_params = build_terrain_params(olat, olon, biome, relief_scale=relief_scale, base_asl_m=base_asl)
+    world["active_biome"] = {
+        "id": biome["id"],
+        "label": biome["label"],
+        "scenery_preset": scenery_tag,
+        "scenery_label": biome.get("scenery_label", biome["label"]),
+        "terrain_relief_scale": relief_scale,
+    }
     chunk_key = f"{round(olat, 4)}_{round(olon, 4)}_{ix_i}_{iz_i}"
     mode_tag = "fast" if str(delivery_mode).lower() == "fast" else "ultra"
     homes_count = len(megaworld_storage._homes_state.get("homes") or [])
     bldg_rev = len(world.get("buildings") or [])
-    ram_key = f"{chunk_key}:{mode_tag}:{homes_count}:{bldg_rev}"
+    ram_key = f"{chunk_key}:{mode_tag}:{homes_count}:{bldg_rev}:{scenery_tag}:{round(relief_scale, 2)}"
     use_default_vault = (CHUNKS_DIR == megaworld_storage.CHUNKS_VAULT_DIR)
     if use_default_vault:
         hit = megaworld_storage.ram_cache_get_chunk(ram_key)
@@ -1480,7 +1818,40 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         ov = overrides.get(b["id"])
         if isinstance(ov, dict):
             b = {**b, **{k: ov[k] for k in ("height_m", "wall_color", "roof_color", "name") if k in ov}}
+        else:
+            b = dict(b)
+        bcx, bcz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
+        b_gy = sample_terrain_elevation(bcx, bcz, terrain_params)
+        fp = b.get("footprint") or []
+        min_corner_y = min((sample_terrain_elevation(pt[0], pt[1], terrain_params) for pt in fp[:8]), default=b_gy)
+        b["ground_y"] = round(b_gy, 2)
+        b["foundation_h"] = round(max(1.2, (b_gy - min_corner_y) + 1.4), 2)
         out_buildings.append(b)
+
+    elevated_roads = []
+    for rd in roads_list:
+        rd_copy = dict(rd)
+        pts = rd_copy.get("points") or rd_copy.get("pts") or []
+        pts_3d = []
+        max_grade = 0.0
+        prev = None
+        for pt in pts:
+            px, pz = float(pt[0]), float(pt[1])
+            py = round(sample_terrain_elevation(px, pz, terrain_params), 2)
+            pts_3d.append([px, pz, py])
+            if prev is not None:
+                horiz = math.hypot(px - prev[0], pz - prev[1])
+                if horiz >= 1.0:
+                    gr = abs(py - prev[2]) / horiz * 100.0
+                    if gr > max_grade:
+                        max_grade = gr
+            prev = (px, pz, py)
+        rd_copy["pts_3d"] = pts_3d
+        rd_copy["max_grade_pct"] = round(max_grade, 1)
+        elevated_roads.append(rd_copy)
+    roads_list = elevated_roads
+
+    elev_grid = build_chunk_elevation_grid(cx, cz, terrain_params, subdivisions=16 if mode_tag == "ultra" else 8)
 
     flora_out = geom_data.get("flora") or []
     wobjs_out = geom_data.get("world_objects") or []
@@ -1501,6 +1872,9 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "source": geom_data.get("source"),
         "vault_root": str(megaworld_storage.MEGAWORLD_ROOT),
         "biome": biome,
+        "terrain_params": terrain_params,
+        "elevation": elev_grid,
+        "scenery_presets": list_scenery_presets(),
         "aerial_tiles": tiles,
         "buildings": out_buildings,
         "roads": roads_list,
@@ -1550,7 +1924,10 @@ def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, deliver
     unchanged_keys = []
     active_biome = None
     for ix_c, iz_c, fut in futures:
-        chk = fut.result(timeout=12.0)
+        try:
+            chk = fut.result(timeout=4.5)
+        except Exception:
+            chk = stream_chunk(world, ix_c, iz_c, live_osm=False, delivery_mode=delivery_mode)
         if not active_biome and chk.get("biome"):
             active_biome = chk["biome"]
         ck = chk["chunk_key"]
@@ -1588,6 +1965,9 @@ def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, deliver
         "elapsed_ms": elapsed_ms,
         "cpu_workers": megaworld_storage._HW_SPEC["worker_threads"],
         "biome": active_biome,
+        "scenery_presets": list_scenery_presets(),
+        "scenery_override": world.get("scenery_override", "auto_regional"),
+        "terrain_relief_scale": world.get("terrain_relief_scale", 1.0),
         "live_weather": live_wx,
         "chunks": chunks_out,
         "unchanged": unchanged_keys,

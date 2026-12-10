@@ -331,9 +331,12 @@ def cpu_overflow_lanes(cfg, p=None):
     ram_free_gb = (mem.get("ram_free") or 0) / GB
     if not _opt(cfg, "cpu_small_concurrent", True):
         return 0
-    by_threads = max(1, min(6, threads // 4))
-    by_ram = max(1, int(max(0.0, ram_free_gb - 8.0) // 3.0)) if ram_free_gb else by_threads
-    return max(1, min(6, by_threads, by_ram))
+    cap = 8 if max_flow_enabled(cfg) else 6
+    div = 3 if max_flow_enabled(cfg) else 4
+    by_threads = max(1, min(cap, threads // div))
+    ram_step = 2.5 if max_flow_enabled(cfg) else 3.0
+    by_ram = max(1, int(max(0.0, ram_free_gb - 6.0) // ram_step)) if ram_free_gb else by_threads
+    return max(1, min(cap, by_threads, by_ram))
 
 
 def max_limits_ceiling(cfg, p=None):
@@ -343,10 +346,10 @@ def max_limits_ceiling(cfg, p=None):
     if not max_flow_enabled(cfg):
         return {"total": STD_MAX_AGENTS, "local": parallel}
     cpu_lanes = cpu_overflow_lanes(cfg, p)
-    staged = min(6, max(2, parallel))
+    staged = min(8, max(4, parallel * 2))
     return {
         "total": FLOW_MAX_AGENTS,
-        "local": min(FLOW_MAX_AGENTS, max(parallel, parallel + cpu_lanes + staged, parallel * 4)),
+        "local": min(FLOW_MAX_AGENTS, max(16, parallel, parallel + cpu_lanes + staged, parallel * 4)),
     }
 
 
@@ -375,15 +378,15 @@ def limits(cfg, p=None):
         total = fixed("total", _opt(cfg, "concurrency"))      # the setting's old name
     if total is None:
         if flow_on:
-            # Max-Agent Flow: lightweight local/CLI workers share Hot-RAM mmap pages (~1.5 GB commit & ~1 thread each)
-            unit = int(1.5 * GB)
-            by = {"threads": max(2, p["threads"])}
+            # Max-Agent Flow: lightweight local/CLI workers share Hot-RAM mmap pages (~1.0 GB commit & async I/O threads)
+            unit = int(1.0 * GB)
+            by = {"threads": max(2, int(p["threads"] * 1.5))}
             if mem["commit_limit"]:
                 by["committed memory"] = int(mem["commit_free"] / unit)
                 by["free RAM"] = int(mem["ram_free"] / unit)
             tight = min(by, key=by.get)
             total = max(2, min(FLOW_MAX_AGENTS, by[tight]))
-            why["total"] = f"max-agent flow (limited by {tight})"
+            why["total"] = f"max-agent flow (ceiling {FLOW_MAX_AGENTS}, limited by {tight})"
         else:
             # An agent process, its tools and a sealed build want about two threads and 2 GB of commit each.
             by = {"threads": p["threads"] // 2}
@@ -394,7 +397,7 @@ def limits(cfg, p=None):
             total = max(2, min(STD_MAX_AGENTS, by[tight]))
             why["total"] = f"limited by {tight}"
     out = {"total": total}
-    cli_caps = (("claude", 10 if flow_on else 6), ("gemini", 8 if flow_on else 4))
+    cli_caps = (("claude", 12 if flow_on else 6), ("gemini", 10 if flow_on else 4))
     for key, cap in cli_caps:
         n = fixed(key, want.get(key))
         if n is None:
@@ -405,7 +408,7 @@ def limits(cfg, p=None):
         par = p["ollama"]["parallel"]
         if flow_on:
             cpu_l = cpu_overflow_lanes(cfg, p)
-            staged = min(4, max(2, par))
+            staged = min(8, max(4, par * 2))
             n = min(total, par + cpu_l + staged)
             why["local"] = (
                 f"{n} concurrent local agents ({par} GPU VRAM slots + {cpu_l} CPU lanes + {staged} Hot-RAM staged)"

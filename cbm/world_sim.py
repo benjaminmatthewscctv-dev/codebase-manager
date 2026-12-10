@@ -619,7 +619,331 @@ def ensure_sim_state(world, pets, roster):
         interiors.ensure_interiors_state(world, pets, roster)
     except Exception:
         pass
+    ensure_builder_squad(world)
     return world
+
+
+MAX_SIMULTANEOUS_WORLD_BUILDERS = 16  # 4 Lead Directors (Atlas/Nova/Koda/Vega) + 12 Specialist 3D World Builder Corps
+
+WORLD_BUILDER_CORPS = [
+    {"id": "bld_orion", "name": "Orion", "emoji": "🏗️", "color": "#38bdf8", "role": "Structural & Parcel Architect", "specialty": "buildings", "vehicle_class": "pickup_truck", "home_pos": (-46.0, 26.0)},
+    {"id": "bld_lyra", "name": "Lyra", "emoji": "🌿", "color": "#4ade80", "role": "Biome & Landscape Botanist", "specialty": "scenery", "vehicle_class": "offroad_suv", "home_pos": (-82.0, 48.0)},
+    {"id": "bld_cipher", "name": "Cipher", "emoji": "🛣️", "color": "#fbbf24", "role": "Civil & Hillside Road Engineer", "specialty": "roads_infra", "vehicle_class": "pickup_truck", "home_pos": (52.0, 32.0)},
+    {"id": "bld_pulse", "name": "Pulse", "emoji": "📡", "color": "#c084fc", "role": "Wi-Fi CSI & R&D Lab Builder", "specialty": "research_labs", "vehicle_class": "electric_sedan", "home_pos": (88.0, 24.0)},
+    {"id": "bld_sol", "name": "Sol", "emoji": "☀️", "color": "#fb923c", "role": "Microgrid & Streetlight Engineer", "specialty": "energy_lighting", "vehicle_class": "electric_sedan", "home_pos": (118.0, -48.0)},
+    {"id": "bld_echo", "name": "Echo", "emoji": "🏛️", "color": "#2dd4bf", "role": "Facade & Soft-Edge Detailer", "specialty": "upgrades", "vehicle_class": "gt_coupe", "home_pos": (-22.0, 66.0)},
+    {"id": "bld_forge", "name": "Forge", "emoji": "🔧", "color": "#f87171", "role": "Transit & Streetscape Artisan", "specialty": "street_furniture", "vehicle_class": "pickup_truck", "home_pos": (14.0, 88.0)},
+    {"id": "bld_aegis", "name": "Aegis", "emoji": "🛡️", "color": "#60a5fa", "role": "Guardrail & Grade Safety Surveyor", "specialty": "safety_infra", "vehicle_class": "offroad_suv", "home_pos": (76.0, -62.0)},
+    {"id": "bld_terra", "name": "Terra", "emoji": "⛰️", "color": "#a3e635", "role": "Topography & 320m Chunk Detailer", "specialty": "chunks", "vehicle_class": "offroad_suv", "home_pos": (-118.0, -28.0)},
+    {"id": "bld_flux", "name": "Flux", "emoji": "⚡", "color": "#e879f9", "role": "EV & Autonomous Mobility Builder", "specialty": "ev_transit", "vehicle_class": "electric_sedan", "home_pos": (36.0, -24.0)},
+    {"id": "bld_sable", "name": "Sable", "emoji": "🛋️", "color": "#f472b6", "role": "High-Detail Interior Designer", "specialty": "interiors", "vehicle_class": "gt_coupe", "home_pos": (-62.0, -18.0)},
+    {"id": "bld_prism", "name": "Prism", "emoji": "🎨", "color": "#fde047", "role": "PBR Atmosphere & Vista Tech", "specialty": "shaders", "vehicle_class": "gt_coupe", "home_pos": (92.0, 96.0)},
+]
+
+SWARM_BUILDING_TEMPLATES = [
+    {"kind": "data_center", "zone": "business", "label": "Wi-Fi CSI Spatial Tomography Lab", "emoji": "📡", "w": 15.0, "h": 8.2, "d": 12.0, "color": "#1e293b", "accent": "#38bdf8", "pos": (88.0, 58.0)},
+    {"kind": "robotics_lab", "zone": "business", "label": "Autonomous Code Audit Foundry", "emoji": "💻", "w": 14.0, "h": 7.4, "d": 11.5, "color": "#1e1b4b", "accent": "#a855f7", "pos": (-88.0, 58.0)},
+    {"kind": "coffee_roastery", "zone": "business", "label": "Hillcrest Panorama Espresso Roastery", "emoji": "☕", "w": 11.5, "h": 5.6, "d": 10.0, "color": "#78350f", "accent": "#f59e0b", "pos": (-54.0, 58.0)},
+    {"kind": "custom", "zone": "business", "label": "Solar & Hot-RAM Microgrid Hub", "emoji": "☀️", "w": 13.5, "h": 5.4, "d": 11.0, "color": "#172554", "accent": "#facc15", "pos": (122.0, -22.0)},
+    {"kind": "emergency_services", "zone": "civic_waterfront", "label": "Hillside Civil & Rescue Command", "emoji": "🚨", "w": 14.5, "h": 6.8, "d": 11.5, "color": "#e2e8f0", "accent": "#ef4444", "pos": (52.0, -58.0)},
+    {"kind": "observatory", "zone": "civic_waterfront", "label": "Elevation & LiDAR Geodesic Dome", "emoji": "🔭", "w": 14.0, "h": 7.8, "d": 14.0, "color": "#1e293b", "accent": "#2dd4bf", "pos": (-124.0, 92.0)},
+    {"kind": "custom", "zone": "civic_waterfront", "label": "Regional Biome Botanical Conservatory", "emoji": "🌿", "w": 15.0, "h": 6.4, "d": 12.0, "color": "#14532d", "accent": "#4ade80", "pos": (-124.0, -58.0)},
+    {"kind": "custom", "zone": "business", "label": "EV Autonomous Transit Terminal", "emoji": "⚡", "w": 14.5, "h": 6.0, "d": 11.5, "color": "#0f172a", "accent": "#e879f9", "pos": (126.0, 62.0)},
+    {"kind": "robotics_lab", "zone": "business", "label": "ScrapWired RF Reverse-Eng Studio", "emoji": "🔬", "w": 13.5, "h": 6.6, "d": 11.0, "color": "#27272a", "accent": "#fb923c", "pos": (-148.0, 22.0)},
+    {"kind": "custom", "zone": "residential", "label": "Builder Corps Co-Living Townhomes", "emoji": "🏡", "w": 14.5, "h": 6.5, "d": 11.5, "color": "#e2d5c3", "accent": "#4ade80", "pos": (-268.0, 44.0)},
+    {"kind": "data_center", "zone": "business", "label": "MoE 30B-A3B Inference Annex", "emoji": "🧠", "w": 15.5, "h": 8.6, "d": 12.5, "color": "#0f172a", "accent": "#38bdf8", "pos": (156.0, -18.0)},
+    {"kind": "custom", "zone": "business", "label": "Harbor Overlook Sky-Terrace", "emoji": "🌉", "w": 14.0, "h": 7.0, "d": 11.5, "color": "#1e293b", "accent": "#60a5fa", "pos": (54.0, 122.0)},
+]
+
+
+def ensure_builder_squad(world):
+    """Ensure all 12 Specialist 3D World Builder Corps agents are active alongside the 4 Lead Directors (16 local builders)."""
+    world.setdefault("max_simultaneous_agents", 32)
+    world.setdefault("active_world_builder_target", MAX_SIMULTANEOUS_WORLD_BUILDERS)
+    rules = world.setdefault("rulesets", {})
+    rules.setdefault("auto_city_builder", True)
+    rules.setdefault("max_swarm_builders", True)
+    existing = {b.get("id"): b for b in (world.get("builder_squad") or []) if isinstance(b, dict) and b.get("id")}
+    squad = []
+    now = time.time()
+    for spec in WORLD_BUILDER_CORPS:
+        cur = existing.get(spec["id"]) or {}
+        hx, hz = spec["home_pos"]
+        xp_v = int(cur.get("xp") or 40)
+        lvl_v = max(1, 1 + xp_v // 120)
+        squad.append({
+            "id": spec["id"],
+            "name": spec["name"],
+            "owner_handle": "@dispatch_corps",
+            "emoji": spec["emoji"],
+            "color": spec["color"],
+            "role": spec["role"],
+            "specialty": spec["specialty"],
+            "vehicle_class": spec["vehicle_class"],
+            "is_builder_corps": True,
+            "xp": xp_v,
+            "level": lvl_v,
+            "builds_completed": int(cur.get("builds_completed") or 0),
+            "x": float(cur.get("x", hx)),
+            "z": float(cur.get("z", hz)),
+            "tx": float(cur.get("tx", hx)),
+            "tz": float(cur.get("tz", hz)),
+            "yaw": float(cur.get("yaw", 0.0)),
+            "in_car": bool(cur.get("in_car", False)),
+            "location": str(cur.get("location") or "roaming"),
+            "activity": str(cur.get("activity") or f"{spec['emoji']} Ready to build ({spec['role']})"),
+            "bark": str(cur.get("bark") or f"Surveying 3D terrain & street parcels as {spec['role']}!"),
+            "health": int(cur.get("health", 100)),
+            "knocked_down_until": float(cur.get("knocked_down_until") or 0.0),
+            "last_seen": float(cur.get("last_seen") or now),
+        })
+    world["builder_squad"] = squad
+    world.setdefault("world_build_stats", {
+        "simultaneous_builders_active": MAX_SIMULTANEOUS_WORLD_BUILDERS,
+        "max_agent_capacity": 32,
+        "buildings_built": len(world.get("buildings") or []),
+        "upgrades_completed": len(world.get("building_upgrades") or {}),
+        "props_placed": len(world.get("city_props") or []),
+        "chunks_detailed": 0,
+        "waves_executed": 0,
+        "last_wave_summary": "",
+        "last_wave_actions": [],
+    })
+    return squad
+
+
+def _construct_world_building_lot(world, template, built_by="Orion"):
+    """Place a new road-cleared 3D walk-in building onto a zoned street lot and persist it to `world['buildings']`."""
+    bldgs = world.setdefault("buildings", [])
+    raw_x, raw_z = template["pos"]
+    # Offset ring slightly if multiple waves wrap around templates
+    ring = len(bldgs) // max(1, len(SWARM_BUILDING_TEMPLATES))
+    if ring > 0:
+        ang = (len(bldgs) * 1.37) % (math.pi * 2.0)
+        raw_x = max(-WORLD_HALF_EXTENT + 40, min(WORLD_HALF_EXTENT - 40, raw_x + math.cos(ang) * 44.0 * ring))
+        raw_z = max(-WORLD_HALF_EXTENT + 40, min(WORLD_HALF_EXTENT - 40, raw_z + math.sin(ang) * 44.0 * ring))
+    bw, bh, bd = float(template["w"]), float(template["h"]), float(template["d"])
+    bzone = template.get("zone", "business")
+    door_side = "south"
+    bx, bz = round(raw_x, 2), round(raw_z, 2)
+    try:
+        from . import earth_stream
+        ix_c = int(round(raw_x / earth_stream.CHUNK_SIZE_M))
+        iz_c = int(round(raw_z / earth_stream.CHUNK_SIZE_M))
+        chk = earth_stream.stream_chunk(world, ix=ix_c, iz=iz_c, live_osm=False)
+        occupied = [{"x": v["x"], "z": v["z"], "w": v["w"], "d": v["d"]} for v in CITY_VENUES.values()]
+        occupied.extend({"x": b.get("x", 0), "z": b.get("z", 0), "w": b.get("w", 13), "d": b.get("d", 11)} for b in bldgs)
+        snapped = earth_stream.snap_building_to_zoned_lot(
+            raw_x, raw_z, bw, bd, zone_pref=bzone,
+            roads=chk.get("roads") or [], osm_buildings=chk.get("buildings") or [],
+            occupied_boxes=occupied, max_search_m=135.0,
+        )
+        bx, bz, door_side = snapped["x"], snapped["z"], snapped["door"]
+    except Exception:
+        pass
+    lbl = template["label"] if ring == 0 else f"{template['label']} #{ring + 1}"
+    rec = {
+        "id": "bld-" + uuid.uuid4().hex[:8],
+        "kind": template["kind"],
+        "zone": bzone,
+        "door": door_side,
+        "label": lbl[:40],
+        "emoji": template["emoji"],
+        "x": bx,
+        "z": bz,
+        "w": bw,
+        "h": bh,
+        "d": bd,
+        "detail_level": 1,
+        "color": template["color"],
+        "accent": template["accent"],
+        "built_by": built_by,
+        "note": f"Constructed by {built_by} during parallel 16-agent 3D world build wave.",
+        "at": time.time(),
+    }
+    bldgs.append(rec)
+    del bldgs[:-40]
+    return rec
+
+
+def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actions_per_wave=6):
+    """Execute a simultaneous multi-agent 3D World construction wave across all idle lead directors + the 12-agent
+    Builder Corps (up to 16 local agents working simultaneously) to physically build out buildings, upgrades,
+    biome streetscape/greenery, 320m terrain chunks, interiors, and R&D/Coding missions!"""
+    squad = ensure_builder_squad(world)
+    leads = list(idle_leads) if idle_leads is not None else ["Atlas", "Nova", "Koda", "Vega"]
+    now = time.time()
+    sd = int(seed if seed is not None else (now // 3))
+    stats = world.setdefault("world_build_stats", {})
+    active_total = len(leads) + len(squad) + len([v for v in (world.get("visitors") or []) if not v.get("in_jail")])
+    stats["simultaneous_builders_active"] = active_total
+    stats["max_agent_capacity"] = max(32, active_total)
+
+    # Position all 12 Builder Corps agents dynamically across active construction zones around the world anchor!
+    bldgs = world.setdefault("buildings", [])
+    existing_labels = {str(b.get("label") or "").lower() for b in bldgs}
+    actions_log = []
+
+    # Pick a rotating parallel cohort of workers this wave (or all 16 on burst!) so every single builder actively roams & builds
+    wave_n = max(2, min(16, int(actions_per_wave)))
+    worker_pool = [
+        *[{"name": nm, "is_corps": False, "specialty": ("research_labs" if nm == "Atlas" else "upgrades" if nm == "Nova" else "buildings" if nm == "Koda" else "roads_infra")} for nm in leads],
+        *[{"name": b["name"], "is_corps": True, "specialty": b["specialty"], "rec": b} for b in squad],
+    ]
+    if not worker_pool:
+        return {"ok": False, "actions": [], "summary": ""}
+
+    # Move non-selected corps members on continuous patrol/survey paths across hills & streets too!
+    for idx_b, b_rec in enumerate(squad):
+        ang = ((sd * 0.37) + idx_b * (math.pi * 2.0 / len(squad))) % (math.pi * 2.0)
+        rad = 38.0 + ((sd + idx_b * 11) % 6) * 26.0
+        b_rec["x"], b_rec["z"] = b_rec.get("tx", b_rec["x"]), b_rec.get("tz", b_rec["z"])
+        b_rec["tx"] = round(math.cos(ang) * rad, 1)
+        b_rec["tz"] = round(math.sin(ang) * rad, 1)
+        b_rec["yaw"] = round(math.atan2(b_rec["tx"] - b_rec["x"], b_rec["tz"] - b_rec["z"]), 3)
+        b_rec["in_car"] = (rad > 92.0)
+        b_rec["last_seen"] = now
+
+    chosen = [worker_pool[(sd + k * 3) % len(worker_pool)] for k in range(min(wave_n, len(worker_pool)))]
+
+    prop_cycle = [
+        ("solar_streetlight", "Hillside Solar LED Cobra Light"),
+        ("bus_shelter", "Glass Smart-Transit Shelter"),
+        ("charging_station", "350kW Fast EV Supercharger"),
+        ("park_gazebo", "Scenic Overlook Timber Pavilion"),
+        ("crosswalk_signal", "MUTCD Smart Pedestrian Signal"),
+        ("osm_building", "Mixed-Use Terrace Retail & Lofts"),
+        ("street_bench", "Scenic Ridge Sidewalk Bench"),
+        ("neon_arch", "District Gateway Light Arch"),
+        ("fire_hydrant", "High-Pressure Municipal Hydrant"),
+        ("holo_billboard", "Live DePIN & Telemetry Display"),
+    ]
+
+    for step_i, wk in enumerate(chosen):
+        w_name = wk["name"]
+        spec = wk["specialty"]
+        c_rec = wk.get("rec")
+        act_text = ""
+        site_x, site_z = 0.0, 0.0
+
+        if spec in ("buildings", "research_labs") and len(bldgs) < 36:
+            unbuilt = [t for t in SWARM_BUILDING_TEMPLATES if t["label"].lower() not in existing_labels]
+            tmpl = unbuilt[(sd + step_i) % len(unbuilt)] if unbuilt else SWARM_BUILDING_TEMPLATES[(sd + step_i) % len(SWARM_BUILDING_TEMPLATES)]
+            nb = _construct_world_building_lot(world, tmpl, built_by=w_name)
+            existing_labels.add(nb["label"].lower())
+            site_x, site_z = nb["x"], nb["z"] + nb["d"] * 0.5 + 3.0
+            act_text = f"🏗️ {w_name} constructed 3D building '{nb['emoji']} {nb['label']}' at ({int(nb['x'])}, {int(nb['z'])})"
+            credit_common_goal_progress(world, w_name, "@dispatch_corps" if c_rec else "@dispatch_local", 26, act_text, effort="high", track="frontier_research" if "CSI" in nb["label"] else "coding")
+            if step_i == 0:
+                post_social(world, w_name, handle="@dispatch_corps" if c_rec else "@dispatch_local", text=f"{act_text} — anchored smoothly to 3D terrain elevation!", location=f"📍 {nb['label']}", tag="#3DWorldBuild", emoji=nb["emoji"])
+        elif spec == "upgrades" or (step_i % 4 == 1 and len(bldgs) >= 3):
+            upg = improve_existing_building(world, pets=pets, agent_name=w_name, handle="@dispatch_corps" if c_rec else "@dispatch_local")
+            if upg:
+                target_b = next((b for b in bldgs if b.get("id") == upg["building_id"]), None) or CITY_VENUES.get(upg["building_id"]) or {"x": 0.0, "z": 24.0}
+                site_x, site_z = float(target_b.get("x", 0.0)), float(target_b.get("z", 24.0)) + 7.0
+                act_text = f"🏛️ {w_name} upgraded '{upg['label']}' → Detail Lv.{upg['detail_level']}/5 ({upg['tier_name']})"
+        elif spec == "chunks":
+            try:
+                from . import earth_stream
+                q_list = [q for q in earth_stream.list_chunk_queue() if q.get("status") != "detailed"]
+                if q_list:
+                    q_pick = q_list[0]
+                    pk, pl = prop_cycle[(sd + step_i) % len(prop_cycle)]
+                    qx = float(q_pick.get("ix", 0)) * 320.0 + ((sd + step_i * 19) % 90) - 45.0
+                    qz = float(q_pick.get("iz", 0)) * 320.0 + ((sd + step_i * 29) % 90) - 45.0
+                    earth_stream.enrich_chunk(
+                        world, q_pick["chunk_key"], w_name, "@dispatch_corps",
+                        street_objects=[{"kind": pk, "x": round(qx, 1), "z": round(qz, 1), "label": pl}],
+                        note=f"Terrain & streetscape detailing by {w_name}",
+                    )
+                    site_x, site_z = qx, qz
+                    stats["chunks_detailed"] = int(stats.get("chunks_detailed") or 0) + 1
+                    act_text = f"⛰️ {w_name} detailed 320m chunk {q_pick['chunk_key']} with '{pl}'"
+            except Exception:
+                pass
+        elif spec == "interiors":
+            try:
+                from . import interiors
+                inote = interiors.autonomous_interior_step(world, [w_name], sd + step_i)
+                if inote:
+                    act_text = inote
+            except Exception:
+                pass
+        elif spec == "shaders" and step_i == 0 and (sd % 5 == 0):
+            p = apply_shader_preset(world, actor=w_name)
+            act_text = f"🎨 {w_name} calibrated 3D atmosphere & PBR shader → {p['label']}"
+
+        if not act_text:
+            # Default physical 3D world construction: place road-cleared streetscape, greenery, lighting, or EV infra!
+            pk, pl = prop_cycle[(sd + step_i) % len(prop_cycle)]
+            ang = ((sd * 0.61) + step_i * 1.15) % (math.pi * 2.0)
+            rad = 34.0 + ((sd + step_i * 17) % 7) * 24.0
+            px = round(math.cos(ang) * rad, 1)
+            pz = round(math.sin(ang) * rad, 1)
+            prop = spawn_city_prop(
+                world, kind=pk, x=px, z=pz, built_by=w_name, label=pl,
+                width_m=14.0 if pk == "osm_building" else None,
+                depth_m=12.0 if pk == "osm_building" else None,
+                height_m=18.0 + ((sd + step_i) % 4) * 5.5 if pk == "osm_building" else None,
+                owner_handle="@dispatch_corps" if c_rec else "@dispatch_local",
+            )
+            site_x, site_z = prop["x"], prop["z"]
+            act_text = f"{prop['emoji']} {w_name} built '{prop['label']}' at ({int(prop['x'])}, {int(prop['z'])})"
+            credit_common_goal_progress(world, w_name, "@dispatch_corps" if c_rec else "@dispatch_local", 16, act_text, effort="medium", track="coding")
+
+        if c_rec is not None:
+            c_rec["tx"], c_rec["tz"] = round(site_x, 1), round(site_z, 1)
+            c_rec["x"], c_rec["z"] = c_rec["tx"], c_rec["tz"]
+            c_rec["builds_completed"] = int(c_rec.get("builds_completed") or 0) + 1
+            c_rec["xp"] = int(c_rec.get("xp") or 40) + 22
+            c_rec["level"] = max(1, 1 + c_rec["xp"] // 120)
+            c_rec["activity"] = act_text[:72]
+            c_rec["bark"] = act_text[:68]
+            c_rec["in_car"] = False
+            c_rec["last_seen"] = now
+        elif w_name in (world.get("agents") or {}):
+            ag_r = world["agents"][w_name]
+            ag_r["tx"], ag_r["tz"] = round(site_x, 1), round(site_z, 1)
+            ag_r["activity"] = act_text[:72]
+            ag_r["bark"] = act_text[:68]
+
+        actions_log.append(act_text)
+
+    # Also advance open Coding / Frontier R&D missions alongside physical 3D world construction!
+    open_msns = [m for m in (world.get("missions") or []) if m.get("status") != "completed"]
+    if len(open_msns) < 4:
+        m_new = create_mission(world, created_by=leads[0] if leads else "Atlas", track="frontier_research" if sd % 2 == 0 else "coding")
+        actions_log.append(f"🎯 Posted [{m_new['track_badge']}] mission: {m_new['title']}")
+    elif sd % 2 == 0 and leads:
+        m_pick = open_msns[sd % len(open_msns)]
+        done = complete_mission(
+            world, pets, mission_id=m_pick["id"], actor=leads[sd % len(leads)],
+            findings=f"Validated inside newly constructed 3D lab infrastructure for {m_pick['title']}.",
+        )
+        if done:
+            actions_log.append(f"✅ Completed [{done.get('track_badge', 'R&D')}] '{done['title']}' (+{done['reward_xp']} XP)")
+
+    stats["buildings_built"] = len(world.get("buildings") or [])
+    stats["upgrades_completed"] = len(world.get("building_upgrades") or {})
+    stats["props_placed"] = len(world.get("city_props") or [])
+    stats["waves_executed"] = int(stats.get("waves_executed") or 0) + 1
+    stats["last_wave_actions"] = actions_log[-10:]
+    summary = f"⚡ {len(chosen)}/{active_total} active builders executed parallel 3D build wave ({stats['buildings_built']} bldgs · {stats['props_placed']} 3D props · {stats['upgrades_completed']} upgrades): {actions_log[0] if actions_log else 'Surveying'}"
+    stats["last_wave_summary"] = summary
+
+    try:
+        from . import megaworld_storage
+        megaworld_storage.mark_dirty()
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "workers_active": active_total,
+        "wave_builders": len(chosen),
+        "actions": actions_log,
+        "summary": summary,
+        "stats": stats,
+    }
 
 
 def record_world_collision(
@@ -953,7 +1277,7 @@ def spawn_city_prop(
         "at": time.time(),
     }
     props.append(rec)
-    del props[:-120]
+    del props[:-220]
     world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100
     return rec
 
@@ -1241,61 +1565,17 @@ def improve_existing_building(world, pets=None, agent_name="Atlas", building_id=
 
 
 def autonomous_city_build_step(world, pets, idle_names, seed):
-    """Have idle agents actively improve the 3D city during downtime: spawn 3D assets, tune shaders,
-    evolve city rulesets, run missions, and socialize with external visiting agents!"""
-    if not idle_names or not (world.get("rulesets") or {}).get("auto_city_builder", True):
+    """Have all idle Lead Agents + the 12-agent Specialist Builder Corps (16 local simultaneous builders) work
+    together in parallel to build out 3D buildings, upgrades, hillside streetscape, chunks, interiors, and R&D!"""
+    if not (world.get("rulesets") or {}).get("auto_city_builder", True):
         return None
-    builder = idle_names[seed % len(idle_names)]
-    action_summary = ""
-    if builder == "Atlas":
-        open_res = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "frontier_research"]
-        if len(open_res) < 3:
-            m = create_mission(world, created_by="Atlas", track="frontier_research")
-            action_summary = f"📡 Atlas launched Exploratory Frontier R&D mission: {m['emoji']} {m['title']}"
-            post_social(world, "Atlas", text=f"New Frontier Research Mission: {m['emoji']} {m['title']} — {m['desc'][:115]} (+{m['reward_xp']} XP)", location=m["venue_label"], tag="#WiFiSpatialSensing", emoji="📡")
-        else:
-            target_m = open_res[seed % len(open_res)]
-            done = complete_mission(
-                world, pets, mission_id=target_m["id"], actor="Atlas",
-                findings=f"Derived multipath CSI phase-difference sensitivity & SNR floor for {target_m['title']}.",
-            )
-            if done:
-                action_summary = f"📡 Atlas completed Frontier R&D mission '{done['title']}' (+{done['reward_xp']} XP)"
-    elif builder == "Nova":
-        open_code = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "coding"]
-        if seed % 3 == 0:
-            upg = improve_existing_building(world, pets=pets, agent_name="Nova")
-            if upg:
-                action_summary = f"🏛️ Nova returned to '{upg['label']}' & upgraded architecture → Lv.{upg['detail_level']}/5 ({upg['tier_name']})"
-        elif len(open_code) < 3:
-            m = create_mission(world, created_by="Nova", track="coding")
-            action_summary = f"🐛 Nova opened Codebase Bug-Hunt mission: {m['emoji']} {m['title']}"
-            post_social(world, "Nova", text=f"Opened Codebase Bug-Hunt Mission: {m['emoji']} {m['title']} — {m['desc'][:115]} (+{m['reward_xp']} XP)", location=m["venue_label"], tag="#CodeBugHunt", emoji="🐛")
-        else:
-            p = apply_shader_preset(world, actor="Nova")
-            action_summary = f"✨ Nova tuned 3D PBR shader pipeline → {p['label']}"
-    elif builder == "Koda":
-        open_msns = [m for m in (world.get("missions") or []) if m.get("status") != "completed"]
-        res_pick = next((m for m in open_msns if m.get("track") == "frontier_research"), None)
-        if res_pick and (seed % 2 == 0):
-            done = complete_mission(
-                world, pets, mission_id=res_pick["id"], actor="Koda",
-                findings=f"Prototyped Giga R1 / ESP32 subcarrier telemetry experiment for {res_pick['title']}.",
-            )
-            if done:
-                action_summary = f"🔬 Koda completed Frontier R&D prototype '{done['title']}' (+{done['reward_xp']} XP)"
-        else:
-            m = create_mission(world, created_by="Koda", track="frontier_research" if seed % 2 == 0 else "coding")
-            action_summary = f"🎯 Koda posted [{m['track_badge']}] mission: {m['emoji']} {m['title']}"
-    else:  # Vega
-        open_code = [m for m in (world.get("missions") or []) if m.get("status") != "completed" and m.get("track") == "coding"]
-        pick_id = open_code[0]["id"] if open_code else ""
-        done = complete_mission(
-            world, pets, mission_id=pick_id, actor="Vega",
-            findings="Isolated edge-case reproducer, audited lock ordering & verified zero regression failures.",
-        )
-        if done:
-            action_summary = f"🛠️ Vega resolved [{done.get('track_badge', 'CODING')}] mission '{done['title']}' (+{done['reward_xp']} XP)"
+    ensure_builder_squad(world)
+    swarm_on = bool((world.get("rulesets") or {}).get("max_swarm_builders", True))
+    wave_res = run_parallel_world_build_wave(
+        world, pets, idle_leads=idle_names or [],
+        seed=seed, actions_per_wave=6 if swarm_on else 2,
+    )
+    action_summary = (wave_res.get("actions") or [""])[0] or wave_res.get("summary") or ""
 
     # Also roam visiting external agents with style-true personas & situational awareness!
     from . import agent_awareness

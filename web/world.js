@@ -363,6 +363,10 @@
     autoRegionalWeather: true,
     deliveryMode: (typeof location !== 'undefined' && (location.port === '8775' || (location.hostname && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' && !location.hostname.startsWith('192.168.') && !location.hostname.startsWith('10.')))) ? 'fast' : 'ultra',
     activeBiome: { id: 'subtropical_coastal', label: '🌴 Subtropical Coastal & Gulf (FL / Gulf Coast)', ground_primary: '#3d6b38', ground_secondary: '#5c8549', ground_soil: '#d9cdb4', lot_residential: '#45733d', lot_commercial: '#8e98a4', sidewalk_color: '#b8b4a8', asphalt_color: '#20252f', horizon_type: 'coastal_bay', horizon_color: '#0ea5e9', arch_style: 'coastal_deco' },
+    terrainParams: null,
+    sceneryOverride: 'auto_regional',
+    terrainReliefScale: 1.0,
+    sceneryPresets: [],
     liveWeather: null,
     browserCacheStats: { supported: true, chunks: 0, tiles: 0, bytes: 0, hits: 0, lastStreamMs: 0, unchangedHits: 0 },
     renderStats: { drawCalls: 0, triangles: 0, lod0Chunks: 0, lod1Chunks: 0, culledChunks: 0 },
@@ -382,8 +386,12 @@
     onlineLobby: { online_count: 0, players: [], recent_teleports: [] }, storageInfo: null,
     topTeleportDraft: '', homeAddrDraft: '', homeStylePick: 'modern_craftsman', homeCarPick: 'electric_sedan', homeStoriesPick: '2', homePoolPick: false,
     roamBroadcastTimer: 0,
-    dynamicSig: '', propsSig: '', decorSig: '', missionSig: '', visitorSig: '',
+    dynamicSig: '', propsSig: '', decorSig: '', missionSig: '', visitorSig: '', builderSig: '',
     visitorMeshes: {},
+    builderGroup: null,
+    builderMeshes: {},
+    builderSquad: [],
+    worldBuildStats: null,
     raf: 0, lastTs: 0, keys: {},
     // Mobile Multi-Touch Analog Thumbstick + Simultaneous Pan / Pinch-Zoom / Tilt / Orbit
     joyTouchId: null, joyOrigin: { x: 0, y: 0 }, joyVec: { x: 0, y: 0 }, joyKnobEl: null,
@@ -759,10 +767,162 @@
     return g;
   }
 
+  // Continuous 3D Ground Terrain Elevation & Slope Engine (1:1 identical math to Python earth_stream.sample_terrain_elevation — zero chunk seams!)
+  function getEffectiveTerrainParams() {
+    if (world.terrainParams && typeof world.terrainParams.amp === 'number') {
+      return world.terrainParams;
+    }
+    const bio = world.activeBiome || {};
+    const tp = bio.terrain_profile || {};
+    const rScale = typeof world.terrainReliefScale === 'number' ? world.terrainReliefScale : 1.0;
+    const olat = Number((world.geoAnchor && world.geoAnchor.origin_lat) ?? 25.765);
+    const olon = Number((world.geoAnchor && world.geoAnchor.origin_lon) ?? -80.1918);
+    const sx = (((Math.round(olat * 1000) / 1000) * 137.5) % 1000 + 1000) % 1000;
+    const sz = (((Math.round(olon * 1000) / 1000) * 193.7) % 1000 + 1000) % 1000;
+    return {
+      amp: (Number(tp.relief_amp_m) ?? 12.0) * rScale,
+      relief_scale: rScale,
+      hill_freq: Number(tp.hill_freq) || 0.0039,
+      ridge_sharpness: Number(tp.ridge_sharpness) ?? 0.22,
+      terrace_strength: Number(tp.terrace_strength) ?? 0.08,
+      min_y_m: (Number(tp.min_y_m) ?? -1.4) * Math.min(1.5, Math.max(0.4, rScale)),
+      snowline_y_m: Number(tp.snowline_y_m) || 999.0,
+      rock_slope_thresh: Number(tp.rock_slope_thresh) || 0.28,
+      seed_x: sx,
+      seed_z: sz,
+      base_asl_m: Number((world.liveWeather && world.liveWeather.elevation_asl_m) ?? bio.base_elevation_asl_m ?? 18.0),
+      ground_primary: bio.ground_primary || '#3d6b38',
+      ground_secondary: bio.ground_secondary || '#5c8549',
+      ground_soil: bio.ground_soil || '#c4b08b',
+      shore_color: tp.shore_color || '#dfd0b2',
+      upland_color: tp.upland_color || '#5c8549',
+      rock_color: tp.rock_color || '#6b7280',
+      snow_color: tp.snow_color || '#f8fafc',
+    };
+  }
+
+  function getTerrainHeight(wx, wz) {
+    const tp = getEffectiveTerrainParams();
+    const amp = Number(tp.amp) || 0;
+    if (amp <= 0.01) return 0;
+    const x = Number(wx) || 0;
+    const z = Number(wz) || 0;
+    const freq = Number(tp.hill_freq) || 0.0039;
+    const u = (x + (Number(tp.seed_x) || 0)) * freq;
+    const v = (z + (Number(tp.seed_z) || 0)) * freq;
+
+    const h1 = Math.sin(u) * Math.cos(v * 0.88) + 0.55 * Math.sin(u * 0.62 + v * 0.74);
+    const h2 = 0.48 * Math.sin(u * 2.35 + 1.1) * Math.cos(v * 2.15 - 0.7) + 0.24 * Math.cos((u - v) * 3.1);
+    const h3 = 0.14 * Math.sin(u * 5.2 + v * 4.1);
+
+    const ridgeBlend = Number(tp.ridge_sharpness) ?? 0.22;
+    const ridge = (1.0 - Math.abs(Math.sin(u * 1.45 - v * 1.15))) * 2.0 - 1.0;
+    let raw = (h1 * 0.58 + h2 * 0.72 + h3 * 0.50) * (1.0 - ridgeBlend) + ridge * ridgeBlend;
+
+    const terrace = Number(tp.terrace_strength) || 0;
+    if (terrace > 0.01) {
+      const steps = 3.5;
+      const scaled = raw * steps;
+      const fl = Math.floor(scaled);
+      const frac = scaled - fl;
+      const terraced = (fl + 0.5 * (1.0 - Math.cos(Math.PI * frac))) / steps;
+      raw = raw * (1.0 - terrace) + terraced * terrace;
+    }
+
+    const plazaAtten = 0.55 + 0.45 * Math.min(1.0, Math.hypot(x, z) / 48.0);
+    const y = (raw * 0.5 + 0.36) * amp * plazaAtten;
+    return Math.max(Number(tp.min_y_m) ?? -1.5, y);
+  }
+
+  function getTerrainSlopePitch(wx, wz, yawRad, spanM) {
+    const sp = spanM || 2.2;
+    const dx = Math.sin(yawRad) * sp, dz = Math.cos(yawRad) * sp;
+    const frontY = getTerrainHeight(wx + dx, wz + dz);
+    const rearY = getTerrainHeight(wx - dx, wz - dz);
+    return -Math.atan2(frontY - rearY, sp * 2.0);
+  }
+
+  function getTerrainGradePct(wx, wz, yawRad) {
+    const sp = 3.5;
+    const dx = Math.sin(yawRad) * sp, dz = Math.cos(yawRad) * sp;
+    const frontY = getTerrainHeight(wx + dx, wz + dz);
+    const rearY = getTerrainHeight(wx - dx, wz - dz);
+    return Math.round(((frontY - rearY) / (sp * 2.0)) * 100);
+  }
+
+  function buildChunkTerrainMesh(chunk, biome) {
+    const subs = world.deliveryMode === 'fast' ? 20 : 32;
+    const size = Number(chunk.size_m) || 320;
+    const cx = Number(chunk.center && chunk.center.x) || ((Number(chunk.ix) || 0) * size);
+    const cz = Number(chunk.center && chunk.center.z) || ((Number(chunk.iz) || 0) * size);
+    const geo = new THREE.PlaneGeometry(size, size, subs, subs);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    const count = pos.count;
+    const colors = new Float32Array(count * 3);
+    const tp = getEffectiveTerrainParams();
+    const cShore = new THREE.Color(tp.shore_color || '#dfd0b2');
+    const cLow = new THREE.Color(biome.ground_primary || tp.ground_primary || '#3d6b38');
+    const cHigh = new THREE.Color(tp.upland_color || biome.ground_secondary || '#5c8549');
+    const cRock = new THREE.Color(tp.rock_color || '#6b7280');
+    const cSnow = new THREE.Color(tp.snow_color || '#f8fafc');
+    const work = new THREE.Color();
+    const amp = Math.max(4.0, Number(tp.amp) || 12.0);
+    const rockThresh = Number(tp.rock_slope_thresh) || 0.28;
+    const snowY = Number(tp.snowline_y_m) || 999.0;
+
+    for (let i = 0; i < count; i++) {
+      const wx = cx + pos.getX(i);
+      const wz = cz + pos.getZ(i);
+      const wy = getTerrainHeight(wx, wz);
+      pos.setY(i, wy);
+
+      // Estimate local slope & normalized altitude for natural landscape shading
+      const gx = (getTerrainHeight(wx + 4.5, wz) - wy) / 4.5;
+      const gz = (getTerrainHeight(wx, wz + 4.5) - wy) / 4.5;
+      const slope = Math.hypot(gx, gz);
+      const hNorm = Math.max(0, Math.min(1, (wy + 1.5) / Math.max(6.0, amp * 0.92)));
+
+      if (wy < 0.35) {
+        work.copy(cShore).lerp(cLow, Math.max(0, Math.min(1, (wy + 0.8) / 1.15)));
+      } else {
+        work.copy(cLow).lerp(cHigh, hNorm);
+      }
+      if (slope > rockThresh * 0.72) {
+        const rBlend = Math.min(0.92, (slope - rockThresh * 0.72) / Math.max(0.12, rockThresh * 0.85));
+        work.lerp(cRock, rBlend);
+      }
+      if (wy > snowY) {
+        const sBlend = Math.min(0.96, (wy - snowY) / 9.0);
+        work.lerp(cSnow, sBlend);
+      }
+      // Subtle brightening so multiplied biome detail texture stays vibrant
+      colors[i * 3] = Math.min(1, work.r * 1.32);
+      colors[i * 3 + 1] = Math.min(1, work.g * 1.32);
+      colors[i * 3 + 2] = Math.min(1, work.b * 1.32);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: makeBiomeGroundTex(biome, 18, 18),
+      vertexColors: true,
+      roughness: 0.91,
+      metalness: 0.03,
+    });
+    const tMesh = new THREE.Mesh(geo, mat);
+    tMesh.position.set(cx, 0, cz);
+    tMesh.receiveShadow = true;
+    return tMesh;
+  }
+
   // Procedural 3D City Asset Mesh Builder (ASSET_CATALOG items built by agents during downtime!)
   function buildCityPropMesh(p) {
     const g = new THREE.Group();
-    g.position.set(p.x || 0, 0, p.z || 0);
+    const px0 = p.x || 0, pz0 = p.z || 0;
+    const py0 = getTerrainHeight(px0, pz0);
+    g.position.set(px0, py0, pz0);
     const neon = new THREE.MeshStandardMaterial({ color: p.color || '#f472b6', emissive: p.color || '#f472b6', emissiveIntensity: 1.1, roughness: 0.25 });
     const metal = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.7, roughness: 0.3 });
     const k = p.kind || 'neon_arch';
@@ -800,6 +960,8 @@
     } else if (k === 'osm_building') {
       const bw = Number(p.width_m) || 15.0, bd = Number(p.depth_m) || 13.0, bh = Number(p.height_m) || 18.0;
       const bodyMat = new THREE.MeshStandardMaterial({ color: p.color || '#94a3b8', roughness: 0.50, metalness: 0.26, envMapIntensity: 1.25 });
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.3, 4.0, bd + 0.3), metal);
+      plinth.position.y = -1.95; g.add(plinth);
       const bldg = new THREE.Mesh(getSoftBoxGeo(bw, bh, bd, 0.22), bodyMat);
       bldg.position.y = bh / 2; bldg.castShadow = true; bldg.receiveShadow = true; g.add(bldg);
       const roof = new THREE.Mesh(getSoftBoxGeo(bw + 0.55, 0.46, bd + 0.55, 0.10), metal);
@@ -874,7 +1036,7 @@
     const g = new THREE.Group();
     const k = it.mesh_kind || it.kind || 'sectional_sofa';
     const col = it.color || '#38bdf8';
-    const baseY = 0.22;
+    const baseY = getTerrainHeight(it.x || 0, it.z || 0) + 0.22;
     g.position.set(it.x || 0, baseY, it.z || 0);
     if (it.rot_deg) g.rotation.y = (Number(it.rot_deg) * Math.PI) / 180;
 
@@ -1071,11 +1233,20 @@
   function applyBiomeScenery(biome) {
     if (!biome || !biome.id) return;
     const prevId = world.activeBiome && world.activeBiome.id;
+    const prevPreset = world.activeBiome && world.activeBiome.scenery_preset;
     world.activeBiome = biome;
+    if (biome.scenery_preset) world.sceneryOverride = biome.scenery_preset;
     if (world.groundMesh && world.groundMesh.material && (prevId !== biome.id || !world.groundMesh.userData.biomeApplied)) {
       world.groundMesh.material.map = makeBiomeGroundTex(biome, 420, 420);
       world.groundMesh.material.needsUpdate = true;
       world.groundMesh.userData.biomeApplied = biome.id;
+    }
+    if (prevId && (prevId !== biome.id || prevPreset !== biome.scenery_preset)) {
+      lastHorizonBiomeId = '';
+      rebuildCanonicalVenues();
+      world.dynamicSig = '';
+      world.propsSig = '';
+      rebuildDynamicSceneObjects();
     }
     rebuildBiomeHorizon(biome);
   }
@@ -1120,17 +1291,20 @@
       wBeams.forEach((gr, idx) => {
         const len = Math.max(3.0, Number(gr.length_m) || 12.0);
         const yaw = ((Number(gr.yaw_deg) || 0) * Math.PI) / 180;
-        dummy.position.set(gr.x, 0.54, gr.z);
-        dummy.rotation.set(0, yaw, 0);
+        const gy = getTerrainHeight(gr.x, gr.z);
+        const gPitch = getTerrainSlopePitch(gr.x, gr.z, yaw, len * 0.45);
+        dummy.rotation.order = 'YXZ';
+        dummy.position.set(gr.x, gy + 0.54, gr.z);
+        dummy.rotation.set(gPitch, yaw, 0);
         dummy.scale.set(1, 1, len);
         dummy.updateMatrix();
         railLower.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(gr.x, 0.71, gr.z);
+        dummy.position.set(gr.x, gy + 0.71, gr.z);
         dummy.updateMatrix();
         railUpper.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(gr.x, 0.74, gr.z);
+        dummy.position.set(gr.x, gy + 0.74, gr.z);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         reflMesh.setMatrixAt(idx, dummy.matrix);
@@ -1139,7 +1313,9 @@
         const ux = Math.sin(yaw), uz = Math.cos(yaw);
         for (let k = 0; k < nPosts && pIdx < totalPosts; k++) {
           const off = -len * 0.46 + (len * 0.92) * (k / Math.max(1, nPosts - 1));
-          dummy.position.set(gr.x + ux * off, 0.40, gr.z + uz * off);
+          const pxP = gr.x + ux * off, pzP = gr.z + uz * off;
+          const pyP = getTerrainHeight(pxP, pzP);
+          dummy.position.set(pxP, pyP + 0.40, pzP);
           dummy.rotation.set(0, yaw, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
@@ -1159,12 +1335,13 @@
             onHit(col, pushX, pushZ) {
               const bend = Math.min(1.0, col.damage / 85);
               const dObj = new THREE.Object3D();
-              dObj.position.set(gr.x + pushX * 0.45 * bend, 0.54 - 0.24 * bend, gr.z + pushZ * 0.45 * bend);
-              dObj.rotation.set(pushZ * 0.55 * bend, yaw + 0.14 * bend, -pushX * 0.55 * bend);
+              dObj.rotation.order = 'YXZ';
+              dObj.position.set(gr.x + pushX * 0.45 * bend, gy + 0.54 - 0.24 * bend, gr.z + pushZ * 0.45 * bend);
+              dObj.rotation.set(gPitch + pushZ * 0.55 * bend, yaw + 0.14 * bend, -pushX * 0.55 * bend);
               dObj.scale.set(1 + 0.35 * bend, 1 - 0.25 * bend, len * (1 - 0.06 * bend));
               dObj.updateMatrix();
               railLower.setMatrixAt(idx, dObj.matrix);
-              dObj.position.y = 0.71 - 0.30 * bend;
+              dObj.position.y = gy + 0.71 - 0.30 * bend;
               dObj.updateMatrix();
               railUpper.setMatrixAt(idx, dObj.matrix);
               railLower.instanceMatrix.needsUpdate = true;
@@ -1189,13 +1366,16 @@
         const len = Math.max(4.0, Number(jb.length_m) || 14.0);
         const yaw = ((Number(jb.yaw_deg) || 0) * Math.PI) / 180;
         const ux = Math.sin(yaw), uz = Math.cos(yaw);
-        dummy.position.set(jb.x, 0.17, jb.z);
-        dummy.rotation.set(0, yaw, 0);
+        const jy = getTerrainHeight(jb.x, jb.z);
+        const jPitch = getTerrainSlopePitch(jb.x, jb.z, yaw, len * 0.45);
+        dummy.rotation.order = 'YXZ';
+        dummy.position.set(jb.x, jy + 0.17, jb.z);
+        dummy.rotation.set(jPitch, yaw, 0);
         dummy.scale.set(1, 1, len);
         dummy.updateMatrix();
         baseBar.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(jb.x, 0.60, jb.z);
+        dummy.position.set(jb.x, jy + 0.60, jb.z);
         dummy.updateMatrix();
         topBar.setMatrixAt(idx, dummy.matrix);
         const halfL = len * 0.48;
@@ -1211,12 +1391,13 @@
             onHit(col, pushX, pushZ) {
               const shift = Math.min(0.6, (col.damage / 160) * 0.45);
               const dObj = new THREE.Object3D();
-              dObj.position.set(jb.x + pushX * shift, 0.17, jb.z + pushZ * shift);
-              dObj.rotation.set(0, yaw + shift * 0.12, 0);
+              dObj.rotation.order = 'YXZ';
+              dObj.position.set(jb.x + pushX * shift, jy + 0.17, jb.z + pushZ * shift);
+              dObj.rotation.set(jPitch, yaw + shift * 0.12, 0);
               dObj.scale.set(1, 1, len);
               dObj.updateMatrix();
               baseBar.setMatrixAt(idx, dObj.matrix);
-              dObj.position.y = 0.60;
+              dObj.position.y = jy + 0.60;
               dObj.updateMatrix();
               topBar.setMatrixAt(idx, dObj.matrix);
               baseBar.instanceMatrix.needsUpdate = true;
@@ -1250,8 +1431,12 @@
       const nBars = Math.max(3, Math.min(10, Math.floor(w / 1.25)));
       for (let k = 0; k < nBars && bIdx < totalBars; k++) {
         const off = -w * 0.42 + (w * 0.84) * (k / Math.max(1, nBars - 1));
-        dummy.position.set(cw.x + nx * off, 0.096, cw.z + nz * off);
-        dummy.rotation.set(0, yaw, 0);
+        const bxC = cw.x + nx * off, bzC = cw.z + nz * off;
+        const byC = getTerrainHeight(bxC, bzC);
+        const bPitch = getTerrainSlopePitch(bxC, bzC, yaw, 1.3);
+        dummy.rotation.order = 'YXZ';
+        dummy.position.set(bxC, byC + 0.105, bzC);
+        dummy.rotation.set(bPitch, yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         barsMesh.setMatrixAt(bIdx++, dummy.matrix);
@@ -1286,7 +1471,8 @@
       let fi = 0;
       palms.forEach((p, i) => {
         const sc = Number(p.scale) || 1.0;
-        dummy.position.set(p.x, 2.65 * sc, p.z);
+        const gy = getTerrainHeight(p.x, p.z);
+        dummy.position.set(p.x, gy + 2.65 * sc, p.z);
         dummy.rotation.set(0.05, p.rot || 0, 0.04);
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
@@ -1294,7 +1480,7 @@
         col.set(p.species === 'fan_palm' ? '#3f7d3a' : '#2e8540');
         for (let k = 0; k < 6; k++) {
           const a = (p.rot || 0) + (k * Math.PI) / 3;
-          dummy.position.set(p.x + Math.cos(a) * 0.95 * sc, 5.25 * sc, p.z + Math.sin(a) * 0.95 * sc);
+          dummy.position.set(p.x + Math.cos(a) * 0.95 * sc, gy + 5.25 * sc, p.z + Math.sin(a) * 0.95 * sc);
           dummy.rotation.set(Math.sin(a) * 1.12, a, -Math.cos(a) * 1.12);
           dummy.scale.set(sc * 0.85, sc, sc * 0.35);
           dummy.updateMatrix();
@@ -1308,7 +1494,7 @@
           onHit(c, px, pz) {
             const tilt = Math.min(1.38, (c.damage / 70) * 1.38);
             const dObj = new THREE.Object3D();
-            dObj.position.set(p.x + px * tilt * 1.4, Math.max(0.35, 2.65 * sc * Math.cos(tilt)), p.z + pz * tilt * 1.4);
+            dObj.position.set(p.x + px * tilt * 1.4, gy + Math.max(0.35, 2.65 * sc * Math.cos(tilt)), p.z + pz * tilt * 1.4);
             dObj.rotation.set(pz * tilt, p.rot || 0, -px * tilt);
             dObj.scale.set(sc, sc, sc);
             dObj.updateMatrix();
@@ -1336,14 +1522,15 @@
       const tier3 = new THREE.InstancedMesh(new THREE.ConeGeometry(0.88, 2.3, 7), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }), conifers.length);
       conifers.forEach((c, i) => {
         const sc = Number(c.scale) || 1.0;
+        const gy = getTerrainHeight(c.x, c.z);
         const hex = c.species === 'ponderosa_pine' ? '#2d5a34' : c.species === 'red_cedar' ? '#1f4d2e' : '#1b4332';
         col.set(hex);
         dummy.rotation.set(0, c.rot || 0, 0);
         dummy.scale.set(sc, sc, sc);
-        dummy.position.set(c.x, 1.3 * sc, c.z); dummy.updateMatrix(); trMesh.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(c.x, 3.2 * sc, c.z); dummy.updateMatrix(); tier1.setMatrixAt(i, dummy.matrix); tier1.setColorAt(i, col);
-        dummy.position.set(c.x, 4.9 * sc, c.z); dummy.updateMatrix(); tier2.setMatrixAt(i, dummy.matrix); tier2.setColorAt(i, col);
-        dummy.position.set(c.x, 6.4 * sc, c.z); dummy.updateMatrix(); tier3.setMatrixAt(i, dummy.matrix); tier3.setColorAt(i, col);
+        dummy.position.set(c.x, gy + 1.3 * sc, c.z); dummy.updateMatrix(); trMesh.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(c.x, gy + 3.2 * sc, c.z); dummy.updateMatrix(); tier1.setMatrixAt(i, dummy.matrix); tier1.setColorAt(i, col);
+        dummy.position.set(c.x, gy + 4.9 * sc, c.z); dummy.updateMatrix(); tier2.setMatrixAt(i, dummy.matrix); tier2.setColorAt(i, col);
+        dummy.position.set(c.x, gy + 6.4 * sc, c.z); dummy.updateMatrix(); tier3.setMatrixAt(i, dummy.matrix); tier3.setColorAt(i, col);
         addCollider(c.x, c.z, 0.95, 0.95, 'earth', {
           kind: 'tree', label: 'Pine Tree', chunkKey, hp: 85, passWhenDestroyed: true,
           onHit(colObj, px, pz) {
@@ -1352,7 +1539,7 @@
             dObj.rotation.set(pz * tilt, c.rot || 0, -px * tilt);
             dObj.scale.set(sc, sc, sc);
             [[trMesh, 1.3], [tier1, 3.2], [tier2, 4.9], [tier3, 6.4]].forEach(([m, h0]) => {
-              dObj.position.set(c.x + px * Math.sin(tilt) * h0 * sc, Math.max(0.35, Math.cos(tilt) * h0 * sc), c.z + pz * Math.sin(tilt) * h0 * sc);
+              dObj.position.set(c.x + px * Math.sin(tilt) * h0 * sc, gy + Math.max(0.35, Math.cos(tilt) * h0 * sc), c.z + pz * Math.sin(tilt) * h0 * sc);
               dObj.updateMatrix(); m.setMatrixAt(i, dObj.matrix); m.instanceMatrix.needsUpdate = true;
             });
           },
@@ -1372,6 +1559,7 @@
       const crSub = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.25, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 }), deciduous.length);
       deciduous.forEach((t, i) => {
         const sc = Number(t.scale) || 1.0;
+        const gy = getTerrainHeight(t.x, t.z);
         const sp = t.species || 'live_oak';
         const barkHex = sp === 'quaking_aspen' ? '#e2e8f0' : sp === 'palo_verde' ? '#657a3b' : '#5c432c';
         const leafHex = sp === 'red_maple' ? (i % 3 === 0 ? '#c2410c' : '#3a7d34')
@@ -1382,15 +1570,15 @@
           : '#2e6f34';
         dummy.rotation.set(0, t.rot || 0, 0);
         dummy.scale.set(sc, sc, sc);
-        dummy.position.set(t.x, 1.35 * sc, t.z); dummy.updateMatrix();
+        dummy.position.set(t.x, gy + 1.35 * sc, t.z); dummy.updateMatrix();
         trMesh.setMatrixAt(i, dummy.matrix); trMesh.setColorAt(i, col.set(barkHex));
 
-        dummy.position.set(t.x, 3.55 * sc, t.z);
+        dummy.position.set(t.x, gy + 3.55 * sc, t.z);
         dummy.scale.set(sc * (sp.includes('oak') ? 1.22 : 0.98), sc * 0.92, sc * (sp.includes('oak') ? 1.22 : 0.98));
         dummy.updateMatrix();
         crMain.setMatrixAt(i, dummy.matrix); crMain.setColorAt(i, col.set(leafHex));
 
-        dummy.position.set(t.x + 0.85 * sc, 3.25 * sc, t.z + 0.55 * sc);
+        dummy.position.set(t.x + 0.85 * sc, gy + 3.25 * sc, t.z + 0.55 * sc);
         dummy.scale.set(sc, sc * 0.85, sc);
         dummy.updateMatrix();
         crSub.setMatrixAt(i, dummy.matrix); crSub.setColorAt(i, col.set(leafHex));
@@ -1401,9 +1589,9 @@
             const dObj = new THREE.Object3D();
             dObj.rotation.set(pz * tilt, t.rot || 0, -px * tilt);
             dObj.scale.set(sc, sc, sc);
-            dObj.position.set(t.x + px * Math.sin(tilt) * 1.35 * sc, Math.max(0.35, Math.cos(tilt) * 1.35 * sc), t.z + pz * Math.sin(tilt) * 1.35 * sc);
+            dObj.position.set(t.x + px * Math.sin(tilt) * 1.35 * sc, gy + Math.max(0.35, Math.cos(tilt) * 1.35 * sc), t.z + pz * Math.sin(tilt) * 1.35 * sc);
             dObj.updateMatrix(); trMesh.setMatrixAt(i, dObj.matrix); trMesh.instanceMatrix.needsUpdate = true;
-            dObj.position.set(t.x + px * Math.sin(tilt) * 3.55 * sc, Math.max(0.75, Math.cos(tilt) * 3.55 * sc), t.z + pz * Math.sin(tilt) * 3.55 * sc);
+            dObj.position.set(t.x + px * Math.sin(tilt) * 3.55 * sc, gy + Math.max(0.75, Math.cos(tilt) * 3.55 * sc), t.z + pz * Math.sin(tilt) * 3.55 * sc);
             dObj.updateMatrix(); crMain.setMatrixAt(i, dObj.matrix); crSub.setMatrixAt(i, dObj.matrix);
             crMain.instanceMatrix.needsUpdate = true; crSub.instanceMatrix.needsUpdate = true;
           },
@@ -1424,19 +1612,20 @@
       const armR = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.17, 1.35, 7), cacMat, saguaros.length);
       saguaros.forEach((s, i) => {
         const sc = Number(s.scale) || 1.0;
+        const gy = getTerrainHeight(s.x, s.z);
         const r = s.rot || 0;
-        dummy.position.set(s.x, 2.2 * sc, s.z);
+        dummy.position.set(s.x, gy + 2.2 * sc, s.z);
         dummy.rotation.set(0, r, 0);
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
         stem.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(s.x + Math.cos(r) * 0.52 * sc, 2.65 * sc, s.z + Math.sin(r) * 0.52 * sc);
+        dummy.position.set(s.x + Math.cos(r) * 0.52 * sc, gy + 2.65 * sc, s.z + Math.sin(r) * 0.52 * sc);
         dummy.rotation.set(0, r, -0.22);
         dummy.updateMatrix();
         armL.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(s.x - Math.cos(r) * 0.48 * sc, 2.15 * sc, s.z - Math.sin(r) * 0.48 * sc);
+        dummy.position.set(s.x - Math.cos(r) * 0.48 * sc, gy + 2.15 * sc, s.z - Math.sin(r) * 0.48 * sc);
         dummy.rotation.set(0, r, 0.22);
         dummy.updateMatrix();
         armR.setMatrixAt(i, dummy.matrix);
@@ -1450,9 +1639,10 @@
       const shMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.75, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.84 }), shrubs.length);
       shrubs.forEach((sh, i) => {
         const sc = Number(sh.scale) || 0.9;
+        const gy = getTerrainHeight(sh.x, sh.z);
         const sp = sh.species || 'boxwood_hedge';
         const hex = sp === 'agave_cluster' ? '#4d7c6f' : sp === 'prairie_grass' ? '#849b45' : sp === 'hibiscus_hedge' ? '#2f7a38' : '#285e2e';
-        dummy.position.set(sh.x, 0.42 * sc, sh.z);
+        dummy.position.set(sh.x, gy + 0.42 * sc, sh.z);
         dummy.rotation.set(0, sh.rot || 0, 0);
         dummy.scale.set(sc * (sp.includes('hedge') ? 1.45 : 1.0), sc * 0.68, sc * 0.92);
         dummy.updateMatrix();
@@ -1468,9 +1658,10 @@
       const rkMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.94 }), boulders.length);
       boulders.forEach((rk, i) => {
         const sc = Number(rk.scale) || 1.0;
+        const gy = getTerrainHeight(rk.x, rk.z);
         const sp = rk.species || 'alpine_boulder';
         const hex = sp === 'desert_boulder' ? '#b45d38' : sp === 'limestone_outcrop' ? '#d6cfc2' : sp === 'moss_boulder' ? '#4b5e4d' : '#787f87';
-        dummy.position.set(rk.x, 0.42 * sc, rk.z);
+        dummy.position.set(rk.x, gy + 0.42 * sc, rk.z);
         dummy.rotation.set((rk.rot || 0) * 0.5, rk.rot || 0, 0.2);
         dummy.scale.set(sc * 1.25, sc * 0.68, sc * 1.05);
         dummy.updateMatrix();
@@ -1736,6 +1927,8 @@
   // True-to-Life 3D Extruded US Regional Architecture + Guardrails + Native Flora + Zoned Parcel Base Layer
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
+    if (chunk.terrain_params) world.terrainParams = chunk.terrain_params;
+    if (Array.isArray(chunk.scenery_presets) && chunk.scenery_presets.length) world.sceneryPresets = chunk.scenery_presets;
     if (chunk.biome) applyBiomeScenery(chunk.biome);
     const prevDig = world.loadedChunkDigests[chunk.chunk_key];
     if (world.loadedChunks[chunk.chunk_key]) {
@@ -1746,6 +1939,9 @@
     const detailGrp = new THREE.Group(); // LOD0 (<260m) micro-architecture & edge outlines
     grp.add(detailGrp);
     const biome = chunk.biome || world.activeBiome || {};
+    // True 3D Contoured Seamless Terrain Ground Mesh for this 320m x 320m chunk!
+    grp.add(buildChunkTerrainMesh(chunk, biome));
+    const foundationMat = getPooledStdMat('#525b66', 0.88, 0.06);
     const edgeMat = new THREE.LineBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.42 });
     const lotResMat = getPooledStdMat(biome.lot_residential || '#45733d', 0.92, 0.02);
     const lotComMat = getPooledStdMat(biome.lot_commercial || '#828a94', 0.84, 0.05);
@@ -1778,12 +1974,23 @@
       if ((world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) return;
       const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
       const bh = Math.max(3.5, Number(b.height_m) || 12.0);
+      const bGroundY = typeof b.ground_y === 'number' ? b.ground_y : getTerrainHeight(b.cx, b.cz);
+      const bFoundH = Math.max(2.2, Number(b.foundation_h) || 3.2);
+      const bGrp = new THREE.Group();
+      bGrp.position.y = bGroundY;
+      grp.add(bGrp);
+      const bDetailGrp = new THREE.Group();
+      bDetailGrp.position.y = bGroundY;
+      detailGrp.add(bDetailGrp);
       const arch = b.arch || {};
       const trimMat = getPooledStdMat(arch.trim_color || '#e2e8f0', 0.5, 0.08);
 
+      // Hillside Stone/Concrete Foundation Plinth (prevents downhill corners from ever floating on slopes!)
+      addPooledBox(bGrp, b.cx, -bFoundH * 0.5 + 0.05, b.cz, sx * 0.96, bFoundH, sz * 0.96, foundationMat, false);
+
       // Parcel Ground Lot Apron (pooled unit box scaled in-place!)
       const lotPad = b.is_house ? 3.8 : 2.6;
-      const lotApron = addPooledBox(grp, b.cx, 0.046, b.cz, sx + lotPad, 0.04, sz + lotPad,
+      const lotApron = addPooledBox(bGrp, b.cx, 0.046, b.cz, sx + lotPad, 0.08, sz + lotPad,
         b.is_house || b.zone === 'residential' ? lotResMat : lotComMat, false);
       lotApron.receiveShadow = true;
 
@@ -1810,19 +2017,19 @@
       mesh.rotation.x = -Math.PI / 2;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      grp.add(mesh);
+      bGrp.add(mesh);
 
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), edgeMat);
       edges.rotation.x = -Math.PI / 2;
-      detailGrp.add(edges);
+      bDetailGrp.add(edges);
 
       if (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') {
         if (arch.arch_style === 'southwest_adobe') {
-          addPooledBox(grp, b.cx, bh + 0.26, b.cz, sx * 0.92, 0.55, sz * 0.92, mat, false);
+          addPooledBox(bGrp, b.cx, bh + 0.26, b.cz, sx * 0.92, 0.55, sz * 0.92, mat, false);
           for (const vxOff of [-sx * 0.26, 0, sx * 0.26]) {
             const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, sz * 0.98, 6), woodTankMat);
             viga.rotation.x = Math.PI / 2;
-            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); detailGrp.add(viga);
+            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); bDetailGrp.add(viga);
           }
         } else {
           const roofCone = new THREE.Mesh(
@@ -1832,40 +2039,40 @@
           roofCone.position.set(b.cx, bh + 1.30, b.cz);
           roofCone.rotation.y = Math.PI / 4;
           roofCone.castShadow = true;
-          grp.add(roofCone);
+          bGrp.add(roofCone);
         }
         // Covered Front Porch + Trim Columns + Walkway (LOD0 detailGroup)
         if (arch.has_porch !== false) {
           const pw = Math.min(5.2, sx * 0.44), pd = 2.0;
           const pz = b.cz + sz * 0.44 + pd * 0.42;
-          addPooledBox(detailGrp, b.cx, 0.14, pz, pw, 0.22, pd, trimMat, false);
-          addPooledBox(detailGrp, b.cx, 2.85, pz, pw + 0.3, 0.18, pd + 0.25, getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05), false);
+          addPooledBox(bDetailGrp, b.cx, 0.14, pz, pw, 0.22, pd, trimMat, false);
+          addPooledBox(bDetailGrp, b.cx, 2.85, pz, pw + 0.3, 0.18, pd + 0.25, getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05), false);
           for (const cxOff of [-pw * 0.42, pw * 0.42]) {
-            addPooledBox(detailGrp, b.cx + cxOff, 1.48, pz + pd * 0.38, 0.16, 2.65, 0.16, trimMat, false);
+            addPooledBox(bDetailGrp, b.cx + cxOff, 1.48, pz + pd * 0.38, 0.16, 2.65, 0.16, trimMat, false);
           }
         }
         if (arch.has_garage) {
           const gw = Math.min(4.6, sx * 0.38), gd = Math.min(5.4, sz * 0.52);
           const gx = b.cx + sx * 0.46, gz = b.cz + sz * 0.12;
-          addPooledBox(grp, gx, 1.55, gz, gw, 3.1, gd, mat, true);
-          addPooledBox(detailGrp, gx, 1.18, gz + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
+          addPooledBox(bGrp, gx, 1.55, gz, gw, 3.1, gd, mat, true);
+          addPooledBox(bDetailGrp, gx, 1.18, gz + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
         }
         if (arch.has_chimney) {
-          addPooledBox(detailGrp, b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15, 0.75, bh + 2.8, 0.75, brickChimMat, false);
+          addPooledBox(bDetailGrp, b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15, 0.75, bh + 2.8, 0.75, brickChimMat, false);
         }
         if (arch.has_fence) {
           const fw = sx + 2.6;
-          addPooledBox(detailGrp, b.cx, 0.75, b.cz - sz * 0.46 - 1.4, fw, 1.45, 0.12, fenceMat, false);
+          addPooledBox(bDetailGrp, b.cx, 0.75, b.cz - sz * 0.46 - 1.4, fw, 1.45, 0.12, fenceMat, false);
         }
       } else {
         // Commercial / Mixed-Use / High-Rise Multi-Part Architecture!
         const podM = Number(arch.podium_m) || 0;
         if (podM > 0.5) {
-          addPooledBox(grp, b.cx, podM * 0.5, b.cz, sx * 0.94, podM, sz * 0.94, podiumMat, false);
-          addPooledBox(detailGrp, b.cx, 3.35, b.cz + sz * 0.47 + 0.85, Math.min(6.5, sx * 0.48), 0.18, 1.9, glassBalcMat, false);
+          addPooledBox(bGrp, b.cx, podM * 0.5, b.cz, sx * 0.94, podM, sz * 0.94, podiumMat, false);
+          addPooledBox(bDetailGrp, b.cx, 3.35, b.cz + sz * 0.47 + 0.85, Math.min(6.5, sx * 0.48), 0.18, 1.9, glassBalcMat, false);
         }
         if (arch.cornice) {
-          addSoftBox(detailGrp, b.cx, bh + 0.24, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false, 0.10);
+          addSoftBox(bDetailGrp, b.cx, bh + 0.24, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false, 0.10);
         }
         // Street-level soft-beveled concrete greenery planters flanking major commercial facades (LOD0)
         if (sx >= 11 && bh >= 9) {
@@ -1873,34 +2080,34 @@
           const lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
           for (const sgn of [-1, 1]) {
             const px = b.cx + sgn * Math.min(4.2, sx * 0.28), pz = b.cz + sz * 0.48 + 0.72;
-            addSoftBox(detailGrp, px, 0.28, pz, 1.35, 0.48, 0.92, plMat, false, 0.08);
-            addSoftBox(detailGrp, px, 0.68, pz, 1.15, 0.46, 0.76, lfMat, false, 0.18);
+            addSoftBox(bDetailGrp, px, 0.28, pz, 1.35, 0.48, 0.92, plMat, false, 0.08);
+            addSoftBox(bDetailGrp, px, 0.68, pz, 1.15, 0.46, 0.76, lfMat, false, 0.18);
           }
         }
         if (arch.setback_tier && bh >= 24) {
           const th = Math.min(18, bh * 0.28);
-          addPooledBox(grp, b.cx, bh + th * 0.5, b.cz, sx * 0.62, th, sz * 0.62, mat, true);
+          addPooledBox(bGrp, b.cx, bh + th * 0.5, b.cz, sx * 0.62, th, sz * 0.62, mat, true);
           const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, th * 0.75, 6), podiumMat);
-          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); detailGrp.add(spire);
+          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); bDetailGrp.add(spire);
         } else if (bh >= 16) {
-          addPooledBox(detailGrp, b.cx, bh + 0.8, b.cz, Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
+          addPooledBox(bDetailGrp, b.cx, bh + 0.8, b.cz, Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
         }
         if (arch.has_balconies && bh >= 11) {
           const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
           for (let bi = 1; bi <= nBalc; bi++) {
             const by = 3.8 + bi * 3.5;
             if (by >= bh - 1.2) break;
-            addPooledBox(detailGrp, b.cx, by, b.cz + sz * 0.45 + 0.45, Math.min(5.5, sx * 0.52), 0.92, 1.15, glassBalcMat, false);
+            addPooledBox(bDetailGrp, b.cx, by, b.cz + sz * 0.45 + 0.45, Math.min(5.5, sx * 0.52), 0.92, 1.15, glassBalcMat, false);
           }
         }
         if (arch.rooftop_water_tank) {
           const tx = b.cx - sx * 0.24, tz = b.cz - sz * 0.22;
           const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 1.5, 6), podiumMat);
-          legs.position.set(tx, bh + 0.75, tz); detailGrp.add(legs);
+          legs.position.set(tx, bh + 0.75, tz); bDetailGrp.add(legs);
           const barrel = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.4, 10), woodTankMat);
-          barrel.position.set(tx, bh + 2.55, tz); detailGrp.add(barrel);
+          barrel.position.set(tx, bh + 2.55, tz); bDetailGrp.add(barrel);
           const cap = new THREE.Mesh(new THREE.ConeGeometry(1.28, 0.95, 10), woodTankMat);
-          cap.position.set(tx, bh + 4.2, tz); detailGrp.add(cap);
+          cap.position.set(tx, bh + 4.2, tz); bDetailGrp.add(cap);
         }
       }
       addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth', {
@@ -1911,10 +2118,14 @@
       });
     });
 
-    // Parks & Water Zones (layered cleanly at y = 0.058 above lot aprons & ortho overlay)
+    // Parks & Water Zones (conforming to 3D terrain elevation or water basin level!)
     (chunk.zones || []).forEach((zn) => {
       const pts = zn.points || [];
       if (pts.length < 3) return;
+      let avgX = 0, avgZ = 0;
+      pts.forEach((p) => { avgX += p[0]; avgZ += p[1]; });
+      avgX /= pts.length; avgZ /= pts.length;
+      const zy = zn.kind === 'water' ? Math.min(0.18, getTerrainHeight(avgX, avgZ) + 0.08) : (getTerrainHeight(avgX, avgZ) + 0.08);
       const zShape = new THREE.Shape();
       zShape.moveTo(pts[0][0], -pts[0][1]);
       for (let i = 1; i < pts.length; i++) zShape.lineTo(pts[i][0], -pts[i][1]);
@@ -1928,39 +2139,58 @@
         })
       );
       zMesh.rotation.x = -Math.PI / 2;
-      zMesh.position.y = 0.058;
+      zMesh.position.y = zy;
       grp.add(zMesh);
     });
 
-    // Real-World Roads with Regional Concrete Sidewalk Curbs, Asphalt Carriageway, Edge Fog Lines & Center Striping
+    // True 3D Hillside-Conforming Roads with Concrete Sidewalk Curbs, Asphalt Carriageway & Center Striping!
     const swBedMat = new THREE.MeshStandardMaterial({ color: biome.sidewalk_color || '#94a3b8', roughness: 0.85, metalness: 0.04 });
     const rMat = new THREE.MeshStandardMaterial({ color: biome.asphalt_color || '#1e2430', roughness: 0.60, metalness: 0.18 });
     world.roadMaterials.push(rMat);
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#eab308' });
+    const maxSubLen = 11.5;
     (chunk.roads || []).forEach((rd) => {
       const pts = rd.points || [];
       const rw = rd.width_m || 9.0;
       for (let i = 0; i < pts.length - 1; i++) {
         const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
-        const len = Math.hypot(x1 - x0, z1 - z0);
-        if (len < 1.0) continue;
+        const totalLen = Math.hypot(x1 - x0, z1 - z0);
+        if (totalLen < 1.0) continue;
         const yaw = Math.atan2(x1 - x0, z1 - z0);
-        const mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
-        const sw = new THREE.Mesh(new THREE.BoxGeometry(rw + 3.6, 0.055, len + 1.4), swBedMat);
-        sw.position.set(mx, 0.068, mz);
-        sw.rotation.y = yaw;
-        sw.receiveShadow = true;
-        grp.add(sw);
-        const seg = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.07, len + 1.2), rMat);
-        seg.position.set(mx, 0.084, mz);
-        seg.rotation.y = yaw;
-        seg.receiveShadow = true;
-        grp.add(seg);
-        if (rw >= 8.8) {
-          const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.075, len * 0.88), stripeMat);
-          line.position.set(mx, 0.092, mz);
-          line.rotation.y = yaw;
-          grp.add(line);
+        const nSubs = Math.max(1, Math.min(28, Math.ceil(totalLen / maxSubLen)));
+        for (let s = 0; s < nSubs; s++) {
+          const t0 = s / nSubs, t1 = (s + 1) / nSubs;
+          const sx0 = x0 + (x1 - x0) * t0, sz0 = z0 + (z1 - z0) * t0;
+          const sx1 = x0 + (x1 - x0) * t1, sz1 = z0 + (z1 - z0) * t1;
+          const subHoriz = totalLen / nSubs;
+          const y0 = getTerrainHeight(sx0, sz0);
+          const y1 = getTerrainHeight(sx1, sz1);
+          const dy = y1 - y0;
+          const len3D = Math.hypot(subHoriz, dy);
+          const pitch = -Math.atan2(dy, subHoriz);
+          const mx = (sx0 + sx1) * 0.5, mz = (sz0 + sz1) * 0.5, my = (y0 + y1) * 0.5;
+
+          const sw = new THREE.Mesh(new THREE.BoxGeometry(rw + 3.6, 0.26, len3D + 1.15), swBedMat);
+          sw.rotation.order = 'YXZ';
+          sw.position.set(mx, my + 0.04, mz);
+          sw.rotation.set(pitch, yaw, 0);
+          sw.receiveShadow = true;
+          grp.add(sw);
+
+          const seg = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.24, len3D + 0.95), rMat);
+          seg.rotation.order = 'YXZ';
+          seg.position.set(mx, my + 0.085, mz);
+          seg.rotation.set(pitch, yaw, 0);
+          seg.receiveShadow = true;
+          grp.add(seg);
+
+          if (rw >= 8.8) {
+            const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, len3D * 0.82), stripeMat);
+            line.rotation.order = 'YXZ';
+            line.position.set(mx, my + 0.215, mz);
+            line.rotation.set(pitch, yaw, 0);
+            grp.add(line);
+          }
         }
       }
     });
@@ -1986,20 +2216,21 @@
       const dummy = new THREE.Object3D();
       lamps.forEach((lp, i) => {
         const yaw = ((Number(lp.yaw_deg) || 0) * Math.PI) / 180;
-        dummy.position.set(lp.x, 2.8, lp.z); dummy.rotation.set(0, yaw, 0); dummy.scale.set(1, 1, 1);
+        const gy = getTerrainHeight(lp.x, lp.z);
+        dummy.position.set(lp.x, gy + 2.8, lp.z); dummy.rotation.set(0, yaw, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); poleInst.setMatrixAt(i, dummy.matrix);
         const nx = -Math.cos(yaw), nz = Math.sin(yaw);
-        dummy.position.set(lp.x + nx * 0.45, 5.52, lp.z + nz * 0.45);
+        dummy.position.set(lp.x + nx * 0.45, gy + 5.52, lp.z + nz * 0.45);
         dummy.rotation.set(0, yaw + Math.PI / 2, 0);
         dummy.updateMatrix(); armInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(lp.x + nx * 0.92, 5.46, lp.z + nz * 0.92);
+        dummy.position.set(lp.x + nx * 0.92, gy + 5.46, lp.z + nz * 0.92);
         dummy.updateMatrix(); headInst.setMatrixAt(i, dummy.matrix);
         addCollider(lp.x, lp.z, 0.65, 0.65, 'earth', {
           kind: 'streetlight', label: 'Streetlight Pole', chunkKey: chunk.chunk_key, hp: 55, passWhenDestroyed: true,
           onHit(c, px, pz) {
             const tilt = Math.min(1.48, (c.damage / 55) * 1.48);
             const dObj = new THREE.Object3D();
-            dObj.position.set(lp.x + px * Math.sin(tilt) * 2.4, Math.max(0.25, Math.cos(tilt) * 2.8), lp.z + pz * Math.sin(tilt) * 2.4);
+            dObj.position.set(lp.x + px * Math.sin(tilt) * 2.4, gy + Math.max(0.25, Math.cos(tilt) * 2.8), lp.z + pz * Math.sin(tilt) * 2.4);
             dObj.rotation.set(pz * tilt, yaw, -px * tilt);
             dObj.scale.set(1, 1, 1);
             dObj.updateMatrix(); poleInst.setMatrixAt(i, dObj.matrix); poleInst.instanceMatrix.needsUpdate = true;
@@ -2016,17 +2247,18 @@
       const hydInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.22, 0.78, 8), hydMat, hyds.length);
       const dummy = new THREE.Object3D();
       hyds.forEach((hy, i) => {
-        dummy.position.set(hy.x, 0.39, hy.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        const gy = getTerrainHeight(hy.x, hy.z);
+        dummy.position.set(hy.x, gy + 0.39, hy.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); hydInst.setMatrixAt(i, dummy.matrix);
         addCollider(hy.x, hy.z, 0.65, 0.65, 'earth', {
           kind: 'hydrant', label: 'Fire Hydrant', chunkKey: chunk.chunk_key, hp: 40, passWhenDestroyed: true,
           onHit(c, px, pz) {
             const dObj = new THREE.Object3D();
-            dObj.position.set(hy.x + px * 0.6, 0.18, hy.z + pz * 0.6);
+            dObj.position.set(hy.x + px * 0.6, gy + 0.18, hy.z + pz * 0.6);
             dObj.rotation.set(pz * 1.35, 0, -px * 1.35);
             dObj.scale.set(1, 1, 1);
             dObj.updateMatrix(); hydInst.setMatrixAt(i, dObj.matrix); hydInst.instanceMatrix.needsUpdate = true;
-            spawnImpactParticles(hy.x, 0.6, hy.z, '#38bdf8', 14, 7.2);
+            spawnImpactParticles(hy.x, gy + 0.6, hy.z, '#38bdf8', 14, 7.2);
           },
         });
       });
@@ -2039,24 +2271,29 @@
       }
     });
 
-    // Drivable Curbside Parked 3D Cars on Real Streets!
+    // Drivable Curbside Parked 3D Cars on Real Sloped Streets!
     (chunk.parked_cars || []).forEach((pc) => {
       const cid = `${chunk.chunk_key}_${pc.id}`;
       if (world.streamedCars.some((c) => c.id === cid)) return;
       const cm = buildVehicleMesh(pc.color || '#38bdf8', pc.class_id === 'police_cruiser', pc.class_id);
       const yawRad = ((pc.yaw_deg || 0) * Math.PI) / 180;
-      cm.position.set(pc.x, 0, pc.z);
-      cm.rotation.y = yawRad;
+      const py = getTerrainHeight(pc.x, pc.z) + 0.10;
+      const pPitch = getTerrainSlopePitch(pc.x, pc.z, yawRad, 2.1);
+      cm.rotation.order = 'YXZ';
+      cm.position.set(pc.x, py, pc.z);
+      cm.rotation.set(pPitch, yawRad, 0);
       grp.add(cm);
       world.streamedCars.push({ id: cid, label: pc.label || 'Street Vehicle', color: pc.color, x: pc.x, z: pc.z, yaw: yawRad, class_id: pc.class_id, mesh: cm });
     });
 
-    // Live Moving 3D Traffic Vehicles Following Real Streamed OSM Road Polylines!
+    // Live Moving 3D Traffic Vehicles Following Real Streamed OSM Road Polylines & 3D Hills!
     (chunk.traffic_lanes || []).forEach((ln) => {
       const tid = `${chunk.chunk_key}_${ln.id}`;
       if (world.chunkTraffic.some((t) => t.id === tid) || (ln.points || []).length < 2) return;
       const tm = buildVehicleMesh(ln.color || '#e2e8f0', ln.vehicle_class === 'police_cruiser', ln.vehicle_class);
-      tm.position.set(ln.points[0][0], 0, ln.points[0][1]);
+      tm.rotation.order = 'YXZ';
+      const x0 = ln.points[0][0], z0 = ln.points[0][1];
+      tm.position.set(x0, getTerrainHeight(x0, z0) + 0.10, z0);
       grp.add(tm);
       world.chunkTraffic.push({ id: tid, points: ln.points, seg: 0, dist: 0, dir: 1, speed: Number(ln.speed_mps) || 10.0, mesh: tm });
     });
@@ -2065,6 +2302,7 @@
     (chunk.real_homes || []).forEach((hm) => {
       const hw = Number(hm.width_m) || 15.0, hd = Number(hm.depth_m) || 12.5, hh = Number(hm.height_m) || 6.7;
       const hmDoor = hm.door || 'south';
+      const hmGy = getTerrainHeight(hm.x, hm.z);
       addWalkInBuilding(grp, {
         x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: hmDoor,
         wall: hm.wall_color || '#e2d5c3', col: hm.trim_color || '#38bdf8', style: 'home',
@@ -2077,24 +2315,30 @@
           new THREE.ConeGeometry(Math.max(hw, hd) * 0.72, 2.9, 4),
           new THREE.MeshStandardMaterial({ color: hm.roof_color || '#3f2e21', roughness: 0.75 })
         );
-        rCone.position.set(hm.x, hh + 1.8, hm.z); rCone.rotation.y = Math.PI / 4; rCone.castShadow = true; grp.add(rCone);
+        rCone.position.set(hm.x, hmGy + hh + 1.8, hm.z); rCone.rotation.y = Math.PI / 4; rCone.castShadow = true; grp.add(rCone);
       }
       const driveX = hm.x + hw * 0.34, driveZ = hm.z + hd * 0.5 + 4.4;
-      const drv = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.08, 8.2), new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 }));
-      drv.position.set(driveX, 0.075, driveZ); grp.add(drv);
+      const drvGy = getTerrainHeight(driveX, driveZ);
+      const drv = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.22, 8.2), new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 }));
+      drv.rotation.order = 'YXZ';
+      drv.rotation.x = getTerrainSlopePitch(driveX, driveZ, 0, 3.8);
+      drv.position.set(driveX, drvGy + 0.08, driveZ); grp.add(drv);
       if (hm.driveway_vehicle) {
         const dv = hm.driveway_vehicle;
         const dcid = `homecar_${hm.id}`;
         if (!world.streamedCars.some((c) => c.id === dcid)) {
           const dcm = buildVehicleMesh(dv.color || '#38bdf8', dv.class_id === 'police_cruiser', dv.class_id);
-          dcm.position.set(driveX, 0, driveZ + 0.6);
+          dcm.rotation.order = 'YXZ';
+          dcm.position.set(driveX, getTerrainHeight(driveX, driveZ + 0.6) + 0.12, driveZ + 0.6);
+          dcm.rotation.x = getTerrainSlopePitch(driveX, driveZ + 0.6, 0, 2.1);
           grp.add(dcm);
           world.streamedCars.push({ id: dcid, label: `${dv.label} (${hm.short_address})`, color: dv.color, x: driveX, z: driveZ + 0.6, yaw: 0, class_id: dv.class_id, mesh: dcm });
         }
       }
       if (hm.has_pool) {
-        const pl = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.18, 4.5), new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.12 }));
-        pl.position.set(hm.x, 0.14, hm.z - hd * 0.5 - 4.2); grp.add(pl);
+        const plZ = hm.z - hd * 0.5 - 4.2;
+        const pl = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.24, 4.5), new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.12 }));
+        pl.position.set(hm.x, getTerrainHeight(hm.x, plZ) + 0.14, plZ); grp.add(pl);
       }
       if (!world.streamedRealHomes.some((x) => x.id === hm.space_id)) {
         world.streamedRealHomes.push({
@@ -2146,7 +2390,8 @@
     const ix = Math.round(fx / 320), iz = Math.round(fz / 320);
     const olat = (world.geoAnchor && world.geoAnchor.origin_lat) || 25.7650;
     const olon = (world.geoAnchor && world.geoAnchor.origin_lon) || -80.1918;
-    const anchorKey = `${pyRound4(olat)}_${pyRound4(olon)}:${ix}:${iz}:${world.deliveryMode}`;
+    const scKey = `${world.sceneryOverride || 'auto_regional'}_${Number(world.terrainReliefScale ?? 1).toFixed(2)}`;
+    const anchorKey = `${pyRound4(olat)}_${pyRound4(olon)}:${ix}:${iz}:${world.deliveryMode}:${scKey}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
 
@@ -2154,20 +2399,27 @@
     const coords = ringOffsets.map(([dx, dz]) => [ix + dx, iz + dz]);
     const known_digests = {};
 
-    // 1. Instant <30ms Cache-First Render from Browser IndexedDB (zero blank wait while server delta-validates!)
-    await Promise.all(coords.map(async ([cx, cz]) => {
-      const ck = `${pyRound4(olat)}_${pyRound4(olon)}_${cx}_${cz}`;
-      if (world.loadedChunkDigests[ck]) {
-        known_digests[ck] = world.loadedChunkDigests[ck];
-        return;
-      }
-      const cachedRec = await WorldBrowserCache.getChunk(ck);
-      if (cachedRec && cachedRec.chunk) {
-        world.browserCacheStats.hits += 1;
-        buildExtrudedEarthChunk(cachedRec.chunk);
-        if (cachedRec.digest) known_digests[ck] = cachedRec.digest;
-      }
-    }));
+    // 1. Instant <30ms Cache-First Render from Browser IndexedDB when using Auto Regional default relief
+    if (scKey === 'auto_regional_1.00') {
+      await Promise.all(coords.map(async ([cx, cz]) => {
+        const ck = `${pyRound4(olat)}_${pyRound4(olon)}_${cx}_${cz}`;
+        if (world.loadedChunkDigests[ck]) {
+          known_digests[ck] = world.loadedChunkDigests[ck];
+          return;
+        }
+        const cachedRec = await WorldBrowserCache.getChunk(ck);
+        if (cachedRec && cachedRec.chunk && cachedRec.chunk.terrain_params) {
+          world.browserCacheStats.hits += 1;
+          buildExtrudedEarthChunk(cachedRec.chunk);
+          if (cachedRec.digest) known_digests[ck] = cachedRec.digest;
+        }
+      }));
+    } else {
+      coords.forEach(([cx, cz]) => {
+        const ck = `${pyRound4(olat)}_${pyRound4(olon)}_${cx}_${cz}`;
+        if (world.loadedChunkDigests[ck]) known_digests[ck] = world.loadedChunkDigests[ck];
+      });
+    }
 
     // 2. Single Multi-Core PC CPU + Hot-RAM Batch Stream Request with Digest Delta-Skipping!
     const t0 = performance.now();
@@ -2180,6 +2432,9 @@
       if (r && r.ok) {
         world.browserCacheStats.lastStreamMs = Math.round(performance.now() - t0);
         world.browserCacheStats.unchangedHits += (r.unchanged || []).length;
+        if (Array.isArray(r.scenery_presets) && r.scenery_presets.length) world.sceneryPresets = r.scenery_presets;
+        if (r.scenery_override) world.sceneryOverride = r.scenery_override;
+        if (typeof r.terrain_relief_scale === 'number') world.terrainReliefScale = r.terrain_relief_scale;
         if (r.biome) applyBiomeScenery(r.biome);
         if (r.live_weather) applyLiveRegionalWeather(r.live_weather);
         for (const chk of (r.chunks || [])) {
@@ -2304,7 +2559,8 @@
         if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
-        world.cam.x = 0; world.cam.z = 14; world.cam.y = 1.75; world.cam.yaw = Math.PI; world.cam.speed = 0;
+        world.terrainParams = null;
+        world.cam.x = 0; world.cam.z = 14; world.cam.yaw = Math.PI; world.cam.speed = 0;
         if (preferAerial) {
           world.earthAlt = 125; world.zoomDist = 125;
           cycleCamMode('explorer');
@@ -2317,6 +2573,7 @@
           buildExtrudedEarthChunk(r.landing_chunk);
           WorldBrowserCache.putChunk(r.landing_chunk).then(() => refreshBrowserCacheStats());
         }
+        world.cam.y = getTerrainHeight(world.cam.x, world.cam.z) + 1.75;
         streamEarthAroundCamera(true);
         runExplorerHere();
         paintWorldSidebar(world.detailEl);
@@ -2349,7 +2606,8 @@
         if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
-        world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = 1.75; world.cam.yaw = Math.PI;
+        world.terrainParams = null;
+        world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = getTerrainHeight(0, (r.home.depth_m || 12) * 0.5 + 6.5) + 1.75; world.cam.yaw = Math.PI;
         if (world.camMode === 'explorer') cycleCamMode('third');
         streamEarthAroundCamera(true);
         await refreshStandaloneWorld();
@@ -2372,8 +2630,12 @@
     } catch (e) { CBM.toast(e.message || 'Backup failed'); }
   }
 
-  function addWalkInBuilding(parent, b, registerColliders) {
+  function addWalkInBuilding(outerParent, b, registerColliders) {
     const { x, z, w, h: bh, d, door, wall, col, style } = b;
+    const baseGy = getTerrainHeight(x, z);
+    const parent = new THREE.Group();
+    parent.position.y = baseGy;
+    outerParent.add(parent);
     const wt = 0.5, dw = 4.0, dh = 3.2;
     const wallMat = new THREE.MeshStandardMaterial({ color: wall || '#2a3242', roughness: 0.68, metalness: 0.16 });
     const roofMat = new THREE.MeshStandardMaterial({ color: '#161c28', roughness: 0.6 });
@@ -2389,6 +2651,9 @@
       return m;
     };
 
+    // Hillside Stone/Concrete Foundation Plinth so downhill edges anchor cleanly into sloped ground!
+    const fndMat = getPooledStdMat('#475569', 0.85, 0.08);
+    addPart(x, -1.85, z, w + 0.4, 3.8, d + 0.4, fndMat, false, 0.04);
     addPart(x, 0.1, z, w - 0.1, 0.2, d - 0.1, floorMat, false, 0.04);
     addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14);
     addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false, 0.03);
@@ -2523,18 +2788,22 @@
       if (v.door !== 'south') addCollider(v.x, v.z + hd, v.w, 0.6, 'vice', vMeta);
 
       if (v.zone === 'residential' || v.style === 'home') {
+        const vGy = getTerrainHeight(v.x, v.z);
         // True-to-life Residential Neighborhood pitched roof & concrete driveway connecting to the residential street
         const cone = new THREE.Mesh(new THREE.ConeGeometry(Math.max(v.w, v.d) * 0.72, 2.7, 4), roofTileMat);
-        cone.position.set(v.x, v.h + 1.7, v.z); cone.rotation.y = Math.PI / 4; cone.castShadow = true;
+        cone.position.set(v.x, vGy + v.h + 1.7, v.z); cone.rotation.y = Math.PI / 4; cone.castShadow = true;
         world.viceBackdropGroup.add(cone);
         const dirZ = v.door === 'north' ? -1 : 1;
-        const drv = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.075, 10.5), driveMat);
-        drv.position.set(v.x + 3.2, 0.068, v.z + dirZ * (hd + 5.2));
+        const drvX = v.x + 3.2, drvZ = v.z + dirZ * (hd + 5.2);
+        const drv = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.24, 10.5), driveMat);
+        drv.rotation.order = 'YXZ';
+        drv.rotation.x = getTerrainSlopePitch(drvX, drvZ, 0, 4.5);
+        drv.position.set(drvX, getTerrainHeight(drvX, drvZ) + 0.06, drvZ);
         world.viceBackdropGroup.add(drv);
       } else {
         // Business / Civic District paved forecourt plaza connecting building entrance to street sidewalk
-        const pPlz = new THREE.Mesh(new THREE.BoxGeometry(v.w + 3.2, 0.065, v.d + 3.2), plazaMat);
-        pPlz.position.set(v.x, 0.062, v.z);
+        const pPlz = new THREE.Mesh(new THREE.BoxGeometry(v.w + 3.2, 0.36, v.d + 3.2), plazaMat);
+        pPlz.position.set(v.x, getTerrainHeight(v.x, v.z) - 0.06, v.z);
         pPlz.receiveShadow = true;
         world.viceBackdropGroup.add(pPlz);
       }
@@ -2596,12 +2865,21 @@
     world.decorGroup = new THREE.Group(); scene.add(world.decorGroup);
     world.missionGroup = new THREE.Group(); scene.add(world.missionGroup);
     world.visitorGroup = new THREE.Group(); scene.add(world.visitorGroup);
+    world.builderGroup = new THREE.Group(); scene.add(world.builderGroup);
 
-    world.cars.forEach((c) => { c.mesh = buildVehicleMesh(c.color, c.police); c.mesh.position.set(c.x, 0, c.z); c.mesh.rotation.y = c.yaw; scene.add(c.mesh); });
+    world.cars.forEach((c) => {
+      c.mesh = buildVehicleMesh(c.color, c.police);
+      c.mesh.rotation.order = 'YXZ';
+      c.mesh.position.set(c.x, getTerrainHeight(c.x, c.z) + 0.10, c.z);
+      c.mesh.rotation.set(getTerrainSlopePitch(c.x, c.z, c.yaw, 2.1), c.yaw, 0);
+      scene.add(c.mesh);
+    });
     const defaultRide = { Atlas: 'offroad_suv', Nova: 'electric_sedan', Koda: 'gt_coupe', Vega: 'pickup_truck' };
     world.agents.forEach((a) => {
-      a.mesh = buildHumanoidMesh(a.color, false); a.mesh.position.set(a.x, 0, a.z); scene.add(a.mesh);
-      a.carMesh = buildVehicleMesh(a.color, a.name === 'Atlas', defaultRide[a.name] || 'electric_sedan'); a.carMesh.visible = false; scene.add(a.carMesh);
+      a.mesh = buildHumanoidMesh(a.color, false); a.mesh.position.set(a.x, getTerrainHeight(a.x, a.z), a.z); scene.add(a.mesh);
+      a.carMesh = buildVehicleMesh(a.color, a.name === 'Atlas', defaultRide[a.name] || 'electric_sedan');
+      a.carMesh.rotation.order = 'YXZ';
+      a.carMesh.visible = false; scene.add(a.carMesh);
     });
     world.ownerMesh = buildHumanoidMesh('#f59e0b', false); world.ownerMesh.visible = false; scene.add(world.ownerMesh);
 
@@ -2648,7 +2926,7 @@
             new THREE.ConeGeometry(Math.max(bw, bd) * 0.72, 2.5, 4),
             new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 })
           );
-          cone.position.set(b.x, bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
+          cone.position.set(b.x, getTerrainHeight(b.x, b.z) + bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
           world.dynamicGroup.add(cone);
         }
       });
@@ -2708,8 +2986,29 @@
           new THREE.CylinderGeometry(1.3, 1.3, 18, 16, 1, true),
           new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.28, side: THREE.DoubleSide })
         );
-        beam.position.set(m.x, 9, m.z + 10);
+        beam.position.set(m.x, getTerrainHeight(m.x, m.z + 10) + 9, m.z + 10);
         world.missionGroup.add(beam);
+      });
+    }
+    const bsqSig = JSON.stringify((world.builderSquad || []).map((b) => [b.id, b.color]));
+    if (bsqSig !== world.builderSig && world.builderGroup) {
+      world.builderSig = bsqSig;
+      while (world.builderGroup.children.length) world.builderGroup.remove(world.builderGroup.children[0]);
+      world.builderMeshes = {};
+      (world.builderSquad || []).forEach((b) => {
+        const bm = buildHumanoidMesh(b.color || '#38bdf8', false);
+        if (bm.userData && bm.userData.plumbMat) {
+          bm.userData.plumbMat.color.set('#38bdf8');
+          bm.userData.plumbMat.emissive.set('#38bdf8');
+        }
+        const bx = Number(b.x) || 0, bz = Number(b.z) || 24;
+        bm.position.set(bx, getTerrainHeight(bx, bz), bz);
+        world.builderGroup.add(bm);
+        const cm = buildVehicleMesh(b.color || '#38bdf8', false, b.vehicle_class || 'pickup_truck');
+        cm.rotation.order = 'YXZ';
+        cm.visible = false;
+        world.builderGroup.add(cm);
+        world.builderMeshes[b.id] = { mesh: bm, carMesh: cm };
       });
     }
     const activeDetainees = (world.sentinelJail && world.sentinelJail.active_detainees) || [];
@@ -2758,15 +3057,16 @@
       Object.entries(world.interiorStyles || {}).forEach(([sid, st]) => {
         const meta = VENUES.find((v) => v.id === sid) || (world.buildings || []).find((b) => (b.id || b.kind) === sid);
         if (!meta || !st) return;
+        const mGy = getTerrainHeight(meta.x, meta.z);
         const fw = (meta.w || 13) - 0.6, fd = (meta.d || 11) - 0.6;
         const flMat = new THREE.MeshStandardMaterial({ color: st.floor_color || '#334155', roughness: st.floor_style === 'carrara_marble' ? 0.18 : 0.65, metalness: 0.15 });
         const fl = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.06, fd), flMat);
-        fl.position.set(meta.x, 0.21, meta.z); fl.receiveShadow = true;
+        fl.position.set(meta.x, mGy + 0.21, meta.z); fl.receiveShadow = true;
         world.decorGroup.add(fl);
         if (st.lighting_color) {
           const coveMat = new THREE.MeshBasicMaterial({ color: st.lighting_color });
           const cove = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.85, 0.08, 0.12), coveMat);
-          cove.position.set(meta.x, (meta.h || 5.4) - 0.35, meta.z - fd * 0.44);
+          cove.position.set(meta.x, mGy + (meta.h || 5.4) - 0.35, meta.z - fd * 0.44);
           world.decorGroup.add(cove);
         }
       });
@@ -2843,6 +3143,17 @@
       if (Array.isArray(wData.city_props)) world.cityProps = wData.city_props;
       if (Array.isArray(wData.missions)) world.missions = wData.missions;
       if (Array.isArray(wData.visitors)) world.visitors = wData.visitors;
+      if (Array.isArray(wData.builder_squad)) {
+        const prevById = {};
+        (world.builderSquad || []).forEach((ob) => { if (ob && ob.id) prevById[ob.id] = ob; });
+        world.builderSquad = wData.builder_squad.map((nb) => {
+          const old = prevById[nb.id];
+          return old ? { ...nb, x: old.x, z: old.z, yaw: old.yaw || nb.yaw || 0, walking: old.walking || false } : { ...nb };
+        });
+      }
+      if (wData.world_build_stats) world.worldBuildStats = wData.world_build_stats;
+      if (wData.scenery_override) world.sceneryOverride = wData.scenery_override;
+      if (typeof wData.terrain_relief_scale === 'number') world.terrainReliefScale = wData.terrain_relief_scale;
       if (Array.isArray(wData.social_feed)) world.socialFeed = wData.social_feed;
       if (wData.rulesets) world.rulesets = wData.rulesets;
       if (wData.common_goal) world.commonGoal = wData.common_goal;
@@ -2965,16 +3276,16 @@
   function teleportTo(x, z, label) {
     world.inCarId = null; world.cam.speed = 0;
     world.panOffset.x = 0; world.panOffset.z = 0;
-    world.cam.x = x; world.cam.z = z; world.cam.y = 1.75; world.cam.yaw = Math.PI;
+    world.cam.x = x; world.cam.z = z; world.cam.y = getTerrainHeight(x, z) + 1.75; world.cam.yaw = Math.PI;
     CBM.toast(`📍 Teleported to ${label}`);
   }
   function toggleCar() {
-    if (world.inCarId) { world.inCarId = null; world.cam.y = 1.75; world.cam.speed = 0; CBM.toast('Exited vehicle'); return; }
+    if (world.inCarId) { world.inCarId = null; world.cam.y = getTerrainHeight(world.cam.x, world.cam.z) + 1.75; world.cam.speed = 0; CBM.toast('Exited vehicle'); return; }
     const allCars = [...world.cars, ...(world.streamedCars || [])];
     let best = allCars[0], bestD = 9999;
     allCars.forEach((c) => { const d = Math.hypot(c.x - world.cam.x, c.z - world.cam.z); if (d < bestD) { bestD = d; best = c; } });
     if (bestD > 18) { best.x = world.cam.x + 3.2; best.z = world.cam.z + 2.0; }
-    world.inCarId = best.id; world.cam.x = best.x; world.cam.z = best.z; world.cam.y = 1.5; world.cam.speed = 0;
+    world.inCarId = best.id; world.cam.x = best.x; world.cam.z = best.z; world.cam.y = getTerrainHeight(best.x, best.z) + 1.5; world.cam.speed = 0;
     CBM.toast(`🚗 Driving ${best.label}!`);
   }
   async function buildNewStructure(kind) {
@@ -4388,12 +4699,18 @@
       });
 
       world.speedMph = Math.round(Math.abs(cam.speed) * 2.23);
+      const carGy = getTerrainHeight(cam.x, cam.z);
+      const carPitch = getTerrainSlopePitch(cam.x, cam.z, cam.yaw, 2.2);
+      // Slight realistic uphill gravity pull / downhill momentum on steep hills
+      cam.speed += Math.sin(carPitch) * 4.2 * dt;
       if (car && car.mesh) {
         car.x = cam.x; car.z = cam.z; car.yaw = cam.yaw;
-        car.mesh.position.set(car.x, 0, car.z); car.mesh.rotation.y = car.yaw;
+        car.mesh.rotation.order = 'YXZ';
+        car.mesh.position.set(car.x, carGy + 0.10, car.z);
+        car.mesh.rotation.set(carPitch, car.yaw, 0);
         (car.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += cam.speed * dt * 2.4; });
         if (Number(car.health ?? 100) < 52 && Math.random() < dt * 9) {
-          spawnImpactParticles(car.x + fwdX * 1.7, 1.05, car.z + fwdZ * 1.7, '#475569', 1, 1.6);
+          spawnImpactParticles(car.x + fwdX * 1.7, carGy + 1.05, car.z + fwdZ * 1.7, '#475569', 1, 1.6);
         }
       }
 
@@ -4414,7 +4731,7 @@
           }
         });
       }
-      cam.y = 1.5;
+      cam.y = carGy + 1.5;
     } else if (world.playerKnockTimer > 0) {
       // On-foot player / piloted agent knocked down by moving street traffic!
       world.playerKnockTimer = Math.max(0, world.playerKnockTimer - dt);
@@ -4422,7 +4739,8 @@
       cam.z = Math.max(-roamBound, Math.min(roamBound, cam.z + world.playerKnockVz * dt));
       const drag = Math.pow(0.06, dt);
       world.playerKnockVx *= drag; world.playerKnockVz *= drag;
-      cam.y = world.playerKnockTimer > 0.55 ? 0.58 : (1.75 - (world.playerKnockTimer / 0.55) * 1.17);
+      const kdGy = getTerrainHeight(cam.x, cam.z);
+      cam.y = kdGy + (world.playerKnockTimer > 0.55 ? 0.58 : (1.75 - (world.playerKnockTimer / 0.55) * 1.17));
       world.speedMph = 0;
     } else {
       const spd = world.camMode === 'explorer' ? 42.0 : (world.keys['shift'] ? 18.0 : 10.5);
@@ -4441,12 +4759,20 @@
       } else {
         world.speedMph = 0;
       }
-      if (world.keys[' '] && cam.y <= 1.76) cam.vy = 6.8;
-      cam.vy -= 18.0 * dt; cam.y += cam.vy * dt;
-      if (cam.y < 1.75) { cam.y = 1.75; cam.vy = 0; }
+      const footGy = getTerrainHeight(cam.x, cam.z);
+      const standY = footGy + 1.75;
+      if (world.keys[' '] && cam.y <= standY + 0.08) cam.vy = 6.8;
+      if (cam.vy > 0 || cam.y > standY + 0.08) {
+        cam.vy -= 18.0 * dt;
+        cam.y += cam.vy * dt;
+        if (cam.y <= standY) { cam.y = standY; cam.vy = 0; }
+      } else {
+        cam.y = standY;
+        cam.vy = 0;
+      }
     }
 
-    // Step jolted parked/fleet cars after vehicle-to-vehicle impacts
+    // Step jolted parked/fleet cars after vehicle-to-vehicle impacts & keep seated on 3D terrain elevation
     [...world.cars, ...(world.streamedCars || [])].forEach((vc) => {
       if (vc.id === world.inCarId) return;
       if (Math.abs(vc.knockVx || 0) > 0.05 || Math.abs(vc.knockVz || 0) > 0.05) {
@@ -4454,7 +4780,12 @@
         if (!isBlocked(tx, tz, 1.2)) { vc.x = tx; vc.z = tz; }
         const damp = Math.pow(0.03, dt);
         vc.knockVx *= damp; vc.knockVz *= damp;
-        if (vc.mesh) vc.mesh.position.set(vc.x, 0, vc.z);
+      }
+      if (vc.mesh) {
+        const vYaw = vc.yaw || 0;
+        vc.mesh.rotation.order = 'YXZ';
+        vc.mesh.position.set(vc.x, getTerrainHeight(vc.x, vc.z) + 0.10, vc.z);
+        vc.mesh.rotation.set(getTerrainSlopePitch(vc.x, vc.z, vYaw, 2.1), vYaw, 0);
       }
     });
     if ((Math.abs(inFwd) > 0.04 || Math.abs(inRight) > 0.04) && (Math.abs(world.panOffset.x) > 0.05 || Math.abs(world.panOffset.z) > 0.05)) {
@@ -4464,7 +4795,9 @@
     }
     const [focusGX, focusGZ] = getFocusXZ();
     if (world.groundMesh) {
-      world.groundMesh.position.set(Math.round(focusGX / 64) * 64, 0, Math.round(focusGZ / 64) * 64);
+      const tpSkirt = getEffectiveTerrainParams();
+      const skirtY = (Number(tpSkirt.min_y_m) ?? -1.5) - 2.4;
+      world.groundMesh.position.set(Math.round(focusGX / 64) * 64, skirtY, Math.round(focusGZ / 64) * 64);
     }
     if (world.horizonGroup) {
       world.horizonGroup.position.set(focusGX, 0, focusGZ);
@@ -4531,9 +4864,11 @@
       const tyaw = Math.atan2(p1[0] - p0[0], p1[1] - p0[1]);
       if ((ct.knockTimer || 0) > 0) {
         ct.knockTimer = Math.max(0, ct.knockTimer - dt);
+        ct.mesh.position.y = getTerrainHeight(ct.mesh.position.x, ct.mesh.position.z) + 0.10;
       } else {
-        ct.mesh.position.set(tx, 0, tz);
-        ct.mesh.rotation.y = tyaw;
+        ct.mesh.rotation.order = 'YXZ';
+        ct.mesh.position.set(tx, getTerrainHeight(tx, tz) + 0.10, tz);
+        ct.mesh.rotation.set(getTerrainSlopePitch(tx, tz, tyaw, 2.1), tyaw, 0);
       }
       (ct.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += ct.speed * dt * 2.2; });
       const tMph = Math.round((ct.speed || 10) * 2.23);
@@ -4632,6 +4967,21 @@
         v.knockY = Math.max(0, (v.knockY || 0) + v.knockVy * dt);
       }
     });
+    // Smoothly step all 12 Specialist 3D World Builder Corps agents toward active build parcels!
+    (world.builderSquad || []).forEach((b) => {
+      const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
+      const gx = Number(b.tx ?? bx), gz = Number(b.tz ?? bz);
+      const dx = gx - bx, dz = gz - bz, dist = Math.hypot(dx, dz);
+      if (dist > 0.45) {
+        const sp = b.in_car ? 20.0 : 6.8;
+        b.x = bx + (dx / dist) * Math.min(dist, sp * dt);
+        b.z = bz + (dz / dist) * Math.min(dist, sp * dt);
+        b.yaw = Math.atan2(dx, dz);
+        b.walking = true;
+      } else {
+        b.walking = false;
+      }
+    });
 
     world.pollTimer += dt;
     if (world.pollTimer >= 2.4) {
@@ -4695,9 +5045,15 @@
       const isMe = world.controlWho === a.name;
       const showAvatar = !isMe || (isOrbitCamera && !world.inCarId);
       const kd = a.knockdownTimer || 0;
+      const agGy = getTerrainHeight(a.x, a.z);
       if (a.carMesh) {
         a.carMesh.visible = !isMe && a.in_car && a.walking && kd <= 0;
-        if (a.carMesh.visible) { a.carMesh.position.set(a.x, 0, a.z); a.carMesh.rotation.y = a.yaw || 0; }
+        if (a.carMesh.visible) {
+          const ayaw = a.yaw || 0;
+          a.carMesh.rotation.order = 'YXZ';
+          a.carMesh.position.set(a.x, agGy + 0.10, a.z);
+          a.carMesh.rotation.set(getTerrainSlopePitch(a.x, a.z, ayaw, 2.1), ayaw, 0);
+        }
       }
       if (a.mesh) {
         a.mesh.visible = showAvatar && !(a.carMesh && a.carMesh.visible);
@@ -4707,7 +5063,7 @@
             // 3D Ragdoll Tumble & Stand-Up Recovery Pose!
             const standBlend = kd < 0.85 ? (kd / 0.85) : 1.0;
             const side = a.knockSide || 1;
-            a.mesh.position.set(a.x, (0.24 * standBlend) + (a.knockY || 0), a.z);
+            a.mesh.position.set(a.x, agGy + (0.24 * standBlend) + (a.knockY || 0), a.z);
             a.mesh.rotation.set(-Math.PI * 0.48 * standBlend, a.yaw || 0, side * 0.28 * standBlend);
             u.lArm.rotation.set(-0.4 * standBlend, 0, -1.05 * standBlend);
             u.rArm.rotation.set(-0.4 * standBlend, 0, 1.05 * standBlend);
@@ -4715,7 +5071,7 @@
             u.rLeg.rotation.set(0.26 * standBlend, 0, 0.22 * standBlend);
             if (u.plumbMat) { u.plumbMat.color.set('#ef4444'); u.plumbMat.emissive.set('#ef4444'); }
           } else {
-            a.mesh.position.set(a.x, 0, a.z); a.mesh.rotation.set(0, a.yaw || 0, 0);
+            a.mesh.position.set(a.x, agGy, a.z); a.mesh.rotation.set(0, a.yaw || 0, 0);
             const sw = a.walking ? Math.sin(nowSec * 10 + i) * 0.45 : 0;
             u.lLeg.rotation.set(sw, 0, 0); u.rLeg.rotation.set(-sw, 0, 0);
             u.lArm.rotation.set(-sw * 0.8, 0, 0); u.rArm.rotation.set(sw * 0.8, 0, 0);
@@ -4725,19 +5081,50 @@
         }
       }
     });
+    (world.builderSquad || []).forEach((b, bi) => {
+      const pair = world.builderMeshes && world.builderMeshes[b.id];
+      if (!pair) return;
+      const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
+      const bGy = getTerrainHeight(bx, bz);
+      const byaw = Number(b.yaw) || 0;
+      const showCar = !!b.in_car && !!b.walking;
+      if (pair.carMesh) {
+        pair.carMesh.visible = showCar;
+        if (showCar) {
+          pair.carMesh.rotation.order = 'YXZ';
+          pair.carMesh.position.set(bx, bGy + 0.10, bz);
+          pair.carMesh.rotation.set(getTerrainSlopePitch(bx, bz, byaw, 2.1), byaw, 0);
+        }
+      }
+      if (pair.mesh) {
+        pair.mesh.visible = !showCar;
+        if (!showCar) {
+          const u = pair.mesh.userData;
+          pair.mesh.position.set(bx, bGy, bz);
+          pair.mesh.rotation.set(0, byaw, 0);
+          const sw = b.walking ? Math.sin(nowSec * 10 + bi) * 0.45 : Math.sin(nowSec * 3.5 + bi) * 0.12;
+          u.lLeg.rotation.set(b.walking ? sw : 0, 0, 0); u.rLeg.rotation.set(b.walking ? -sw : 0, 0, 0);
+          u.lArm.rotation.set(-sw * 0.8, 0, 0); u.rArm.rotation.set(sw * 0.8, 0, 0);
+          u.plumbob.rotation.y = nowSec * 2.4 + bi;
+          u.plumbob.position.y = 2.68 + Math.sin(nowSec * 3.8 + bi) * 0.08;
+        }
+      }
+    });
     (world.visitors || []).forEach((v, vi) => {
       const vm = world.visitorMeshes[v.id];
       if (vm) {
         const kd = v.knockdownTimer || 0;
+        const vx = v.x || 0, vz = v.z || 140;
+        const vGy = getTerrainHeight(vx, vz);
         const u = vm.userData;
         if (kd > 0) {
           const standBlend = kd < 0.85 ? (kd / 0.85) : 1.0;
-          vm.position.set(v.x || 0, (0.24 * standBlend) + (v.knockY || 0), v.z || 140);
+          vm.position.set(vx, vGy + (0.24 * standBlend) + (v.knockY || 0), vz);
           vm.rotation.set(-Math.PI * 0.48 * standBlend, 0, (v.knockSide || 1) * 0.25 * standBlend);
           u.lArm.rotation.set(0, 0, -1.0 * standBlend); u.rArm.rotation.set(0, 0, 1.0 * standBlend);
           if (u.plumbMat) { u.plumbMat.color.set('#ef4444'); u.plumbMat.emissive.set('#ef4444'); }
         } else {
-          vm.position.set(v.x || 0, 0, v.z || 140);
+          vm.position.set(vx, vGy, vz);
           vm.rotation.set(0, 0, 0);
           u.lArm.rotation.set(0, 0, 0); u.rArm.rotation.set(0, 0, 0);
           if (u.plumbMat && !v.in_jail) { u.plumbMat.color.set('#f472b6'); u.plumbMat.emissive.set('#f472b6'); }
@@ -4749,28 +5136,31 @@
     if (world.ownerMesh) {
       world.ownerMesh.visible = world.controlWho === 'Owner' && isOrbitCamera && !world.inCarId;
       if (world.ownerMesh.visible) {
-        world.ownerMesh.position.set(world.cam.x, 0, world.cam.z); world.ownerMesh.rotation.y = world.cam.yaw;
+        world.ownerMesh.position.set(world.cam.x, getTerrainHeight(world.cam.x, world.cam.z), world.cam.z);
+        world.ownerMesh.rotation.y = world.cam.yaw;
       }
     }
     world.cars.forEach((c) => { if (c.mesh) c.mesh.visible = !(world.inCarId === c.id && !isOrbitCamera); });
 
     let eyeX = focusX, eyeY = world.cam.y, eyeZ = focusZ;
+    const focusGy = getTerrainHeight(focusX, focusZ);
     const shkX = world.camShake > 0 ? (Math.sin(nowSec * 52) * world.camShake * 0.42) : 0;
     const shkY = world.camShake > 0 ? (Math.cos(nowSec * 47) * world.camShake * 0.28) : 0;
     if (isOrbitCamera) {
       const dist = Math.max(1.6, world.zoomDist || (world.camMode === 'explorer' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
-      const targetY = world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45);
+      const targetY = focusGy + (world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45));
       const elevAngle = Math.max(-0.34, Math.min(1.49, -world.cam.pitch));
       const horiz = dist * Math.cos(elevAngle);
       eyeX = focusX - Math.sin(world.cam.yaw) * horiz + shkX;
       eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
-      eyeY = Math.max(0.45, targetY + dist * Math.sin(elevAngle) + shkY);
+      const eyeGroundFloor = getTerrainHeight(eyeX, eyeZ) + 0.65;
+      eyeY = Math.max(eyeGroundFloor, targetY + dist * Math.sin(elevAngle) + shkY);
       const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
       world.camera.lookAt(focusX, targetY + lookUpOffset, focusZ);
     } else {
       const lookPitch = clampPitch(world.cam.pitch + (world.playerKnockTimer > 0.5 ? 0.45 : 0));
-      if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(0.62, world.cam.y - 1.13);
+      if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(focusGy + 0.62, world.cam.y - 1.13);
       world.camera.position.set(eyeX + shkX, eyeY + shkY, eyeZ);
       world.camera.lookAt(
         eyeX + Math.sin(world.cam.yaw) * Math.cos(lookPitch) * 20,
@@ -4780,8 +5170,8 @@
     }
     // Texel-snapped (4m grid) sun shadow tracking + 3-tier chunk LOD culling (Three.js Open-World GameDev Skill)
     const snapSX = Math.round(focusX / 4) * 4, snapSZ = Math.round(focusZ / 4) * 4;
-    world.sunLight.position.set(snapSX + 85, 145, snapSZ + 70);
-    world.sunLight.target.position.set(snapSX, 0, snapSZ);
+    world.sunLight.position.set(snapSX + 85, focusGy + 145, snapSZ + 70);
+    world.sunLight.target.position.set(snapSX, focusGy, snapSZ);
     world.sunLight.target.updateMatrixWorld();
 
     let lod0N = 0, lod1N = 0, culledN = 0;
@@ -4844,22 +5234,22 @@
           VENUES.forEach((v) => {
             const vLv = getBuildingDetailLevel(v.id, v);
             const lvTag = vLv >= 2 ? ` · Lv.${vLv}` : '';
-            drawTag(v.x, v.h + 2.2 + (vLv >= 5 ? 2.4 : 0), v.z, `${v.label}${lvTag}`, `${v.short}${lvTag}`, v.col);
+            drawTag(v.x, getTerrainHeight(v.x, v.z) + v.h + 2.2 + (vLv >= 5 ? 2.4 : 0), v.z, `${v.label}${lvTag}`, `${v.short}${lvTag}`, v.col);
           });
         }
-        (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
+        (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, getTerrainHeight(hm.x, hm.z) + (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
         (world.buildings || []).forEach((b) => {
           const bLv = getBuildingDetailLevel(b.id, b);
           const lvTag = bLv >= 2 ? ` · Lv.${bLv}` : '';
-          drawTag(b.x, (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
+          drawTag(b.x, getTerrainHeight(b.x, b.z) + (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
         });
-        (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
+        (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, getTerrainHeight(m.x, m.z + 10) + 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
         if (world.camMode === 'explorer') {
-          (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
+          (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, getTerrainHeight(bp.x, bp.z) + (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
           (world.cityProps || []).slice(-18).forEach((p) => {
             const pLv = getBuildingDetailLevel(p.id, p);
             const lvTag = pLv >= 2 ? ` · Lv.${pLv}` : '';
-            drawTag(p.x, (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label}${lvTag} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%${lvTag}`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8');
+            drawTag(p.x, getTerrainHeight(p.x, p.z) + (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label}${lvTag} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%${lvTag}`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8');
           });
         }
       }
@@ -4895,7 +5285,8 @@
       world.agents.forEach((a, i) => {
         if (world.controlWho === a.name && !(a.knockdownTimer > 0)) return;
         const isDown = (a.knockdownTimer || 0) > 0;
-        const pt = proj2d(a.x, isDown ? 1.45 : 3.25, a.z);
+        const agGy = getTerrainHeight(a.x, a.z);
+        const pt = proj2d(a.x, agGy + (isDown ? 1.45 : 3.25), a.z);
         if (!pt || pt.d > 68 || pt.d < 1.2) return;
         const lbl = isDown ? `💫 ${a.name} KNOCKED DOWN! (${a.health ?? 100}% HP)` : `${a.emoji} ${a.name}·L${a.level}`;
         const tw = ctx.measureText(lbl).width + 10 * dpr;
@@ -4913,8 +5304,28 @@
           ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
         }
       });
+      (world.builderSquad || []).forEach((b) => {
+        const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
+        const pt = proj2d(bx, getTerrainHeight(bx, bz) + 3.15, bz);
+        if (!pt || pt.d > 64 || pt.d < 1.8) return;
+        const lbl = `${b.emoji || '🏗️'} ${b.name}·L${b.level || 1}`;
+        const tw = ctx.measureText(lbl).width + 9 * dpr;
+        ctx.fillStyle = 'rgba(10,20,34,0.86)';
+        ctx.fillRect(pt.x - tw / 2, pt.y - 7.5 * dpr, tw, 14 * dpr);
+        ctx.fillStyle = b.color || '#38bdf8';
+        ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
+        if (b.bark && pt.d < 34) {
+          ctx.font = `600 ${Math.round(7.6 * dpr)}px ui-monospace, monospace`;
+          const bbTxt = b.bark.length > 48 ? b.bark.slice(0, 46) + '…' : b.bark;
+          const bbw = Math.min(HW * 0.42, ctx.measureText(bbTxt).width + 11 * dpr);
+          ctx.fillStyle = 'rgba(8,18,30,0.90)'; ctx.fillRect(pt.x - bbw / 2, pt.y - 24 * dpr, bbw, 14 * dpr);
+          ctx.fillStyle = '#bae6fd'; ctx.fillText(bbTxt, pt.x, pt.y - 14 * dpr);
+          ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
+        }
+      });
       (world.visitors || []).forEach((v) => {
-        const pt = proj2d(v.x || 0, 3.25, v.z || 140);
+        const vx = v.x || 0, vz = v.z || 140;
+        const pt = proj2d(vx, getTerrainHeight(vx, vz) + 3.25, vz);
         if (!pt || pt.d > 70 || pt.d < 2.0) return;
         const vTrCount = (v.trophies || []).length;
         const lbl = v.in_jail
@@ -4975,13 +5386,16 @@
       const cgHud = world.commonGoal;
       let nextHudY = 29 * dpr;
       if (world.activeBiome && world.activeBiome.label) {
-        const bShort = String(world.activeBiome.label).split('(')[0].trim();
-        const wxTag = world.liveWeather && world.liveWeather.temp_f !== undefined
-          ? ` · ${world.liveWeather.temp_f}°F ${(world.weather || 'clear').toUpperCase()}`
-          : ` · ${(world.weather || 'clear').toUpperCase()}`;
-        const bioTxt = `${bShort}${wxTag}`;
+        const bShort = String(world.activeBiome.scenery_label || world.activeBiome.label).split('(')[0].trim();
+        const tpHud = getEffectiveTerrainParams();
+        const curRelElev = getTerrainHeight(world.cam.x, world.cam.z);
+        const curAsl = Math.round((Number(tpHud.base_asl_m) || 18) + curRelElev);
+        const gradePct = getTerrainGradePct(world.cam.x, world.cam.z, world.cam.yaw);
+        const gradeStr = gradePct > 0 ? `+${gradePct}%` : `${gradePct}%`;
+        const bldCnt = 4 + (world.builderSquad ? world.builderSquad.length : 12);
+        const bioTxt = `${bShort} · ⛰️ ${curAsl}m (${gradeStr}) · 👷 ${bldCnt} Builders`;
         ctx.font = `700 ${Math.round(7.8 * dpr)}px ui-monospace, monospace`;
-        const biow = Math.min(HW * 0.62, ctx.measureText(bioTxt).width + 12 * dpr);
+        const biow = Math.min(HW * 0.68, ctx.measureText(bioTxt).width + 12 * dpr);
         ctx.fillStyle = 'rgba(10,24,18,0.82)'; ctx.fillRect(8 * dpr, nextHudY, biow, 14.5 * dpr);
         ctx.fillStyle = '#86efac'; ctx.fillText(bioTxt, 14 * dpr, nextHudY + 10.5 * dpr);
         nextHudY += 16.5 * dpr;
@@ -5013,6 +5427,7 @@
       ctx.clip();
       const mapPt = (wx, wz) => [mx + (wx / 620 + 0.5) * mm, my + (wz / 620 + 0.5) * mm];
       VENUES.forEach((v) => { const [rx, ry] = mapPt(v.x, v.z); ctx.fillStyle = v.col; ctx.fillRect(rx - 2 * dpr, ry - 2 * dpr, 4 * dpr, 4 * dpr); });
+      (world.builderSquad || []).forEach((b) => { const [bx, by] = mapPt(b.x || 0, b.z || 0); ctx.fillStyle = b.color || '#38bdf8'; ctx.beginPath(); ctx.arc(bx, by, 2.0 * dpr, 0, Math.PI * 2); ctx.fill(); });
       (world.visitors || []).forEach((v) => { const [vx, vy] = mapPt(v.x || 0, v.z || 140); ctx.fillStyle = '#f472b6'; ctx.beginPath(); ctx.arc(vx, vy, 2.4 * dpr, 0, Math.PI * 2); ctx.fill(); });
       world.agents.forEach((a, i) => { const [ax, ay] = mapPt(a.x, a.z); ctx.fillStyle = AGENT_HEX[i]; ctx.beginPath(); ctx.arc(ax, ay, 2.5 * dpr, 0, Math.PI * 2); ctx.fill(); });
       const [px, py] = mapPt(world.cam.x, world.cam.z);
@@ -5379,6 +5794,50 @@
     return wrap;
   }
 
+  async function setWorldScenery(presetId, reliefScale) {
+    try {
+      const nextPreset = presetId !== undefined && presetId !== null ? presetId : (world.sceneryOverride || 'auto_regional');
+      const nextScale = reliefScale !== undefined && reliefScale !== null ? Number(reliefScale) : Number(world.terrainReliefScale ?? 1.0);
+      world.sceneryOverride = nextPreset;
+      world.terrainReliefScale = nextScale;
+      const r = await CBM.api('/api/office/lounge', {
+        action: 'world_scenery',
+        scenery_preset: nextPreset,
+        terrain_relief_scale: nextScale,
+      });
+      if (r && r.ok) {
+        world.terrainParams = null;
+        if (r.biome) applyBiomeScenery(r.biome);
+        clearEarthCache();
+        rebuildCanonicalVenues();
+        world.dynamicSig = '';
+        world.propsSig = '';
+        rebuildDynamicSceneObjects();
+        await streamEarthAroundCamera(true);
+        paintWorldSidebar(world.detailEl);
+        CBM.toast(`⛰️ Landscape Scenery: ${(r.biome && (r.biome.scenery_label || r.biome.label)) || nextPreset} · Elevation Relief ${nextScale.toFixed(1)}x!`);
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'Failed to update landscape scenery');
+    }
+  }
+
+  async function triggerSwarmBuildWave(waveSize, toggleEnabled) {
+    try {
+      const payload = { action: 'world_swarm_build', wave_size: waveSize || 12 };
+      if (typeof toggleEnabled === 'boolean') payload.enabled = toggleEnabled;
+      const r = await CBM.api('/api/office/lounge', payload);
+      if (r && r.ok) {
+        if (r.world) syncFromOfficeData({ world: r.world });
+        paintWorldSidebar(world.detailEl);
+        const wv = r.wave || {};
+        CBM.toast(`🏗️ ${wv.wave_builders || 12}/${wv.workers_active || 16} Simultaneous Agents built out the 3D world (${(r.world && (r.world.buildings || []).length) || 0} buildings · ${(r.world && (r.world.city_props || []).length) || 0} 3D assets)!`);
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'Swarm build wave failed');
+    }
+  }
+
   function paintWorldSidebar(detailEl) {
     const box = detailEl || world.detailEl;
     if (!box || !box.isConnected) return;
@@ -5488,6 +5947,65 @@
               h('button', { class: 'small', onclick: () => { panWorldStep(0, 1); paintWorldSidebar(box); } }, '➡️ Pan E'),
               h('button', { class: 'small', onclick: () => { world.cam.yaw += Math.PI / 4; paintWorldSidebar(box); } }, '↺ Rotate 45°'),
               h('button', { class: 'small', onclick: () => { world.cam.yaw -= Math.PI / 4; paintWorldSidebar(box); } }, '↻ Rotate 45°')));
+        })(),
+
+        (() => {
+          const tpCard = getEffectiveTerrainParams();
+          const curRelY = getTerrainHeight(world.cam.x, world.cam.z);
+          const curAslM = Math.round((Number(tpCard.base_asl_m) || 18) + curRelY);
+          const curGrade = getTerrainGradePct(world.cam.x, world.cam.z, world.cam.yaw);
+          const curPreset = world.sceneryOverride || 'auto_regional';
+          const curRelief = Number(world.terrainReliefScale ?? 1.0);
+          const presets = (world.sceneryPresets && world.sceneryPresets.length) ? world.sceneryPresets : [
+            { id: 'auto_regional', label: '🧭 Auto Regional Landscape (GPS Matched)' },
+            { id: 'rolling_hill_country', label: '🤠 Rolling Hill Country & Limestone Valleys' },
+            { id: 'alpine_mountain_pass', label: '🏔️ Alpine Mountain Pass & Snowy Ridges' },
+            { id: 'california_coastal_hills', label: '☀️ Golden Coastal Hills & Ocean Bluffs' },
+            { id: 'pacific_forest_ridge', label: '🌲 Evergreen Forest Ridges & Fjord Hills' },
+            { id: 'desert_canyon_mesa', label: '🌵 Red-Rock Canyon, Washes & Mesas' },
+            { id: 'coastal_bay_bluffs', label: '🌴 Subtropical Coastal Bay & Causeways' },
+            { id: 'urban_harbor_terraces', label: '🗽 Harbor Terraces & River Palisades' },
+            { id: 'heartland_river_valley', label: '🌾 Prairie Bluffs & Great Lakes Valley' },
+          ];
+          return h('div', { style: cardS + ';border-color:rgba(163,230,53,.42);background:rgba(163,230,53,.05)' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
+              h('b', { style: 'color:#bef264', text: '⛰️ Landscape Scenery & 3D Ground Elevation' }),
+              h('span', { class: 'muted', style: 'font-size:10.5px', text: `Elev ${curAslM}m ASL · Road Grade ${curGrade > 0 ? '+' + curGrade : curGrade}%` })),
+            h('select', {
+              style: inpS + ';margin-bottom:6px',
+              onchange: (e) => setWorldScenery(e.target.value, curRelief),
+            }, ...presets.map((p) => h('option', { value: p.id, selected: p.id === curPreset, text: p.label }))),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:5px' },
+              ...[
+                ['0x Flat', 0.0],
+                ['1.0x Realistic', 1.0],
+                ['1.6x Dramatic Hills', 1.6],
+                ['2.2x Alpine Ridges', 2.2],
+              ].map(([lbl, sc]) => h('button', {
+                class: 'small' + (Math.abs(curRelief - sc) < 0.12 ? ' primary' : ''),
+                onclick: () => setWorldScenery(curPreset, sc),
+              }, lbl))),
+            h('div', { class: 'muted', style: 'font-size:10.5px' },
+              `Seamless 32x32 3D ground heightfields · Hillside-pitched roads, sidewalks & guardrails · Relief ±${Math.round(Number(tpCard.amp) || 12)}m`));
+        })(),
+
+        (() => {
+          const bst = world.worldBuildStats || {};
+          const corpsCount = (world.builderSquad || []).length || 12;
+          const totalLocalBuilders = 4 + corpsCount;
+          const swarmOn = !world.rulesets || world.rulesets.max_swarm_builders !== false;
+          const recentActs = Array.isArray(bst.last_wave_actions) ? bst.last_wave_actions.slice(-3) : [];
+          return h('div', { style: cardS + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.05)' },
+            h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
+              h('b', { style: 'color:#7dd3fc', text: `👷 Max-Agent 3D World Builders (${totalLocalBuilders} Local · 32 Max Cap)` }),
+              h('span', { style: 'font-size:10.5px;color:#4ade80;font-weight:700', text: swarmOn ? '● SWARM ACTIVE' : '○ PAUSED' })),
+            h('div', { style: 'font-size:11px;color:#cbd5e1;margin-bottom:6px' },
+              `Built: ${(world.buildings || []).length} walk-in 3D buildings · ${Object.keys(world.buildingUpgrades || {}).length} Lv.2–5 upgrades · ${(world.cityProps || []).length} streetscape/greenery props · ${bst.chunks_detailed || 0} detailed chunks`),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px' },
+              h('button', { class: 'small primary', onclick: () => triggerSwarmBuildWave(16) }, `⚡ Burst Build Wave (All ${totalLocalBuilders} Agents)`),
+              h('button', { class: 'small' + (swarmOn ? ' primary' : ''), onclick: () => triggerSwarmBuildWave(8, !swarmOn) },
+                swarmOn ? '🧠 Auto-Build Swarm: ON' : '🧠 Auto-Build Swarm: OFF')),
+            ...(recentActs.map((ln) => h('div', { style: 'font-size:10.5px;color:#93c5fd;padding:2px 0;border-top:1px solid rgba(255,255,255,.06)', text: ln }))));
         })(),
 
         (() => {
@@ -5651,5 +6169,6 @@
     syncWorldDbToDDrive, clearBrowserWorldCache, paintWorldSidebar,
     setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
     adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
+    getTerrainHeight, setWorldScenery, triggerSwarmBuildWave,
   };
 })();

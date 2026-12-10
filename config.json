@@ -3,9 +3,11 @@
   "containers": ["D:/salavage"],
   "ignore_projects": ["7.1", "tools"],
   "ignore_dirs": ["workroom", "desk"],
-  "agent_concurrency": 4,
+  "agent_concurrency": 32,
   "remote": {"enabled": true, "host": "tailscale", "port": 8766, "lan": true, "lan_port": 8768, "web": true, "web_port": 8769, "web_front_port": 8770},
   "dispatch": {
+    "limits": {"total": 32, "local": 16, "claude": 12, "gemini": 10},
+    "world_max_builders": 16,
     "local_model": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M",
     "supervisor_model": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M",
     "supervise_every": 5,

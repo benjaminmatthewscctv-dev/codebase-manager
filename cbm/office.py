@@ -2687,18 +2687,19 @@ def autonomous_world_tick(app, force=False):
         idle_names = [a["name"] for a in AGENT_ROSTER if a["name"] not in busy_names and a["name"] != ctrl_name]
         build_note = world_sim.autonomous_city_build_step(w, _lounge["pets"], idle_names, seed)
         if build_note:
+            lead_actor = idle_names[seed % len(idle_names)] if idle_names else "Orion"
             decs.append({
                 "id": "dec-" + uuid.uuid4().hex[:8],
                 "at": now,
-                "agent": idle_names[seed % len(idle_names)],
+                "agent": lead_actor,
                 "emoji": "🏗️",
-                "career": "City Builder",
+                "career": "16-Agent World Swarm",
                 "location": "social_plaza",
                 "activity": build_note,
                 "reason": build_note,
                 "in_car": False,
             })
-            del decs[:-14]
+            del decs[:-18]
 
     for nm, entry, boost in made:
         if boost:
@@ -2831,7 +2832,7 @@ def _add_world_building(kind="custom", label="", emoji="", x=None, z=None, built
             "at": time.time(),
         }
         bldgs.append(rec)
-        del bldgs[:-16]
+        del bldgs[:-40]
         if announce:
             _lounge["messages"].append({
                 "id": "msg-" + uuid.uuid4().hex[:8],
@@ -3526,6 +3527,36 @@ def lounge_action(app, body, ctx):
     if action == "world_sim_tick":
         decs = autonomous_world_tick(app, force=True) or []
         return {"ok": True, "decisions": decs, "world": _lounge["world"]}
+    if action == "world_swarm_build":
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            if "enabled" in b:
+                w.setdefault("rulesets", {})["max_swarm_builders"] = bool(b["enabled"])
+                w.setdefault("rulesets", {})["auto_city_builder"] = bool(b["enabled"])
+            burst_n = max(4, min(16, int(b.get("wave_size") or 12)))
+            wave = world_sim.run_parallel_world_build_wave(
+                w, _lounge["pets"],
+                idle_leads=[a["name"] for a in AGENT_ROSTER],
+                seed=int(time.time() * 7) % 100000,
+                actions_per_wave=burst_n,
+            )
+            decs = w.setdefault("decisions", [])
+            for act_line in (wave.get("actions") or [])[:4]:
+                decs.append({
+                    "id": "dec-" + uuid.uuid4().hex[:8],
+                    "at": time.time(),
+                    "agent": act_line.split()[1] if len(act_line.split()) > 1 else "Orion",
+                    "emoji": "🏗️",
+                    "career": "16-Agent World Swarm",
+                    "location": "roaming",
+                    "activity": act_line,
+                    "reason": act_line,
+                    "in_car": False,
+                })
+            del decs[:-18]
+        _save_lounge()
+        return {"ok": True, "wave": wave, "world": _lounge["world"]}
     if action == "world_autonomy":
         with _lock:
             w = _lounge.setdefault("world", _default_world())
@@ -3539,6 +3570,17 @@ def lounge_action(app, body, ctx):
             mode = world_sim.set_weather(w, str(b.get("weather") or ""))
         _save_lounge()
         return {"ok": True, "weather": mode, "world": _lounge["world"]}
+    if action == "world_scenery":
+        from . import earth_stream
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            res = earth_stream.set_world_scenery(
+                w,
+                preset_id=str(b.get("scenery_preset") or b.get("preset") or "auto_regional"),
+                relief_scale=b.get("terrain_relief_scale", b.get("relief_scale")),
+            )
+        _save_lounge()
+        return {"ok": True, **res, "world": _lounge["world"]}
     if action == "world_collision":
         with _lock:
             w = _lounge.setdefault("world", _default_world())

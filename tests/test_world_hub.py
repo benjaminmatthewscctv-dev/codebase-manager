@@ -1651,6 +1651,96 @@ class WorldHubTests(unittest.TestCase):
                     workroom_root=orig_wr_root,
                 )
 
+    def test_terrain_elevation_scenery_and_16_agent_parallel_world_builders(self):
+        from cbm import capacity
+        fake = _FakeDispatch()
+        with tempfile.TemporaryDirectory() as td:
+            lounge_file = Path(td) / "office_lounge.json"
+            with mock.patch.object(office, "_lounge_path", lambda: lounge_file), \
+                    mock.patch.object(earth_stream, "CHUNKS_DIR", Path(td) / "chunks"), \
+                    mock.patch.object(earth_stream, "TILES_DIR", Path(td) / "tiles"), \
+                    mock.patch.object(earth_stream, "ENRICH_FILE", Path(td) / "enrich.json"), \
+                    mock.patch.object(office.dispatch, "get", lambda cfg: fake):
+                earth_stream._enrich_loaded = False
+                earth_stream._enrichments = {"chunks": {}, "queue": []}
+                office._lounge_loaded = False
+                office._lounge.update(
+                    enabled=True, free_will=True, tomagyattchi=False, mission="", interval_s=office.DEFAULT_INTERVAL_S,
+                    turn=0, pending_query="", pending_topic="",
+                    messages=[], ideas=[], briefings=[], pending_rewards=[], reward_log=[],
+                    world=office._default_world(),
+                    layout=json.loads(json.dumps(office.DEFAULT_LAYOUT)),
+                    pets=office._default_pets(),
+                )
+
+                # 1. Switch scenery to Alpine Mountain Pass (1.6x relief) & verify 3D hills, sloped roads & zero chunk seams!
+                sc_res = office.lounge_action(_App, {
+                    "action": "world_scenery",
+                    "scenery_preset": "alpine_mountain_pass",
+                    "terrain_relief_scale": 1.6,
+                }, {"actor": "Owner"})
+                self.assertTrue(sc_res["ok"])
+                self.assertEqual(sc_res["scenery_preset"], "alpine_mountain_pass")
+                self.assertEqual(sc_res["biome"]["id"], "rocky_mountain_alpine")
+
+                w = office._lounge["world"]
+                c0 = earth_stream.stream_chunk(w, ix=0, iz=0, live_osm=False)
+                c1 = earth_stream.stream_chunk(w, ix=1, iz=0, live_osm=False)
+                self.assertIn("elevation", c0)
+                self.assertIn("terrain_params", c0)
+                self.assertGreater(c0["elevation"]["relief_span_m"], 10.0)
+
+                # Seamless chunk boundary stitch: right edge of chunk (0,0) MUST equal left edge of chunk (1,0)!
+                h0 = c0["elevation"]["heights"]
+                h1 = c1["elevation"]["heights"]
+                self.assertEqual(len(h0), 17)
+                for row_i in range(len(h0)):
+                    self.assertAlmostEqual(h0[row_i][-1], h1[row_i][0], places=2)
+
+                # Roads carry 3D hillside elevation points (`pts_3d`) and measurable grade (`max_grade_pct > 0`)
+                self.assertTrue(any((rd.get("max_grade_pct") or 0) > 1.0 for rd in c0["roads"]))
+                self.assertEqual(len(c0["roads"][0]["pts_3d"][0]), 3)
+                # Buildings carry terrain ground_y and hillside foundation_h plinth depth
+                self.assertIn("ground_y", c0["buildings"][0])
+                self.assertGreaterEqual(c0["buildings"][0]["foundation_h"], 1.2)
+
+                # Flat 0.0x relief flattens ground elevation cleanly
+                office.lounge_action(_App, {
+                    "action": "world_scenery",
+                    "scenery_preset": "rolling_hill_country",
+                    "terrain_relief_scale": 0.0,
+                }, {"actor": "Owner"})
+                c_flat = earth_stream.stream_chunk(office._lounge["world"], ix=0, iz=0, live_osm=False)
+                self.assertEqual(c_flat["elevation"]["relief_span_m"], 0.0)
+
+                # 2. Maxed-out simultaneous agent capacity (32 total / 16+ local on 24-thread 64GB RAM RX 9070 XT probe)
+                probe_pc = {
+                    "threads": 24,
+                    "card": "AMD Radeon RX 9070 XT",
+                    "memory": {"ram_total": 64 * capacity.GB, "ram_free": 38 * capacity.GB,
+                               "commit_limit": 96 * capacity.GB, "commit_free": 44 * capacity.GB},
+                    "vram": {"total": 16 * capacity.GB, "known": True, "used": 6 * capacity.GB,
+                             "ours": 5 * capacity.GB, "servers": 0, "others": 1 * capacity.GB, "spilled": 0, "holders": []},
+                    "ollama": {"parallel": 4, "source": "OLLAMA_NUM_PARALLEL", "runners": []},
+                }
+                lim = capacity.limits({"dispatch": {"max_agent_flow": True, "hot_ram_cache": True}}, probe_pc)
+                self.assertEqual(lim["total"], 32)
+                self.assertGreaterEqual(lim["local"], 16)
+
+                # 3. 16-Agent Simultaneous 3D World Builder Swarm physically constructs buildings, props & upgrades!
+                bldgs_before = len(office._lounge["world"].get("buildings") or [])
+                props_before = len(office._lounge["world"].get("city_props") or [])
+                burst = office.lounge_action(_App, {
+                    "action": "world_swarm_build",
+                    "wave_size": 16,
+                    "enabled": True,
+                }, {"actor": "Owner"})
+                self.assertTrue(burst["ok"])
+                self.assertEqual(len(office._lounge["world"]["builder_squad"]), 12)
+                self.assertGreaterEqual(burst["wave"]["workers_active"], 16)
+                self.assertGreater(len(office._lounge["world"]["buildings"]), bldgs_before)
+                self.assertGreater(len(office._lounge["world"]["city_props"]), props_before)
+
 
 if __name__ == "__main__":
     unittest.main()
