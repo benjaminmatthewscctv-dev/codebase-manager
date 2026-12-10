@@ -199,7 +199,7 @@ def main(argv=None):
     p.add_argument("--model", default="session")
     p = sub.add_parser("serve"); p.add_argument("--port", type=int)
     extra = {}
-    for modname in ("search", "dispatch", "studio", "talk", "persona", "workroom", "elevate", "keep", "security", "appupdate", "harness", "desk", "programs"):  # feature modules may add subcommands
+    for modname in ("search", "dispatch", "studio", "talk", "persona", "workroom", "elevate", "keep", "security", "appupdate", "harness", "desk", "programs", "spaice_sync"):  # feature modules may add subcommands
         try:
             mod = __import__("cbm." + modname, fromlist=["add_cli"])
         except ImportError:
