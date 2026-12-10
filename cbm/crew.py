@@ -33,7 +33,7 @@ import uuid
 from urllib.parse import quote
 
 from . import (assign, audit, capacity, config, desk, desktop, dispatch, elevate, harness, hub, index, modelpick,
-               practice, programs, remote, schedule, services, social, studio)
+               practice, programs, ram_cache, remote, schedule, services, social, studio)
 from .workroom import Refused
 
 LIMIT_KEYS = ("total",) + capacity.KINDS
@@ -147,7 +147,9 @@ def _may_change(ctx):
 def set_limits(app, body, ctx):
     _may_change(ctx)
     d = dispatch.get(app.cfg)
-    parallel = max(1, int(d.capacity_view()["ollama"]["parallel"] or 1))
+    cap_view = d.capacity_view()
+    parallel = max(1, int(cap_view["ollama"]["parallel"] or 1))
+    ceil = capacity.max_limits_ceiling(app.cfg)
     with _lock:
         saved = _saved()
         mine = {k: v for k, v in (saved.get("limits") or {}).items() if k in LIMIT_KEYS and _count(v)}
@@ -160,13 +162,13 @@ def set_limits(app, body, ctx):
                 if key in mine:
                     changed[key] = {"from": mine.pop(key), "to": "auto"}
                 continue
-            n, top = _count(want), (parallel if key == "local" else MAX_LIMIT)
+            n, top = _count(want), (ceil["local"] if key == "local" else ceil["total"])
             if n is None or n < 1:
                 raise Refused(f"the {key} limit is a whole number of jobs, or auto")
             if n > top:
                 raise Refused(f"Ollama answers {parallel} request(s) at a time for one model, so more local jobs than "
-                              f"that would only wait inside it. OLLAMA_NUM_PARALLEL is raised at the PC."
-                              if key == "local" else f"the {key} limit is at most {MAX_LIMIT} jobs")
+                              f"{top} would only wait inside it. Switch on Max-Agent Flow or raise OLLAMA_NUM_PARALLEL at the PC."
+                              if key == "local" else f"the {key} limit is at most {top} jobs")
             if mine.get(key) != n:
                 changed[key] = {"from": mine.get(key, "auto"), "to": n}
                 mine[key] = n
@@ -285,6 +287,7 @@ def overview(app, ctx):
     d = dispatch.get(app.cfg)
     cap = d.capacity_view()
     mine = apply(app.cfg)["limits"]
+    ceil = capacity.max_limits_ceiling(app.cfg)
     with d.lock:
         waiting = set(d.pending)
         rows = [_job(d, d.tasks[i], waiting) for i in d.order[-300:] if i in d.tasks]
@@ -292,14 +295,15 @@ def overview(app, ctx):
     recent = [r for r in rows if r["state"] in ENDED][-15:][::-1]
     limits = {k: {"value": cap["limits"][k], "auto": not str(cap["why"].get(k, "")).startswith("set "),
                   "mine": k in mine, "why": cap["why"].get(k, ""),
-                  "max": max(1, int(cap["ollama"]["parallel"] or 1)) if k == "local" else MAX_LIMIT,
+                  "max": ceil["local"] if k == "local" else ceil["total"],
                   "active": int(cap["active"].get(k, 0)) if k != "total" else
                   sum(int(n) for kk, n in cap["active"].items() if kk in capacity.KINDS)} for k in LIMIT_KEYS}
     route = _route(ctx)
     return {"route": route, "can_change": route in remote.MACHINE_ROUTES, "limits": limits,
             "waiting": cap["waiting"], "manager_jobs": int(cap["active"].get("manager", 0)),
             "machine": {"threads": cap["threads"], "memory": cap["memory"], "card": cap["card"], "vram": cap["vram"],
-                        "ollama": cap["ollama"], "lines": cap["lines"]},
+                        "ollama": cap["ollama"], "flow": cap.get("flow"), "lines": cap["lines"]},
+            "ram_cache": ram_cache.status(app.cfg, include_models=False),
             "jobs": live[::-1], "recent": recent, "picks": _pick_view(d),
             "control": {"level": d.settings["level"], "pc_control": d._pc(), "web": d._web(),
                         "web_can_change": route == "local"},
@@ -322,11 +326,65 @@ def models(app, ctx):
             "installed": [{"name": m["name"], "size": m["size"], "params": m.get("params"), "caps": m.get("caps") or []}
                           for m in av.get("info") or []],
             "local": {"available": bool(av.get("available")), "why": av.get("why") or ""},
+            "ram_cache": ram_cache.status(app.cfg, include_models=True),
             "hub": {"auto": bool(hub._opt(app.cfg, "hub_auto")), "hours": hub._opt(app.cfg, "hub_hours"),
                     "looked": {k: {"at": v.get("at"), "error": v.get("error"), "items": v.get("items") or []}
                                for k, v in s["looked"].items() if isinstance(v, dict)},
                     "offered": s["offered"], "declined": sorted(s["declined"])},
             "pc_control": d._pc()}
+
+
+def manage_ram_cache(app, body, ctx):
+    """Configure or operate the 3-Tier (D:\\ -> Hot CPU RAM -> GPU VRAM) cache & Max-Agent Dispatcher Flow."""
+    _may_change(ctx)
+    body = body if isinstance(body, dict) else {}
+    d = dispatch.get(app.cfg)
+    action = str(body.get("action") or "").strip().lower()
+    result_meta = {}
+
+    patch = {}
+    for k in ("enabled", "max_agent_flow", "auto_pin", "vram_handoff"):
+        if k in body:
+            if not isinstance(body[k], bool):
+                raise Refused(f"{k} must be true or false")
+            patch[k] = body[k]
+    if "budget_gb" in body:
+        try:
+            patch["budget_gb"] = float(body["budget_gb"])
+        except (TypeError, ValueError):
+            raise Refused("budget_gb must be a number of gigabytes")
+
+    if patch:
+        updated = ram_cache.save_settings(app.cfg, patch)
+        audit.log("crew.ram_cache.settings", actor=ctx.get("actor", "local"), patch=patch, route=_route(ctx))
+        if patch.get("enabled") is False:
+            ram_cache.unpin_all()
+        elif patch.get("enabled") is True and updated.get("auto_pin"):
+            threading.Thread(target=ram_cache.auto_warm_roster, args=(app.cfg,), daemon=True).start()
+        if "max_agent_flow" in patch:
+            d._pump()
+
+    try:
+        if action == "pin":
+            result_meta["op"] = ram_cache.pin_model(app.cfg, str(body.get("model") or ""), auto=False, persist=True)
+        elif action == "unpin":
+            result_meta["op"] = ram_cache.unpin_model(app.cfg, str(body.get("model") or ""), persist=True)
+        elif action == "unpin_all":
+            result_meta["op"] = {"unpinned": ram_cache.unpin_all()}
+        elif action == "warm_auto":
+            if not ram_cache.load_settings(app.cfg).get("enabled"):
+                ram_cache.save_settings(app.cfg, {"enabled": True})
+            result_meta["op"] = ram_cache.auto_warm_roster(app.cfg)
+        elif action == "load_vram":
+            result_meta["op"] = ram_cache.load_into_vram(app.cfg, str(body.get("model") or ""))
+        elif action == "evict_vram":
+            result_meta["op"] = ram_cache.evict_vram_keep_ram(app.cfg, str(body.get("model") or ""))
+        elif action:
+            raise Refused(f"unknown ram_cache action '{action}'")
+    except (ValueError, RuntimeError) as e:
+        raise Refused(str(e))
+
+    return {**ram_cache.status(app.cfg, include_models=True), **result_meta, "flow": d.capacity_view().get("flow")}
 
 
 # ---------------------------------------------------------------- the studio, asked through its own API
@@ -786,6 +844,8 @@ def routes(app):
     return {
         ("GET", "/api/crew"): _wrap(lambda app, p, ctx: overview(app, ctx)),
         ("GET", "/api/crew/models"): _wrap(lambda app, p, ctx: models(app, ctx)),
+        ("GET", "/api/crew/ram-cache"): _wrap(lambda app, p, ctx: ram_cache.status(app.cfg, include_models=True)),
+        ("POST", "/api/crew/ram-cache"): _wrap(manage_ram_cache),
         ("POST", "/api/crew/limits"): _wrap(set_limits),
         ("POST", "/api/crew/models"): _wrap(set_models),
         ("POST", "/api/crew/internet"): _wrap(set_internet),

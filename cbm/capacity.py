@@ -33,6 +33,8 @@ SLOW_TTL = 60.0                 # seconds the slow probe is trusted
 SLOT_BYTES = int(0.6 * GB)      # one 8192-token context window beside the weights (measured: qwen3:14b, q8_0 cache)
 SLOT_CTX = 8192
 RESERVE_GB = 0.75               # graphics memory left alone: the desktop grows and shrinks
+STD_MAX_AGENTS = 12
+FLOW_MAX_AGENTS = 32            # hardware-scaled ceiling when Hot-RAM & Max-Agent Dispatcher Flow is enabled
 OTHER_SERVERS = ("llama-server", "ollama", "lms", "lm studio", "koboldcpp", "text-generation")
 KINDS = ("claude", "gemini", "local")
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # Ollama is a local service
@@ -316,6 +318,38 @@ def model_bytes(size, slots=1, ctx=SLOT_CTX):
     return int(size) + int(SLOT_BYTES * max(1, int(slots)) * max(1, int(ctx)) / SLOT_CTX)
 
 
+def max_flow_enabled(cfg):
+    """True when Hot-RAM & Max-Agent Dispatcher Flow is enabled in `cfg['dispatch']`."""
+    return bool(_opt(cfg, "max_agent_flow"))
+
+
+def cpu_overflow_lanes(cfg, p=None):
+    """Bounded concurrent CPU worker lanes for lightweight/read tasks while GPU VRAM slots are saturated."""
+    p = p or probe(cfg)
+    threads = max(2, int(p.get("threads") or 4))
+    mem = p.get("memory") or {}
+    ram_free_gb = (mem.get("ram_free") or 0) / GB
+    if not _opt(cfg, "cpu_small_concurrent", True):
+        return 0
+    by_threads = max(1, min(6, threads // 4))
+    by_ram = max(1, int(max(0.0, ram_free_gb - 8.0) // 3.0)) if ram_free_gb else by_threads
+    return max(1, min(6, by_threads, by_ram))
+
+
+def max_limits_ceiling(cfg, p=None):
+    """Upper ceiling allowed on the Agents -> Limits page for `total` and `local`."""
+    p = p or probe(cfg)
+    parallel = max(1, int((p.get("ollama") or {}).get("parallel") or 1))
+    if not max_flow_enabled(cfg):
+        return {"total": STD_MAX_AGENTS, "local": parallel}
+    cpu_lanes = cpu_overflow_lanes(cfg, p)
+    staged = min(6, max(2, parallel))
+    return {
+        "total": FLOW_MAX_AGENTS,
+        "local": min(FLOW_MAX_AGENTS, max(parallel, parallel + cpu_lanes + staged, parallel * 4)),
+    }
+
+
 def limits(cfg, p=None):
     """How many jobs may run at once: {"total", "claude", "gemini", "local", "why": {...}}. A number in
     config.json wins; "auto" is worked out from the probe."""
@@ -323,6 +357,7 @@ def limits(cfg, p=None):
     want = _opt(cfg, "limits") or {}
     want = want if isinstance(want, dict) else {}
     mem, why = p["memory"], {}
+    flow_on = max_flow_enabled(cfg)
 
     def fixed(key, value):
         try:
@@ -339,24 +374,45 @@ def limits(cfg, p=None):
     if total is None:
         total = fixed("total", _opt(cfg, "concurrency"))      # the setting's old name
     if total is None:
-        # An agent process, its tools and a sealed build want about two threads and 2 GB of commit each.
-        by = {"threads": p["threads"] // 2}
-        if mem["commit_limit"]:
-            by["committed memory"] = int(mem["commit_free"] / (2 * GB))
-            by["free RAM"] = int(mem["ram_free"] / (2 * GB))
-        tight = min(by, key=by.get)
-        total = max(2, min(12, by[tight]))
-        why["total"] = f"limited by {tight}"
+        if flow_on:
+            # Max-Agent Flow: lightweight local/CLI workers share Hot-RAM mmap pages (~1.5 GB commit & ~1 thread each)
+            unit = int(1.5 * GB)
+            by = {"threads": max(2, p["threads"])}
+            if mem["commit_limit"]:
+                by["committed memory"] = int(mem["commit_free"] / unit)
+                by["free RAM"] = int(mem["ram_free"] / unit)
+            tight = min(by, key=by.get)
+            total = max(2, min(FLOW_MAX_AGENTS, by[tight]))
+            why["total"] = f"max-agent flow (limited by {tight})"
+        else:
+            # An agent process, its tools and a sealed build want about two threads and 2 GB of commit each.
+            by = {"threads": p["threads"] // 2}
+            if mem["commit_limit"]:
+                by["committed memory"] = int(mem["commit_free"] / (2 * GB))
+                by["free RAM"] = int(mem["ram_free"] / (2 * GB))
+            tight = min(by, key=by.get)
+            total = max(2, min(STD_MAX_AGENTS, by[tight]))
+            why["total"] = f"limited by {tight}"
     out = {"total": total}
-    for key, cap in (("claude", 6), ("gemini", 4)):
+    cli_caps = (("claude", 10 if flow_on else 6), ("gemini", 8 if flow_on else 4))
+    for key, cap in cli_caps:
         n = fixed(key, want.get(key))
         if n is None:
             n, why[key] = min(total, cap), "auto: the account's rate limit is the real ceiling"
         out[key] = n
-    n = fixed("local", want.get("local"))
+    n = fixed("local", want.get(key := "local"))
     if n is None:
-        n = p["ollama"]["parallel"]
-        why["local"] = f"{n} slot(s) per model: {p['ollama']['source']}"
+        par = p["ollama"]["parallel"]
+        if flow_on:
+            cpu_l = cpu_overflow_lanes(cfg, p)
+            staged = min(4, max(2, par))
+            n = min(total, par + cpu_l + staged)
+            why["local"] = (
+                f"{n} concurrent local agents ({par} GPU VRAM slots + {cpu_l} CPU lanes + {staged} Hot-RAM staged)"
+            )
+        else:
+            n = par
+            why["local"] = f"{n} slot(s) per model: {p['ollama']['source']}"
     out["local"] = n
     out["why"] = why
     return out

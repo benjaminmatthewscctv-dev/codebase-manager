@@ -207,12 +207,32 @@
         : `What you approve ${v.after} times in a row is ${v.mode === 'offer' ? 'offered as a rule' : 'approved for you from then on'}.` }),
       h('div', { class: 'cr-acts' }, h('button', { class: 'small', onclick: () => { st.tab = 'rules'; paint(); } }, 'Show the rules')));
   }
+  function hotRamSummaryBox(o) {
+    const rc = o.ram_cache;
+    if (!rc || !rc.settings) return null;
+    const s = rc.settings, t1 = rc.tier1_storage || {}, t2 = rc.tier2_hot_ram || {}, t3 = rc.tier3_gpu_vram || {}, stt = rc.stats || {};
+    const flow = (o.machine && o.machine.flow) || {};
+    const gate = flow.gate || {};
+    return box('3-Tier Memory (D:\\ Storage → Hot CPU RAM → GPU VRAM) & Dispatcher Flow',
+      h('div', { class: 'cr-line' },
+        pill(s.enabled ? `Hot RAM: ${t2.pinned_gb || 0} / ${t2.budget_gb || 24} GB pinned` : 'Hot RAM Cache: off', s.enabled ? 'ok' : 'warn'),
+        pill(s.max_agent_flow ? 'Max-Agent Flow: ON' : 'Max-Agent Flow: standard (12)', s.max_agent_flow ? 'ok' : ''),
+        gate.active_model ? pill(`VRAM Active: ${gate.active_model} (${gate.inside}/${t3.parallel_slots || 1})`, 'ok') : null,
+        (t2.warming || []).length ? pill(`Warming: ${t2.warming[0]}`, 'warn') : null),
+      h('div', { class: 'cr-sub', text: `Tier 1 Storage: ${t1.primary_root || 'D:\\ollama\\models'} (${t1.d_free_gb || '?'} GB free on D:\\) · Tier 2 Hot CPU RAM: ${t2.pinned_count || 0} model(s) pinned (${t2.ram_free_gb || '?'} GB free of ${t2.ram_total_gb || '?'} GB) · Tier 3 GPU VRAM: ${t3.card || 'GPU'} (${t3.vram_total_gb || '?'} GB, ${t3.parallel_slots || 1} parallel VRAM slot(s)) · Hot-RAM Hits: ${stt.ram_hits || 0}` }),
+      h('div', { class: 'cr-acts' },
+        o.can_change ? h('button', { class: 'small' + (s.enabled && s.max_agent_flow ? '' : ' primary'), onclick: () => act(() => pc('/api/crew/ram-cache', { enabled: true, max_agent_flow: true, action: 'warm_auto' }), 'Enabled Hot-RAM Cache & Max-Agent Dispatcher Flow') }, s.enabled && s.max_agent_flow ? 'Re-Warm Top Roster in CPU RAM' : 'Enable Hot-RAM + Max-Agent Flow') : null,
+        h('button', { class: 'small', onclick: () => { st.tab = 'models'; paint(); load(true); } }, 'Manage Hot-RAM Models'),
+        h('button', { class: 'small', onclick: () => { st.tab = 'limits'; paint(); } }, 'Agent Ceilings')));
+  }
+
   function overview() {
     const o = st.ov, m = o.machine, v = m.vram || {};
     const needs = o.jobs.filter((j) => j.state === 'needs_approval').length;
     const flows = o.video.flows || [];
     return [
       h('div', { class: 'cr-meters' }, Object.keys(SLOT).map((k) => meter(k, o.limits[k]))),
+      hotRamSummaryBox(o),
       (o.services_down || []).length ? h('div', { class: 'cr-warn' }, h('b', { text: 'Not running: ' + o.services_down.map((s) => s.name).join(', ') + '. ' }),
         h('button', { class: 'small', onclick: () => { st.tab = 'services'; paint(); load(true); } }, 'Show and restart')) : null,
       o.waiting ? h('div', { class: 'cr-warn', text: `${o.waiting} job(s) are waiting for a free slot. They start by themselves, oldest first.` }) : null,
@@ -320,8 +340,18 @@
   }
   function limits() {
     const o = st.ov, can = o.can_change;
+    const rc = o.ram_cache || {}, rcs = rc.settings || {};
+    const flowOn = !!rcs.max_agent_flow;
     return [
       can ? null : h('div', { class: 'cr-warn', text: 'Limits are changed at the PC or over Tailscale. Here they can be read.' }),
+      box('Dispatcher Max-Agent Flow & Hot-RAM Cohort Scheduler',
+        h('div', { class: 'cr-line' },
+          h('b', { text: 'Max-Agent Flow' }),
+          pill(flowOn ? 'on (up to 32 agents)' : 'standard (up to 12 agents)', flowOn ? 'ok' : '')),
+        h('div', { class: 'cr-sub', text: 'When switched on, the Dispatcher unlocks hardware-scaled agent ceilings (up to 32 total agents), batches local agents sharing the active GPU VRAM model into parallel slots to prevent VRAM ping-pong swaps, routes lightweight tasks to bounded CPU overflow lanes, and pre-warms the next queued model from D:\\ into Hot CPU RAM.' }),
+        can ? h('div', { class: 'cr-acts' },
+          h('button', { class: flowOn ? '' : 'primary', onclick: () => act(() => pc('/api/crew/ram-cache', { max_agent_flow: !flowOn, ...(flowOn ? {} : { enabled: true }) }), flowOn ? 'Max-Agent Flow switched back to standard' : 'Max-Agent Flow switched on') },
+            flowOn ? 'Switch back to standard (12)' : 'Switch on Max-Agent Flow')) : null),
       box('How many jobs may run at once', Object.keys(SLOT).map((k) => {
         const l = o.limits[k];
         return h('div', { class: 'cr-row' },
@@ -357,6 +387,54 @@
       () => act(() => pc('/api/dispatch/models/pull', { repo: item.repo, quant: item.quant, why: `Asked for on the Agents page for ${kind} jobs: ${item.why}.` }),
         (t) => `Filed as ${t.id}. Approve it in the Dispatcher.`));
   }
+  function ramCacheModelsBox(m) {
+    const rc = m.ram_cache;
+    if (!rc || !rc.settings) return null;
+    const can = m.can_change, s = rc.settings, t1 = rc.tier1_storage || {}, t2 = rc.tier2_hot_ram || {}, t3 = rc.tier3_gpu_vram || {}, stt = rc.stats || {};
+    const items = rc.models || [];
+    const setRc = (patch, msg) => act(async () => {
+      const updated = await pc('/api/crew/ram-cache', patch);
+      if (st.models) st.models.ram_cache = updated;
+      return updated;
+    }, msg);
+    return box('D:\\ Storage → Hot CPU RAM Cache → GPU VRAM Execution',
+      h('div', { class: 'cr-line' },
+        pill(t1.on_d_drive ? `D:\\ Storage (${t1.d_free_gb || '?'} GB free)` : (t1.primary_root || 'Model Storage'), t1.on_d_drive ? 'ok' : 'warn'),
+        pill(`Hot CPU RAM: ${t2.pinned_gb || 0} / ${t2.budget_gb || 24} GB`, s.enabled ? 'ok' : ''),
+        pill(`GPU VRAM: ${t3.vram_total_gb || '?'} GB (${t3.card || 'GPU'})`, 'ok'),
+        stt.last_warm_mb_s ? pill(`Last Warm: ${stt.last_warm_mb_s} MB/s`, '') : null),
+      h('p', { class: 'cr-sub', text: 'Models stay stored on D:\\, pin hot in your 64 GB CPU RAM via read-only memory maps (zero disk wait), and execute 100% inside GPU VRAM when working. When a different model cohort waits in line, the finished model can release VRAM while remaining hot in CPU RAM.' }),
+      can ? h('div', { class: 'cr-acts' },
+        h('button', { class: s.enabled ? '' : 'primary', onclick: () => setRc({ enabled: !s.enabled }, s.enabled ? 'Hot-RAM Cache switched off' : 'Hot-RAM Cache switched on') }, s.enabled ? 'Pause Hot-RAM Cache' : 'Enable Hot-RAM Cache'),
+        h('button', { class: 'small primary', onclick: () => setRc({ enabled: true, action: 'warm_auto' }, (r) => `Pinned ${(r.op && r.op.pinned_gb) || t2.pinned_gb} GB in Hot CPU RAM`) }, '⚡ Auto-Warm Top Roster into CPU RAM'),
+        h('button', { class: 'small', onclick: () => setRc({ vram_handoff: !s.vram_handoff }, s.vram_handoff ? 'Cohort VRAM auto-evict off' : 'Cohort VRAM auto-evict on') }, s.vram_handoff ? 'VRAM Auto-Handoff: ON' : 'VRAM Auto-Handoff: OFF'),
+        t2.pinned_count ? h('button', { class: 'small', onclick: () => setRc({ action: 'unpin_all' }, 'Released all Hot-RAM mappings') }, 'Release All RAM Pins') : null) : null,
+      can ? h('div', { class: 'cr-step' },
+        h('button', { 'aria-label': '4 GB less Hot RAM budget', disabled: s.budget_gb <= 4 ? true : null, onclick: () => setRc({ budget_gb: Math.max(4, s.budget_gb - 4) }, `Hot CPU RAM budget: ${Math.max(4, s.budget_gb - 4)} GB`) }, '−'),
+        h('output', { text: `${s.budget_gb} GB` }),
+        h('button', { 'aria-label': '4 GB more Hot RAM budget', disabled: s.budget_gb >= 44 ? true : null, onclick: () => setRc({ budget_gb: Math.min(44, s.budget_gb + 4) }, `Hot CPU RAM budget: ${Math.min(44, s.budget_gb + 4)} GB`) }, '+'),
+        h('span', { class: 'cr-sub', text: `Hot CPU RAM budget (${t2.ram_free_gb || '?'} GB currently free of ${t2.ram_total_gb || '?'} GB; reserves >=${t2.min_free_ram_gb || 10} GB free)` })) : null,
+      items.slice(0, 18).map((it) => h('div', { class: 'cr-row' },
+        h('div', { class: 'cr-line' },
+          h('b', { class: 'mono', text: it.name }),
+          pill(`${it.size_gb} GB`, ''),
+          it.on_d_drive ? pill('D:\\', 'ok') : null,
+          it.in_vram ? pill(`🔥 In GPU VRAM (${it.vram_pct}%)`, 'ok') : null,
+          it.in_hot_ram ? pill(`📌 Hot CPU RAM${it.mb_per_s ? ' · ' + it.mb_per_s + ' MB/s' : ''}`, 'ok') : (it.warming ? pill('Warming…', 'warn') : null),
+          it.fits_vram ? pill(`100% VRAM Fit (≤${it.max_vram_slots || 1} slots)`, '') : pill('Exceeds 16 GB VRAM', 'warn')),
+        it.blob_path ? h('div', { class: 'cr-sub mono', text: it.blob_path }) : null,
+        can ? h('div', { class: 'cr-acts' },
+          it.in_hot_ram
+            ? h('button', { class: 'small', onclick: () => setRc({ action: 'unpin', model: it.name }, `Unpinned ${it.name} from CPU RAM`) }, 'Unpin from RAM')
+            : h('button', { class: 'small primary', disabled: it.size_gb > s.budget_gb ? true : null, onclick: () => setRc({ enabled: true, action: 'pin', model: it.name }, (r) => `Pinned ${it.name} in Hot CPU RAM (${(r.op && r.op.mb_per_s) || '?'} MB/s)`) }, '📌 Pin in Hot CPU RAM'),
+          it.registered_in_ollama && it.fits_vram && !it.in_vram
+            ? h('button', { class: 'small', onclick: () => setRc({ action: 'load_vram', model: it.name }, (r) => `Loaded ${it.name} into GPU VRAM in ${(r.op && r.op.vram_load_ms) || '?'} ms`) }, '🚀 Load to GPU VRAM')
+            : null,
+          it.in_vram
+            ? h('button', { class: 'small', onclick: () => setRc({ action: 'evict_vram', model: it.name }, `Evicted ${it.name} from GPU VRAM (kept hot in CPU RAM)`) }, '⤵ Evict VRAM → Keep in RAM')
+            : null) : null)));
+  }
+
   function models() {
     const m = st.models;
     if (!m) return [none('Asking Ollama what is installed…')];
@@ -364,6 +442,8 @@
     const out = [can ? null : h('div', { class: 'cr-warn', text: 'Models are chosen at the PC or over Tailscale. Here the choices can be read.' })];
     if (!m.local.available) out.push(h('div', { class: 'cr-warn', text: 'No local model can be used right now: ' + (m.local.why || 'Ollama is not answering') + '.' }));
     if (picks.error) out.push(h('div', { class: 'cr-warn', text: 'The choice could not be worked out: ' + picks.error }));
+    const rcBox = ramCacheModelsBox(m);
+    if (rcBox) out.push(rcBox);
     out.push(box('How a local model is chosen',
       h('div', { class: 'cr-acts' },
         h('button', { class: m.mode !== 'fixed' ? 'primary' : '', disabled: can ? null : true, onclick: () => act(async () => { st.models = await pc('/api/crew/models', { mode: 'auto' }); }, 'The best installed model for each kind of job') }, 'Best for the job'),

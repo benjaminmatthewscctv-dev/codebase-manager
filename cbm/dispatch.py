@@ -53,7 +53,8 @@ import wave
 from pathlib import Path
 
 from . import (agents, audit, capacity, config, deckroute, desk, desktop, elevate, handover, hub, index, integrations,
-               localagent, modelpick, programs, remote, services, social, standing, supervisor, webtools, workroom)
+               localagent, modelpick, programs, ram_cache, remote, services, social, standing, supervisor, webtools,
+               workroom)
 
 # read: look and answer. workroom: change a copy in the Dispatcher's own room and run commands sealed there.
 # overwrite: copy a room's changes over the original. machine: act on the real PC.
@@ -95,6 +96,7 @@ DEFAULTS = {"concurrency": "auto", "limits": {}, "timeout_s": 2700, "budget_usd"
             # when it is not the resident model (the resident keeps its own, so it is not reloaded).
             "local_agent_steps": 40, "local_agent_ctx": 8192,
             "gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 0,
+            "hot_ram_cache": False, "max_agent_flow": False, "hot_ram_budget_gb": None, "vram_cohort_handoff": True,
             "supervisor_model": supervisor.DEFAULT_MODEL, "supervise_every": 5}
 LOCAL_SCOPES = ("read", "workroom", "machine")      # what a local model that can use tools may be given
 # "web": agents may search the internet and read pages on it (webtools.py). Like the rest, changed only at the PC.
@@ -417,21 +419,27 @@ def _ollama_resident(cfg):
     return info["name"] if info else None
 
 
-def _ollama_options_for(cfg, model, desired_ctx=None, compute="gpu", **extra):
+def _ollama_options_for(cfg, model, desired_ctx=None, compute="gpu", cpu_lanes=1, **extra):
     """Options for an Ollama call. Runs on GPU primarily (`num_gpu: 999`), keeping the resident model's exact
     context_length so Ollama never reloads it; when `compute == 'cpu'` (small concurrent tasks while the GPU is
     busy), runs on CPU (`num_gpu: 0`) with bounded context so the active GPU model is never evicted."""
     info = _ollama_resident_info(cfg)
-    if info and info["name"] == model and info["context_length"] >= 2048:
+    is_resident = bool(info and info["name"] == model and info["context_length"] >= 2048)
+    if is_resident:
         ctx = info["context_length"]
     else:
         ctx = int(desired_ctx or OLLAMA_OPTIONS["num_ctx"])
     opts = {**OLLAMA_OPTIONS, "num_ctx": ctx}
     if compute == "cpu":
-        threads = int(_opt(cfg, "cpu_threads") or max(2, (os.cpu_count() or 8) - 2))
-        opts.update(num_gpu=0, num_thread=max(2, threads), num_ctx=min(ctx, 4096))
+        raw_th = int(_opt(cfg, "cpu_threads") or 0)
+        base_th = raw_th if raw_th > 0 else max(2, (os.cpu_count() or 8) - 2)
+        per_lane = max(2, base_th // max(1, int(cpu_lanes or 1))) if int(cpu_lanes or 1) > 1 else max(2, base_th)
+        opts.update(num_gpu=0, num_thread=per_lane, num_ctx=min(ctx, 4096))
     elif _opt(cfg, "gpu_primary"):
         opts["num_gpu"] = 999
+        if not is_resident and _opt(cfg, "hot_ram_cache"):
+            vram_opts = ram_cache.plan_vram_options(cfg, model, desired_ctx=ctx)
+            opts["num_ctx"] = vram_opts.get("num_ctx", ctx)
     opts.update(extra)
     return opts
 
@@ -509,12 +517,18 @@ def _probe_local(cfg):
 
 class _Gate:
     """Who may talk to Ollama now. A loaded model answers `slots` requests side by side and two different models
-    rarely fit on the card together, so jobs share the gate only when they use the same model. They are let in
-    in the order they came: a job waiting for another model is not overtaken for ever by the one in use."""
+    rarely fit on the card together, so jobs share the gate only when they use the same model.
+    - Default (`coalesce=False`): strict FIFO (`self.line[0] is ticket`) so a job waiting for another model is not
+      overtaken at all.
+    - Max-Agent Flow (`coalesce=True`): while a model is already active in GPU VRAM and has open parallel slots,
+      queued jobs targeting that SAME model coalesce into the open VRAM slots (up to `max_overtake` times before
+      yielding to the oldest waiting job for another model), eliminating ping-pong VRAM thrashing."""
 
-    def __init__(self):
+    def __init__(self, max_overtake=6):
         self.cv = threading.Condition()
         self.model, self.inside, self.line = None, 0, []
+        self.max_overtake = max(1, int(max_overtake))
+        self._overtaken = 0
 
     def join(self, model):
         """Take a place in the line. -> the ticket to wait with"""
@@ -523,18 +537,31 @@ class _Gate:
             self.line.append(ticket)
         return ticket
 
-    def _open(self, ticket, slots):
-        return self.line and self.line[0] is ticket and (
-            self.inside == 0 or (self.model == ticket[0] and self.inside < max(1, int(slots))))
+    def _open(self, ticket, slots, coalesce=False):
+        if not self.line:
+            return False
+        cap = max(1, int(slots))
+        if self.line[0] is ticket:
+            return self.inside == 0 or (self.model == ticket[0] and self.inside < cap)
+        if coalesce and self.inside > 0 and self.inside < cap and self.model == ticket[0]:
+            if self._overtaken < self.max_overtake and ticket in self.line:
+                return True
+        return False
 
-    def enter(self, ticket, slots, timeout=1.0):
+    def enter(self, ticket, slots, timeout=1.0, coalesce=False):
         """Wait up to `timeout` for this ticket's turn. -> True once it is inside"""
         with self.cv:
-            if not self._open(ticket, slots):
+            if not self._open(ticket, slots, coalesce=coalesce):
                 self.cv.wait(timeout)
-            if not self._open(ticket, slots):
+            if not self._open(ticket, slots, coalesce=coalesce):
                 return False
-            self.line.pop(0)
+            was_head = (self.line[0] is ticket)
+            self.line.remove(ticket)
+            if was_head:
+                if self.model != ticket[0]:
+                    self._overtaken = 0
+            else:
+                self._overtaken += 1
             self.model, self.inside = ticket[0], self.inside + 1
             self.cv.notify_all()       # the next in line may be for the same model
             return True
@@ -543,12 +570,46 @@ class _Gate:
         """Leave the line without having gone in (the job was cancelled)."""
         with self.cv:
             self.line[:] = [t for t in self.line if t is not ticket]
+            if not self.line:
+                self._overtaken = 0
             self.cv.notify_all()
 
     def leave(self):
+        """Leave the gate. -> (now_empty: bool, next_distinct_model: str | None)"""
         with self.cv:
             self.inside = max(0, self.inside - 1)
+            empty = (self.inside == 0)
+            nxt = None
+            if self.line:
+                head_m = self.line[0][0]
+                if head_m != self.model:
+                    nxt = head_m
+            if empty and not self.line:
+                self._overtaken = 0
             self.cv.notify_all()
+            return empty, nxt
+
+    def next_other_model(self, current_model=None):
+        with self.cv:
+            cur = current_model or self.model
+            for t in self.line:
+                if t[0] and t[0] != cur:
+                    return t[0]
+            return None
+
+    def snapshot(self):
+        with self.cv:
+            waiting_models = []
+            for t in self.line:
+                if t[0] and t[0] not in waiting_models:
+                    waiting_models.append(t[0])
+            return {
+                "active_model": self.model if self.inside > 0 else None,
+                "inside": self.inside,
+                "waiting": len(self.line),
+                "waiting_models": waiting_models[:6],
+                "overtaken_in_cohort": self._overtaken,
+            }
 
 
 def _too_slow(cfg, model, minutes=10):
@@ -584,6 +645,7 @@ class Dispatcher:
         self.pull_lock = threading.Lock()   # one model download at a time
         self._hub_busy = set()          # kinds of job the Hub is being asked about right now
         self._local_running = 0
+        self._cpu_running = 0
         self._probe_cache = (0.0, None)   # the two CLIs: rechecked every 5 minutes
         self._local_cache = (0.0, None)   # Ollama: rechecked every 20 s
         self.approving = threading.Lock()
@@ -991,11 +1053,16 @@ class Dispatcher:
         lim = capacity.limits(self.cfg, p)
         with self.lock:
             active, waiting = dict(self.active), len(self.pending)
+            cpu_run = int(self._cpu_running)
         return {"limits": {k: lim[k] for k in ("total",) + EXECUTORS}, "why": lim["why"], "active": active,
                 "waiting": waiting, "threads": p["threads"], "memory": p["memory"], "card": p["card"],
                 "vram": dict(p["vram"], budget=capacity.vram_budget(self.cfg, p),
                              budget_nominal=capacity.vram_budget(self.cfg, p, nominal=True)),
                 "ollama": {"parallel": p["ollama"]["parallel"], "source": p["ollama"]["source"]},
+                "flow": {"max_agent_flow": capacity.max_flow_enabled(self.cfg),
+                         "cpu_lanes_active": cpu_run,
+                         "cpu_lanes_max": capacity.cpu_overflow_lanes(self.cfg, p),
+                         "gate": self.gate.snapshot()},
                 "lines": capacity.report(self.cfg, p, lim)}
 
     def _auto(self, scope, actor):
@@ -1371,16 +1438,43 @@ class Dispatcher:
 
     def _pump(self):
         """Start every queued task there is room for, oldest first. A task whose kind of agent is full waits
-        without holding back a later task of another kind."""
+        without holding back a later task of another kind. When Max-Agent Flow is enabled, local tasks matching the
+        model currently hot in GPU VRAM are prioritized (unless an older local task has waited >45s) and upcoming
+        local models are prefetched from D:\\ into Hot CPU RAM asynchronously."""
         lim = self.limits()
+        flow_on = capacity.max_flow_enabled(self.cfg)
+        gate_snap = self.gate.snapshot() if flow_on else {}
+        hot_vram_model = gate_snap.get("active_model")
+        now = time.time()
         go, held = [], []
+        prefetch_models = []
         with self.lock:
+            pending_ids = list(self.pending)
+            if flow_on and hot_vram_model and len(pending_ids) > 1:
+                oldest_local_wait = 0.0
+                for tid in pending_ids:
+                    t = self.tasks.get(tid)
+                    if t and t["state"] == "queued" and self._slot(t) == "local":
+                        oldest_local_wait = max(oldest_local_wait, now - float(t.get("updated") or t.get("created") or now))
+                if oldest_local_wait < 45.0:
+                    def _affinity(tid):
+                        t = self.tasks.get(tid)
+                        if not t or self._slot(t) != "local":
+                            return 0
+                        m = (t.get("plan") or {}).get("model")
+                        return 0 if m == hot_vram_model else 1
+                    pending_ids.sort(key=_affinity)
+
             agents = sum(n for k, n in self.active.items() if k in EXECUTORS)
-            for tid in self.pending:
+            for tid in pending_ids:
                 task = self.tasks.get(tid)
                 if not task or task["state"] != "queued":
                     continue                    # cancelled while it waited
                 kind = self._slot(task)
+                if kind == "local" and flow_on:
+                    m_name = (task.get("plan") or {}).get("model")
+                    if m_name and m_name not in prefetch_models:
+                        prefetch_models.append(m_name)
                 if kind in EXECUTORS:
                     if agents >= lim["total"] or self.active.get(kind, 0) >= lim[kind]:
                         held.append((task, kind, agents >= lim["total"]))
@@ -1389,6 +1483,8 @@ class Dispatcher:
                 self.active[kind] = self.active.get(kind, 0) + 1
                 go.append((task, kind))
             self.pending = [t["id"] for t, _, _ in held]
+        for m_name in prefetch_models[:3]:
+            ram_cache.prefetch_async(self.cfg, m_name)
         for task, kind in go:
             threading.Thread(target=self._work, args=(task, kind), daemon=True, name="dispatch-run").start()
         for task, kind, full in held:
@@ -3454,16 +3550,31 @@ class Dispatcher:
         room, can_run = None, scope == "machine"
         if scope == "workroom":
             room, can_run = self._rooms().get(task["plan"]["room"]), bool(task["plan"].get("_can_run"))
+        flow_on = capacity.max_flow_enabled(self.cfg)
+        p_now = capacity.probe(self.cfg)
+        gpu_slots = max(1, int((p_now.get("ollama") or {}).get("parallel") or 1)) if flow_on else self.limits()["local"]
+        cpu_max = capacity.cpu_overflow_lanes(self.cfg, p_now)
         with self.lock:
-            gpu_busy = self._local_running > 0
+            gpu_busy = (self.gate.inside >= gpu_slots) if flow_on else (self._local_running > 0)
+            can_take_cpu = (
+                gpu_busy
+                and _opt(self.cfg, "cpu_small_concurrent")
+                and self._cpu_running < max(1, cpu_max)
+                and self._is_small_task(task, prompt, scope)
+            )
             self._local_running += 1
-        use_cpu = bool(gpu_busy and _opt(self.cfg, "cpu_small_concurrent") and self._is_small_task(task, prompt, scope))
+            if can_take_cpu:
+                self._cpu_running += 1
+        use_cpu = bool(can_take_cpu)
         compute = "cpu" if use_cpu else "gpu"
         if isinstance(task.get("plan"), dict):
             task["plan"]["compute"] = compute
         if use_cpu:
             try:
-                self._event(task, "status", "Running small task on CPU (GPU busy with primary job)", status=True)
+                ram_cache.touch_for_vram(self.cfg, model, sync_if_enabled=False)
+                self._event(task, "status",
+                            f"Running small task on CPU overflow lane ({self._cpu_running}/{max(1, cpu_max)}) while GPU VRAM is full",
+                            status=True)
                 deadline = time.time() + float(_opt(self.cfg, "timeout_s"))
                 if tools:
                     self._local_agent(task, prompt, model, scope, target, cwd, transcript, res, room, can_run,
@@ -3474,14 +3585,24 @@ class Dispatcher:
                 return
             finally:
                 with self.lock:
+                    self._cpu_running = max(0, self._cpu_running - 1)
                     self._local_running = max(0, self._local_running - 1)
             return
-        slots = self.limits()["local"]      # requests Ollama answers side by side for one loaded model
+
+        # Pre-warm this model from D:\ into Hot CPU RAM while it lines up for GPU VRAM!
+        ram_cache.prefetch_async(self.cfg, model)
+        slots = gpu_slots
         ticket = self.gate.join(model)
         try:
-            if not self.gate.enter(ticket, slots, timeout=0):
-                self._event(task, "status", "Waiting: another local model job is using Ollama", status=True)
-                while not self.gate.enter(ticket, slots, timeout=1.0):
+            if not self.gate.enter(ticket, slots, timeout=0, coalesce=flow_on):
+                self._event(
+                    task,
+                    "status",
+                    f"Waiting for GPU VRAM slot ({model} warm in CPU RAM)" if ram_cache.is_pinned(model)
+                    else "Waiting: another local model job is using Ollama",
+                    status=True,
+                )
+                while not self.gate.enter(ticket, slots, timeout=1.0, coalesce=flow_on):
                     with self.lock:
                         if task["state"] != "running":
                             self.gate.drop(ticket)
@@ -3490,9 +3611,18 @@ class Dispatcher:
                 with self.lock:
                     if task["state"] != "running":
                         return
+                # Pre-warm the NEXT waiting model cohort into Hot CPU RAM while this GPU run executes!
+                nxt_waiting = self.gate.next_other_model(model)
+                if nxt_waiting:
+                    ram_cache.prefetch_async(self.cfg, nxt_waiting)
                 resident = _ollama_resident(self.cfg)
+                was_hot_ram = ram_cache.touch_for_vram(
+                    self.cfg, model, sync_if_enabled=bool(_opt(self.cfg, "hot_ram_cache") and resident != model)
+                )
                 if resident and resident != model:
-                    self._event(task, "status", f"Loading {model} will replace the resident model {resident} in Ollama")
+                    src_lbl = "from Hot CPU RAM cache" if was_hot_ram else "from D:\\ storage"
+                    self._event(task, "status",
+                                f"Loading {model} ({src_lbl}) into GPU VRAM, replacing {resident}")
                 deadline = time.time() + float(_opt(self.cfg, "timeout_s"))
                 if tools:
                     self._local_agent(task, prompt, model, scope, target, cwd, transcript, res, room, can_run,
@@ -3502,7 +3632,13 @@ class Dispatcher:
             except _Gone:       # cancelled: the task already says so
                 return
             finally:
-                self.gate.leave()
+                now_empty, next_distinct = self.gate.leave()
+                if now_empty and next_distinct and _opt(self.cfg, "hot_ram_cache") and _opt(self.cfg, "vram_cohort_handoff"):
+                    # Another model cohort is waiting right behind us: release VRAM cleanly while keeping `model` hot in CPU RAM!
+                    try:
+                        ram_cache.evict_vram_keep_ram(self.cfg, model)
+                    except Exception:
+                        pass
         finally:
             self.gate.drop(ticket)      # no-op once it went in; a ticket left in the line would block every job
             with self.lock:

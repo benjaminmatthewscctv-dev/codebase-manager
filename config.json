@@ -14,6 +14,10 @@
     "desk_dir": "desk",
     "gpu_primary": true,
     "cpu_small_concurrent": true,
-    "cpu_threads": 12
+    "cpu_threads": 12,
+    "hot_ram_cache": true,
+    "max_agent_flow": true,
+    "hot_ram_budget_gb": 24.0,
+    "vram_cohort_handoff": true
   }
 }
