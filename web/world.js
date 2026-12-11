@@ -354,6 +354,8 @@
     drawerTab: '', // '' | 'social' | 'missions' | 'builder'
     replyTo: null, // the feed post the owner is answering: { id, author }
     feedEverything: false, // the feed drawer: false = written posts first, true = every post in time order
+    relView: null, // how the agents get on: { feelings: { name: [{ name, value, band }] }, recent: [...] }
+    relSig: '', // what the relationships card last showed, to repaint the sidebar only when it changes
     showMapBar: false,
     renderer: null, scene: null, camera: null, sunLight: null, hemiLight: null,
     roadMaterials: [], oceanMesh: null, rainPoints: null,
@@ -4555,6 +4557,16 @@
       if (officeData.agent_arena) world.agentArena = officeData.agent_arena;
       if (officeData.web3_telemetry) world.web3Telemetry = officeData.web3_telemetry;
       if (officeData.awareness) world.awareness = officeData.awareness;
+      if (officeData.relationships_view) {
+        // the sidebar is painted on opening and on the owner's clicks, not on this poll: paint it again
+        // when what the relationships card shows has changed
+        const sig = JSON.stringify(officeData.relationships_view);
+        if (sig !== world.relSig) {
+          world.relSig = sig;
+          world.relView = officeData.relationships_view;
+          if (world.detailEl) setTimeout(() => paintWorldSidebar(world.detailEl), 0);
+        }
+      }
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
       if (Array.isArray(wData.collision_log)) world.collisionLog = wData.collision_log;
@@ -7690,6 +7702,36 @@
     }
   }
 
+  // How the agents get on: each one's feelings about the others (0-100, warmest first) and what moved
+  // them lately. The numbers and the words for them come from the server (cbm/relationships.py).
+  const REL_COLORS = { 'close friend': '#f9a8d4', friend: '#86efac', teammate: '#cbd5e1', cool: '#fcd34d', strained: '#fca5a5' };
+  function relationshipsCard(cardS) {
+    const view = world.relView;
+    const names = view && view.feelings ? Object.keys(view.feelings) : [];
+    if (!names.length) return null;
+    const ago = (at) => {
+      const s = Math.max(0, Math.round((Date.now() / 1000) - at));
+      return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+    };
+    return h('div', { style: cardS + ';border-color:rgba(249,168,212,.3);background:rgba(249,168,212,.04)' },
+      h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
+        h('b', { style: 'color:#f9a8d4', text: '🤝 How the agents get on' }),
+        h('span', { class: 'muted', style: 'font-size:10.5px', text: '0–100 · 68 is neutral' })),
+      ...names.map((a) => h('div', { style: 'font-size:11px;margin-bottom:2px;display:flex;flex-wrap:wrap;gap:4px 9px' },
+        h('span', { style: 'color:#e2e8f0;font-weight:600;min-width:44px', text: a }),
+        ...(view.feelings[a] || []).map((f) => h('span', {
+          style: `color:${REL_COLORS[f.band] || '#cbd5e1'}`,
+          title: `${a} feels about ${f.name}: ${f.value} (${f.band})`,
+          text: `${f.name} ${f.value}${f.band === 'teammate' ? '' : ' · ' + f.band}`,
+        })))),
+      (view.recent || []).length
+        ? h('div', { style: 'margin-top:5px;padding-top:5px;border-top:1px solid var(--line);font-size:10.5px;color:#94a3b8;line-height:1.5' },
+          ...view.recent.slice(0, 5).map((e) => h('div', {},
+            h('span', { style: `color:${e.delta > 0 ? '#86efac' : '#fca5a5'};font-weight:600`, text: `${e.a} → ${e.b} ${e.delta > 0 ? '+' : ''}${e.delta}` }),
+            h('span', { text: ` · ${e.why} · ${ago(e.at)}` }))))
+        : h('div', { class: 'muted', style: 'margin-top:4px;font-size:10.5px', text: 'Nothing has moved them yet. Chats, replies, likes, gifts, shared work, votes and time in the same place do.' }));
+  }
+
   function paintWorldSidebar(detailEl) {
     const box = detailEl || world.detailEl;
     if (!box || !box.isConnected) return;
@@ -7974,6 +8016,8 @@
             (sit.nearby_entities || []).length ? h('div', { style: 'font-size:10.5px;color:#94a3b8;margin-top:2px', text: `👀 Radar: ${sit.nearby_entities.map((e) => e.name + ' (' + e.dist_m + 'm)').join(', ')}` }) : null,
             sit.thought ? h('div', { style: 'font-size:11px;color:#fde68a;font-style:italic;margin-top:4px', text: `💭 "${sit.thought}"` }) : null);
         })(),
+
+        relationshipsCard(cardS),
 
         h('div', { style: cardS },
           h('div', { style: 'font-weight:700;margin-bottom:5px;color:#38bdf8', text: '🌎 1:1 City / Street Address Teleport & Real Home' }),

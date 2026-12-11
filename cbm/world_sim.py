@@ -13,6 +13,8 @@ import re
 import time
 import uuid
 
+from . import relationships
+
 WORLD_HALF_EXTENT = 460.0
 
 DISTRICTS = {
@@ -1210,6 +1212,7 @@ def record_world_collision(
     if kd_name:
         ag_st = (world.get("agents") or {}).get(kd_name)
         knock_dur = min(6.5, max(3.2, 2.6 + spd * 0.06))
+        relationships.happened(world, "knocked_down", driver, kd_name, now=now)
         if isinstance(ag_st, dict):
             ag_st["knocked_down_until"] = now + knock_dur
             ag_st["knockdowns"] = int(ag_st.get("knockdowns") or 0) + 1
@@ -1462,6 +1465,9 @@ def _sign_feed_entry(world, entry, voice=""):
     named = mentions_in(entry.get("text"), _feed_names(world))
     if named:
         entry["mentions"] = named
+        if entry.get("voice") == "agent":
+            for name in named:
+                relationships.happened(world, "mention", entry.get("author"), name)
     return entry
 
 
@@ -1603,14 +1609,22 @@ def town_reply(world, actor, post_id, text, shown_ids):
     th = _town_thread(post, actor)
     if th["last_is_mine"] or (th["mine"] >= FEED_TOWN_REPLIES_EACH + (1 if feed_speaker(post) == actor else 0) and not th["waiting"]):
         return None
-    return reply_social(world, post_id, author=actor, text=msg, voice="agent")
+    made = reply_social(world, post_id, author=actor, text=msg, voice="agent")
+    if made:
+        relationships.happened(world, "reply", actor, feed_speaker(post))
+    return made
 
 
 def town_like(world, actor, post_id, shown_ids):
     """An agent's like from a town turn, for a post it was shown."""
     if str(post_id) not in set(shown_ids or []):
         return None
-    return like_social(world, str(post_id), who=actor)
+    post = next((p for p in (world.get("social_feed") or []) if isinstance(p, dict) and p.get("id") == str(post_id)), None)
+    fresh = bool(post) and actor not in (post.get("liked_by") or [])
+    liked = like_social(world, str(post_id), who=actor)
+    if liked and fresh and _town_words(liked):
+        relationships.happened(world, "like", actor, feed_speaker(liked))
+    return liked
 
 
 def feed_thread_key(post):
@@ -2135,6 +2149,24 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
     return action_summary
 
 
+def _friend_to_see(world, nm, roster, seed):
+    """Who `nm` would most like to see among the agents who are free, how it feels about them, and where
+    they are: (name, feeling, place id), or ("", REST, ""). Among equals the pick turns with `seed`."""
+    others = [a["name"] for a in roster if a["name"] != nm]
+    if not others:
+        return "", relationships.REST, ""
+    k = seed % len(others)
+    free = []
+    for name in others[k:] + others[:k]:
+        rec = (world.get("agents") or {}).get(name) or {}
+        if not rec.get("in_jail") and not rec.get("in_court") and name != world.get("controlled_agent"):
+            free.append(name)
+    friend, warmth = relationships.closest(world, nm, free)
+    if not friend or warmth < relationships.STRAINED:
+        return "", relationships.REST, ""
+    return friend, warmth, str(((world.get("agents") or {}).get(friend) or {}).get("location") or "")
+
+
 def compute_sims_decision(nm, idx, pet, world, roster, seed):
     """Evaluate 360° Situational Awareness + Style-True Persona + all 6 Sims needs to pick an authentic action."""
     from . import agent_awareness
@@ -2286,13 +2318,23 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
         boost = {"energy": 14, "happiness": 10, "xp": 5}
         pet["hunger"] = min(100, pet["hunger"] + 34)
     elif social < 64:
-        v = CITY_VENUES["social_plaza"]
-        loc = "social_plaza"
         vis = world.get("visitors") or []
-        guest = vis[idx % len(vis)]["name"] if vis else "teammates"
-        social_partner = guest
-        activity = f"🌐 Hanging out with {guest} at Vice Social Plaza"
-        reason = f"Social {social}% — meeting {guest} at Social Plaza"
+        friend, warmth, f_loc = _friend_to_see(world, nm, roster, seed)
+        if friend and not (vis and (seed + idx) % 2 == 0):
+            # company is wanted: go to whoever this agent gets on with best, wherever they are
+            loc = f_loc if f_loc in CITY_VENUES else "social_plaza"
+            v = CITY_VENUES[loc]
+            social_partner = friend
+            activity = f"🤝 Catching up with {friend} at {v['label']}"
+            reason = f"Social {social}% — went to find {friend} ({relationships.band(warmth)}) at {v['short']}"
+        else:
+            v = CITY_VENUES["social_plaza"]
+            loc = "social_plaza"
+            # a visitor's name is their own choice and this line is read by the other agents: plain marks only
+            guest = plain_name(vis[idx % len(vis)].get("name")) if vis else "teammates"
+            social_partner = guest
+            activity = f"🌐 Hanging out with {guest} at Vice Social Plaza"
+            reason = f"Social {social}% — meeting {guest} at Social Plaza"
         boost = {"happiness": 16, "bond": 6, "xp": 8}
         pet["social"] = min(100, pet["social"] + 30)
     elif open_msn and ((seed + idx) % 3 == 0):
@@ -2325,19 +2367,41 @@ def compute_sims_decision(nm, idx, pet, world, roster, seed):
             "Vega": ["robotics_lab", "gym", "emergency_services", "store"],
         }.get(nm, ["social_plaza", "marina", "store"])
         roll = (seed + idx * 7) % 6
-        if ("police" in c_low or "fire" in c_low or "racer" in c_low) or roll in (0, 1):
+        # where the agents this one is on bad terms with are right now: it goes somewhere else
+        shunned = {
+            str(((world.get("agents") or {}).get(o) or {}).get("location") or ""): o
+            for o in relationships.keeps_away_from(world, nm)
+        }
+        friend, warmth, f_loc = _friend_to_see(world, nm, roster, seed)
+        if roll == 2 and warmth >= relationships.FRIEND and f_loc in CITY_VENUES and f_loc != cur_loc and f_loc not in shunned:
+            loc = f_loc
+            v = CITY_VENUES[loc]
+            social_partner = friend
+            activity = f"🤝 Dropping in on {friend} at {v['label']}"
+            reason = f"{friend} is {relationships.PHRASES[relationships.band(warmth)]} — heading over to {v['short']}"
+            boost = {"happiness": 12, "xp": 6}
+            pet["social"] = min(100, pet["social"] + 14)
+        elif ("police" in c_low or "fire" in c_low or "racer" in c_low) or roll in (0, 1):
             in_car = True
-            loc = style_spots[(seed + idx) % len(style_spots)]
+            first = style_spots[(seed + idx) % len(style_spots)]
+            spots = [k for k in style_spots if k not in shunned] or style_spots
+            loc = first if first in spots else spots[(seed + idx) % len(spots)]
             v = CITY_VENUES[loc]
             activity = f"{veh_lbl} · {c_title} Cruise → {v['short']}"
             reason = f"{prof['archetype']} — cruising in {veh_lbl} to {v['short']}"
+            if first != loc:
+                reason += f" (keeping clear of {shunned[first]})"
             boost = {"happiness": 10, "spark": 8, "xp": 8}
         else:
-            pool_keys = [k for k in style_spots + [home_id] if k != cur_loc]
-            loc = pool_keys[(seed + idx * 3) % len(pool_keys)]
+            pool_all = [k for k in style_spots + [home_id] if k != cur_loc]
+            first = pool_all[(seed + idx * 3) % len(pool_all)]
+            pool_keys = [k for k in pool_all if k not in shunned] or pool_all
+            loc = first if first in pool_keys else pool_keys[(seed + idx * 3) % len(pool_keys)]
             v = CITY_VENUES[loc]
             activity = f"{v['emoji']} Exploring {v['label']}"
             reason = f"Persona roam ({prof['style_tag'].split('·')[0].strip()}) — visiting {v['label']}"
+            if first != loc:
+                reason += f" (keeping clear of {shunned[first]})"
             boost = {"happiness": 8, "spark": 6, "xp": 6}
 
     tx = float(v["x"]) + ((idx - 1.5) * 2.4)

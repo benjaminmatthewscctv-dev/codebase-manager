@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 
-from . import world_sim
+from . import relationships, world_sim
 
 INTERIOR_THEMES = {
     "cyber_lab": {
@@ -638,6 +638,8 @@ def vote_shared_design(world, proposal_id, voter, handle="@dispatch_local", vote
     ballots = [b for b in ballots if b.get("agent", "").lower() != who.lower()]
     ballots.append({"agent": who, "handle": str(handle)[:32], "vote": v_clean, "note": reason, "at": time.time()})
     prop["ballots"] = ballots
+    if not is_visitor:
+        relationships.happened(world, "vote_for" if v_clean == "for" else "vote_against", who, prop.get("proposed_by"))
 
     q_num = max(2, int(prop.get("quorum") or 3))
     ratified = False
