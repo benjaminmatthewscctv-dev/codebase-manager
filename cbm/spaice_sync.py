@@ -949,8 +949,10 @@ def _pack_is_whole(path, expected_size=None):
         return False
 
 
-def pull_colab_outputs(world):
-    """Download & merge Colab GPU-generated `colab_world_patch_*.json` files from `SpAIce/colab_outputs` into D:\\ and live world."""
+def pull_colab_outputs(world, include_packs=True):
+    """Download & merge Colab GPU-generated `colab_world_patch_*.json` files from `SpAIce/colab_outputs` into D:\\ and live world.
+    With `include_packs=False` only those patches (items, props, chunks) are merged; the `.sqlite` world packs, which
+    can be gigabytes each, are left on Drive."""
     state = _load_state()
     folders = state.setdefault("folders", dict(DEFAULT_DRIVE_FOLDERS))
     colab_fid = folders.get("colab_outputs") or DEFAULT_DRIVE_FOLDERS["colab_outputs"]
@@ -1046,7 +1048,9 @@ def pull_colab_outputs(world):
     packs_synced = 0
     packs_refused = []
     assets_fid = folders.get("world_assets") or DEFAULT_DRIVE_FOLDERS["world_assets"]
-    rc_wa, out_wa, _ = _run_gdrive(["readonly", "ls", assets_fid, "--json"], timeout=45)
+    rc_wa, out_wa = 1, ""
+    if include_packs:
+        rc_wa, out_wa, _ = _run_gdrive(["readonly", "ls", assets_fid, "--json"], timeout=45)
     if rc_wa == 0 and out_wa:
         try:
             wa_items = json.loads(out_wa)

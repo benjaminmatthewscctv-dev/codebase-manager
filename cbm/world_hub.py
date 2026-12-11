@@ -2875,8 +2875,9 @@ def spaice_handler(app, p, ctx):
         )
     if sub == "pull_colab":
         with office._lock:
-            res = spaice_sync.pull_colab_outputs(w)
-        if res.get("ok") and (res.get("chunks_merged") or res.get("buildings_added") or res.get("props_added")):
+            res = spaice_sync.pull_colab_outputs(w, include_packs=bool(body.get("include_packs", True)))
+        if res.get("ok") and (res.get("chunks_merged") or res.get("buildings_added") or res.get("props_added")
+                              or res.get("items_imported")):
             office._save_lounge()
         return {**res, "world": w}
     return 400, {"error": f"Unknown spaice sub_action: {sub}"}

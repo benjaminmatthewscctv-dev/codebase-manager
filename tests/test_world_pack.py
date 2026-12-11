@@ -628,5 +628,35 @@ class Pull(unittest.TestCase):
         self.assertEqual(self.label_in_use(), "new")
 
 
+class PullItemsOnly(Pull):
+    def test_items_come_in_and_the_packs_stay_on_drive(self):
+        job = {"job_id": "j9", "pack_name": "fair", "items": [{"slug": "park_fountain", "label": "park fountain"}]}
+        doc = json.dumps(world_pack.item_pack_doc(job, built_by="Colab"))
+        asked = []
+
+        def run(args, timeout=180):
+            asked.append(args[1])
+            if args[:2] == ["readonly", "ls"]:
+                return 0, json.dumps([{"id": "p1", "name": "item_pack_j9.json"}]), ""
+            if args[:2] == ["readonly", "download"]:
+                Path(args[4]).write_text(doc, encoding="utf-8")
+                return 0, "", ""
+            return 1, "", "unexpected"
+
+        world = {}
+        with mock.patch.object(spaice_sync, "_run_gdrive", run), \
+                mock.patch.object(megaworld_storage, "save_custom_3d_asset") as saved, \
+                mock.patch.object(megaworld_storage, "mark_dirty"), \
+                mock.patch.object(megaworld_storage, "ram_cache_invalidate_prefix"):
+            res = spaice_sync.pull_colab_outputs(world, include_packs=False)
+            again = spaice_sync.pull_colab_outputs(world, include_packs=False)
+        self.assertEqual((res["items_imported"], res["packs_synced"], res["packs_refused"]), (1, 0, []))
+        self.assertEqual([i["label"] for i in world["agent_item_packs"]], ["park fountain"])
+        self.assertEqual(saved.call_count, 1)
+        self.assertEqual(again["items_imported"], 0)                                # a patch is merged once
+        self.assertEqual(asked.count("ls"), 2)                                      # the packs folder was never listed
+        self.assertFalse(self.packs.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
