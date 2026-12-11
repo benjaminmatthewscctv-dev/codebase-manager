@@ -10,13 +10,11 @@ import ast
 import json
 import os
 import re
-import subprocess
-import sys
 import threading
 import time
 import uuid
 
-from . import audit, megaworld_storage, sentinel_trust
+from . import audit, capsule_box, megaworld_storage, sentinel_trust
 
 DEV_ATLAS_FILE = megaworld_storage.WORLD_DB_DIR / "dev_experience_atlas.json"
 TOOL_CAPSULES_FILE = megaworld_storage.WORLD_DB_DIR / "tool_capsules.json"
@@ -401,6 +399,38 @@ _FORBIDDEN_AST_CALLS = frozenset({
     "globals", "locals", "vars", "getattr", "setattr", "delattr", "memoryview",
 })
 _CAPSULE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,47}$")
+# Attribute names a capsule may not use, whatever they are used on. The allowed modules themselves hold other modules
+# (`json.codecs`, `statistics.sys`, `collections._sys`), and from any module the whole interpreter is one step away
+# (`sys.modules["builtins"].open`). A name is refused wherever it appears, so giving a module another name first
+# (`j = json; j.codecs`) changes nothing. The frame and formatter names close the same door from the other side.
+_FORBIDDEN_ATTRS_FIXED = frozenset({
+    "open", "eval", "exec", "modules", "builtins", "system", "popen",
+    "gi_frame", "gi_code", "gi_yieldfrom", "cr_frame", "cr_code", "ag_frame", "ag_code",
+    "f_back", "f_globals", "f_builtins", "f_locals", "f_code", "tb_frame", "tb_next",
+    "func_globals", "func_code", "get_field", "get_value", "vformat", "Formatter",
+})
+# The four underscore names that are namedtuple's public interface.
+_ALLOWED_UNDERSCORE_ATTRS = frozenset({"_asdict", "_replace", "_fields", "_make"})
+_forbidden_attrs_cache = None
+
+
+def _forbidden_capsule_attrs():
+    """_FORBIDDEN_ATTRS_FIXED plus every public name under which an allowed module holds another module."""
+    global _forbidden_attrs_cache
+    if _forbidden_attrs_cache is None:
+        import importlib
+        import types
+        names = set(_FORBIDDEN_ATTRS_FIXED)
+        for mod_name in _SAFE_CAPSULE_IMPORTS:
+            try:
+                mod = importlib.import_module(mod_name)
+            except ImportError:
+                continue
+            for n in dir(mod):
+                if isinstance(getattr(mod, n, None), types.ModuleType):
+                    names.add(n)
+        _forbidden_attrs_cache = frozenset(names)
+    return _forbidden_attrs_cache
 
 SEED_TOOL_CAPSULES = [
     {
@@ -583,19 +613,28 @@ def validate_capsule_ast(fn_name, code_str):
     if len(fn_defs) != 1:
         return False, f"Capsule must define top-level `def {fn_name}(...):` matching its tool name."
 
+    bad_attrs = _forbidden_capsule_attrs()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                root_mod = alias.name.split(".")[0]
-                if root_mod not in _SAFE_CAPSULE_IMPORTS:
+                # The module itself, never one inside it: `json.tool` brings argparse and its file opener with it.
+                if alias.name not in _SAFE_CAPSULE_IMPORTS:
                     return False, f"Import `{alias.name}` is not permitted in a deterministic Tool Capsule (allowed: {', '.join(sorted(_SAFE_CAPSULE_IMPORTS))})."
         elif isinstance(node, ast.ImportFrom):
-            root_mod = (node.module or "").split(".")[0]
-            if node.level or root_mod not in _SAFE_CAPSULE_IMPORTS:
+            if node.level or (node.module or "") not in _SAFE_CAPSULE_IMPORTS:
                 return False, f"From-import `{node.module}` is not permitted in a deterministic Tool Capsule."
+            for alias in node.names:
+                nm = str(alias.name)
+                if nm == "*" or (nm.startswith("_") and nm not in _ALLOWED_UNDERSCORE_ATTRS) or nm in bad_attrs:
+                    return False, f"From-import of `{nm}` from `{node.module}` is not permitted in a Tool Capsule."
         elif isinstance(node, ast.Attribute):
-            if str(node.attr).startswith("__"):
-                return False, f"Dunder attribute access (`{node.attr}`) is forbidden inside Tool Capsules."
+            attr = str(node.attr)
+            if attr.startswith("__"):
+                return False, f"Dunder attribute access (`{attr}`) is forbidden inside Tool Capsules."
+            if attr.startswith("_") and attr not in _ALLOWED_UNDERSCORE_ATTRS:
+                return False, f"Private attribute access (`{attr}`) is forbidden inside Tool Capsules."
+            if attr in bad_attrs:
+                return False, f"Attribute `{attr}` is forbidden inside Tool Capsules (it leads out of the capsule)."
         elif isinstance(node, ast.Name):
             if node.id in _FORBIDDEN_AST_CALLS or node.id.startswith("__"):
                 return False, f"Builtin/symbol `{node.id}` is forbidden inside Tool Capsules."
@@ -603,7 +642,21 @@ def validate_capsule_ast(fn_name, code_str):
 
 
 _CAPSULE_RUNNER_PY = r"""import json, sys
-payload = json.loads(sys.stdin.read())
+payload = json.loads(open(sys.argv[1], encoding="utf-8").read())
+try:
+    import socket
+    def _no_net(*a, **k):
+        raise OSError("a tool capsule has no network")
+    socket.socket.connect = socket.socket.connect_ex = _no_net
+    socket.create_connection = socket.getaddrinfo = _no_net
+except Exception:
+    pass
+_allowed = frozenset(payload["allowed_imports"])
+_real_import = __import__
+def _capsule_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level or name not in _allowed:
+        raise ImportError("import of %r is not permitted in a tool capsule" % (name,))
+    return _real_import(name, globals, locals, fromlist, 0)
 ns = {"__builtins__": {
     "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "divmod": divmod,
     "enumerate": enumerate, "Exception": Exception, "filter": filter, "float": float,
@@ -611,7 +664,7 @@ ns = {"__builtins__": {
     "map": map, "max": max, "min": min, "pow": pow, "range": range, "reversed": reversed,
     "round": round, "set": set, "sorted": sorted, "str": str, "sum": sum, "tuple": tuple,
     "ValueError": ValueError, "TypeError": TypeError, "KeyError": KeyError, "zip": zip,
-    "__import__": __import__,
+    "__import__": _capsule_import,
 }}
 exec(compile(payload["code"], "<tool_capsule>", "exec"), ns, ns)
 fn = ns[payload["name"]]
@@ -626,50 +679,34 @@ if mode == "test":
             results.append({"ok": bool(ok), "got": got, "expect": tc.get("expect")})
         except Exception as e:
             results.append({"ok": False, "error": f"{e.__class__.__name__}: {e}"})
-    sys.stdout.write(json.dumps({"ok": True, "results": results}))
+    answer = {"ok": True, "results": results}
 else:
     args = payload.get("args") or {}
     got = fn(**args) if isinstance(args, dict) else fn(*args)
-    sys.stdout.write(json.dumps({"ok": True, "result": got}))
+    answer = {"ok": True, "result": got}
+text = json.dumps(answer)
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write(text)
 """
 
 
 def _execute_capsule_isolated(fn_name, code_str, mode="invoke", args=None, test_cases=None, timeout_s=4.0):
+    """Check a capsule's code, then run it inside the seal (capsule_box.py): Low integrity, its own box folder,
+    capped memory and processes. The static check is the first obstacle and the seal is the wall; without the seal
+    nothing is run."""
     ok_ast, err_ast = validate_capsule_ast(fn_name, code_str)
     if not ok_ast:
         return False, {"error": err_ast}
-    env = {
-        "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
-        "PATH": os.environ.get("PATH", ""),
-        "NO_PROXY": "*",
-        "HTTP_PROXY": "http://127.0.0.1:9",
-        "HTTPS_PROXY": "http://127.0.0.1:9",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    cflags = 0x08000000 if sys.platform == "win32" else 0
     t0 = time.time()
-    try:
-        p = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", _CAPSULE_RUNNER_PY],
-            input=json.dumps({"name": fn_name, "code": code_str, "mode": mode, "args": args or {}, "test_cases": test_cases or []}),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            timeout=timeout_s,
-            creationflags=cflags,
-        )
-    except subprocess.TimeoutExpired:
-        return False, {"error": f"Tool Capsule timed out after {timeout_s:.1f}s sandbox limit."}
-    if p.returncode != 0:
-        return False, {"error": f"Capsule runtime error: {(p.stderr or p.stdout or '').strip()[:240]}"}
-    try:
-        out = json.loads(p.stdout)
+    ok, out = capsule_box.run(
+        _CAPSULE_RUNNER_PY,
+        {"name": fn_name, "code": code_str, "mode": mode, "args": args or {}, "test_cases": test_cases or [],
+         "allowed_imports": sorted(_SAFE_CAPSULE_IMPORTS)},
+        timeout_s=timeout_s,
+    )
+    if ok and isinstance(out, dict):
         out["latency_ms"] = round((time.time() - t0) * 1000.0, 2)
-        return True, out
-    except ValueError:
-        return False, {"error": "Tool Capsule did not return JSON-serializable output."}
+    return ok, out
 
 
 def list_tool_capsules(domain="", query="", actor_or_handle="@dispatch_local"):

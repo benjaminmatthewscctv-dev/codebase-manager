@@ -64,6 +64,25 @@ _ID_RE = re.compile(r"\(ID:\s*([A-Za-z0-9_-]+)\)")
 STATE_FILE = config.DATA / "spaice_sync_state.json"
 
 
+def personal_files():
+    """Files that hold what the owner said, what the manager learned about the owner, or the names of the owner's
+    private projects and files. The README's rule is that these stay on this PC, so nothing here puts them in an
+    archive or a folder that is uploaded unless a caller asks for it by name (`include_personal=True`)."""
+    return (
+        config.DATA / "sessions.json",                      # the conversation, turn by turn
+        config.DATA / "context_engine" / "registry.json",   # what was learned about the owner
+        config.DATA / "office_lounge.json",                 # the agents' talk, the owner's messages among it
+        config.DATA / "jobs.jsonl",                         # project and section names
+        config.DATA / "changes.jsonl",                      # file names in the owner's projects
+        config.DATA / "briefs.json",                        # notes on the owner's code
+    )
+
+
+def _without_personal(paths):
+    held = {os.path.normcase(os.path.abspath(str(p))) for p in personal_files()}
+    return [p for p in paths if p and os.path.normcase(os.path.abspath(str(p))) not in held]
+
+
 def _load_state():
     if STATE_FILE.is_file():
         try:
@@ -139,8 +158,9 @@ def build_model_weights_manifest(out_path=None):
     return target, doc
 
 
-def create_spaice_backup_zip(out_dir=None):
-    """Create a timestamped SpAIce backup archive containing config, replay buffers, and JSON telemetry logs."""
+def create_spaice_backup_zip(out_dir=None, include_personal=False):
+    """Create a timestamped SpAIce backup archive containing config, replay buffers, and JSON telemetry logs.
+    This archive is uploaded to Drive, so the files named by personal_files() are left out of it by default."""
     bdir = Path(out_dir) if out_dir else megaworld_storage.BACKUPS_DIR
     bdir.mkdir(parents=True, exist_ok=True)
     ts = time.strftime("%Y%m%d_%H%M%S")
@@ -162,6 +182,8 @@ def create_spaice_backup_zip(out_dir=None):
 
     manifest_file, _ = build_model_weights_manifest()
     candidates.append(manifest_file)
+    if not include_personal:
+        candidates = _without_personal(candidates)
 
     added = 0
     with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -179,8 +201,9 @@ def create_spaice_backup_zip(out_dir=None):
     return {"path": zpath, "files": added, "size_bytes": zpath.stat().st_size}
 
 
-def collect_spaice_artifacts(include_large_weights=False):
-    """Return categorized artifact file lists for the 4 SpAIce Google Drive folders."""
+def collect_spaice_artifacts(include_large_weights=False, include_personal=False):
+    """Return categorized artifact file lists for the 4 SpAIce Google Drive folders. The files named by
+    personal_files() are not among them unless `include_personal=True`."""
     manifest_file, _ = build_model_weights_manifest()
     wdb = megaworld_storage.WORLD_DB_DIR
 
@@ -222,7 +245,7 @@ def collect_spaice_artifacts(include_large_weights=False):
         config.DATA / "office_lounge.json",
     ]
 
-    backup_info = create_spaice_backup_zip()
+    backup_info = create_spaice_backup_zip(include_personal=include_personal)
     backups = [backup_info["path"]]
     mw_zips = sorted(megaworld_storage.BACKUPS_DIR.glob("megaworld_backup_*.zip")) if megaworld_storage.BACKUPS_DIR.is_dir() else []
     if mw_zips:
@@ -231,7 +254,7 @@ def collect_spaice_artifacts(include_large_weights=False):
     def _keep(lst):
         out = []
         seen = set()
-        for item in lst:
+        for item in (lst if include_personal else _without_personal(lst)):
             p = Path(item)
             if p.is_file() and str(p) not in seen:
                 seen.add(str(p))
@@ -267,29 +290,259 @@ def _run_gdrive(args, timeout=180):
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
 
 
+# ---------------------------------------------------------------- the notebooks' cells
+# A notebook holds only the steps: where Drive is, which code to load, which job to run, where the answer goes.
+# The building itself is `cbm/world_pack.py`, which the notebook loads and which is tested on this PC. The words
+# between @@ are filled in when a notebook is made.
+
+_NB_SETUP = r'''# 1. Drive, the code, and where work files go
+import base64, json, os, shutil, subprocess, sys, time, zipfile
+from pathlib import Path
+
+try:
+    from google.colab import drive
+    if not Path('/content/drive/MyDrive').exists() and not Path('/content/drive/My Drive').exists():
+        drive.mount('/content/drive')
+except ImportError:
+    pass
+
+_drive_base = Path('/content/drive/MyDrive') if Path('/content/drive/MyDrive').exists() else Path('/content/drive/My Drive')
+SPAICE_DRIVE = Path(os.environ.get('SPAICE_DRIVE_DIR') or str(_drive_base / 'SpAIce'))
+for _sub in ('world_assets', 'colab_outputs', 'telemetry_logs'):
+    (SPAICE_DRIVE / _sub).mkdir(parents=True, exist_ok=True)
+os.environ.setdefault('TERRATWIN_STORAGE_ROOT', '/content/spaice_vault')
+WORK = Path(os.environ['TERRATWIN_STORAGE_ROOT'])
+WORK.mkdir(parents=True, exist_ok=True)
+
+REPO_DIR = Path(os.environ.get('SPAICE_REPO_DIR') or '/content/SpAIce')
+BUNDLE_ZIP = SPAICE_DRIVE / '@@BUNDLE@@'
+CODE_STAMP = '@@STAMP@@'
+code_source = ''
+
+# The bundle on Drive was made together with this notebook, from the same code. It comes first: there is nothing
+# to sign in to, and it cannot be older than the notebook.
+if BUNDLE_ZIP.is_file():
+    with zipfile.ZipFile(BUNDLE_ZIP) as _zf:
+        _info = json.loads(_zf.read('BUNDLE_INFO.json')) if 'BUNDLE_INFO.json' in _zf.namelist() else {}
+        _zf.extractall(REPO_DIR)
+    code_source = 'the code bundle on Drive'
+    if _info.get('stamp') != CODE_STAMP:
+        print('Note: the bundle on Drive was not made with this notebook. If a step fails, send the job again from Dispatch.')
+elif (REPO_DIR / 'cbm' / 'world_pack.py').is_file():
+    code_source = f'the code already in {REPO_DIR}'
+else:
+    try:
+        from google.colab import userdata
+        _tok = (userdata.get('GITHUB_TOKEN') or '').strip()
+    except Exception:
+        _tok = (os.environ.get('GITHUB_TOKEN') or '').strip()
+    if _tok:
+        # The token goes in a request header for this one command. It is not written into the clone's settings.
+        _hdr = 'AUTHORIZATION: basic ' + base64.b64encode(f'x-access-token:{_tok}'.encode()).decode()
+        if REPO_DIR.exists():
+            shutil.rmtree(REPO_DIR)
+        _r = subprocess.run(['git', '-c', f'http.extraheader={_hdr}', 'clone', '--depth', '1', '--branch', 'main',
+                             '@@REPO_URL@@', str(REPO_DIR)],
+                            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, capture_output=True, text=True)
+        if _r.returncode == 0:
+            code_source = 'GitHub (main)'
+        del _hdr, _tok
+if not (REPO_DIR / 'cbm' / 'world_pack.py').is_file():
+    raise FileNotFoundError(f'No builder code. {BUNDLE_ZIP} is not on Drive, and GitHub gave none (or an older copy '
+                            'without cbm/world_pack.py). Send the job again from Dispatch: that puts the bundle on Drive.')
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+print(f'Code: {code_source}')
+'''
+
+_NB_COMPUTE = r'''
+import torch
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+compute = torch.cuda.get_device_name(0) if device == 'cuda' else 'processor only'
+print(f'Runs on: {compute}')
+'''
+
+_NB_OSMIUM = r'''
+try:
+    import osmium  # noqa: F401  reads the state map files
+except ImportError:
+    if not os.environ.get('SPAICE_SKIP_PIP'):
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'osmium'])
+        import osmium  # noqa: F401  if the install did not work, it shows here and not an hour into the build
+'''
+
+_NB_JOB = r'''# 2. The job, what is already built, and the elevation sampler
+from cbm import world_pack
+
+job_file = SPAICE_DRIVE / '@@MANIFEST@@'
+job = json.loads(job_file.read_text(encoding='utf-8')) if job_file.exists() else @@JOB@@
+print(f"Job {job.get('job_id')}: states {job.get('target_states') or 'none'}, cities {len(job.get('major_cities') or [])}")
+
+PROGRESS_FILE = SPAICE_DRIVE / 'world_assets' / 'world_build_progress.json'
+progress = {}
+if PROGRESS_FILE.exists() and not os.environ.get('SPAICE_REBUILD'):
+    progress = json.loads(PROGRESS_FILE.read_text(encoding='utf-8'))
+if progress.get('pack_version') != world_pack.PACK_VERSION:
+    # Packs from the earlier builder are made again: it kept about one road or building in fifty.
+    progress = {'pack_version': world_pack.PACK_VERSION, 'completed_packs': [], 'cities_done': [], 'stats': {}}
+if progress['completed_packs']:
+    print(f"Already built, left alone: {progress['completed_packs']}. To build one again, take its name out of {PROGRESS_FILE.name}.")
+
+def save_progress():
+    _tmp = PROGRESS_FILE.with_name(PROGRESS_FILE.name + '.part')
+    _tmp.write_text(json.dumps(progress, indent=2), encoding='utf-8')
+    os.replace(_tmp, PROGRESS_FILE)
+
+sampler = world_pack.DemSampler(WORK / 'dem_tiles', zoom=12, device=device,
+                                offline=bool(os.environ.get('SPAICE_OFFLINE_DEM')), fallback=world_pack.synthetic_grid)
+'''
+
+_NB_CITIES = r'''# 3. The cities pack (us_major_cities.sqlite). A city that is done is kept if the session ends.
+cities_local = WORK / 'us_major_cities.sqlite'
+cities_drive = SPAICE_DRIVE / 'world_assets' / 'us_major_cities.sqlite'
+cities_unfinished = SPAICE_DRIVE / 'world_assets' / 'us_major_cities.unfinished'
+
+if job.get('include_cities', True) and job.get('major_cities') and 'us_major_cities' not in progress['completed_packs']:
+    cities_done = set(progress.get('cities_done') or [])
+    if cities_done and not cities_local.is_file():
+        if cities_unfinished.is_file():
+            shutil.copy2(cities_unfinished, cities_local)      # carry on from the last session
+        else:
+            cities_done = set()
+    t_cities = time.perf_counter()
+
+    def _city_done(city, count):
+        cities_done.add(city['id'])
+        world_pack.copy_when_whole(cities_local, cities_unfinished)
+        progress['cities_done'] = sorted(cities_done)
+        save_progress()
+        print(f"  {city['name']}: {count} cells ({len(cities_done)} of {len(job['major_cities'])} cities)")
+
+    world_pack.build_cities_pack(job['major_cities'], cities_local, sampler, done=cities_done,
+                                 live_osm=not os.environ.get('SPAICE_OFFLINE_OSM'), on_city=_city_done)
+    world_pack.copy_when_whole(cities_local, cities_drive)
+    cities_unfinished.unlink(missing_ok=True)
+    progress['completed_packs'].append('us_major_cities')
+    progress['stats']['us_major_cities'] = {'cities': len(cities_done), 'elapsed_s': round(time.perf_counter() - t_cities, 1),
+                                            'dem': dict(sampler.stats)}
+    save_progress()
+    print(f'Saved {cities_drive}')
+else:
+    print('Cities: not part of this job, or already built.')
+'''
+
+_NB_STATES = r'''# 4. One pack for each state, from its OpenStreetMap file and the elevation tiles
+for st_name in job.get('target_states') or []:
+    if st_name in progress['completed_packs']:
+        print(f'{st_name}: already built.')
+        continue
+    pbf_path = WORK / f'{st_name}-latest.osm.pbf'
+    if not pbf_path.is_file() and not os.environ.get('SPAICE_SKIP_PBF_DOWNLOAD'):
+        pbf_url = f'https://download.geofabrik.de/north-america/us/{st_name}-latest.osm.pbf'
+        print(f'{st_name}: fetching {pbf_url}')
+        world_pack.download(pbf_url, pbf_path)
+    if not pbf_path.is_file():
+        print(f'{st_name}: left out, there is no map file at {pbf_path}')
+        continue
+    db_local = WORK / f'{st_name}.sqlite'
+    db_local.unlink(missing_ok=True)                           # a half-made one from a run that stopped
+    _t0, _last = time.perf_counter(), [0.0]
+
+    def _tick(stats):
+        if time.perf_counter() - _last[0] >= 60.0:
+            _last[0] = time.perf_counter()
+            print(f"  {st_name}: {stats['cells']} of {stats['of']} cells, {round((_last[0] - _t0) / 60.0, 1)} min")
+
+    print(f'{st_name}: reading the map file (no output until it is read through)')
+    st_stats = world_pack.build_state_pack(pbf_path, st_name, db_local, sampler, progress=_tick)
+    db_drive = world_pack.copy_when_whole(db_local, SPAICE_DRIVE / 'world_assets' / f'{st_name}.sqlite')
+    _size_mb = round(db_local.stat().st_size / 1e6, 1)
+    db_local.unlink(missing_ok=True)                           # room for the next state
+    if not os.environ.get('SPAICE_KEEP_PBF'):
+        pbf_path.unlink(missing_ok=True)
+    progress['completed_packs'].append(st_name)
+    progress['stats'][st_name] = {**st_stats, 'size_mb': _size_mb}
+    save_progress()
+    print(f"{st_name}: {st_stats['cells']} cells, {st_stats['roads']} road pieces, {st_stats['buildings']} buildings, "
+          f"{_size_mb} MB in {st_stats['seconds']['all']} s -> {db_drive}")
+    print(f"   left out by the limits for one cell: {st_stats['left_out']}; cells with no elevation tile: {st_stats['dem']['cells_fallback']}")
+
+(SPAICE_DRIVE / 'telemetry_logs' / 'colab_last_run.json').write_text(
+    json.dumps({'job_id': job['job_id'], 'gpu': compute, 'progress': progress, 'completed_at': time.time()}, indent=2), encoding='utf-8')
+print('Done. In Dispatch, "Pull Colab GPU World" brings the packs to the PC.')
+'''
+
+_NB_ITEMS = r'''# 2. Build the items. Their sizes and colours come from their names: no graphics card is used.
+from cbm import world_pack
+
+manifest_file = SPAICE_DRIVE / '@@MANIFEST@@'
+job = json.loads(manifest_file.read_text(encoding='utf-8')) if manifest_file.exists() else @@JOB@@
+out_doc = world_pack.item_pack_doc(job, built_by='Colab')
+_text = json.dumps(out_doc, indent=2)
+out_f = SPAICE_DRIVE / 'colab_outputs' / f"item_pack_{job['job_id']}.json"
+out_f.write_text(_text, encoding='utf-8')
+(SPAICE_DRIVE / 'world_assets' / f"item_pack_{out_doc['pack_name']}.json").write_text(_text, encoding='utf-8')
+(SPAICE_DRIVE / 'telemetry_logs' / 'colab_last_item_pack.json').write_text(json.dumps(
+    {'job_id': job['job_id'], 'pack_name': out_doc['pack_name'], 'count': len(out_doc['item_pack']), 'gpu': 'not used',
+     'completed_at': time.time()}, indent=2), encoding='utf-8')
+print(f"{len(out_doc['item_pack'])} items -> {out_f}. In Dispatch, \"Pull Colab GPU World\" brings them in.")
+'''
+
+
+def _fill(template, **values):
+    for key, val in values.items():
+        template = template.replace(f"@@{key}@@", str(val))
+    return template
+
+
+def _code_cell(src):
+    return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [],
+            "source": src.strip("\n").splitlines(keepends=True)}
+
+
+def _setup_cell(stamp):
+    return _fill(_NB_SETUP, BUNDLE=COLAB_CODE_BUNDLE_NAME, STAMP=stamp, REPO_URL=DEFAULT_GITHUB_URL)
+
+
+def _world_builder_cells(job, manifest_name, stamp):
+    """The code cells of a world-builder notebook, as text. The job is also written into the notebook, for when
+    its manifest is not on Drive."""
+    kept = {k: job.get(k) for k in ("job_id", "include_cities", "major_cities", "target_states")}
+    setup = _setup_cell(stamp) + (_NB_OSMIUM if job.get("target_states") else "") + _NB_COMPUTE
+    return [setup, _fill(_NB_JOB, MANIFEST=manifest_name, JOB=repr(kept)), _NB_CITIES, _NB_STATES]
+
+
+def _item_pack_cells(job, stamp):
+    kept = {k: job.get(k) for k in ("job_id", "pack_name", "items")}
+    return [_setup_cell(stamp), _fill(_NB_ITEMS, MANIFEST=COLAB_ITEM_PACK_MANIFEST, JOB=repr(kept))]
+
+
 def build_colab_code_bundle(out_path=None):
-    """Package `cbm/*.py` and top-level world builder scripts into `spaice_code_bundle.zip` so Google Colab can run
-    immediately from mounted Google Drive even when the GitHub `SpAIce` repository is private and no PAT is set."""
+    """Package `cbm/*.py` and top-level world builder scripts into `spaice_code_bundle.zip`, which a notebook loads
+    from Drive. The bundle carries a stamp of its contents (`BUNDLE_INFO.json`); a notebook made with it carries the
+    same stamp, and says so when the two do not match."""
     work_dir = config.DATA / "colab"
     work_dir.mkdir(parents=True, exist_ok=True)
     zpath = Path(out_path) if out_path else (work_dir / COLAB_CODE_BUNDLE_NAME)
     root = config.TOOL_DIR
-    added = 0
+    files = []
+    cbm_pkg = root / "cbm"
+    if cbm_pkg.is_dir():
+        files += [(pyf, pyf.relative_to(root).as_posix()) for pyf in sorted(cbm_pkg.rglob("*.py"))
+                  if "__pycache__" not in pyf.parts]
+    files += [(root / n, n) for n in ("cbm.py", "build_us_sector.py", "build_asset_library.py", "README.md")
+              if (root / n).is_file()]
+    digest = hashlib.sha256()
     with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        cbm_pkg = root / "cbm"
-        if cbm_pkg.is_dir():
-            for pyf in sorted(cbm_pkg.rglob("*.py")):
-                if "__pycache__" in pyf.parts:
-                    continue
-                rel = pyf.relative_to(root).as_posix()
-                zf.write(pyf, arcname=rel)
-                added += 1
-        for top_name in ("cbm.py", "build_us_sector.py", "build_asset_library.py", "README.md"):
-            tp = root / top_name
-            if tp.is_file():
-                zf.write(tp, arcname=top_name)
-                added += 1
-    return {"path": zpath, "files": added, "size_bytes": zpath.stat().st_size}
+        for path, arc in files:
+            data = path.read_bytes()
+            digest.update(arc.encode("utf-8") + b"\0" + data)
+            # A fixed date: the same code then gives the same file, which is not sent to Drive a second time.
+            zf.writestr(zipfile.ZipInfo(arc, date_time=(2026, 1, 1, 0, 0, 0)), data, compress_type=zipfile.ZIP_DEFLATED)
+        stamp = digest.hexdigest()[:16]
+        zf.writestr(zipfile.ZipInfo("BUNDLE_INFO.json", date_time=(2026, 1, 1, 0, 0, 0)),
+                    json.dumps({"stamp": stamp, "files": len(files)}), compress_type=zipfile.ZIP_DEFLATED)
+    return {"path": zpath, "files": len(files), "size_bytes": zpath.stat().st_size, "stamp": stamp}
 
 
 def upload_or_update_drive_file(local_path, folder_id, state, logical_key=None, mime_type=None):
@@ -469,416 +722,40 @@ def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=
     job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
     bundle_info = build_colab_code_bundle(work_dir / COLAB_CODE_BUNDLE_NAME)
 
-    scope_desc = (
-        f"**Target State:** `{st_slug.upper()}` (`https://download.geofabrik.de/north-america/us/{st_slug}-latest.osm.pbf`)"
-        if target_states == [st_slug] and st_slug
-        else ("**Target Scope:** `20 Major US Cities`" if not target_states else "**Target Scope:** `20 Major US Cities + Alabama, Florida, Georgia`")
+    if target_states == [st_slug] and st_slug:
+        scope_desc = f"**Builds:** `{st_slug}` (`https://download.geofabrik.de/north-america/us/{st_slug}-latest.osm.pbf`)"
+    elif not target_states:
+        scope_desc = f"**Builds:** {len(job['major_cities'])} cities"
+    else:
+        scope_desc = f"**Builds:** {len(job['major_cities'])} cities and {', '.join(s.title() for s in target_states)}"
+    md_text = (
+        f"# SpAIce world packs ({ws_tag.replace('_', ' ')})\n"
+        "\n"
+        f"{scope_desc}\n"
+        "\n"
+        "Run all cells, top to bottom. Each pack is one `.sqlite` file of 320 m cells, saved to `SpAIce/world_assets/` on Drive; "
+        "**Pull Colab GPU World** in Dispatch then brings it to `D:\\TerraTwinMegaWorld\\world_packs\\`.\n"
+        "\n"
+        "- **State packs** hold the roads, buildings and street objects OpenStreetMap has for the state, and ground heights "
+        "from the public Terrarium elevation tiles (about 30 m apart).\n"
+        "- **The cities pack** holds what Dispatch itself shows around each city centre: live OpenStreetMap for the middle "
+        "3 x 3 cells, generated streets beyond, and the same real ground heights.\n"
+        "- **If the session ends**, run all cells again: a finished state or city is not built twice.\n"
+        "- **A graphics card is not needed.** Reading the map file and packing the cells is processor work; an ordinary "
+        "runtime does it, and leaves the GPU allowance alone.\n"
+        "- The builder is `cbm/world_pack.py`, loaded from the code bundle Dispatch put on Drive with this notebook.\n"
     )
-    cell1_md = [
-        f"# SpAIce 1:1 3D World — Colab GPU Builder ({ws_tag.replace('_', ' ')})\n",
-        "\n",
-        f"{scope_desc}\n",
-        "\n",
-        "Builds permanent, local-ready **SQLite 3D World Packs** (`.sqlite`) once on Colab GPU and saves them to **`SpAIce/world_assets/`** on Google Drive:\n",
-        "1. **Real US Topography:** Downloads `30m` AWS Terrarium DEM tiles and bicubic-upsamples them on CUDA GPU (`T4` / `L4` / `A100`) into `chunk.elevation.heights`.\n",
-        "2. **Real 1:1 Streets, Buildings, Signs & Flora:** Streams Geofabrik `.osm.pbf` state extracts + GPU DEM into resumable, checkpointed `.sqlite` packs.\n",
-        "\n",
-        "> **Zero Colab Streaming at Runtime:** Once built, click **`Pull Colab GPU World`** in Dispatch to download the `.sqlite` packs onto `D:\\TerraTwinMegaWorld\\world_packs\\` so your 16+ agents explore locally at `<1 ms`!\n",
-    ]
-    cell2_code = [
-        "# 1. Mount Google Drive, Load SpAIce Codebase & Ensure PBF/DEM Dependencies\n",
-        "import os, sys, json, shutil, subprocess, time, zipfile\n",
-        "from pathlib import Path\n",
-        "\n",
-        "try:\n",
-        "    from google.colab import drive\n",
-        "    if not Path('/content/drive/MyDrive').exists() and not Path('/content/drive/My Drive').exists():\n",
-        "        drive.mount('/content/drive')\n",
-        "except ImportError:\n",
-        "    pass\n",
-        "\n",
-        "_drive_base = Path('/content/drive/MyDrive') if Path('/content/drive/MyDrive').exists() else Path('/content/drive/My Drive')\n",
-        "SPAICE_DRIVE = Path(os.environ.get('SPAICE_DRIVE_DIR') or str(_drive_base / 'SpAIce'))\n",
-        "for _sub in ('world_assets', 'colab_outputs', 'telemetry_logs', 'backups', 'replay_buffers', 'model_weights'):\n",
-        "    (SPAICE_DRIVE / _sub).mkdir(parents=True, exist_ok=True)\n",
-        "\n",
-        "os.environ.setdefault('TERRATWIN_STORAGE_ROOT', '/content/spaice_vault')\n",
-        "Path(os.environ['TERRATWIN_STORAGE_ROOT']).mkdir(parents=True, exist_ok=True)\n",
-        "\n",
-        "gh_tok = ''\n",
-        "try:\n",
-        "    from google.colab import userdata\n",
-        "    gh_tok = (userdata.get('GITHUB_TOKEN') or '').strip()\n",
-        "except Exception:\n",
-        "    gh_tok = (os.environ.get('GITHUB_TOKEN') or '').strip()\n",
-        "\n",
-        "REPO_DIR = Path(os.environ.get('SPAICE_REPO_DIR') or '/content/SpAIce')\n",
-        "BUNDLE_ZIP = SPAICE_DRIVE / 'spaice_code_bundle.zip'\n",
-        "_git_env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}\n",
-        "_code_source = ''\n",
-        "\n",
-        "if gh_tok:\n",
-        "    _auth_url = f'https://x-access-token:{gh_tok}@github.com/benjaminmatthewscctv-dev/SpAIce.git'\n",
-        "    if (REPO_DIR / '.git').exists():\n",
-        "        _r = subprocess.run(['git', '-C', str(REPO_DIR), 'pull', _auth_url, 'main', '--ff-only'], env=_git_env, capture_output=True, text=True)\n",
-        "        if _r.returncode == 0:\n",
-        "            _code_source = 'GitHub private repo (git pull)'\n",
-        "    else:\n",
-        "        if REPO_DIR.exists():\n",
-        "            shutil.rmtree(REPO_DIR)\n",
-        "        _r = subprocess.run(['git', 'clone', _auth_url, str(REPO_DIR)], env=_git_env, capture_output=True, text=True)\n",
-        "        if _r.returncode == 0:\n",
-        "            _code_source = 'GitHub private repo (git clone)'\n",
-        "\n",
-        "if not _code_source:\n",
-        "    if BUNDLE_ZIP.is_file():\n",
-        "        REPO_DIR.mkdir(parents=True, exist_ok=True)\n",
-        "        with zipfile.ZipFile(BUNDLE_ZIP, 'r') as _zf:\n",
-        "            _zf.extractall(REPO_DIR)\n",
-        "        _code_source = f'Google Drive bundle ({BUNDLE_ZIP})'\n",
-        "    elif (REPO_DIR / 'cbm').is_dir():\n",
-        "        _code_source = 'Existing /content/SpAIce workspace'\n",
-        "    else:\n",
-        "        raise FileNotFoundError(f'Missing {BUNDLE_ZIP} on Drive and GITHUB_TOKEN not set.')\n",
-        "\n",
-        "if str(REPO_DIR) not in sys.path:\n",
-        "    sys.path.insert(0, str(REPO_DIR))\n",
-        "\n",
-        "try:\n",
-        "    import osmium  # noqa: F401\n",
-        "except ImportError:\n",
-        "    if not os.environ.get('SPAICE_SKIP_PIP'):\n",
-        "        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'osmium', 'pillow'], check=False)\n",
-        "\n",
-        "import torch\n",
-        "device = 'cuda' if torch.cuda.is_available() else 'cpu'\n",
-        "gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU Fallback'\n",
-        "print(f'✅ Loaded SpAIce codebase from: {_code_source}')\n",
-        "print(f'🚀 Active Colab Compute: {device.upper()} ({gpu_name})')\n",
-    ]
-    cell3_code = [
-        "# 2. Real AWS Terrarium 30m DEM GPU Sampler + SQLite World Pack Utilities\n",
-        "import io, math, sqlite3, zlib, urllib.request\n",
-        "import torch.nn.functional as F\n",
-        "from PIL import Image\n",
-        "import numpy as np\n",
-        "from cbm import earth_stream, world_sim\n",
-        "\n",
-        f"job_file = SPAICE_DRIVE / '{manifest_name}'\n",
-        "if not job_file.exists():\n",
-        "    job_file = SPAICE_DRIVE / 'colab_job_manifest.json'\n",
-        "job = json.loads(job_file.read_text(encoding='utf-8')) if job_file.exists() else {\n",
-        f"    'job_id': '{job_id}',\n",
-        "    'geo_anchor': {'origin_lat': 25.7650, 'origin_lon': -80.1918, 'city': 'Miami, FL', 'sector_id': 'us-fl-mia'},\n",
-        "    'scenery_override': 'auto_regional',\n",
-        "    'terrain_relief_scale': 1.0,\n",
-        "    'radius_chunks': 3,\n",
-        f"    'include_cities': {repr(inc_cities)},\n",
-        f"    'major_cities': {repr(DEFAULT_MAJOR_US_CITIES if inc_cities else [])},\n",
-        f"    'target_states': {repr(target_states)},\n",
-        "}\n",
-        "print(f\"📋 Active Job: {job.get('job_id')} | States: {job.get('target_states')} | Cities: {len(job.get('major_cities') or [])}\")\n",
-        "\n",
-        "PROGRESS_FILE = SPAICE_DRIVE / 'world_assets' / 'world_build_progress.json'\n",
-        "progress = json.loads(PROGRESS_FILE.read_text(encoding='utf-8')) if PROGRESS_FILE.exists() else {'completed_packs': [], 'stats': {}}\n",
-        "DEM_CACHE_DIR = Path(os.environ['TERRATWIN_STORAGE_ROOT']) / 'dem_tiles'\n",
-        "DEM_CACHE_DIR.mkdir(parents=True, exist_ok=True)\n",
-        "_dem_tensor_cache = {}\n",
-        "\n",
-        "def _latlon_to_tile_xy(lat, lon, z):\n",
-        "    n = 2.0 ** z\n",
-        "    tx = (lon + 180.0) / 360.0 * n\n",
-        "    lat_r = math.radians(max(-85.0, min(85.0, lat)))\n",
-        "    ty = (1.0 - math.asinh(math.tan(lat_r)) / math.pi) / 2.0 * n\n",
-        "    return tx, ty\n",
-        "\n",
-        "def _get_terrarium_tensor(z, ix, iy):\n",
-        "    key = (z, ix, iy)\n",
-        "    if key in _dem_tensor_cache:\n",
-        "        return _dem_tensor_cache[key]\n",
-        "    tfile = DEM_CACHE_DIR / f'{z}_{ix}_{iy}.png'\n",
-        "    if not tfile.is_file() and not os.environ.get('SPAICE_OFFLINE_DEM'):\n",
-        "        url = f'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{ix}/{iy}.png'\n",
-        "        try:\n",
-        "            req = urllib.request.Request(url, headers={'User-Agent': 'SpAIce-Colab-WorldBuilder/1.0'})\n",
-        "            with urllib.request.urlopen(req, timeout=8.0) as resp:\n",
-        "                tfile.write_bytes(resp.read())\n",
-        "        except Exception:\n",
-        "            pass\n",
-        "    if tfile.is_file():\n",
-        "        arr = np.asarray(Image.open(tfile).convert('RGB'), dtype=np.float32)\n",
-        "        elev = (arr[:, :, 0] * 256.0 + arr[:, :, 1] + arr[:, :, 2] / 256.0) - 32768.0\n",
-        "        ten = torch.from_numpy(elev).to(device).unsqueeze(0).unsqueeze(0)\n",
-        "        if len(_dem_tensor_cache) > 128:\n",
-        "            _dem_tensor_cache.clear()\n",
-        "        _dem_tensor_cache[key] = ten\n",
-        "        return ten\n",
-        "    return None\n",
-        "\n",
-        "def sample_gpu_dem_grid(clat, clon, datum_asl_m=None, subs=16, zoom=11):\n",
-        "    cos_lat = max(0.25, math.cos(math.radians(clat)))\n",
-        "    dlat = 160.0 / 111132.0\n",
-        "    dlon = 160.0 / (111412.0 * cos_lat)\n",
-        "    tx0, ty0 = _latlon_to_tile_xy(clat + dlat, clon - dlon, zoom)\n",
-        "    tx1, ty1 = _latlon_to_tile_xy(clat - dlat, clon + dlon, zoom)\n",
-        "    cx_tile, cy_tile = int(math.floor((tx0 + tx1) * 0.5)), int(math.floor((ty0 + ty1) * 0.5))\n",
-        "    ten = _get_terrarium_tensor(zoom, cx_tile, cy_tile)\n",
-        "    if ten is None:\n",
-        "        biome = earth_stream.classify_us_biome(clat, clon)\n",
-        "        tp = earth_stream.build_terrain_params(clat, clon, biome)\n",
-        "        eg = earth_stream.build_chunk_elevation_grid(0.0, 0.0, tp, subdivisions=subs)\n",
-        "        eg['is_real_dem'] = False\n",
-        "        return eg\n",
-        "    u0 = (tx0 - cx_tile) * 2.0 - 1.0\n",
-        "    u1 = (tx1 - cx_tile) * 2.0 - 1.0\n",
-        "    v0 = (ty0 - cy_tile) * 2.0 - 1.0\n",
-        "    v1 = (ty1 - cy_tile) * 2.0 - 1.0\n",
-        "    xs = torch.linspace(u0, u1, subs + 1, device=device)\n",
-        "    zs = torch.linspace(v0, v1, subs + 1, device=device)\n",
-        "    gz, gx = torch.meshgrid(zs, xs, indexing='ij')\n",
-        "    grid = torch.stack([gx, gz], dim=-1).unsqueeze(0)\n",
-        "    sampled = F.grid_sample(ten, grid, mode='bicubic', padding_mode='border', align_corners=True).squeeze()\n",
-        "    base_m = float(datum_asl_m) if datum_asl_m is not None else float(sampled.min().item())\n",
-        "    rel = torch.round((sampled - base_m) * 100.0) / 100.0\n",
-        "    min_y, max_y = float(rel.min().item()), float(rel.max().item())\n",
-        "    return {\n",
-        "        'subdivisions': subs,\n",
-        "        'step_m': round(320.0 / subs, 2),\n",
-        "        'min_y_m': round(min_y, 2),\n",
-        "        'max_y_m': round(max_y, 2),\n",
-        "        'relief_span_m': round(max_y - min_y, 2),\n",
-        "        'base_asl_m': round(base_m, 1),\n",
-        "        'is_real_dem': True,\n",
-        "        'heights': rel.cpu().tolist(),\n",
-        "    }\n",
-        "\n",
-        "def open_world_pack_db(db_path):\n",
-        "    conn = sqlite3.connect(str(db_path))\n",
-        "    conn.execute('PRAGMA journal_mode=WAL')\n",
-        "    conn.execute('PRAGMA synchronous=NORMAL')\n",
-        "    conn.execute('''CREATE TABLE IF NOT EXISTS chunks (\n",
-        "        cell_key TEXT PRIMARY KEY,\n",
-        "        lat REAL NOT NULL,\n",
-        "        lon REAL NOT NULL,\n",
-        "        payload_zlib BLOB NOT NULL\n",
-        "    )''')\n",
-        "    conn.execute('CREATE INDEX IF NOT EXISTS idx_chunks_latlon ON chunks(lat, lon)')\n",
-        "    conn.commit()\n",
-        "    return conn\n",
-        "\n",
-        "print('✅ GPU DEM Sampler & SQLite World Pack engine ready.')\n",
-    ]
-    cell4_code = [
-        "# 3. Build Major US Cities Pack (us_major_cities.sqlite) with Real DEM Hills + OSM Streets, Buildings & Signs\n",
-        "cities_db_local = Path(os.environ['TERRATWIN_STORAGE_ROOT']) / 'us_major_cities.sqlite'\n",
-        "cities_db_drive = SPAICE_DRIVE / 'world_assets' / 'us_major_cities.sqlite'\n",
-        "\n",
-        "if job.get('include_cities', True) and job.get('major_cities') and 'us_major_cities' not in progress.get('completed_packs', []):\n",
-        "    conn = open_world_pack_db(cities_db_local)\n",
-        "    t_cities = time.perf_counter()\n",
-        "    total_city_chunks = 0\n",
-        "    use_live_osm = not bool(os.environ.get('SPAICE_OFFLINE_OSM'))\n",
-        "    for city in job.get('major_cities', []):\n",
-        "        olat, olon = float(city['lat']), float(city['lon'])\n",
-        "        rad = int(city.get('radius', 4))\n",
-        "        datum_eg = sample_gpu_dem_grid(olat, olon, datum_asl_m=None, subs=16, zoom=12)\n",
-        "        datum_asl = datum_eg.get('base_asl_m', 18.0)\n",
-        "        w_ctx = {\n",
-        "            'geo_anchor': {'origin_lat': olat, 'origin_lon': olon, 'city': city['name'], 'sector_id': f\"us-{city['id']}\"},\n",
-        "            'buildings': [], 'city_props': [],\n",
-        "        }\n",
-        "        batch_rows = []\n",
-        "        for dx in range(-rad, rad + 1):\n",
-        "            for dz in range(-rad, rad + 1):\n",
-        "                chk = earth_stream.stream_chunk(w_ctx, ix=dx, iz=dz, live_osm=use_live_osm and abs(dx) <= 1 and abs(dz) <= 1, delivery_mode='ultra')\n",
-        "                clat, clon = chk['center']['lat'], chk['center']['lon']\n",
-        "                cx, cz = chk['center']['x'], chk['center']['z']\n",
-        "                dem_eg = sample_gpu_dem_grid(clat, clon, datum_asl_m=datum_asl, subs=16, zoom=12)\n",
-        "                # Store chunk geometry relative to its own center (0, 0) so any origin anchor can load it!\n",
-        "                import importlib\n",
-        "                from cbm import megaworld_storage\n",
-        "                if not hasattr(megaworld_storage, '_shift_chunk_geom'):\n",
-        "                    importlib.reload(megaworld_storage)\n",
-        "                _shift_fn = getattr(megaworld_storage, '_shift_chunk_geom', None)\n",
-        "                if _shift_fn is not None:\n",
-        "                    rel_chk = _shift_fn(chk, -cx, -cz)\n",
-        "                else:\n",
-        "                    rel_chk = dict(chk)\n",
-        "                    rel_chk['buildings'] = [{**b, 'cx': round(float(b.get('cx', 0)) - cx, 2), 'cz': round(float(b.get('cz', 0)) - cz, 2), 'footprint': [[round(p[0] - cx, 2), round(p[1] - cz, 2)] for p in (b.get('footprint') or [])]} for b in (chk.get('buildings') or [])]\n",
-        "                    rel_chk['roads'] = [{**r, 'points': [[round(p[0] - cx, 2), round(p[1] - cz, 2)] for p in (r.get('points') or [])]} for r in (chk.get('roads') or [])]\n",
-        "                    for _lk in ('world_objects', 'flora', 'guardrails', 'crosswalks', 'parked_cars'):\n",
-        "                        rel_chk[_lk] = [{**it, 'x': round(float(it.get('x', 0)) - cx, 2), 'z': round(float(it.get('z', 0)) - cz, 2)} for it in (chk.get(_lk) or [])]\n",
-        "                rel_chk['elevation'] = dem_eg\n",
-        "                rel_chk['source'] = 'world_pack:us_major_cities'\n",
-        "                cell_key = f\"{city['id']}:{dx}:{dz}\"\n",
-        "                blob = zlib.compress(json.dumps(rel_chk, separators=(',', ':')).encode('utf-8'), level=6)\n",
-        "                batch_rows.append((cell_key, clat, clon, blob))\n",
-        "                total_city_chunks += 1\n",
-        "        conn.executemany('INSERT OR REPLACE INTO chunks(cell_key, lat, lon, payload_zlib) VALUES (?, ?, ?, ?)', batch_rows)\n",
-        "        conn.commit()\n",
-        "        print(f\"  🏙️ {city['name']}: compiled {len(batch_rows)} 3D chunks (DEM base {datum_asl}m ASL)\")\n",
-        "    conn.close()\n",
-        "    shutil.copy2(cities_db_local, cities_db_drive)\n",
-        "    progress.setdefault('completed_packs', []).append('us_major_cities')\n",
-        "    progress.setdefault('stats', {})['us_major_cities'] = {'chunks': total_city_chunks, 'elapsed_s': round(time.perf_counter() - t_cities, 1)}\n",
-        "    PROGRESS_FILE.write_text(json.dumps(progress, indent=2), encoding='utf-8')\n",
-        "    print(f'✅ Saved us_major_cities.sqlite ({total_city_chunks} chunks) -> {cities_db_drive}')\n",
-        "else:\n",
-        "    print('⏭️ Major US Cities skipped (disabled for single-state workspace or already completed).')\n",
-    ]
-    cell5_code = [
-        "# 4. Compile Full 1:1 State Packs (Alabama, Florida, Georgia) via Geofabrik .osm.pbf + GPU 30m DEM\n",
-        "from collections import defaultdict\n",
-        "import osmium\n",
-        "\n",
-        "class StateCellCollector(osmium.SimpleHandler):\n",
-        "    def __init__(self):\n",
-        "        super().__init__()\n",
-        "        self.cells = defaultdict(lambda: {'roads': [], 'buildings': [], 'world_objects': []})\n",
-        "        self.node_count = 0\n",
-        "        self.way_count = 0\n",
-        "\n",
-        "    def _cell_coords(self, lat, lon):\n",
-        "        lat_step = 320.0 / 111132.0\n",
-        "        lon_step = 320.0 / (111412.0 * max(0.25, math.cos(math.radians(lat))))\n",
-        "        gx = int(math.floor(lon / lon_step))\n",
-        "        gz = int(math.floor(lat / lat_step))\n",
-        "        clat = (gz + 0.5) * lat_step\n",
-        "        clon = (gx + 0.5) * lon_step\n",
-        "        return (gx, gz), clat, clon\n",
-        "\n",
-        "    def _to_local(self, lat, lon, clat, clon):\n",
-        "        cos_lat = max(0.25, math.cos(math.radians(clat)))\n",
-        "        return round((lon - clon) * 111412.0 * cos_lat, 2), round(-(lat - clat) * 111132.0, 2)\n",
-        "\n",
-        "    def node(self, n):\n",
-        "        if not n.location.valid():\n",
-        "            return\n",
-        "        t = n.tags\n",
-        "        hw = t.get('highway')\n",
-        "        em = t.get('emergency')\n",
-        "        nat = t.get('natural')\n",
-        "        if hw in ('traffic_signals', 'stop', 'give_way', 'street_lamp', 'crossing', 'bus_stop') or em == 'fire_hydrant' or nat == 'tree':\n",
-        "            (gx, gz), clat, clon = self._cell_coords(n.location.lat, n.location.lon)\n",
-        "            lx, lz = self._to_local(n.location.lat, n.location.lon, clat, clon)\n",
-        "            kind = 'fire_hydrant' if em == 'fire_hydrant' else ('tree' if nat == 'tree' else ('bus_shelter' if hw == 'bus_stop' else ('streetlight' if hw == 'street_lamp' else 'traffic_signal')))\n",
-        "            cell = self.cells[(gx, gz, round(clat, 5), round(clon, 5))]\n",
-        "            if len(cell['world_objects']) < 60:\n",
-        "                cell['world_objects'].append({'kind': kind, 'x': lx, 'z': lz, 'label': t.get('name') or hw or kind})\n",
-        "            self.node_count += 1\n",
-        "\n",
-        "    def way(self, w):\n",
-        "        t = w.tags\n",
-        "        hw = t.get('highway')\n",
-        "        bld = t.get('building')\n",
-        "        if not hw and not bld:\n",
-        "            return\n",
-        "        pts_ll = [(nd.lat, nd.lon) for nd in w.nodes if nd.location.valid()]\n",
-        "        if len(pts_ll) < 2:\n",
-        "            return\n",
-        "        lat0, lon0 = pts_ll[0]\n",
-        "        (gx, gz), clat, clon = self._cell_coords(lat0, lon0)\n",
-        "        cell = self.cells[(gx, gz, round(clat, 5), round(clon, 5))]\n",
-        "        if hw and len(cell['roads']) < 24:\n",
-        "            pts_xz = [list(self._to_local(la, lo, clat, clon)) for la, lo in pts_ll[:20]]\n",
-        "            rw = 13.0 if hw in ('motorway', 'trunk', 'primary') else (10.0 if hw in ('secondary', 'tertiary') else 7.5)\n",
-        "            cell['roads'].append({'id': f'w{w.id}', 'highway': hw, 'width_m': rw, 'points': pts_xz})\n",
-        "        elif bld and len(pts_ll) >= 3 and len(cell['buildings']) < 45:\n",
-        "            fp = [list(self._to_local(la, lo, clat, clon)) for la, lo in pts_ll[:12]]\n",
-        "            xs, zs = [p[0] for p in fp], [p[1] for p in fp]\n",
-        "            cx, cz = round(sum(xs) / len(xs), 2), round(sum(zs) / len(zs), 2)\n",
-        "            sx, sz = round(max(4.5, max(xs) - min(xs)), 2), round(max(4.5, max(zs) - min(zs)), 2)\n",
-        "            try:\n",
-        "                lvls = max(1, min(40, int(str(t.get('building:levels') or '2').split('.')[0])))\n",
-        "            except ValueError:\n",
-        "                lvls = 2\n",
-        "            is_house = bld in ('house', 'detached', 'residential', 'bungalow') or lvls <= 2\n",
-        "            biome = earth_stream.classify_us_biome(clat, clon)\n",
-        "            cell['buildings'].append({\n",
-        "                'id': f'b{w.id}', 'cx': cx, 'cz': cz, 'span_x': sx, 'span_z': sz,\n",
-        "                'height_m': round(lvls * 3.4, 1), 'is_house': is_house,\n",
-        "                'zone': 'residential' if is_house else 'business',\n",
-        "                'wall_color': biome['residential_walls'][0] if is_house else biome['commercial_walls'][0],\n",
-        "                'roof_color': biome['residential_roofs'][0],\n",
-        "                'footprint': fp,\n",
-        "                'arch': earth_stream._building_architecture_details(biome, 'residential' if is_house else 'business', lvls * 3.4, is_house, w.id % 100),\n",
-        "            })\n",
-        "        self.way_count += 1\n",
-        "\n",
-        "for st_name in job.get('target_states', ['alabama', 'florida', 'georgia']):\n",
-        "    if st_name in progress.get('completed_packs', []):\n",
-        "        print(f'⏭️ {st_name}.sqlite already completed (skipping).')\n",
-        "        continue\n",
-        "    pbf_path = Path(os.environ['TERRATWIN_STORAGE_ROOT']) / f'{st_name}-latest.osm.pbf'\n",
-        "    if not pbf_path.is_file() and not os.environ.get('SPAICE_SKIP_PBF_DOWNLOAD'):\n",
-        "        pbf_url = f'https://download.geofabrik.de/north-america/us/{st_name}-latest.osm.pbf'\n",
-        "        print(f'⬇️ Downloading {pbf_url} ...')\n",
-        "        urllib.request.urlretrieve(pbf_url, str(pbf_path))\n",
-        "    if not pbf_path.is_file():\n",
-        "        print(f'⚠️ Skipping {st_name} (offline / no PBF file at {pbf_path})')\n",
-        "        continue\n",
-        "    t_st = time.perf_counter()\n",
-        "    handler = StateCellCollector()\n",
-        "    handler.apply_file(str(pbf_path), locations=True, idx='flex_mem')\n",
-        "    db_local = Path(os.environ['TERRATWIN_STORAGE_ROOT']) / f'{st_name}.sqlite'\n",
-        "    db_drive = SPAICE_DRIVE / 'world_assets' / f'{st_name}.sqlite'\n",
-        "    conn = open_world_pack_db(db_local)\n",
-        "    batch, cnt = [], 0\n",
-        "    for idx_c, ((gx, gz, clat, clon), cell) in enumerate(handler.cells.items()):\n",
-        "        biome = earth_stream.classify_us_biome(clat, clon)\n",
-        "        so, fl, gr, cw, pc, tl = earth_stream._synthesize_street_life(cell['roads'], cell['buildings'], abs(gx * 31 + gz * 17), biome=biome)\n",
-        "        dem_eg = sample_gpu_dem_grid(clat, clon, datum_asl_m=biome.get('base_elevation_asl_m', 40.0), subs=16, zoom=11)\n",
-        "        payload_obj = {\n",
-        "            'source': f'world_pack:{st_name}',\n",
-        "            'biome_id': biome['id'],\n",
-        "            'buildings': cell['buildings'],\n",
-        "            'roads': cell['roads'],\n",
-        "            'zones': [],\n",
-        "            'world_objects': (cell['world_objects'] + so)[:80],\n",
-        "            'flora': fl,\n",
-        "            'guardrails': gr,\n",
-        "            'crosswalks': cw,\n",
-        "            'parked_cars': pc,\n",
-        "            'traffic_lanes': tl,\n",
-        "            'elevation': dem_eg,\n",
-        "        }\n",
-        "        blob = zlib.compress(json.dumps(payload_obj, separators=(',', ':')).encode('utf-8'), level=6)\n",
-        "        batch.append((f'{st_name}:{gx}:{gz}', clat, clon, blob))\n",
-        "        cnt += 1\n",
-        "        if len(batch) >= 5000:\n",
-        "            conn.executemany('INSERT OR REPLACE INTO chunks(cell_key, lat, lon, payload_zlib) VALUES (?, ?, ?, ?)', batch)\n",
-        "            conn.commit()\n",
-        "            batch.clear()\n",
-        "    if batch:\n",
-        "        conn.executemany('INSERT OR REPLACE INTO chunks(cell_key, lat, lon, payload_zlib) VALUES (?, ?, ?, ?)', batch)\n",
-        "        conn.commit()\n",
-        "    conn.close()\n",
-        "    shutil.copy2(db_local, db_drive)\n",
-        "    progress.setdefault('completed_packs', []).append(st_name)\n",
-        "    progress.setdefault('stats', {})[st_name] = {'chunks': cnt, 'ways': handler.way_count, 'nodes': handler.node_count, 'elapsed_s': round(time.perf_counter() - t_st, 1)}\n",
-        "    PROGRESS_FILE.write_text(json.dumps(progress, indent=2), encoding='utf-8')\n",
-        "    print(f'✅ Completed {st_name}.sqlite ({cnt} chunks) in {progress[\"stats\"][st_name][\"elapsed_s\"]}s -> {db_drive}')\n",
-        "\n",
-        "telemetry_out = SPAICE_DRIVE / 'telemetry_logs' / 'colab_last_run.json'\n",
-        "telemetry_out.write_text(json.dumps({'job_id': job['job_id'], 'gpu': gpu_name, 'progress': progress, 'completed_at': time.time()}, indent=2), encoding='utf-8')\n",
-        "print('🎉 All scheduled World Packs saved to Drive SpAIce/world_assets! Click \"Pull Colab GPU World\" in Dispatch to sync to D:\\\\.')\n",
-    ]
+    cell1_md = md_text.splitlines(keepends=True)
+    code_cells = _world_builder_cells(job, manifest_name, bundle_info["stamp"])
 
     nb = {
         "nbformat": 4,
         "nbformat_minor": 5,
         "metadata": {
-            "colab": {"provenance": [], "gpuType": "T4"},
+            "colab": {"provenance": []},
             "kernelspec": {"display_name": "Python 3", "name": "python3"},
-            "accelerator": "GPU",
         },
-        "cells": [
-            {"cell_type": "markdown", "metadata": {}, "source": cell1_md},
-            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell2_code},
-            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell3_code},
-            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell4_code},
-            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell5_code},
-        ],
+        "cells": [{"cell_type": "markdown", "metadata": {}, "source": cell1_md}] + [_code_cell(src) for src in code_cells],
     }
     nb_path = work_dir / nb_name
     nb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
@@ -988,117 +865,25 @@ def build_colab_item_pack_notebook_and_job(world, items_prompt="", pack_name="cu
     job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
     bundle_info = build_colab_code_bundle(work_dir / COLAB_CODE_BUNDLE_NAME)
 
-    cell1_md = [
-        f"# SpAIce 3D Agent Item Pack Builder (`{clean_pack}`)\n",
-        "\n",
-        "Generates multi-part PBR 3D miscellaneous objects & interactive props on Colab GPU from your Dispatch prompt box,\n",
-        "exports them to **`SpAIce/colab_outputs/`** & **`SpAIce/world_assets/`**, and syncs directly into your agents' 3D world inventory!\n",
-    ]
-    cell2_code = [
-        "# 1. Mount Google Drive, Load SpAIce Codebase & Initialize GPU\n",
-        "import os, sys, json, shutil, time, zipfile\n",
-        "from pathlib import Path\n",
-        "\n",
-        "try:\n",
-        "    from google.colab import drive\n",
-        "    if not Path('/content/drive/MyDrive').exists() and not Path('/content/drive/My Drive').exists():\n",
-        "        drive.mount('/content/drive')\n",
-        "except ImportError:\n",
-        "    pass\n",
-        "\n",
-        "_drive_base = Path('/content/drive/MyDrive') if Path('/content/drive/MyDrive').exists() else Path('/content/drive/My Drive')\n",
-        "SPAICE_DRIVE = Path(os.environ.get('SPAICE_DRIVE_DIR') or str(_drive_base / 'SpAIce'))\n",
-        "for _sub in ('world_assets', 'colab_outputs', 'telemetry_logs', 'backups'):\n",
-        "    (SPAICE_DRIVE / _sub).mkdir(parents=True, exist_ok=True)\n",
-        "\n",
-        "REPO_DIR = Path(os.environ.get('SPAICE_REPO_DIR') or '/content/SpAIce')\n",
-        "BUNDLE_ZIP = SPAICE_DRIVE / 'spaice_code_bundle.zip'\n",
-        "if BUNDLE_ZIP.is_file():\n",
-        "    REPO_DIR.mkdir(parents=True, exist_ok=True)\n",
-        "    with zipfile.ZipFile(BUNDLE_ZIP, 'r') as _zf:\n",
-        "        _zf.extractall(REPO_DIR)\n",
-        "if str(REPO_DIR) not in sys.path:\n",
-        "    sys.path.insert(0, str(REPO_DIR))\n",
-        "\n",
-        "import torch\n",
-        "device = 'cuda' if torch.cuda.is_available() else 'cpu'\n",
-        "gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU Fallback'\n",
-        "print(f'🚀 Colab Item Pack Compute: {device.upper()} ({gpu_name})')\n",
-    ]
-    cell3_code = [
-        "# 2. GPU Procedural Multi-Part 3D Asset Synthesis for Agent Item Pack\n",
-        "import hashlib, math\n",
-        "manifest_file = SPAICE_DRIVE / 'colab_item_pack_manifest.json'\n",
-        "job = json.loads(manifest_file.read_text(encoding='utf-8')) if manifest_file.exists() else {\n",
-        f"    'job_id': '{job_id}', 'pack_name': '{clean_pack}',\n",
-        f"    'items': {repr(items)},\n",
-        "    'geo_anchor': {'origin_lat': 25.7650, 'origin_lon': -80.1918, 'city': 'Miami, FL'},\n",
-        "}\n",
-        "\n",
-        "_PALETTE = ['#38bdf8', '#f59e0b', '#4ade80', '#f472b6', '#a855f7', '#fb7185', '#facc15', '#2dd4bf']\n",
-        "def synthesize_gpu_item_blueprint(spec, idx):\n",
-        "    slug, label = spec['slug'], spec['label']\n",
-        "    h_val = int(hashlib.sha1(slug.encode('utf-8')).hexdigest()[:8], 16)\n",
-        "    t_vec = torch.tensor([(h_val % 97) / 97.0, ((h_val >> 5) % 89) / 89.0, ((h_val >> 11) % 83) / 83.0], device=device)\n",
-        "    dims = (torch.tensor([1.2, 1.4, 1.2], device=device) + t_vec * torch.tensor([2.4, 2.2, 2.0], device=device)).cpu().tolist()\n",
-        "    w_m, h_m, d_m = [round(x, 2) for x in dims]\n",
-        "    col = _PALETTE[(h_val + idx) % len(_PALETTE)]\n",
-        "    parts = [\n",
-        "        {'shape': 'box', 'x': 0.0, 'y': 0.12, 'z': 0.0, 'w': round(w_m * 1.05, 2), 'h': 0.24, 'd': round(d_m * 1.05, 2), 'color': '#334155', 'metalness': 0.65, 'roughness': 0.35},\n",
-        "        {'shape': 'box', 'x': 0.0, 'y': round(0.24 + h_m * 0.42, 2), 'z': 0.0, 'w': round(w_m * 0.86, 2), 'h': round(h_m * 0.84, 2), 'd': round(d_m * 0.86, 2), 'color': col, 'metalness': 0.25, 'roughness': 0.45},\n",
-        "        {'shape': 'cylinder', 'x': 0.0, 'y': round(0.24 + h_m * 0.90, 2), 'z': 0.0, 'w': round(min(w_m, d_m) * 0.55, 2), 'h': 0.28, 'd': round(min(w_m, d_m) * 0.55, 2), 'color': '#e2e8f0', 'emissive': col, 'metalness': 0.4, 'roughness': 0.2},\n",
-        "    ]\n",
-        "    if any(k in slug for k in ('cone', 'beacon', 'tower', 'pole', 'fountain')):\n",
-        "        parts.append({'shape': 'cylinder', 'x': 0.0, 'y': round(h_m + 0.55, 2), 'z': 0.0, 'w': 0.22, 'h': 0.75, 'd': 0.22, 'color': '#fde047', 'emissive': '#f59e0b', 'metalness': 0.5, 'roughness': 0.25})\n",
-        "    elif any(k in slug for k in ('stand', 'booth', 'dock', 'rack', 'kiosk', 'vending')):\n",
-        "        parts.append({'shape': 'box', 'x': 0.0, 'y': round(h_m + 0.28, 2), 'z': round(d_m * 0.15, 2), 'w': round(w_m * 1.12, 2), 'h': 0.18, 'd': round(d_m * 1.18, 2), 'color': '#1e293b', 'metalness': 0.55, 'roughness': 0.35})\n",
-        "    ang = idx * 0.85\n",
-        "    rad = 26.0 + (idx % 5) * 9.0\n",
-        "    return {\n",
-        "        'id': f'itm-{slug[:18]}-{h_val % 9999:04d}',\n",
-        "        'kind': 'custom_item_pack',\n",
-        "        'slug': slug,\n",
-        "        'label': label,\n",
-        "        'emoji': '🧩',\n",
-        "        'pack_name': job.get('pack_name', 'custom_agent_items'),\n",
-        "        'width_m': w_m, 'height_m': round(h_m + 0.35, 2), 'depth_m': d_m,\n",
-        "        'color': col,\n",
-        "        'parts': parts,\n",
-        "        'x': round(math.cos(ang) * rad, 1),\n",
-        "        'z': round(math.sin(ang) * rad, 1),\n",
-        "        'built_by': f'Colab-{device.upper()}',\n",
-        "    }\n",
-        "\n",
-        "generated_items = [synthesize_gpu_item_blueprint(sp, i) for i, sp in enumerate(job.get('items', []))]\n",
-        "out_doc = {\n",
-        "    'job_id': job['job_id'],\n",
-        "    'pack_name': job.get('pack_name', 'custom_agent_items'),\n",
-        "    'generated_at': time.time(),\n",
-        "    'gpu_device': gpu_name,\n",
-        "    'item_pack': generated_items,\n",
-        "    'city_props': generated_items,\n",
-        "}\n",
-        "out_f = SPAICE_DRIVE / 'colab_outputs' / f\"item_pack_{job['job_id']}.json\"\n",
-        "out_f.write_text(json.dumps(out_doc, indent=2), encoding='utf-8')\n",
-        "wa_f = SPAICE_DRIVE / 'world_assets' / f\"item_pack_{job.get('pack_name', 'custom_agent_items')}.json\"\n",
-        "wa_f.write_text(json.dumps(out_doc, indent=2), encoding='utf-8')\n",
-        "(SPAICE_DRIVE / 'telemetry_logs' / 'colab_last_item_pack.json').write_text(json.dumps({'job_id': job['job_id'], 'pack_name': out_doc['pack_name'], 'count': len(generated_items), 'gpu': gpu_name, 'completed_at': time.time()}, indent=2), encoding='utf-8')\n",
-        "print(f\"✅ Generated {len(generated_items)} multi-part 3D items for agents -> {out_f}\")\n",
-    ]
+    md_text = (
+        f"# SpAIce item pack (`{clean_pack}`)\n"
+        "\n"
+        "Turns the item names from Dispatch into placeable multi-part items and saves them to `SpAIce/colab_outputs/` "
+        "and `SpAIce/world_assets/` on Drive. **Pull Colab GPU World** in Dispatch then adds them to the world.\n"
+        "\n"
+        "This takes a few seconds and uses no graphics card: an item's sizes and colours are worked out from its name.\n"
+    )
+    cell1_md = md_text.splitlines(keepends=True)
+    code_cells = _item_pack_cells(job, bundle_info["stamp"])
 
     nb = {
         "nbformat": 4,
         "nbformat_minor": 5,
         "metadata": {
-            "colab": {"provenance": [], "gpuType": "T4"},
+            "colab": {"provenance": []},
             "kernelspec": {"display_name": "Python 3", "name": "python3"},
-            "accelerator": "GPU",
         },
-        "cells": [
-            {"cell_type": "markdown", "metadata": {}, "source": cell1_md},
-            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell2_code},
-            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell3_code},
-        ],
+        "cells": [{"cell_type": "markdown", "metadata": {}, "source": cell1_md}] + [_code_cell(src) for src in code_cells],
     }
     nb_path = work_dir / COLAB_ITEM_PACK_NOTEBOOK
     nb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
@@ -1141,6 +926,27 @@ def dispatch_colab_item_pack(world, items_prompt="", pack_name="custom_agent_ite
         "drive_job": job_res,
         "drive_notebook": nb_res,
     }
+
+
+def _pack_is_whole(path, expected_size=None):
+    """Whether a fetched pack is all there: the size Drive gave for it, when it gave one, and a database that opens
+    and counts its cells."""
+    import sqlite3
+    try:
+        if expected_size not in (None, "") and int(expected_size) != Path(path).stat().st_size:
+            return False
+    except (TypeError, ValueError):
+        pass
+    try:
+        conn = sqlite3.connect(str(path))
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            conn.execute("SELECT length(payload_zlib) FROM chunks ORDER BY rowid DESC LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        return count > 0
+    except sqlite3.Error:
+        return False
 
 
 def pull_colab_outputs(world):
@@ -1238,6 +1044,7 @@ def pull_colab_outputs(world):
 
     # Also pull any compiled *.sqlite World Packs (`us_major_cities.sqlite`, `alabama.sqlite`, `florida.sqlite`, `georgia.sqlite`) from SpAIce/world_assets
     packs_synced = 0
+    packs_refused = []
     assets_fid = folders.get("world_assets") or DEFAULT_DRIVE_FOLDERS["world_assets"]
     rc_wa, out_wa, _ = _run_gdrive(["readonly", "ls", assets_fid, "--json"], timeout=45)
     if rc_wa == 0 and out_wa:
@@ -1256,10 +1063,24 @@ def pull_colab_outputs(world):
             dest = megaworld_storage.WORLD_PACKS_DIR / name
             if pulled_packs.get(name) == mod_t and dest.is_file():
                 continue
-            rc_dl, _, _ = _run_gdrive(["readonly", "download", fid, "--out", str(dest)], timeout=900)
-            if rc_dl == 0 and dest.is_file():
+            # A state pack can be gigabytes. It is fetched under another name and looked into before it takes the
+            # place of the pack in use, so a fetch that stopped half way never does.
+            fresh = dest.with_name(name + ".download")
+            try:
+                rc_dl, _, _ = _run_gdrive(["readonly", "download", fid, "--out", str(fresh)], timeout=4 * 3600)
+            except subprocess.TimeoutExpired:
+                rc_dl = 1
+            if rc_dl == 0 and fresh.is_file() and _pack_is_whole(fresh, it.get("size")):
+                megaworld_storage.release_pack(dest)
+                os.replace(fresh, dest)
                 pulled_packs[name] = mod_t
                 packs_synced += 1
+            else:
+                packs_refused.append(name)
+                try:
+                    fresh.unlink()
+                except OSError:
+                    pass
         if packs_synced:
             megaworld_storage.ram_cache_invalidate_prefix("")
 
@@ -1281,6 +1102,7 @@ def pull_colab_outputs(world):
         "props_added": props_added,
         "items_imported": items_imported,
         "packs_synced": packs_synced,
+        "packs_refused": packs_refused,
         "world_packs": megaworld_storage.world_pack_summary(),
     }
 

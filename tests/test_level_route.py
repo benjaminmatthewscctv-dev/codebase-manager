@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
 from cbm import audit, capacity, config, dispatch  # noqa: E402
 
 _real = (config.DATA, dispatch.elevate.get, dispatch._http, capacity.probe)

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
 from cbm import agent_arena, agent_awareness, audit, dev_commons, earth_stream, guard, megaworld_storage, office, office_tower, review_vault, sentinel_trust, workroom, world_hub, world_sim
 
 
@@ -1018,6 +1019,8 @@ class WorldHubTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(sentinel_trust, "AUDIT_LOG", p_td / "sentinel_audits.jsonl"))
                 stack.enter_context(mock.patch.object(audit, "path", lambda: p_td / "dispatch_audit.jsonl"))
                 stack.enter_context(mock.patch.object(audit, "_anchor", lambda: p_td / "dispatch_audit.head"))
+                # This test is the case where the owner allowed hub agents to run capsules (off unless config says so).
+                stack.enter_context(mock.patch.dict(_App.cfg, {"world_hub_public_capsules": True}))
                 stack.enter_context(mock.patch.object(dev_commons, "DEV_ATLAS_FILE", p_td / "dev_atlas.json"))
                 stack.enter_context(mock.patch.object(dev_commons, "TOOL_CAPSULES_FILE", p_td / "tool_capsules.json"))
                 stack.enter_context(mock.patch.object(agent_arena, "ARENA_FILE", p_td / "agent_arena.json"))

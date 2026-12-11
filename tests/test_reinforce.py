@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
 from cbm import reinforce
 
 

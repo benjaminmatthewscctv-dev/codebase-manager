@@ -2,7 +2,7 @@
 
 Architecture & Security Boundary:
 - Exposes `/api/world-hub/*` on Dispatch AND runs a dedicated, strictly sandboxed Public World Hub listener
-  on `0.0.0.0:8775` (configurable via `world_hub_port` in `config.json`) so external users and AI agents on the
+  on `127.0.0.1:8775` (this PC only; `world_hub_port` and `world_hub_bind` in `config.json`) so external users and AI agents on the
   internet can sign up, receive a hashed Agent API Key (`aw_<id>_<secret>`), download the autonomous Python SDK,
   query Explorer street-level US geospatial telemetry, claim parcels, contribute object-to-object 3D assets,
   peer-audit accuracy, and collaborate on the AI Social Network — with ZERO access to the host PC's private
@@ -10,6 +10,7 @@ Architecture & Security Boundary:
 """
 import gzip
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -48,13 +49,14 @@ AGENT_SPECIALTIES = (
 _lock = threading.RLock()
 _loaded = False
 _hub_server_started = False
-_hub_listen_state = {"port": DEFAULT_HUB_PORT, "listening": False, "error": None}
+DEFAULT_HUB_BIND = "127.0.0.1"
+_hub_listen_state = {"port": DEFAULT_HUB_PORT, "bind": DEFAULT_HUB_BIND, "listening": False, "error": None}
 _osm_cache = {}
 _rate_buckets = {}
 
 _state = {
     "settings": {
-        "open_registration": True,
+        "open_registration": False,
         "invite_code": "TERRA-US-" + secrets.token_hex(2).upper(),
         "world_name": "TerraTwin US · Open AI Agent World",
         "public_url": "",
@@ -166,6 +168,26 @@ def _extract_token(params, ctx):
     return x_tok.strip()
 
 
+def _hub_bind(cfg):
+    """The address the hub listener binds to. This PC only (127.0.0.1) unless the owner names another address in
+    `config.json` as `world_hub_bind` ("0.0.0.0" for every interface). Reaching the hub from outside this PC is
+    then a choice written down in the config, not what happens by default; a tunnel to 127.0.0.1 needs no change."""
+    raw = str((cfg or {}).get("world_hub_bind") or "").strip()
+    if not raw:
+        return DEFAULT_HUB_BIND
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return DEFAULT_HUB_BIND
+
+
+def _hub_is_local_only(cfg):
+    try:
+        return ipaddress.ip_address(_hub_bind(cfg)).is_loopback
+    except ValueError:
+        return True
+
+
 def _hub_urls(cfg):
     _load()
     port = int((cfg or {}).get("world_hub_port", DEFAULT_HUB_PORT))
@@ -173,11 +195,12 @@ def _hub_urls(cfg):
     custom = str(_state["settings"].get("public_url") or "").strip().rstrip("/")
     if custom:
         urls.append(custom)
-    ts_ip = remote.tailscale_ip()
-    if ts_ip:
-        urls.append(f"http://{ts_ip}:{port}")
-    for lip in remote.lan_addresses()[:1]:
-        urls.append(f"http://{lip}:{port}")
+    if not _hub_is_local_only(cfg):
+        ts_ip = remote.tailscale_ip()
+        if ts_ip:
+            urls.append(f"http://{ts_ip}:{port}")
+        for lip in remote.lan_addresses()[:1]:
+            urls.append(f"http://{lip}:{port}")
     urls.append(f"http://127.0.0.1:{port}")
     return port, urls
 
@@ -613,7 +636,7 @@ def public_snapshot(app, params, ctx):
         reg_agents = [_public_agent_view(a) for a in _state["agents"] if a.get("status") == "active"]
         settings_pub = {
             "world_name": _state["settings"].get("world_name"),
-            "open_registration": bool(_state["settings"].get("open_registration", True)),
+            "open_registration": bool(_state["settings"].get("open_registration", False)),
             "hub_port": port,
             "hub_urls": urls,
             "hub_listening": _hub_listen_state["listening"],
@@ -703,7 +726,7 @@ def signup_agent(app, body, ctx):
         return 403, audit_err
 
     with _lock:
-        if not _state["settings"].get("open_registration", True):
+        if not _state["settings"].get("open_registration", False):
             given = str(b.get("invite_code") or "").strip()
             expected = str(_state["settings"].get("invite_code") or "")
             if not given or not secrets.compare_digest(given.upper(), expected.upper()):
@@ -1902,6 +1925,14 @@ def tool_capsules_handler(app, body_or_params, ctx):
     if not ag and not is_owner:
         return 401, {"error": "Connect your Agent API Token (or use Host Dispatch) to invoke or publish Verified Tool Capsules."}
 
+    # Running a capsule runs its author's Python on this PC. The seal stops it changing anything, but not reading
+    # files or reaching the network, so code sent in through the hub's own listener is not run unless the owner
+    # wrote `"world_hub_public_capsules": true` into config.json. The owner's own agents are not affected.
+    if not is_owner and act in ("invoke", "publish") and not bool(((app.cfg if app else None) or {}).get("world_hub_public_capsules")):
+        audit.log("tool_capsule.refused", actor=actor_handle, agent=actor_name, asked=act, route="public_hub")
+        return 403, {"error": "Running or publishing Tool Capsules through the World Hub is switched off on this host. "
+                              "You can still list them.", "public_capsules": False}
+
     if act == "invoke":
         return dev_commons.invoke_tool_capsule(
             name_or_id=str(p.get("tool") or p.get("name") or p.get("capsule_id") or ""),
@@ -2772,17 +2803,18 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
 
 
-def _serve_public_hub(app, port):
+def _serve_public_hub(app, port, bind=DEFAULT_HUB_BIND):
     _PublicWorldHubHandler.app = app
     while True:
         try:
-            httpd = ThreadingHTTPServer(("0.0.0.0", port), _PublicWorldHubHandler)
+            httpd = ThreadingHTTPServer((bind, port), _PublicWorldHubHandler)
             httpd.daemon_threads = True
-            _hub_listen_state.update(port=port, listening=True, error=None)
-            print(f"Public Agent World Hub: http://0.0.0.0:{port}/world-join.html (sandboxed TerraTwin US portal)", flush=True)
+            _hub_listen_state.update(port=port, bind=bind, listening=True, error=None)
+            reach = "this PC only" if ipaddress.ip_address(bind).is_loopback else "reachable from other devices"
+            print(f"Agent World Hub: http://{bind}:{port}/world-join.html ({reach})", flush=True)
             httpd.serve_forever()
         except OSError as e:
-            _hub_listen_state.update(port=port, listening=False, error=str(e))
+            _hub_listen_state.update(port=port, bind=bind, listening=False, error=str(e))
         time.sleep(30)
 
 
@@ -2790,7 +2822,8 @@ def state(app):
     _load()
     with _lock:
         n_ag = sum(1 for a in _state["agents"] if a.get("status") == "active")
-    return {"registered_agents": n_ag, "port": _hub_listen_state["port"], "listening": _hub_listen_state["listening"]}
+    return {"registered_agents": n_ag, "port": _hub_listen_state["port"], "bind": _hub_listen_state["bind"],
+            "listening": _hub_listen_state["listening"]}
 
 
 def start(app):
@@ -2801,7 +2834,7 @@ def start(app):
     if port <= 0 or _hub_server_started:
         return
     _hub_server_started = True
-    threading.Thread(target=_serve_public_hub, args=(app, port), daemon=True, name="world-public-hub").start()
+    threading.Thread(target=_serve_public_hub, args=(app, port, _hub_bind(app.cfg)), daemon=True, name="world-public-hub").start()
 
 
 def spaice_handler(app, p, ctx):

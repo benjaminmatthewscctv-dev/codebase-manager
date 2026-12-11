@@ -9,6 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
 from cbm import config, megaworld_storage, spaice_sync  # noqa: E402
 
 
@@ -57,7 +58,8 @@ class SpaiceSyncTests(unittest.TestCase):
                     self.assertTrue(disp["ok"])
                     self.assertIn("colab.research.google.com/drive/drv-123", disp["colab_url"])
                     nb_json = json.loads((data_dir / "colab" / spaice_sync.COLAB_NOTEBOOK_NAME).read_text(encoding="utf-8"))
-                    self.assertEqual(nb_json["metadata"]["accelerator"], "GPU")
+                    # The build is processor work (see tests/test_world_pack.py): no GPU runtime is asked for.
+                    self.assertNotIn("accelerator", nb_json["metadata"])
                     self.assertEqual(len(nb_json["cells"]), 5)
                     job_json = json.loads((data_dir / "colab" / spaice_sync.COLAB_JOB_MANIFEST_NAME).read_text(encoding="utf-8"))
                     self.assertEqual(job_json["target_states"], ["alabama", "florida", "georgia"])

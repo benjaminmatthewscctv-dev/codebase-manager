@@ -5952,7 +5952,10 @@
         clearEarthCache();
         await streamEarthAroundCamera(true);
         paintWorldSidebar(world.detailEl);
-        CBM.toast(`✅ Merged ${r.patches_merged || 0} Colab GPU patches (${r.chunks_merged || 0} chunks · ${r.buildings_added || 0} buildings · ${r.props_added || 0} props)!`);
+        CBM.toast(`✅ Merged ${r.patches_merged || 0} Colab patches (${r.chunks_merged || 0} chunks · ${r.buildings_added || 0} buildings · ${r.props_added || 0} props) · ${r.packs_synced || 0} world packs fetched`);
+        if (r.packs_refused && r.packs_refused.length) {
+          CBM.toast(`⚠️ Not fetched whole, so left out: ${r.packs_refused.join(', ')}. The pack in use was kept; pull again.`);
+        }
       }
     } catch (e) {
       CBM.toast(e.message || 'Pull from Colab failed');

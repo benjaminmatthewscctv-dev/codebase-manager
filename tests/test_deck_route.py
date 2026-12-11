@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 DECK_SRC = Path(__file__).resolve().parent.parent.parent / "AI-Cyberdeck" / "pi" / "deckdispatch"
 sys.path.insert(0, str(DECK_SRC))
 
+import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
 from cbm import capacity, config, deckroute, dispatch  # noqa: E402
 
 try:

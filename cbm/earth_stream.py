@@ -1163,7 +1163,24 @@ def snap_building_to_zoned_lot(target_x, target_z, w, d, zone_pref="business", r
     return {"x": fallback_x, "z": fallback_z, "door": door, "zone": zone_pref, "adopted_osm_id": ""}
 
 
+class _Boxes(list):
+    """Buildings as (middle x, middle z, half width, half depth), worked out once for the many
+    `_point_inside_buildings` questions asked about one chunk."""
+
+
+def _building_boxes(buildings):
+    if isinstance(buildings, _Boxes):
+        return buildings
+    return _Boxes((float(b.get("cx") or 0.0), float(b.get("cz") or 0.0), float(b.get("span_x") or 12.0) * 0.5,
+                   float(b.get("span_z") or 10.0) * 0.5) for b in (buildings or []))
+
+
 def _point_inside_buildings(px, pz, buildings, pad_m=1.2):
+    if isinstance(buildings, _Boxes):
+        for bx, bz, hw, hd in buildings:
+            if abs(px - bx) <= hw + pad_m and abs(pz - bz) <= hd + pad_m:
+                return True
+        return False
     for b in (buildings or []):
         bx, bz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
         hw = float(b.get("span_x") or 12.0) * 0.5 + pad_m
@@ -1254,6 +1271,7 @@ def _synthesize_street_life(roads, buildings, seed, biome=None):
     Jersey barriers, MUTCD crosswalks, streetlights, hydrants, parked cars, and live traffic lanes!"""
     biome = biome or US_BIOMES["subtropical_coastal"]
     flora_types = biome["flora"]
+    buildings = _building_boxes(buildings)      # only asked "is this point inside one?" below, hundreds of times
     street_objs = []
     flora_objs = []
     guardrails = []

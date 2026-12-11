@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
 from cbm import office  # noqa: E402
 
 
@@ -841,6 +842,9 @@ class OfficeSnapshot(unittest.TestCase):
 
                 # 7. Autonomous Sims free-roam decision tick moves idle agents based on needs/career & logs decisions
                 office._lounge["pets"]["Vega"]["energy"] = 35
+                # The tick also runs the city builders, which send whichever agent the clock picks to a building
+                # site ("roaming"). This step is about the needs-based decision, so the builders are off for it.
+                office._lounge["world"].setdefault("rulesets", {}).update(auto_city_builder=False, max_swarm_builders=False)
                 sim = office.lounge_action(_App, {"action": "world_sim_tick"}, {"actor": "local"})
                 self.assertTrue(sim["ok"])
                 self.assertGreaterEqual(len(sim["decisions"]), 2)

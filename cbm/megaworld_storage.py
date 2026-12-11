@@ -539,6 +539,17 @@ def _get_pack_conn(db_path):
         return conn
 
 
+def release_pack(db_path):
+    """Close the open connection to a pack, if there is one, so that the file can be replaced by a newer one."""
+    with _pack_lock:
+        conn = _pack_conns.pop(str(db_path), None)
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
 def _shift_chunk_geom(geom, dx, dz):
     """Translate a world-pack chunk's local-meter geometry by `(dx, dz)` into the active `(origin_lat, origin_lon)` frame."""
     if abs(dx) < 0.01 and abs(dz) < 0.01:
