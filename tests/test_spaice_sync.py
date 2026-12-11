@@ -59,6 +59,19 @@ class SpaiceSyncTests(unittest.TestCase):
                     nb_json = json.loads((data_dir / "colab" / spaice_sync.COLAB_NOTEBOOK_NAME).read_text(encoding="utf-8"))
                     self.assertEqual(nb_json["metadata"]["accelerator"], "GPU")
                     self.assertEqual(len(nb_json["cells"]), 4)
+                    # Code bundle zip exists and contains cbm/earth_stream.py & cbm/world_sim.py for private-repo Colab fallback
+                    bundle_zip = data_dir / "colab" / spaice_sync.COLAB_CODE_BUNDLE_NAME
+                    self.assertTrue(bundle_zip.is_file())
+                    with zipfile.ZipFile(bundle_zip, "r") as bzf:
+                        bnames = bzf.namelist()
+                        self.assertIn("cbm/earth_stream.py", bnames)
+                        self.assertIn("cbm/world_sim.py", bnames)
+                    # Every code cell in the generated Colab notebook compiles cleanly with zero syntax errors
+                    for ci, cell in enumerate(nb_json["cells"]):
+                        if cell.get("cell_type") == "code":
+                            src = "".join(cell.get("source") or [])
+                            compile(src, f"colab_cell_{ci}.py", "exec")
+                            self.assertNotIn("check=True", src)
 
 
 if __name__ == "__main__":
