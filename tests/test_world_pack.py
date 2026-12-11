@@ -4,6 +4,7 @@ Nothing here goes on the network: elevation tiles are made up in a folder, the O
 and the notebooks are run with their own "offline" switches.
 """
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -121,43 +122,94 @@ class StagingAndLimits(unittest.TestCase):
 
     def test_a_building_goes_to_the_cell_of_its_middle_and_a_closed_ring_loses_its_repeat(self):
         ring = [self.near(150, 0), self.near(170, 0), self.near(170, 20), self.near(150, 20)]
-        self.staging.add_building(42, "house", "1", ring + [ring[0]])
+        self.staging.add_building(42, {"building": "house", "building:levels": "1", "name": None, "shop": "no"},
+                                  ring + [ring[0]])
         self.staging.finish()
         (gx, gz, got), = list(self.staging.cells())
         b = json.loads(got[world_pack.KIND_BUILDING][0])
         self.assertEqual((gx, gz), world_pack.cell_of(*self.near(160, 10))[:2])
         self.assertEqual(len(b["footprint"]), 4)
         self.assertAlmostEqual(b["span_x"], 20.0, delta=0.1)
-        self.assertEqual((b["id"], b["lvls"], b["tag"]), ("b42", 1, "house"))
+        self.assertEqual((b["n"], b["tags"]), (42, {"building": "house", "building:levels": "1"}))
+
+    class NoTiles:
+        stats = {}
+
+        def sample_many(self, cells):
+            return [{"is_real_dem": False, "heights": []} for _ in cells]
+
+    def the_one_cell(self):
+        self.staging.finish()
+        pack = world_pack.open_pack(Path(self.td.name) / "p.sqlite")
+        stats = world_pack.assemble_pack(self.staging, pack, "t", self.NoTiles())
+        blobs = [r[0] for r in pack.execute("SELECT payload_zlib FROM chunks")]
+        world_pack.close_pack(pack, meta={"name": "t"})
+        self.assertEqual(len(blobs), 1)
+        return json.loads(zlib.decompress(blobs[0])), stats
 
     def test_when_a_cell_is_over_full_the_main_road_and_the_big_building_stay(self):
-        for i in range(30):
-            self.staging.add_road(100 + i, "footway", [self.near(-50, i), self.near(50, i)])
-        self.staging.add_road(999, "motorway", [self.near(-50, 60), self.near(50, 60)])
-        for i in range(50):
-            x = -140 + i * 5
-            self.staging.add_building(200 + i, "shed", None, [self.near(x, -100), self.near(x + 4, -100), self.near(x + 4, -96)])
-        self.staging.add_building(998, "office", "12", [self.near(0, 80), self.near(60, 80), self.near(60, 140), self.near(0, 140)])
-        self.staging.finish()
-
-        class NoTiles:
-            stats = {}
-
-            def sample_many(self, cells):
-                return [{"is_real_dem": False, "heights": []} for _ in cells]
-
-        pack = world_pack.open_pack(Path(self.td.name) / "p.sqlite")
-        stats = world_pack.assemble_pack(self.staging, pack, "t", NoTiles())
-        blob = pack.execute("SELECT payload_zlib FROM chunks").fetchone()[0]
-        world_pack.close_pack(pack, meta={"name": "t"})
-        cell = json.loads(zlib.decompress(blob))
-        self.assertEqual(len(cell["roads"]), world_pack.DEFAULT_LIMITS["roads"])
-        self.assertEqual(cell["roads"][0]["id"], "w999")
-        self.assertEqual(len(cell["buildings"]), world_pack.DEFAULT_LIMITS["buildings"])
-        self.assertEqual(cell["buildings"][0]["id"], "b998")
+        lim = world_pack.DEFAULT_LIMITS
+        for i in range(lim["roads"] + 10):
+            self.staging.add_road(100 + i, "service", [self.near(-50, -20 + i * 0.4), self.near(50, -20 + i * 0.4)])
+        self.staging.add_road(999, "motorway", [self.near(-50, 40), self.near(50, 40)])
+        for i in range(lim["buildings"] + 10):
+            x, south = -150 + (i % 60) * 5, -100 - (i // 60) * 8
+            self.staging.add_building(2000 + i, {"building": "shed"},
+                                      [self.near(x, south), self.near(x + 4, south), self.near(x + 4, south + 4)])
+        self.staging.add_building(998, {"building": "office", "building:levels": "12"},
+                                  [self.near(0, 80), self.near(60, 80), self.near(60, 140), self.near(0, 140)])
+        cell, stats = self.the_one_cell()
+        self.assertEqual(len(cell["roads"]), lim["roads"])
+        self.assertEqual(cell["roads"][0]["id"], "rd-999")
+        self.assertEqual(len(cell["buildings"]), lim["buildings"])
+        self.assertEqual(cell["buildings"][0]["id"], "osm-998")
         self.assertEqual(cell["buildings"][0]["zone"], "business")
-        self.assertEqual(stats["left_out"], {"roads": 7, "buildings": 6, "objects": 0})
+        self.assertEqual(stats["left_out"], {"roads": 11, "buildings": 11, "objects": 0, "zones": 0, "waterways": 0})
         self.assertEqual(world_pack.pack_meta(Path(self.td.name) / "p.sqlite")["pack_version"], world_pack.PACK_VERSION)
+
+    def test_a_cell_is_made_of_what_a_live_chunk_is_made_of(self):
+        """The viewer draws a pack cell with the code that draws a chunk fetched live, so a building, a road and
+        a park of a cell carry the fields those of a live chunk do (`earth_stream._fetch_osm_3d_chunk`)."""
+        self.staging.add_road(7, "residential", [self.near(-90, 0), self.near(90, 0)], name="Elm Street")
+        self.staging.add_road(8, "footway", [self.near(-90, 30), self.near(90, 30)])
+        self.staging.add_building(9, {"building": "house", "name": "Corner House", "addr:housenumber": "12",
+                                      "addr:street": "Elm Street", "roof:shape": "hip", "height": "7.5 m"},
+                                  [self.near(20, 20), self.near(34, 20), self.near(34, 32), self.near(20, 32)])
+        self.staging.add_building(10, {"building": "yes"},                      # stands in the road: not kept
+                                  [self.near(-10, -3), self.near(10, -3), self.near(10, 3), self.near(-10, 3)])
+        park = [self.near(60, 60), self.near(120, 60), self.near(120, 120), self.near(60, 120)]
+        self.staging.add_zone(11, "park", park + [park[0]])
+        self.staging.add_object(12, *self.near(-40, 12), "streetlight")
+        self.staging.add_object(13, *self.near(27, 26), "tree")                 # inside the house: not kept
+        cell, stats = self.the_one_cell()
+        (road,), (house,), (zone,) = cell["roads"], cell["buildings"], cell["zones"]
+        self.assertEqual(set(road), {"id", "name", "highway", "width_m", "points"})
+        self.assertEqual((road["id"], road["name"], road["width_m"]), ("rd-7", "Elm Street", 7.8))
+        self.assertEqual(set(house), {"id", "name", "house_number", "street", "cx", "cz", "span_x", "span_z", "height_m",
+                                      "wall_color", "roof_color", "roof_shape", "is_house", "zone", "kind", "footprint",
+                                      "arch"})
+        self.assertEqual((house["id"], house["name"], house["house_number"], house["street"]),
+                         ("osm-9", "Corner House", "12", "Elm Street"))
+        self.assertEqual((house["height_m"], house["roof_shape"], house["is_house"], house["zone"], house["kind"]),
+                         (7.5, "hip", True, "residential", "house"))
+        self.assertEqual((zone["id"], zone["kind"], len(zone["points"])), ("zn-11", "park", 4))
+        self.assertAlmostEqual(zone["points"][0][0], 60.0, delta=0.5)
+        lamps = [o for o in cell["world_objects"] if str(o.get("id", "")).startswith("nd-")]
+        self.assertEqual([(o["id"], o["kind"]) for o in lamps], [("nd-12", "streetlight")])
+        self.assertEqual((stats["roads"], stats["buildings"], stats["zones"]), (1, 1, 1))
+
+    def test_a_big_park_is_in_every_cell_its_edge_runs_through(self):
+        park = [self.near(-300, -100), self.near(300, -100), self.near(300, 100), self.near(-300, 100)]
+        self.staging.add_zone(5, "water", park)
+        self.staging.finish()
+        cells = list(self.staging.cells())
+        self.assertGreaterEqual(len(cells), 3)
+        self.assertEqual(self.staging.counts["zones"], 1)
+        for gx, gz, got in cells:
+            zone = json.loads(got[world_pack.KIND_ZONE][0])
+            clat, clon = world_pack.cell_center(gx, gz)
+            first = world_pack.to_local(*park[0], clat, clon)
+            self.assertEqual(zone["points"][0], list(first))                    # the whole outline, about this cell
 
 
 @unittest.skipUnless(HAVE_DEM, "needs torch, numpy and Pillow")
@@ -258,7 +310,7 @@ class FakeTags(dict):
 
 def fake_node(lat, lon, **tags):
     loc = types.SimpleNamespace(lat=lat, lon=lon, valid=lambda: True)
-    return types.SimpleNamespace(location=loc, lat=lat, lon=lon, tags=FakeTags(tags))
+    return types.SimpleNamespace(id=int(abs(lat * 1e7)) % 100000, location=loc, lat=lat, lon=lon, tags=FakeTags(tags))
 
 
 def fake_way(way_id, pts, **tags):
@@ -302,9 +354,12 @@ def a_small_town():
     nodes = [fake_node(*at(10, 10), highway="traffic_signals", name="Main & 1st"),
              fake_node(*at(30, 5), natural="tree"),
              fake_node(*at(40, 5), amenity="bench")]                               # not something the pack holds
-    ways = [fake_way(1, [at(-600, 0), at(600, 0)], highway="primary"),
+    ways = [fake_way(1, [at(-600, 0), at(600, 0)], highway="primary", name="Main Street"),
             fake_way(2, [at(20, 20), at(40, 20), at(40, 40), at(20, 40), at(20, 20)], building="house", building__levels="2"),
-            fake_way(3, [at(-100, -100), at(-60, -100), at(-60, -60), at(-100, -60)], building="office", building__levels="9")]
+            fake_way(3, [at(-100, -100), at(-60, -100), at(-60, -60), at(-100, -60)], building="office", building__levels="9"),
+            fake_way(4, [at(-100, 50), at(100, 50)], highway="footway"),             # a path is not drawn as a street
+            fake_way(5, [at(60, 60), at(120, 60), at(120, 120), at(60, 120), at(60, 60)], leisure="park"),
+            fake_way(6, [at(0, 90), at(30, 90), at(30, 110)], barrier="fence")]      # nothing the pack holds
     return (clat, clon), nodes, ways
 
 
@@ -346,7 +401,7 @@ class StatePack(unittest.TestCase):
         self.assertEqual(stats["read"]["roads"], 1)
         self.assertGreaterEqual(stats["read"]["road_pieces"], 4)                    # 1.2 km of road, 320 m cells
         self.assertEqual(stats["cells"], stats["read"]["road_pieces"])
-        self.assertEqual((stats["buildings"], stats["objects"]), (2, 2))
+        self.assertEqual((stats["buildings"], stats["objects"], stats["zones"]), (2, 2, 1))
         self.assertEqual(stats["dem"]["cells_fallback"], 0)
         self.assertEqual(list(Path(self.td.name).glob("*.staging.sqlite")), [])
         self.assertEqual([p.name for p in packs.iterdir()], ["testland.sqlite"])    # one plain file, nothing beside it
@@ -358,23 +413,149 @@ class StatePack(unittest.TestCase):
         clat, clon = self.center
         cell = megaworld_storage.lookup_world_pack_chunk(clat, clon, 0.0, 0.0, clat, clon, packs_dir=packs)
         self.assertEqual(cell["source"], "world_pack:testland")
-        self.assertEqual(sorted(b["id"] for b in cell["buildings"]), ["b2", "b3"])
-        self.assertEqual({b["id"]: b["zone"] for b in cell["buildings"]}, {"b2": "residential", "b3": "business"})
+        self.assertEqual(sorted(b["id"] for b in cell["buildings"]), ["osm-2", "osm-3"])
+        self.assertEqual({b["id"]: b["zone"] for b in cell["buildings"]}, {"osm-2": "residential", "osm-3": "business"})
         self.assertIn("arch", cell["buildings"][0])
-        self.assertEqual(cell["roads"][0]["highway"], "primary")
-        self.assertIn("Main & 1st", [o.get("label") for o in cell["world_objects"]])
+        self.assertEqual([(r["highway"], r["name"]) for r in cell["roads"]], [("primary", "Main Street")])
+        self.assertEqual([z["kind"] for z in cell["zones"]], ["park"])
+        self.assertIn("traffic_signal", [o.get("kind") for o in cell["world_objects"]])
         self.assertTrue(cell["elevation"]["is_real_dem"])
+        chunk = self.stream(packs)
+        self.assertEqual(chunk["source"], "world_pack:testland")
+        self.assertTrue(chunk["elevation"]["is_real_dem"])
+        self.assertEqual(sorted(b["id"] for b in chunk["buildings"] if str(b.get("id", "")).startswith("osm-")),
+                         ["osm-2", "osm-3"])
+        self.assertEqual([z["kind"] for z in chunk["zones"]], ["park"])
+
+    def stream(self, packs, kept=None, world_extra=None):
+        """What the manager hands the viewer for the middle chunk of a world anchored on the town. `kept` is a
+        chunk it kept from an earlier live fetch."""
+        clat, clon = self.center
+        chunks_dir = Path(self.td.name) / "chunks"
         with mock.patch.object(megaworld_storage, "WORLD_PACKS_DIR", packs), \
-                mock.patch.object(earth_stream, "CHUNKS_DIR", Path(self.td.name) / "chunks"), \
+                mock.patch.object(earth_stream, "CHUNKS_DIR", chunks_dir), \
                 mock.patch.object(earth_stream, "TILES_DIR", Path(self.td.name) / "es_tiles"), \
                 mock.patch.object(earth_stream, "ENRICH_FILE", Path(self.td.name) / "enrich.json"):
             earth_stream._enrich_loaded = False
             earth_stream._enrichments = {"chunks": {}, "queue": []}
             world = {"geo_anchor": {"origin_lat": clat, "origin_lon": clon, "city": "Test", "sector_id": "t"},
-                     "buildings": [], "city_props": []}
-            chunk = earth_stream.stream_chunk(world, ix=0, iz=0, live_osm=False)
+                     "buildings": [], "city_props": [], **(world_extra or {})}
+            if kept is not None:
+                key = f"{round(clat, 4)}_{round(clon, 4)}_0_0"
+                chunks_dir.mkdir(exist_ok=True)
+                (chunks_dir / (hashlib.sha1(key.encode("utf-8")).hexdigest()[:16] + ".json")).write_text(
+                    json.dumps(kept), encoding="utf-8")
+            return earth_stream.stream_chunk(world, ix=0, iz=0, live_osm=False)
+
+    KEPT = {"source": "openstreetmap_3d_live", "biome_id": "x", "zones": [], "world_objects": [], "flora": [],
+            "guardrails": [], "crosswalks": [], "parked_cars": [], "traffic_lanes": [],
+            "roads": [{"id": "rd-77", "name": "Kept Road", "highway": "residential", "width_m": 7.8,
+                       "points": [[-100.0, 120.0], [100.0, 120.0]]}],
+            "buildings": [{"id": "osm-77", "name": "", "cx": 50.0, "cz": -50.0, "span_x": 12.0, "span_z": 10.0,
+                           "height_m": 7.0, "wall_color": "#e2d5c3", "roof_color": "#3f2e21", "roof_shape": "gable",
+                           "is_house": True, "zone": "residential", "kind": "house",
+                           "footprint": [[44.0, -55.0], [56.0, -55.0], [56.0, -45.0], [44.0, -45.0]]}]}
+
+    def test_a_pack_comes_before_a_chunk_kept_from_a_live_fetch(self):
+        packs, _stats = self.build()
+        chunk = self.stream(packs, kept=self.KEPT)
         self.assertEqual(chunk["source"], "world_pack:testland")
+        self.assertNotIn("osm-77", [b.get("id") for b in chunk["buildings"]])
         self.assertTrue(chunk["elevation"]["is_real_dem"])
+
+    def test_real_streets_kept_from_a_live_fetch_stay_where_the_pack_has_a_made_up_grid(self):
+        packs, _stats = self.build()
+        conn = sqlite3.connect(str(packs / "testland.sqlite"))
+        for key, blob in conn.execute("SELECT cell_key, payload_zlib FROM chunks").fetchall():
+            cell = json.loads(zlib.decompress(blob))
+            cell["geometry_source"] = "us_zoned_urban_grid_v3"
+            conn.execute("UPDATE chunks SET payload_zlib = ? WHERE cell_key = ?", (world_pack.pack_blob(cell), key))
+        conn.commit()
+        conn.close()
+        close_pool()
+        chunk = self.stream(packs, kept=self.KEPT)
+        self.assertEqual(chunk["source"], "openstreetmap_3d_live")
+        self.assertIn("osm-77", [b.get("id") for b in chunk["buildings"]])
+        self.assertTrue(chunk["elevation"]["is_real_dem"])                          # with the pack's real ground
+
+    def test_the_ground_is_measured_from_the_height_of_the_worlds_anchor(self):
+        """A pack says what height its ground is measured from. The viewer's ground level is the anchor's own
+        ground, so the manager moves the pack's heights to that: a pack of high country does not stand in the
+        air, and the weather service's idea of the anchor's height does not come into it."""
+        packs, _stats = self.build()
+        clat, clon = self.center
+        cell = megaworld_storage.lookup_world_pack_chunk(clat, clon, 0.0, 0.0, clat, clon, packs_dir=packs)
+        was = cell["elevation"]
+        mid = was["heights"][8][8]
+        chunk = self.stream(packs, world_extra={"live_weather": {"elevation_asl_m": was["base_asl_m"] - 137.0}})
+        now = chunk["elevation"]
+        self.assertAlmostEqual(now["heights"][8][8], 0.0, places=1)                 # the anchor stands on its ground
+        self.assertAlmostEqual(now["heights"][3][5], was["heights"][3][5] - mid, places=1)
+        self.assertAlmostEqual(now["min_y_m"], was["min_y_m"] - mid, places=1)
+        self.assertAlmostEqual(now["base_asl_m"], was["base_asl_m"] + mid, places=1)
+        self.assertEqual(megaworld_storage.lookup_world_pack_chunk(clat, clon, 0.0, 0.0, clat, clon, packs_dir=packs)
+                         ["elevation"]["heights"][8][8], mid)                       # the pack's own copy is not touched
+
+    def test_where_no_pack_covers_the_anchor_its_height_comes_from_the_world(self):
+        grid = {"is_real_dem": True, "base_asl_m": 200.0, "min_y_m": 1.0, "max_y_m": 3.0, "heights": [[1.0, 3.0], [2.0, 2.5]]}
+        moved = earth_stream._ground_from_anchor(grid, 150.0)
+        self.assertEqual((moved["heights"], moved["min_y_m"], moved["max_y_m"], moved["base_asl_m"]),
+                         ([[51.0, 53.0], [52.0, 52.5]], 51.0, 53.0, 150.0))
+        self.assertIs(earth_stream._ground_from_anchor(grid, 200.0), grid)
+        made_up = {"heights": [[1.0]], "base_asl_m": 4.0}                           # not real ground: left as it is
+        self.assertIs(earth_stream._ground_from_anchor(made_up, 90.0), made_up)
+        with mock.patch.object(megaworld_storage, "WORLD_PACKS_DIR", Path(self.td.name) / "no_packs_here"):
+            self.assertIsNone(earth_stream._pack_anchor_asl(*BHM))
+
+
+class KeptChunks(unittest.TestCase):
+    """The older Colab jobs sent back chunks of the made-up street grid, and the manager kept them."""
+    MADE_UP = {"source": "us_zoned_urban_grid_v3", "generated_by": "colab_cuda", "zones": [], "world_objects": [],
+               "flora": [], "guardrails": [], "crosswalks": [], "parked_cars": [], "traffic_lanes": [], "roads": [],
+               "buildings": [{"id": "blk-kept", "cx": 60.0, "cz": 60.0, "span_x": 12.0, "span_z": 10.0, "height_m": 9.0,
+                              "is_house": False, "zone": "business",
+                              "footprint": [[54.0, 55.0], [66.0, 55.0], [66.0, 65.0], [54.0, 65.0]]}]}
+
+    def stream(self, fetch):
+        with tempfile.TemporaryDirectory() as td:
+            chunks_dir = Path(td) / "chunks"
+            chunks_dir.mkdir()
+            key = f"{round(BHM[0], 4)}_{round(BHM[1], 4)}_0_0"
+            kept_file = chunks_dir / (hashlib.sha1(key.encode("utf-8")).hexdigest()[:16] + ".json")
+            kept_file.write_text(json.dumps(self.MADE_UP), encoding="utf-8")
+            with mock.patch.object(megaworld_storage, "WORLD_PACKS_DIR", Path(td) / "none"), \
+                    mock.patch.object(earth_stream, "CHUNKS_DIR", chunks_dir), \
+                    mock.patch.object(earth_stream, "TILES_DIR", Path(td) / "es_tiles"), \
+                    mock.patch.object(earth_stream, "ENRICH_FILE", Path(td) / "enrich.json"), \
+                    mock.patch.object(earth_stream, "_fetch_osm_3d_chunk", fetch):
+                earth_stream._enrich_loaded = False
+                earth_stream._enrichments = {"chunks": {}, "queue": []}
+                earth_stream._live_osm_down_until = 0.0
+                self.addCleanup(setattr, earth_stream, "_live_osm_down_until", 0.0)
+                world = {"geo_anchor": {"origin_lat": BHM[0], "origin_lon": BHM[1], "city": "Test", "sector_id": "t"},
+                         "buildings": [], "city_props": []}
+                chunk = earth_stream.stream_chunk(world, ix=0, iz=0, live_osm=True)
+                self.again = earth_stream.stream_chunk({**world, "buildings": [{"label": "x"}]}, ix=0, iz=0, live_osm=True)
+            return chunk, json.loads(kept_file.read_text(encoding="utf-8"))["source"]
+
+    def test_a_kept_made_up_chunk_does_not_stand_in_the_way_of_real_streets(self):
+        chunk, kept_now = self.stream(lambda *a: dict(StatePack.KEPT))
+        self.assertEqual(chunk["source"], "openstreetmap_3d_live")
+        self.assertIn("osm-77", [b.get("id") for b in chunk["buildings"]])
+        self.assertEqual(kept_now, "openstreetmap_3d_live")                         # and the real streets are kept
+
+    def test_it_is_still_used_when_the_map_cannot_be_reached(self):
+        asked = []
+
+        def down(*a):
+            asked.append(a)
+            raise OSError("no network")
+        chunk, kept_now = self.stream(down)
+        self.assertEqual(len(asked), 1)                 # the second chunk, a moment later, did not wait for it again
+        self.assertEqual(self.again["source"], "us_zoned_urban_grid_v3")
+        self.assertEqual(chunk["source"], "us_zoned_urban_grid_v3")
+        self.assertIn("blk-kept", [b.get("id") for b in chunk["buildings"]])
+        self.assertEqual(kept_now, "us_zoned_urban_grid_v3")
 
 
 class Download(unittest.TestCase):

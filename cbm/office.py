@@ -1408,7 +1408,11 @@ def _load_lounge():
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
                         for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
-                                base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)][-cap:]
+                                base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)]
+                                if lk == "city_props":            # an item from an item pack is not dropped for its age
+                                    world_sim.keep_newest_props(base_w[lk], cap)
+                                else:
+                                    base_w[lk] = base_w[lk][-cap:]
                         if isinstance(raw["world"].get("damage_map"), dict):
                             base_w["damage_map"] = raw["world"]["damage_map"]
                         if isinstance(raw["world"].get("building_upgrades"), dict):
@@ -1420,7 +1424,16 @@ def _load_lounge():
                         if isinstance(raw["world"].get("rulesets"), dict):
                             base_w["rulesets"] = raw["world"]["rulesets"]
                         if isinstance(raw["world"].get("common_goal"), dict) and raw["world"]["common_goal"].get("title"):
-                            base_w["common_goal"].update(raw["world"]["common_goal"])
+                            # The default world has no goal of its own. Reaching into it for one raised an error
+                            # that the catch-all below hid, and the whole saved world was dropped at every start.
+                            base_w.setdefault("common_goal", {}).update(raw["world"]["common_goal"])
+                        # The marks of the one-time world changes, without which they run again at every start
+                        # (the zoning one puts the props and the cars back to the starting set).
+                        for mark in ("zoning_version", "mission_schema_version"):
+                            if isinstance(raw["world"].get(mark), int):
+                                base_w[mark] = raw["world"][mark]
+                        if isinstance(raw["world"].get("agent_item_packs"), list):     # items built in Colab
+                            base_w["agent_item_packs"] = [it for it in raw["world"]["agent_item_packs"] if isinstance(it, dict)][-120:]
                         if raw["world"].get("shader_preset"):
                             base_w["shader_preset"] = str(raw["world"]["shader_preset"])
                         if isinstance(raw["world"].get("graphics"), dict):

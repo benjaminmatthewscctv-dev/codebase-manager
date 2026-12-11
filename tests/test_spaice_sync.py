@@ -144,9 +144,15 @@ class SpaiceSyncTests(unittest.TestCase):
                 chk = earth_stream.stream_chunk(w, ix=0, iz=0, live_osm=False)
                 self.assertEqual(chk["source"], "world_pack:alabama")
                 self.assertTrue(chk["elevation"]["is_real_dem"])
-                self.assertEqual(chk["elevation"]["base_asl_m"], 195.0)
-                self.assertEqual(chk["elevation"]["heights"][0][0], 12.5)
-                self.assertGreater(chk["buildings"][0]["ground_y"], 12.0)
+                # The real shape of the ground comes through as it is. Its heights are measured from the anchor's own
+                # ground (the middle of this cell, 17.3 above what the pack measured from), which stands at 0.
+                got = chk["elevation"]["heights"]
+                self.assertAlmostEqual(got[8][8], 0.0, places=1)
+                self.assertAlmostEqual(got[0][0], 12.5 - 17.3, places=1)
+                self.assertAlmostEqual(got[16][16] - got[0][0], heights[16][16] - heights[0][0], places=1)
+                self.assertAlmostEqual(chk["elevation"]["base_asl_m"], 195.0 + 17.3, places=1)
+                self.assertGreater(chk["buildings"][0]["ground_y"], got[0][0])
+                self.assertLess(chk["buildings"][0]["ground_y"], got[16][16])
                 # Close pooled sqlite connection so TemporaryDirectory cleans up cleanly on Windows
                 with megaworld_storage._pack_lock:
                     for c in list(megaworld_storage._pack_conns.values()):

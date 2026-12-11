@@ -35,7 +35,9 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PACK_VERSION = 2            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty
+PACK_VERSION = 4            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
+                            # a cell fewer things than a live chunk has, and without their names, roofs or parks;
+                            # 3 had lakes and ponds but no rivers, canals or streams
 CELL_M = 320.0
 M_PER_DEG_LAT = 111132.0
 M_PER_DEG_LON = 111412.0
@@ -43,14 +45,20 @@ SUBS = 16
 TILE_PX = 256
 DEM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 
-KIND_OBJECT, KIND_ROAD, KIND_BUILDING = 0, 1, 2
-DEFAULT_LIMITS = {"roads": 24, "buildings": 45, "objects": 60, "road_points": 40, "footprint_points": 12}
+KIND_OBJECT, KIND_ROAD, KIND_BUILDING, KIND_ZONE, KIND_WATERWAY = 0, 1, 2, 3, 4
+# What a cell may hold, and what a thing in it looks like, are those of a chunk the manager fetches live
+# (`earth_stream._fetch_osm_3d_chunk`), so that the viewer draws a pack cell and a live chunk alike.
+DEFAULT_LIMITS = {"roads": 90, "buildings": 160, "objects": 80, "zones": 30, "waterways": 16, "road_points": 40,
+                  "footprint_points": 28, "zone_points": 24, "zone_cells": 64}
+WATERWAY_RANK = {"river": 0, "canal": 1, "stream": 2}       # a river before a stream, when a cell has too many
+# Roads a car drives on. A footpath or a cycle track is left out: drawn as a road it would be a street 8 m wide.
 ROAD_RANK = {"motorway": 0, "trunk": 0, "motorway_link": 1, "trunk_link": 1, "primary": 1, "primary_link": 2,
              "secondary": 2, "secondary_link": 3, "tertiary": 3, "tertiary_link": 4, "unclassified": 4,
-             "residential": 4, "living_street": 5, "service": 6, "pedestrian": 6, "footway": 7, "cycleway": 7,
-             "path": 8, "track": 8, "steps": 8}
-NODE_HIGHWAYS = ("traffic_signals", "stop", "give_way", "street_lamp", "crossing", "bus_stop")
-OSM_KEYS = ("highway", "building", "emergency", "natural")     # the only tags anything here is read from
+             "residential": 4, "living_street": 5, "service": 6}
+NODE_KINDS = {"street_lamp": "streetlight", "traffic_signals": "traffic_signal", "bus_stop": "bus_shelter"}
+BUILDING_TAGS = ("building", "height", "building:levels", "building:colour", "building:material", "roof:shape",
+                 "name", "addr:housenumber", "addr:street", "landuse", "amenity")
+OSM_KEYS = ("highway", "building", "emergency", "natural", "leisure", "waterway")     # the only tags anything is read from
 BLOCK_CELLS = 24            # a block of 24 x 24 cells is about one elevation tile at zoom 12
 
 
@@ -145,7 +153,7 @@ class Staging:
         self.conn.execute("CREATE TABLE IF NOT EXISTS feat (bx INTEGER, bz INTEGER, gx INTEGER, gz INTEGER, "
                           "kind INTEGER, rank REAL, body TEXT)")
         self._rows, self._batch = [], batch
-        self.counts = {"objects": 0, "roads": 0, "road_pieces": 0, "buildings": 0}
+        self.counts = {"objects": 0, "roads": 0, "road_pieces": 0, "buildings": 0, "zones": 0, "waterways": 0}
 
     def _add(self, gx, gz, kind, rank, body):
         self._rows.append((gx // BLOCK_CELLS, gz // BLOCK_CELLS, gx, gz, kind, rank,
@@ -159,26 +167,43 @@ class Staging:
             self.conn.commit()
             self._rows = []
 
-    def add_object(self, lat, lon, kind, label):
+    def add_object(self, node_id, lat, lon, kind):
         gx, gz, clat, clon = cell_of(lat, lon)
         x, z = to_local(lat, lon, clat, clon)
-        self._add(gx, gz, KIND_OBJECT, 0.0, {"kind": kind, "x": x, "z": z, "label": label})
+        self._add(gx, gz, KIND_OBJECT, 0.0, {"id": f"nd-{node_id}", "kind": kind, "x": x, "z": z})
         self.counts["objects"] += 1
 
-    def add_road(self, way_id, highway, pts_ll, max_points=DEFAULT_LIMITS["road_points"]):
-        if len(pts_ll) < 2:
+    def add_road(self, way_id, highway, pts_ll, name="", max_points=DEFAULT_LIMITS["road_points"]):
+        if len(pts_ll) < 2 or highway not in ROAD_RANK:
             return
-        width = 13.0 if highway in ("motorway", "trunk", "primary") else (10.0 if highway in ("secondary", "tertiary") else 7.5)
-        rank = float(ROAD_RANK.get(highway, 6))
+        base = highway[:-5] if highway.endswith("_link") else highway
+        width = 14.0 if base in ("motorway", "trunk", "primary") else (10.5 if base in ("secondary", "tertiary") else 7.8)
+        rank = float(ROAD_RANK[highway])
         for n, ((gx, gz), run) in enumerate(split_line_by_cell(pts_ll)):
             clat, clon = cell_center(gx, gz)
             pts = [list(to_local(la, lo, clat, clon)) for la, lo in thin(run, max_points)]
-            self._add(gx, gz, KIND_ROAD, rank, {"id": f"w{way_id}" + (f".{n}" if n else ""), "highway": highway,
-                                                "width_m": width, "points": pts})
+            self._add(gx, gz, KIND_ROAD, rank, {"id": f"rd-{way_id}" + (f".{n}" if n else ""), "name": str(name or "")[:40],
+                                                "highway": highway, "width_m": width, "points": pts})
             self.counts["road_pieces"] += 1
         self.counts["roads"] += 1
 
-    def add_building(self, way_id, tag, levels_tag, pts_ll, max_points=DEFAULT_LIMITS["footprint_points"]):
+    def add_waterway(self, way_id, kind, pts_ll, name="", width=None, max_points=DEFAULT_LIMITS["road_points"]):
+        """A river, canal or stream: a line with a width, cut into the pieces that lie in each cell as a road is."""
+        if len(pts_ll) < 2 or kind not in WATERWAY_RANK:
+            return
+        from . import earth_stream
+        width_m = earth_stream.waterway_width_m(kind, width)
+        for n, ((gx, gz), run) in enumerate(split_line_by_cell(pts_ll)):
+            clat, clon = cell_center(gx, gz)
+            pts = [list(to_local(la, lo, clat, clon)) for la, lo in thin(run, max_points)]
+            self._add(gx, gz, KIND_WATERWAY, float(WATERWAY_RANK[kind]), {
+                "id": f"ww-{way_id}" + (f".{n}" if n else ""), "kind": kind, "name": str(name or "")[:40],
+                "width_m": width_m, "points": pts})
+        self.counts["waterways"] += 1
+
+    def add_building(self, way_id, tags, pts_ll, max_points=DEFAULT_LIMITS["footprint_points"]):
+        """`tags` is the building's OpenStreetMap tags; those in BUILDING_TAGS are kept, and its height, colours,
+        roof and zone are worked out from them when the cell is put together."""
         if len(pts_ll) >= 2 and pts_ll[0] == pts_ll[-1]:
             pts_ll = pts_ll[:-1]                               # a closed ring names its first corner twice
         if len(pts_ll) < 3:
@@ -187,16 +212,33 @@ class Staging:
         gx, gz, clat, clon = cell_of(mlat, mlon)
         fp = [list(to_local(la, lo, clat, clon)) for la, lo in thin(pts_ll, max_points)]
         xs, zs = [p[0] for p in fp], [p[1] for p in fp]
-        try:
-            lvls = max(1, min(40, int(str(levels_tag or "2").split(".")[0])))
-        except ValueError:
-            lvls = 2
-        sx, sz = round(max(4.5, max(xs) - min(xs)), 2), round(max(4.5, max(zs) - min(zs)), 2)
+        sx, sz = round(max(4.0, max(xs) - min(xs)), 2), round(max(4.0, max(zs) - min(zs)), 2)
+        kept = {k: str(tags[k])[:48] for k in BUILDING_TAGS if tags.get(k)}
         self._add(gx, gz, KIND_BUILDING, -(sx * sz), {
-            "id": f"b{way_id}", "cx": round(sum(xs) / len(xs), 2), "cz": round(sum(zs) / len(zs), 2),
-            "span_x": sx, "span_z": sz, "lvls": lvls, "tag": str(tag or "yes")[:24], "seed": int(way_id) % 100,
-            "footprint": fp})
+            "n": int(way_id), "cx": round(sum(xs) / len(xs), 2), "cz": round(sum(zs) / len(zs), 2),
+            "span_x": sx, "span_z": sz, "tags": kept, "footprint": fp})
         self.counts["buildings"] += 1
+
+    def add_zone(self, way_id, kind, pts_ll, max_points=DEFAULT_LIMITS["zone_points"], max_cells=DEFAULT_LIMITS["zone_cells"]):
+        """A park or a piece of water. The whole outline goes to every cell its edge runs through (at most
+        `max_cells` of them), as a live chunk gets the whole outline of a park it touches."""
+        if len(pts_ll) >= 2 and pts_ll[0] == pts_ll[-1]:
+            pts_ll = pts_ll[:-1]
+        if len(pts_ll) < 3:
+            return
+        outline = thin(pts_ll, max_points)
+        cells = []
+        for la, lo in densify(pts_ll + [pts_ll[0]], max_gap_m=160.0):
+            c = cell_of(la, lo)[:2]
+            if c not in cells:
+                cells.append(c)
+                if len(cells) >= max_cells:
+                    break
+        for gx, gz in cells:
+            clat, clon = cell_center(gx, gz)
+            self._add(gx, gz, KIND_ZONE, 0.0, {"id": f"zn-{way_id}", "kind": kind,
+                                               "points": [list(to_local(la, lo, clat, clon)) for la, lo in outline]})
+        self.counts["zones"] += 1
 
     def finish(self):
         self.flush()
@@ -215,7 +257,7 @@ class Staging:
             if (gx, gz) != key:
                 if key is not None:
                     yield key[0], key[1], got
-                key, got = (gx, gz), {KIND_OBJECT: [], KIND_ROAD: [], KIND_BUILDING: []}
+                key, got = (gx, gz), {KIND_OBJECT: [], KIND_ROAD: [], KIND_BUILDING: [], KIND_ZONE: [], KIND_WATERWAY: []}
             got[kind].append(body)
         if key is not None:
             yield key[0], key[1], got
@@ -238,22 +280,33 @@ def read_osm_pbf(pbf_path, staging, idx="flex_mem"):
             if not n.location.valid():
                 return
             t = n.tags
-            hw, em, nat = t.get("highway"), t.get("emergency"), t.get("natural")
-            if hw in NODE_HIGHWAYS or em == "fire_hydrant" or nat == "tree":
-                kind = ("fire_hydrant" if em == "fire_hydrant" else "tree" if nat == "tree" else
-                        "bus_shelter" if hw == "bus_stop" else "streetlight" if hw == "street_lamp" else "traffic_signal")
-                staging.add_object(n.location.lat, n.location.lon, kind, t.get("name") or hw or kind)
+            kind = ("tree" if t.get("natural") == "tree" else "fire_hydrant" if t.get("emergency") == "fire_hydrant"
+                    else NODE_KINDS.get(t.get("highway")))
+            if kind:
+                staging.add_object(n.id, n.location.lat, n.location.lon, kind)
 
         def way(self, w):
             t = w.tags
-            hw, bld = t.get("highway"), t.get("building")
-            if not hw and not bld:
+            hw, bld, leisure, nat = t.get("highway"), t.get("building"), t.get("leisure"), t.get("natural")
+            if bld:
+                what = "building"
+            elif hw in ROAD_RANK:
+                what = "road"
+            elif t.get("waterway") in WATERWAY_RANK:
+                what = "waterway"
+            elif nat == "water" or leisure in ("park", "swimming_pool"):
+                what = "zone"
+            else:
                 return
             pts = [(nd.lat, nd.lon) for nd in w.nodes if nd.location.valid()]
-            if hw:
-                staging.add_road(w.id, hw, pts)
-            elif bld:
-                staging.add_building(w.id, bld, t.get("building:levels"), pts)
+            if what == "building":
+                staging.add_building(w.id, {k: t.get(k) for k in BUILDING_TAGS}, pts)
+            elif what == "road":
+                staging.add_road(w.id, hw, pts, name=t.get("name") or "")
+            elif what == "waterway":
+                staging.add_waterway(w.id, t.get("waterway"), pts, name=t.get("name") or "", width=t.get("width"))
+            else:
+                staging.add_zone(w.id, "water" if (nat == "water" or leisure == "swimming_pool") else "park", pts)
 
     reader, filtered = _Reader(), True
     try:
@@ -506,16 +559,21 @@ def pack_blob(payload):
     return zlib.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"), 6)
 
 
-def _finish_building(raw, biome):
+def _finish_building(raw):
+    """A staged building as the viewer wants it: the same fields, worked out by the same functions, as a building
+    of a live chunk. Its `arch` is added by `assemble_pack`, once the cell's buildings are settled."""
     from . import earth_stream
-    lvls = int(raw.get("lvls") or 2)
-    is_house = raw.get("tag") in ("house", "detached", "residential", "bungalow") or lvls <= 2
-    zone = "residential" if is_house else "business"
-    return {"id": raw["id"], "cx": raw["cx"], "cz": raw["cz"], "span_x": raw["span_x"], "span_z": raw["span_z"],
-            "height_m": round(lvls * 3.4, 1), "is_house": is_house, "zone": zone,
-            "wall_color": biome["residential_walls"][0] if is_house else biome["commercial_walls"][0],
-            "roof_color": biome["residential_roofs"][0], "footprint": raw["footprint"],
-            "arch": earth_stream._building_architecture_details(biome, zone, lvls * 3.4, is_house, int(raw.get("seed") or 0))}
+    tags, way_id = raw.get("tags") or {}, int(raw.get("n") or 0)
+    height = earth_stream._parse_osm_height(tags, way_id)
+    wall, roof, roof_shape, is_house = earth_stream._facade_and_roof(tags, height, way_id)
+    number, street = tags.get("addr:housenumber", "")[:16], tags.get("addr:street", "")[:40]
+    return {"id": f"osm-{way_id}", "name": (tags.get("name") or f"{number} {street}".strip())[:48],
+            "house_number": number, "street": street, "cx": raw["cx"], "cz": raw["cz"],
+            "span_x": raw["span_x"], "span_z": raw["span_z"], "height_m": height, "wall_color": wall,
+            "roof_color": roof, "roof_shape": roof_shape, "is_house": is_house,
+            # A cell has no "west side of town": where the tags do not say, a building is business.
+            "zone": earth_stream.classify_landuse_zone(0.0, 0.0, tags=tags, is_house=is_house, height_m=height),
+            "kind": tags.get("building", "yes")[:20], "footprint": raw["footprint"]}
 
 
 def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=2048, progress=None, total=None):
@@ -523,8 +581,8 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
     manager adds to them, and its elevation grid. -> counts, with how much each limit left out."""
     from . import earth_stream
     lim = {**DEFAULT_LIMITS, **(limits or {})}
-    stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0,
-             "left_out": {"roads": 0, "buildings": 0, "objects": 0}}
+    stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0,
+             "left_out": {"roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0}}
     pending = []
 
     def write():
@@ -545,19 +603,36 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
     for gx, gz, got in staging.cells():
         clat, clon = cell_center(gx, gz)
         biome = earth_stream.classify_us_biome(clat, clon)
-        raw_roads, raw_blds, raw_objs = got[KIND_ROAD], got[KIND_BUILDING], got[KIND_OBJECT]
-        for what, raw in (("roads", raw_roads), ("buildings", raw_blds), ("objects", raw_objs)):
+        raw_roads, raw_blds, raw_objs, raw_zones = got[KIND_ROAD], got[KIND_BUILDING], got[KIND_OBJECT], got[KIND_ZONE]
+        raw_water = got.get(KIND_WATERWAY) or []
+        for what, raw in (("roads", raw_roads), ("buildings", raw_blds), ("objects", raw_objs), ("zones", raw_zones),
+                          ("waterways", raw_water)):
             stats["left_out"][what] += max(0, len(raw) - lim[what])
         roads = [json.loads(b) for b in raw_roads[:lim["roads"]]]
-        buildings = [_finish_building(json.loads(b), biome) for b in raw_blds[:lim["buildings"]]]
-        objects = [json.loads(b) for b in raw_objs[:lim["objects"]]]
+        buildings = [_finish_building(json.loads(b)) for b in raw_blds[:lim["buildings"]]]
+        zones = [json.loads(b) for b in raw_zones[:lim["zones"]]]
+        waterways = [json.loads(b) for b in raw_water[:lim["waterways"]]]
+        # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building left standing
+        # in a road, the street life the manager adds, no lamp or tree inside a building.
+        if roads and buildings:
+            buildings = [b for b in buildings if not earth_stream.box_intersects_roads(
+                b["cx"], b["cz"], b["span_x"] * 0.82, b["span_z"] * 0.82, roads, setback_m=0.35)]
+        for n, b in enumerate(buildings):
+            b["arch"] = earth_stream._building_architecture_details(biome, b["zone"], b["height_m"], b["is_house"],
+                                                                    n + len(b["id"]))
         so, fl, gr, cw, pc, tl = earth_stream._synthesize_street_life(roads, buildings, abs(gx * 31 + gz * 17), biome=biome)
+        boxes = earth_stream._building_boxes(buildings)
+        objects = [o for o in (json.loads(b) for b in raw_objs[:lim["objects"]])
+                   if not earth_stream._point_inside_buildings(o["x"], o["z"], boxes, pad_m=0.8)]
         stats["roads"] += len(roads)
         stats["buildings"] += len(buildings)
         stats["objects"] += len(objects)
+        stats["zones"] += len(zones)
+        stats["waterways"] += len(waterways)
         pending.append((f"{name}:{gx}:{gz}", clat, clon, biome.get("base_elevation_asl_m", 40.0), {
             "source": f"world_pack:{name}", "biome_id": biome["id"], "buildings": buildings, "roads": roads,
-            "zones": [], "world_objects": (objects + so)[:lim["objects"] + 20], "flora": fl, "guardrails": gr,
+            "zones": zones, "waterways": waterways, "world_objects": (objects + so)[:lim["objects"] + 60], "flora": fl,
+            "guardrails": gr,
             "crosswalks": cw, "parked_cars": pc, "traffic_lanes": tl}))
         if len(pending) >= batch_cells:
             write()
@@ -610,6 +685,7 @@ def build_cities_pack(cities, db_path, sampler, done=None, live_osm=True, live_r
         for dx in range(-rad, rad + 1):
             for dz in range(-rad, rad + 1):
                 near = live_osm and abs(dx) <= live_radius and abs(dz) <= live_radius
+                earth_stream._live_osm_down_until = 0.0        # a pack is built once: every cell asks the map
                 chunks.append((dx, dz, earth_stream.stream_chunk(world, ix=dx, iz=dz, live_osm=near, delivery_mode="ultra")))
         centers = [(c["center"]["lat"], c["center"]["lon"]) for _dx, _dz, c in chunks]
         sampler.prefetch(centers + [(olat, olon)])
@@ -620,6 +696,7 @@ def build_cities_pack(cities, db_path, sampler, done=None, live_osm=True, live_r
             cx, cz = chk["center"]["x"], chk["center"]["z"]
             rel = dict(megaworld_storage._shift_chunk_geom(chk, -cx, -cz))     # about its own middle
             rel["elevation"] = grid
+            rel["geometry_source"] = chk.get("source") or ""       # real streets, or the made-up grid
             rel["source"] = "world_pack:us_major_cities"
             rows.append((f"{city['id']}:{dx}:{dz}", chk["center"]["lat"], chk["center"]["lon"], pack_blob(rel)))
         conn = open_pack(db_path)

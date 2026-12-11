@@ -434,6 +434,23 @@ def resolve_world_scenery_biome(lat, lon, world=None):
     return base
 
 
+VALLEY_WATER_SHARE = 0.07       # of made-up land lies at its lowest: the valley floors, which hold water
+_valley_floor_memo = {}
+
+
+def _valley_floor_level(ridge, terrace, share=VALLEY_WATER_SHARE):
+    """For a relief of 1 m, the height below which `share` of made-up ground would lie. The ground is cut off flat
+    at that height (times the relief), and the flat is the valley floors."""
+    key = (round(ridge, 3), round(terrace, 3), share)
+    if key not in _valley_floor_memo:
+        shape = {"amp": 1.0, "hill_freq": 1.0, "ridge_sharpness": ridge, "terrace_strength": terrace,
+                 "seed_x": 0.0, "seed_z": 0.0, "min_y_m": -9.0}
+        ys = sorted(sample_terrain_elevation(1000.0 + i * 0.37, 1000.0 + j * 0.41, shape)
+                    for i in range(150) for j in range(150))
+        _valley_floor_memo[key] = ys[int(len(ys) * share)]
+    return _valley_floor_memo[key]
+
+
 def build_terrain_params(olat, olon, biome, relief_scale=1.0, base_asl_m=None):
     """Deterministic continuous 3D terrain parameters shared 1:1 between Python and Three.js `world.js`."""
     tp = (biome or {}).get("terrain_profile") or {}
@@ -448,7 +465,9 @@ def build_terrain_params(olat, olon, biome, relief_scale=1.0, base_asl_m=None):
         "hill_freq": float(tp.get("hill_freq", 0.0039)),
         "ridge_sharpness": float(tp.get("ridge_sharpness", 0.22)),
         "terrace_strength": float(tp.get("terrace_strength", 0.08)),
-        "min_y_m": round(float(tp.get("min_y_m", -1.4)) * min(1.5, max(0.4, r_scale)), 2),
+        # the lowest the ground goes: the floor of the valleys, where the made-up world has its water
+        "min_y_m": round(max(float(tp.get("min_y_m", -1.4)) * min(1.5, max(0.4, r_scale)),
+                             _valley_floor_level(float(tp.get("ridge_sharpness", 0.22)), float(tp.get("terrace_strength", 0.08))) * amp), 2),
         "snowline_y_m": float(tp.get("snowline_y_m", 999.0)),
         "rock_slope_thresh": float(tp.get("rock_slope_thresh", 0.28)),
         "seed_x": sx,
@@ -1190,6 +1209,52 @@ def _point_inside_buildings(px, pz, buildings, pad_m=1.2):
     return False
 
 
+def _ground_from_anchor(grid, anchor_asl_m):
+    """A pack's real ground heights, measured from the world's own anchor height instead of from whatever height
+    the pack's builder measured from (it says which, in `base_asl_m`). Without this a pack built for hills stands
+    in the air beside everything else, and two packs, or two regions of one, meet at a cliff."""
+    if not grid.get("is_real_dem") or grid.get("base_asl_m") is None:
+        return grid
+    try:
+        off = float(grid["base_asl_m"]) - float(anchor_asl_m)
+    except (TypeError, ValueError):
+        return grid
+    if abs(off) < 0.05:
+        return grid
+    heights = [[round(float(v) + off, 1) for v in row] for row in grid["heights"]]
+    lo, hi = min(min(r) for r in heights), max(max(r) for r in heights)
+    return {**grid, "heights": heights, "min_y_m": round(lo, 2), "max_y_m": round(hi, 2),
+            "base_asl_m": round(float(anchor_asl_m), 1)}
+
+
+_anchor_asl_memo = {}       # (packs folder, anchor) -> (height or None, when it was read)
+
+
+def _pack_anchor_asl(olat, olon):
+    """The real height above sea level of the world's anchor, read from a world pack that covers it; None if none
+    does. It is the height the viewer's ground level stands for, so that the anchor's own ground is at 0."""
+    key = (str(megaworld_storage.WORLD_PACKS_DIR), round(float(olat), 5), round(float(olon), 5))
+    hit = _anchor_asl_memo.get(key)
+    if hit and time.time() - hit[1] < 120.0:
+        return hit[0]
+    asl = None
+    try:
+        cell = megaworld_storage.lookup_world_pack_chunk(olat, olon, 0.0, 0.0, olat, olon)
+        grid = (cell or {}).get("elevation") or {}
+        rows = grid.get("heights") or []
+        if grid.get("is_real_dem") and grid.get("base_asl_m") is not None and rows:
+            asl = float(grid["base_asl_m"]) + float(rows[len(rows) // 2][len(rows[0]) // 2])
+    except Exception:
+        asl = None
+    if len(_anchor_asl_memo) > 64:
+        _anchor_asl_memo.clear()
+    _anchor_asl_memo[key] = (asl, time.time())
+    return asl
+
+
+_live_osm_down_until = 0.0  # after a live map fetch fails, none is tried again before this time
+
+
 # ---------------------------------------------------------------- True-to-Life 3D Building, Vehicle & Street-Object Chunk Streamer
 def _parse_osm_height(tags, el_id=0):
     if tags.get("height"):
@@ -1264,6 +1329,94 @@ def _building_architecture_details(biome, bzone, height_m, is_house, seed_val):
         "rooftop_water_tank": arch == "northeast_brownstone" and levels >= 5 and (seed_val % 3 == 0),
         "trim_color": "#1e293b" if is_tower else "#e2e8f0",
     }
+
+
+# ---------------------------------------------------------------- water
+# Rules of water, kept here and by the viewer (`web/world.js`, "Water"):
+#  * a lake, pond or pool is an outline (a zone of kind "water"); a river, canal or stream is a line with a width;
+#  * water lies level, in a bed: the viewer lowers the ground under it and draws the surface at the shore's height;
+#  * nothing the manager adds itself stands in water: no lamp, hydrant, tree or parked car (a road crosses on
+#    its own line, as a bridge; a building mapped at the water's edge stays where it was mapped);
+#  * where the ground is made up, the floor of each valley holds water (a pond or a creek), and no made-up
+#    building is put there. Never within MADE_UP_WATER_CLEAR_M of the anchor: the plaza and the built core.
+WATERWAY_WIDTH_M = {"river": 24.0, "canal": 12.0, "stream": 4.0}
+MADE_UP_WATER_CLEAR_M = 230.0
+
+
+def waterway_width_m(kind, tagged=None):
+    """The width a river, canal or stream is drawn with: the mapped one when it has a sensible one."""
+    try:
+        w = float(str(tagged).split()[0])
+        if 1.0 <= w <= 400.0:
+            return round(w, 1)
+    except (TypeError, ValueError, IndexError):
+        pass
+    return WATERWAY_WIDTH_M.get(kind, 4.0)
+
+
+def made_up_water_at(wx, wz, terrain_params):
+    """True where made-up ground lies at its lowest, the floor of a valley, which holds water. The viewer makes
+    the same test (`madeUpWaterAt` in world.js) to lower the ground there and lay the water on it."""
+    tp = terrain_params or {}
+    if float(tp.get("amp", 0.0)) <= 0.01 or math.hypot(float(wx), float(wz)) < MADE_UP_WATER_CLEAR_M:
+        return False
+    return sample_terrain_elevation(wx, wz, tp) <= float(tp.get("min_y_m", -1.5)) + 0.011
+
+
+def _point_in_ring(x, z, pts):
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, zi = pts[i][0], pts[i][1]
+        xj, zj = pts[j][0], pts[j][1]
+        if (zi > z) != (zj > z) and x < (xj - xi) * (z - zi) / (zj - zi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def water_test(zones, waterways, made_up_terrain=None, pad_m=1.0):
+    """-> a function `wet(x, z)` that says whether a point is in water, or None when there is no water to be in.
+    `made_up_terrain` is the terrain parameters when the ground and the streets are both made up."""
+    lakes, lines = [], []
+    for zn in (zones or []):
+        pts = zn.get("points") or []
+        if zn.get("kind") == "water" and len(pts) >= 3:
+            xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+            lakes.append((min(xs), min(zs), max(xs), max(zs), pts))
+    for ww in (waterways or []):
+        pts = ww.get("points") or []
+        if len(pts) >= 2:
+            half = float(ww.get("width_m") or 4.0) * 0.5 + pad_m
+            xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+            lines.append((min(xs) - half, min(zs) - half, max(xs) + half, max(zs) + half, pts, half))
+    if not lakes and not lines and not made_up_terrain:
+        return None
+
+    def wet(x, z):
+        for x0, z0, x1, z1, pts in lakes:
+            if x0 <= x <= x1 and z0 <= z <= z1 and _point_in_ring(x, z, pts):
+                return True
+        for x0, z0, x1, z1, pts, half in lines:
+            if not (x0 <= x <= x1 and z0 <= z <= z1):
+                continue
+            for i in range(len(pts) - 1):
+                ax, az = pts[i][0], pts[i][1]
+                sx, sz = pts[i + 1][0] - ax, pts[i + 1][1] - az
+                len2 = sx * sx + sz * sz
+                f = 0.0 if len2 < 1e-9 else max(0.0, min(1.0, ((x - ax) * sx + (z - az) * sz) / len2))
+                if math.hypot(x - (ax + sx * f), z - (az + sz * f)) <= half:
+                    return True
+        return bool(made_up_terrain) and made_up_water_at(x, z, made_up_terrain)
+
+    return wet
+
+
+def _box_in_made_up_water(b, terrain_params):
+    cx, cz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
+    hx, hz = float(b.get("span_x") or 8.0) * 0.5 + 1.0, float(b.get("span_z") or 8.0) * 0.5 + 1.0
+    return any(made_up_water_at(cx + ax * hx, cz + az * hz, terrain_params)
+               for ax, az in ((0, 0), (-1, -1), (1, -1), (-1, 1), (1, 1), (0, -1), (0, 1), (-1, 0), (1, 0)))
 
 
 def _synthesize_street_life(roads, buildings, seed, biome=None):
@@ -1417,6 +1570,7 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
         f"way[\"highway\"~\"motorway|trunk|primary|secondary|tertiary|residential|service\"]({south},{west},{north},{east});"
         f"way[\"leisure\"~\"park|swimming_pool\"]({south},{west},{north},{east});"
         f"way[\"natural\"=\"water\"]({south},{west},{north},{east});"
+        f'way["waterway"~"^(river|stream|canal)$"]({south},{west},{north},{east});'
         f"node[\"natural\"=\"tree\"]({south},{west},{north},{east});"
         f"node[\"highway\"~\"street_lamp|traffic_signals|bus_stop\"]({south},{west},{north},{east});"
         f"node[\"emergency\"=\"fire_hydrant\"]({south},{west},{north},{east});"
@@ -1429,7 +1583,7 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
     )
     with urllib.request.urlopen(req, timeout=7.0) as resp:
         raw = json.loads(resp.read().decode("utf-8", "replace"))
-    buildings, roads, zones, osm_nodes = [], [], [], []
+    buildings, roads, zones, waterways, osm_nodes = [], [], [], [], []
     for el in (raw.get("elements") or []):
         tags = el.get("tags") or {}
         if el.get("type") == "node" and "lat" in el and "lon" in el:
@@ -1494,6 +1648,15 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "width_m": width,
                 "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
             })
+        elif tags.get("waterway") in WATERWAY_WIDTH_M and len(pts) >= 2:
+            wkind = tags["waterway"]
+            waterways.append({
+                "id": f"ww-{el.get('id')}",
+                "kind": wkind,
+                "name": str(tags.get("name") or "")[:40],
+                "width_m": waterway_width_m(wkind, tags.get("width")),
+                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
+            })
         elif ("leisure" in tags or "natural" in tags) and len(pts) >= 3:
             zkind = "water" if (tags.get("natural") == "water" or tags.get("leisure") == "swimming_pool") else "park"
             zones.append({
@@ -1522,6 +1685,7 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
         "buildings": buildings[:160],
         "roads": roads[:90],
         "zones": zones[:30],
+        "waterways": waterways[:16],
         "world_objects": merged_objs,
         "flora": flora_objs,
         "guardrails": guardrails,
@@ -1709,21 +1873,37 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         cfile = megaworld_storage.chunk_file_path(cache_key_hash)
 
     geom_data = None
+    kept_made_up = None
     if cfile.is_file():
         try:
             loaded = json.loads(cfile.read_text(encoding="utf-8"))
             if isinstance(loaded, dict) and loaded.get("source") not in ("us_urban_grid_fallback", "us_zoned_urban_grid_v2"):
-                geom_data = loaded
+                if str(loaded.get("source") or "").startswith("us_"):
+                    # A kept chunk of the made-up street grid (the older Colab jobs sent these back). It does not
+                    # stand in the way of a pack or of real streets: it is used only if neither can be had.
+                    kept_made_up = loaded
+                else:
+                    geom_data = loaded
         except Exception:
             geom_data = None
 
-    if not geom_data:
-        try:
-            geom_data = megaworld_storage.lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon)
-        except Exception:
-            geom_data = None
+    # A world pack comes before the chunk kept from an earlier live fetch: it is what was built for this place, and
+    # only it has the real ground. Where the pack's own streets are the made-up grid (the outer cells of a city
+    # pack), real streets still come first - kept from a live fetch, or fetched now - and stand on the pack's ground.
+    try:
+        pack_cell = megaworld_storage.lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon)
+    except Exception:
+        pack_cell = None
+    pack_ground = None
+    if pack_cell:
+        if str(pack_cell.get("geometry_source") or "").startswith("us_"):
+            pack_ground = pack_cell.get("elevation") if isinstance(pack_cell.get("elevation"), dict) else None
+            kept_made_up = pack_cell
+        else:
+            geom_data = pack_cell
 
-    if not geom_data and live_osm:
+    global _live_osm_down_until
+    if not geom_data and live_osm and time.time() >= _live_osm_down_until:
         half = CHUNK_SIZE_M * 0.5
         lat_n, lon_w = world_sim.xz_to_latlon(cx - half, cz - half, olat, olon)
         lat_s, lon_e = world_sim.xz_to_latlon(cx + half, cz + half, olat, olon)
@@ -1738,8 +1918,13 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                 except OSError:
                     pass
         except Exception:
+            # The map server is busy or out of reach. Each try costs the whole wait, so the next minute's chunks
+            # go without asking it.
+            _live_osm_down_until = time.time() + 60.0
             geom_data = None
 
+    if not geom_data:
+        geom_data = kept_made_up
     if not geom_data:
         geom_data = _procedural_us_3d_chunk(cx, cz, olat, olon)
     elif "flora" not in geom_data or "guardrails" not in geom_data:
@@ -1754,6 +1939,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         for bi_idx, b in enumerate(geom_data.get("buildings") or []):
             if "arch" not in b:
                 b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), float(b.get("height_m") or 12), bool(b.get("is_house")), bi_idx)
+    if pack_ground and geom_data is not pack_cell:
+        geom_data = {**geom_data, "elevation": pack_ground}
 
     with _lock:
         enr = _enrichments["chunks"].get(chunk_key) or {}
@@ -1834,7 +2021,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
 
     pre_elev = geom_data.get("elevation") if isinstance(geom_data.get("elevation"), dict) and geom_data["elevation"].get("heights") else None
     if pre_elev:
-        elev_grid = pre_elev
+        anchor_asl = _pack_anchor_asl(olat, olon) if pre_elev.get("is_real_dem") else None
+        elev_grid = _ground_from_anchor(pre_elev, terrain_params.get("base_asl_m", base_asl) if anchor_asl is None else anchor_asl)
         def _sample_y(wx, wz):
             heights = elev_grid["heights"]
             subs = max(1, int(elev_grid.get("subdivisions") or (len(heights) - 1)))
@@ -1902,6 +2090,22 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         flora_out = flora_out[::2]
         wobjs_out = wobjs_out[:60]
 
+    # Nothing the manager adds itself stands in water (the rules are set out above `waterway_width_m`).
+    zones_out = geom_data.get("zones") or []
+    waterways_out = geom_data.get("waterways") or []
+    parked_out = geom_data.get("parked_cars") or []
+    made_up_streets = str(geom_data.get("geometry_source") or geom_data.get("source") or "").startswith("us_")
+    made_up_water = terrain_params if (made_up_streets and not elev_grid.get("is_real_dem")) else None
+    wet = water_test(zones_out, waterways_out, made_up_water)
+    if wet:
+        flora_out = [f for f in flora_out if not wet(float(f.get("x") or 0.0), float(f.get("z") or 0.0))]
+        wobjs_out = [o for o in wobjs_out if not wet(float(o.get("x") or 0.0), float(o.get("z") or 0.0))]
+        real_wet = water_test(zones_out, waterways_out)   # on made-up ground a road over water is a causeway: its cars stay
+        if real_wet:
+            parked_out = [c for c in parked_out if not real_wet(float(c.get("x") or 0.0), float(c.get("z") or 0.0))]
+    if made_up_water:
+        out_buildings = [b for b in out_buildings if not _box_in_made_up_water(b, made_up_water)]
+
     tiles = aerial_tiles_for_box(cx, cz, olat, olon, span_m=CHUNK_SIZE_M, zoom=AERIAL_ZOOM)
     payload = {
         "ok": True,
@@ -1920,12 +2124,13 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "aerial_tiles": tiles,
         "buildings": out_buildings,
         "roads": roads_list,
-        "zones": geom_data.get("zones") or [],
+        "zones": zones_out,
+        "waterways": waterways_out,
         "world_objects": wobjs_out,
         "flora": flora_out,
         "guardrails": geom_data.get("guardrails") or [],
         "crosswalks": geom_data.get("crosswalks") or [],
-        "parked_cars": geom_data.get("parked_cars") or [],
+        "parked_cars": parked_out,
         "traffic_lanes": geom_data.get("traffic_lanes") or [],
         "real_homes": chunk_real_homes,
         "venue_placements": venue_placements,

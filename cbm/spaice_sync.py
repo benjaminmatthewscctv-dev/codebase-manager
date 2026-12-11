@@ -1039,7 +1039,8 @@ def pull_colab_outputs(world, include_packs=True):
 
     if chunks_merged or buildings_added or props_added or items_imported:
         del world.setdefault("buildings", [])[:-40]
-        del world.setdefault("city_props", [])[:-220]
+        from . import world_sim
+        world_sim.keep_newest_props(world.setdefault("city_props", []), 220)
         del world.setdefault("agent_item_packs", [])[:-120]
         megaworld_storage.ram_cache_invalidate_prefix("")
         megaworld_storage.mark_dirty()

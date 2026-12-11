@@ -582,6 +582,9 @@ def _shift_chunk_geom(geom, dx, dz):
             nzn["points"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nzn["points"]]
         zones.append(nzn)
     out["zones"] = zones
+    if geom.get("waterways"):
+        out["waterways"] = [{**ww, "points": [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in (ww.get("points") or [])]}
+                            for ww in geom["waterways"]]
 
     for list_key in ("world_objects", "flora", "guardrails", "crosswalks", "parked_cars"):
         shifted = []
