@@ -1331,6 +1331,211 @@ def _building_architecture_details(biome, bzone, height_m, is_house, seed_val):
     }
 
 
+# ---------------------------------------------------------------- what is read from the map
+# One set of rules for a chunk fetched live and for a cell of a Colab world pack (`cbm/world_pack.py`), so that
+# both carry the same detail:
+#  * a road keeps its lanes, which way it runs when it is one-way, its speed limit and whether it is a bridge or
+#    a tunnel, where the map says so; its width comes from its lanes when it has them;
+#  * a street object is one of STREET_OBJECTS (a lamp, a stop sign, a bench...); nothing else is read;
+#  * land is one of LAND_KINDS: an outline the viewer colours. A wood is planted and a car park gets cars,
+#    by the manager, in the same way for both.
+ROAD_LANE_M = 3.4
+ROAD_CLASS_WIDTH_M = {"motorway": 14.0, "trunk": 14.0, "primary": 14.0, "secondary": 10.5, "tertiary": 10.5}
+LIVE_ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+                     "living_street", "service")
+# what one chunk may hold (the pack builder keeps the same numbers for one cell: `world_pack.DEFAULT_LIMITS`)
+CHUNK_LIMITS = {"roads": 140, "buildings": 320, "objects": 160, "zones": 60, "waterways": 24}
+# (tag, value) -> (kind, rank). When a chunk holds more objects than it may, a lower rank is kept first.
+STREET_OBJECTS = {
+    ("highway", "traffic_signals"): ("traffic_signal", 0), ("highway", "stop"): ("stop_sign", 1),
+    ("highway", "bus_stop"): ("bus_shelter", 1), ("highway", "street_lamp"): ("streetlight", 2),
+    ("emergency", "fire_hydrant"): ("fire_hydrant", 3), ("amenity", "bench"): ("bench", 4),
+    ("amenity", "post_box"): ("mailbox", 4), ("amenity", "waste_basket"): ("bin", 5),
+    ("amenity", "bicycle_parking"): ("bike_rack", 5), ("power", "pole"): ("power_pole", 6),
+    ("natural", "tree"): ("tree", 7),
+}
+STREET_OBJECT_KEYS = ("highway", "emergency", "amenity", "power", "natural")
+# kind -> rank, as for objects. The (tag, value) pairs each kind is read from are in LAND_TAGS.
+LAND_KINDS = {"water": 0, "park": 1, "sand": 1, "forest": 2, "parking": 2, "pitch": 3, "grass": 4, "wetland": 4,
+              "farmland": 5}
+LAND_TAGS = {
+    ("natural", "water"): "water", ("leisure", "swimming_pool"): "water", ("landuse", "reservoir"): "water",
+    ("landuse", "basin"): "water",
+    ("leisure", "park"): "park", ("leisure", "garden"): "park", ("leisure", "playground"): "park",
+    ("leisure", "dog_park"): "park", ("landuse", "recreation_ground"): "park", ("landuse", "village_green"): "park",
+    ("natural", "beach"): "sand", ("natural", "sand"): "sand",
+    ("landuse", "forest"): "forest", ("natural", "wood"): "forest",
+    ("amenity", "parking"): "parking",
+    ("leisure", "pitch"): "pitch",
+    ("landuse", "grass"): "grass", ("landuse", "meadow"): "grass", ("natural", "grassland"): "grass",
+    ("natural", "scrub"): "grass", ("leisure", "golf_course"): "grass", ("landuse", "cemetery"): "grass",
+    ("natural", "wetland"): "wetland",
+    ("landuse", "farmland"): "farmland", ("landuse", "orchard"): "farmland", ("landuse", "vineyard"): "farmland",
+}
+LAND_KEYS = ("natural", "leisure", "landuse", "amenity")
+WOOD_TREE_STEP_M = 15.0     # a wood is planted about this far apart
+LOT_STALL_M = (2.7, 5.4)    # a stall of a car park: across, along
+
+
+def road_details(tags, highway):
+    """What a road keeps from its tags: {"width_m"} and, only where the map says so, "lanes", "oneway" (1 the way
+    its points run, -1 against them), "maxspeed_mps", "bridge", "tunnel"."""
+    tags = tags or {}
+    base = highway[:-5] if str(highway).endswith("_link") else str(highway)
+    out = {"width_m": ROAD_CLASS_WIDTH_M.get(base, 7.8)}
+    try:
+        lanes = int(float(str(tags.get("lanes") or "").split(";")[0]))
+    except ValueError:
+        lanes = 0
+    one = str(tags.get("oneway") or "").lower()
+    oneway = 1 if one in ("yes", "true", "1") else (-1 if one in ("-1", "reverse") else 0)
+    if not oneway and one != "no" and (base == "motorway" or tags.get("junction") in ("roundabout", "circular")):
+        oneway = 1                                              # a motorway carriageway and a roundabout run one way
+    if 1 <= lanes <= 10:
+        out["lanes"] = lanes
+        out["width_m"] = round(max(4.2 if oneway else 5.6, lanes * ROAD_LANE_M + 1.2), 1)
+    try:
+        width = float(str(tags.get("width") or "").split()[0])
+        if 3.0 <= width <= 45.0:
+            out["width_m"] = round(width, 1)
+    except (ValueError, IndexError):
+        pass
+    if oneway:
+        out["oneway"] = oneway
+    limit = str(tags.get("maxspeed") or "").lower().strip()
+    try:
+        number = float(limit.split()[0]) if limit else 0.0
+        mps = number * (0.44704 if "mph" in limit else 0.27778)
+        if 2.0 <= mps <= 40.0:
+            out["maxspeed_mps"] = round(mps, 1)
+    except (ValueError, IndexError):
+        pass
+    if str(tags.get("bridge") or "no").lower() not in ("no", ""):
+        out["bridge"] = True
+    if str(tags.get("tunnel") or "no").lower() not in ("no", ""):
+        out["tunnel"] = True
+    return out
+
+
+def street_object_kind(tags):
+    """-> (kind, rank) for a mapped point that is a street object, or None."""
+    for key in STREET_OBJECT_KEYS:
+        val = (tags or {}).get(key)
+        if val and (key, val) in STREET_OBJECTS:
+            return STREET_OBJECTS[(key, val)]
+    return None
+
+
+def land_kind(tags):
+    """-> the kind of land an outline is (one of LAND_KINDS), or None. A car park under or above ground is not land."""
+    tags = tags or {}
+    for key in LAND_KEYS:
+        val = tags.get(key)
+        kind = LAND_TAGS.get((key, val)) if val else None
+        if kind == "parking" and str(tags.get("parking") or "surface") not in ("surface", "lane", "street_side"):
+            continue
+        if kind:
+            return kind
+    return None
+
+
+def _ring_box(pts):
+    xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+    return min(xs), min(zs), max(xs), max(zs)
+
+
+def _spot_hash(a, b, c):
+    n = (int(a) * 73856093) ^ (int(b) * 19349663) ^ (int(c) * 83492791)
+    n = (n ^ (n >> 13)) * 1274126177 & 0xFFFFFFFF
+    return ((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+
+
+def wood_flora(zones, box, seed, biome=None, blocked=None, cap=180):
+    """Trees for the woods of a chunk: one about every WOOD_TREE_STEP_M, inside the outline and inside `box`
+    (x0, z0, x1, z1, the chunk's square), never where `blocked(x, z)` says (a building, a road, water)."""
+    species = [sp for sp in (biome or US_BIOMES["subtropical_coastal"])["flora"]
+               if not any(w in sp for w in ("hedge", "boulder", "outcrop", "grass", "fern", "agave"))] or ["live_oak"]
+    out, step = [], WOOD_TREE_STEP_M
+    for zi, zn in enumerate(zones or []):
+        pts = zn.get("points") or []
+        if zn.get("kind") != "forest" or len(pts) < 3:
+            continue
+        zx0, zz0, zx1, zz1 = _ring_box(pts)
+        x0, z0, x1, z1 = max(zx0, box[0]), max(zz0, box[1]), min(zx1, box[2]), min(zz1, box[3])
+        gx = math.floor(x0 / step)
+        while gx * step <= x1 and len(out) < cap:
+            gz = math.floor(z0 / step)
+            while gz * step <= z1 and len(out) < cap:
+                x = (gx + 0.15 + 0.7 * _spot_hash(gx, gz, seed)) * step
+                z = (gz + 0.15 + 0.7 * _spot_hash(gz, gx, seed + 7)) * step
+                if x0 <= x <= x1 and z0 <= z <= z1 and _point_in_ring(x, z, pts) and not (blocked and blocked(x, z)):
+                    pick = _spot_hash(gx, gz, seed + 13)
+                    out.append({"species": species[int(pick * len(species)) % len(species)], "x": round(x, 2),
+                                "z": round(z, 2), "scale": round(0.85 + 0.6 * _spot_hash(gx, gz, seed + 29), 2),
+                                "rot": round(6.283 * pick, 2)})
+                gz += 1
+            gx += 1
+    return out
+
+
+def lot_cars(zones, box, seed, blocked=None, per_lot=14, cap=28):
+    """Cars standing in the car parks of a chunk: rows of stalls along the lot's longest side, at most half of them
+    taken (and at most `per_lot`), inside the outline and inside `box`."""
+    vehicles = [v for v in megaworld_storage.VEHICLE_CLASSES.values() if v["id"] != "police_cruiser"]
+    out = []
+    across, along = LOT_STALL_M
+    for zi, zn in enumerate(zones or []):
+        pts = zn.get("points") or []
+        if zn.get("kind") != "parking" or len(pts) < 3 or len(out) >= cap:
+            continue
+        best, ux, uz = 0.0, 1.0, 0.0                            # the lot's longest side gives the rows their direction
+        for i in range(len(pts)):
+            ax, az = pts[i]
+            bx, bz = pts[(i + 1) % len(pts)]
+            length = math.hypot(bx - ax, bz - az)
+            if length > best:
+                best, ux, uz = length, (bx - ax) / length, (bz - az) / length
+        if best < along * 2:
+            continue
+        cx = sum(pt[0] for pt in pts) / len(pts)
+        cz = sum(pt[1] for pt in pts) / len(pts)
+        nx, nz = -uz, ux
+        reach = int(max(_ring_box(pts)[2] - _ring_box(pts)[0], _ring_box(pts)[3] - _ring_box(pts)[1]) / across) + 2
+        rows = int(reach * across / (along * 2 + 6.5)) + 1
+        stalls = []
+        for row in range(-rows, rows + 1):                      # two rows of stalls nose to nose, then a lane to drive in
+            for side in (-1, 1):
+                for col in range(-reach, reach + 1):
+                    off_n = row * (along * 2 + 6.5) + side * along * 0.5
+                    x = cx + ux * col * across + nx * off_n
+                    z = cz + uz * col * across + nz * off_n
+                    if not (box[0] <= x <= box[2] and box[1] <= z <= box[3]):
+                        continue
+                    corners = ((x + nx * along * 0.45, z + nz * along * 0.45), (x - nx * along * 0.45, z - nz * along * 0.45))
+                    if not all(_point_in_ring(qx, qz, pts) for qx, qz in corners) or (blocked and blocked(x, z)):
+                        continue
+                    stalls.append((_spot_hash(row * 2 + side, col, seed + zi), row, side, col, x, z))
+        stalls.sort()                                           # which stalls are taken: the same ones every time
+        for pick, row, side, col, x, z in stalls[:min(per_lot, (len(stalls) + 1) // 2, cap - len(out))]:
+            vc = vehicles[int(_spot_hash(col, row, seed + 3) * len(vehicles)) % len(vehicles)]
+            out.append({"id": f"lot-{str(zn.get('id') or zi)[-12:]}-{row}_{side}_{col}", "class_id": vc["id"],
+                        "label": vc["label"], "color": vc["color"], "x": round(x, 2), "z": round(z, 2),
+                        "yaw_deg": round(math.degrees(math.atan2(nx * side, nz * side)), 1), "in_lot": True})
+    return out
+
+
+def land_extras(zones, box, seed, biome, roads, buildings, waterways=None):
+    """What the manager adds to the land of a chunk -> (trees for its woods, cars for its car parks)."""
+    boxes = _building_boxes(buildings)
+    wet = water_test(zones, waterways)
+
+    def blocked(x, z):
+        return (_point_inside_buildings(x, z, boxes, pad_m=1.2) or bool(wet and wet(x, z))
+                or box_intersects_roads(x, z, 1.6, 1.6, roads, setback_m=0.6))
+
+    return wood_flora(zones, box, seed, biome, blocked), lot_cars(zones, box, seed, blocked)
+
+
 # ---------------------------------------------------------------- water
 # Rules of water, kept here and by the viewer (`web/world.js`, "Water"):
 #  * a lake, pond or pool is an outline (a zone of kind "water"); a river, canal or stream is a line with a width;
@@ -1567,14 +1772,13 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
     q = (
         f"[out:json][timeout:7];("
         f"way[\"building\"]({south},{west},{north},{east});"
-        f"way[\"highway\"~\"motorway|trunk|primary|secondary|tertiary|residential|service\"]({south},{west},{north},{east});"
-        f"way[\"leisure\"~\"park|swimming_pool\"]({south},{west},{north},{east});"
-        f"way[\"natural\"=\"water\"]({south},{west},{north},{east});"
-        f'way["waterway"~"^(river|stream|canal)$"]({south},{west},{north},{east});'
-        f"node[\"natural\"=\"tree\"]({south},{west},{north},{east});"
-        f"node[\"highway\"~\"street_lamp|traffic_signals|bus_stop\"]({south},{west},{north},{east});"
-        f"node[\"emergency\"=\"fire_hydrant\"]({south},{west},{north},{east});"
-        f");out geom 260;"
+        f'way["highway"~"^({"|".join(LIVE_ROAD_CLASSES)})(_link)?$"]({south},{west},{north},{east});'
+        + "".join(f'way["{k}"~"^({"|".join(sorted(v for kk, v in LAND_TAGS if kk == k))})$"]({south},{west},{north},{east});'
+                  for k in LAND_KEYS)
+        + f'way["waterway"~"^(river|stream|canal)$"]({south},{west},{north},{east});'
+        + "".join(f'node["{k}"~"^({"|".join(sorted(v for kk, v in STREET_OBJECTS if kk == k))})$"]({south},{west},{north},{east});'
+                  for k in STREET_OBJECT_KEYS)
+        + ");out geom 900;"
     )
     req = urllib.request.Request(
         "https://overpass-api.de/api/interpreter",
@@ -1587,15 +1791,11 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
     for el in (raw.get("elements") or []):
         tags = el.get("tags") or {}
         if el.get("type") == "node" and "lat" in el and "lon" in el:
-            nx, nz = world_sim.latlon_to_xz(el["lat"], el["lon"], origin_lat, origin_lon)
-            nkind = "tree" if tags.get("natural") == "tree" else (
-                "streetlight" if tags.get("highway") == "street_lamp" else (
-                    "traffic_signal" if tags.get("highway") == "traffic_signals" else (
-                        "bus_shelter" if tags.get("highway") == "bus_stop" else "fire_hydrant"
-                    )
-                )
-            )
-            osm_nodes.append({"id": f"nd-{el.get('id')}", "kind": nkind, "x": round(nx, 2), "z": round(nz, 2)})
+            found = street_object_kind(tags)
+            if found:
+                nx, nz = world_sim.latlon_to_xz(el["lat"], el["lon"], origin_lat, origin_lon)
+                osm_nodes.append({"id": f"nd-{el.get('id')}", "kind": found[0], "x": round(nx, 2), "z": round(nz, 2),
+                                  "_rank": found[1]})
             continue
 
         geom = el.get("geometry") or []
@@ -1636,17 +1836,16 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "is_house": is_house,
                 "zone": bzone,
                 "kind": str(tags.get("building") or "yes")[:20],
-                "footprint": [[round(p[0], 2), round(p[1], 2)] for p in pts[:28]],
+                "footprint": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
             })
         elif "highway" in tags and len(pts) >= 2:
             hw = str(tags.get("highway") or "residential")
-            width = 14.0 if hw in ("motorway", "trunk", "primary") else (10.5 if hw in ("secondary", "tertiary") else 7.8)
             roads.append({
                 "id": f"rd-{el.get('id')}",
                 "name": str(tags.get("name") or "")[:40],
                 "highway": hw,
-                "width_m": width,
-                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
+                **road_details(tags, hw),
+                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:60]],
             })
         elif tags.get("waterway") in WATERWAY_WIDTH_M and len(pts) >= 2:
             wkind = tags["waterway"]
@@ -1657,12 +1856,11 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "width_m": waterway_width_m(wkind, tags.get("width")),
                 "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
             })
-        elif ("leisure" in tags or "natural" in tags) and len(pts) >= 3:
-            zkind = "water" if (tags.get("natural") == "water" or tags.get("leisure") == "swimming_pool") else "park"
+        elif land_kind(tags) and len(pts) >= 3:
             zones.append({
                 "id": f"zn-{el.get('id')}",
-                "kind": zkind,
-                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:24]],
+                "kind": land_kind(tags),
+                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:48]],
             })
     if not buildings and not roads:
         return None
@@ -1677,15 +1875,26 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
         b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), b["height_m"], b["is_house"], bi_idx + len(b.get("id", "")))
     seed = int(abs(round(south * 10000 + west * 10000)))
     synth_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed, biome=biome)
-    clean_nodes = [nd for nd in osm_nodes[:80] if not _point_inside_buildings(nd["x"], nd["z"], buildings, pad_m=0.8)]
-    merged_objs = (clean_nodes + synth_objs)[:140]
+    lim = CHUNK_LIMITS
+    osm_nodes.sort(key=lambda nd: nd.pop("_rank", 9))           # a signal before a tree, when there are too many
+    clean_nodes = [nd for nd in osm_nodes[:lim["objects"]]
+                   if not _point_inside_buildings(nd["x"], nd["z"], buildings, pad_m=0.8)]
+    merged_objs = (clean_nodes + synth_objs)[:lim["objects"] + 60]
+    zones.sort(key=lambda zn: LAND_KINDS.get(zn["kind"], 9))
+    zones = zones[:lim["zones"]]
+    ox, oz = world_sim.latlon_to_xz(south, west, origin_lat, origin_lon)
+    ex, ez = world_sim.latlon_to_xz(north, east, origin_lat, origin_lon)
+    box = (min(ox, ex), min(oz, ez), max(ox, ex), max(oz, ez))
+    wood_trees, lot_parked = land_extras(zones, box, seed, biome, roads, buildings, waterways)
+    flora_objs = flora_objs + wood_trees
+    parked_cars = parked_cars + lot_parked
     return {
         "source": "openstreetmap_3d_live",
         "biome_id": biome["id"],
-        "buildings": buildings[:160],
-        "roads": roads[:90],
-        "zones": zones[:30],
-        "waterways": waterways[:16],
+        "buildings": buildings[:lim["buildings"]],
+        "roads": roads[:lim["roads"]],
+        "zones": zones,
+        "waterways": waterways[:lim["waterways"]],
         "world_objects": merged_objs,
         "flora": flora_objs,
         "guardrails": guardrails,
@@ -1831,6 +2040,24 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
     }
 
 
+def _with_placed_vehicles(world, payload):
+    """A chunk with the cars the builders have stood at its kerbs (`world_sim.place_street_vehicle`) among its
+    parked cars. They are added on the way out, so that a chunk kept in memory is still right after the next car."""
+    placed = (world or {}).get("placed_vehicles") or []
+    if not placed or not isinstance(payload, dict) or not payload.get("center"):
+        return payload
+    half = float(payload.get("size_m") or CHUNK_SIZE_M) / 2.0
+    cx, cz = float(payload["center"].get("x") or 0.0), float(payload["center"].get("z") or 0.0)
+    mine = [{"id": v["id"], "class_id": v.get("class_id"), "label": v.get("label"), "color": v.get("color"),
+             "x": v["x"], "z": v["z"], "yaw_deg": v.get("yaw_deg", 0.0), "built_by": v.get("built_by", "")}
+            for v in placed
+            if isinstance(v, dict) and "x" in v and "z" in v and v.get("id")
+            and cx - half <= float(v["x"]) < cx + half and cz - half <= float(v["z"]) < cz + half]
+    if not mine:
+        return payload
+    return {**payload, "parked_cars": list(payload.get("parked_cars") or []) + mine}
+
+
 def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     """Stream one `320m x 320m` 1:1 3D chunk `(ix, iz)` backed by Hot-RAM LRU + `D:\\TerraTwinMegaWorld`,
     including US regional biome ground/scenery, W-beam guardrails, crosswalks, native flora, and 3D architecture!"""
@@ -1863,7 +2090,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     if use_default_vault:
         hit = megaworld_storage.ram_cache_get_chunk(ram_key)
         if hit is not None:
-            return hit["obj"]
+            return _with_placed_vehicles(world, hit["obj"])
 
     cache_key_hash = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:16]
     if not use_default_vault:
@@ -2145,7 +2372,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         )
     else:
         payload["digest"] = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:12]
-    return payload
+    return _with_placed_vehicles(world, payload)
 
 
 def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, delivery_mode="ultra", prefetch_outer=True):
