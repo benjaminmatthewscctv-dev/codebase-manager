@@ -90,6 +90,20 @@ class SpaiceSyncTests(unittest.TestCase):
                         if cell.get("cell_type") == "code":
                             compile("".join(cell.get("source") or []), f"al_cell_{ci}.py", "exec")
 
+                    # Dedicated Colab Item Pack workspace & prompt parsing
+                    ip_disp = spaice_sync.dispatch_colab_item_pack(
+                        w_ctx,
+                        items_prompt="solar drone dock, roadside taco stand, park fountain",
+                        pack_name="street_props_v1",
+                    )
+                    self.assertTrue(ip_disp["ok"])
+                    self.assertEqual(ip_disp["notebook_name"], spaice_sync.COLAB_ITEM_PACK_NOTEBOOK)
+                    self.assertEqual(len(ip_disp["job"]["items"]), 3)
+                    ip_nb = json.loads((data_dir / "colab" / spaice_sync.COLAB_ITEM_PACK_NOTEBOOK).read_text(encoding="utf-8"))
+                    for ci, cell in enumerate(ip_nb["cells"]):
+                        if cell.get("cell_type") == "code":
+                            compile("".join(cell.get("source") or []), f"ip_cell_{ci}.py", "exec")
+
     def test_sqlite_world_pack_lookup_and_real_dem_preservation(self):
         import sqlite3, zlib
         from cbm import earth_stream

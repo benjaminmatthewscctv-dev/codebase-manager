@@ -1058,6 +1058,25 @@
       const truss = new THREE.Mesh(new THREE.BoxGeometry(13.0, 0.55, 0.55), metal); truss.position.y = 7.4; g.add(truss);
       const sign = new THREE.Mesh(new THREE.BoxGeometry(7.4, 2.1, 0.16), new THREE.MeshStandardMaterial({ color: '#065f46', roughness: 0.4 }));
       sign.position.set(0, 7.4, 0.34); g.add(sign);
+    } else if (Array.isArray(p.parts) && p.parts.length) {
+      for (const pt of p.parts) {
+        const sz = Array.isArray(pt.size) ? pt.size : [1.0, 1.0, 1.0];
+        const pos = Array.isArray(pt.pos) ? pt.pos : [0, sz[1] * 0.5, 0];
+        const geom = pt.shape === 'cylinder'
+          ? new THREE.CylinderGeometry(Math.max(0.05, sz[0] * 0.5), Math.max(0.05, (sz[2] || sz[0]) * 0.5), Math.max(0.08, sz[1]), 12)
+          : new THREE.BoxGeometry(Math.max(0.06, sz[0]), Math.max(0.06, sz[1]), Math.max(0.06, sz[2] || sz[0]));
+        const mat = new THREE.MeshStandardMaterial({
+          color: pt.color || p.color || '#38bdf8',
+          metalness: pt.metalness != null ? Number(pt.metalness) : 0.35,
+          roughness: pt.roughness != null ? Number(pt.roughness) : 0.45,
+          emissive: pt.emissive || '#000000',
+          emissiveIntensity: pt.emissive ? 0.9 : 0,
+        });
+        const m = new THREE.Mesh(geom, mat);
+        m.position.set(Number(pos[0]) || 0, Number(pos[1]) || 0, Number(pos[2]) || 0);
+        if (pt.rot_deg) m.rotation.y = (Number(pt.rot_deg) * Math.PI) / 180;
+        g.add(m);
+      }
     } else {
       const ped = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 0.8, 12), metal); ped.position.y = 0.4; g.add(ped);
       const art = new THREE.Mesh(new THREE.TorusKnotGeometry(1.2, 0.32, 48, 10), neon); art.position.y = 2.6; g.add(art);
@@ -5903,6 +5922,27 @@
     }
   }
 
+  async function dispatchColabItemPack(itemsPrompt, packName) {
+    try {
+      const prompt = String(itemsPrompt || world.colabItemPromptDraft || '').trim() || 'solar drone dock, roadside taco stand, retro phone booth, park fountain, ev scooter rack';
+      world.colabItemPromptDraft = prompt;
+      CBM.toast('🧩 Building Miscellaneous Object / Agent Item Pack Colab GPU workspace…');
+      const r = await CBM.api('/api/world-hub/spaice', {
+        sub_action: 'dispatch_colab_items',
+        items_prompt: prompt,
+        pack_name: packName || 'custom_agent_items',
+      });
+      if (r && r.ok) {
+        if (r.colab_url) world.colabItemPackUrl = r.colab_url;
+        paintWorldSidebar(world.detailEl);
+        CBM.toast(`✅ Item Pack Colab ready (${(r.items || []).length} objects) — opening Colab!`);
+        if (r.colab_url) window.open(r.colab_url, '_blank', 'noopener');
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'Item Pack Colab dispatch failed');
+    }
+  }
+
   async function pullColabWorldOutputs() {
     try {
       CBM.toast('📥 Pulling & merging Colab GPU 3D world patches from Drive SpAIce/colab_outputs…');
@@ -6141,7 +6181,28 @@
                   ...wsEntries.slice(-5).map((ws) => h('a', {
                     href: ws.colab_url, target: '_blank', rel: 'noopener', class: 'small',
                     style: 'color:#86efac;text-decoration:none;padding:3px 7px;border:1px solid rgba(74,222,128,.40);border-radius:6px;font-size:10.5px',
-                  }, `▶ ${ws.target_state || 'Colab'} ↗`))) : null);
+                  }, `▶ ${ws.target_state || 'Colab'} ↗`))) : null,
+                (() => {
+                  const itemInp = h('textarea', {
+                    rows: 2,
+                    placeholder: 'e.g. solar drone dock, roadside taco stand, retro phone booth, park fountain, ev scooter rack',
+                    style: 'width:100%;box-sizing:border-box;margin-top:7px;background:#0f172a;color:#e2e8f0;border:1px solid rgba(167,139,250,.45);border-radius:6px;padding:5px 7px;font-size:11px;resize:vertical',
+                    oninput: (ev) => { world.colabItemPromptDraft = ev.target.value; },
+                  });
+                  itemInp.value = world.colabItemPromptDraft || '';
+                  return h('div', { style: 'margin-top:6px;padding-top:6px;border-top:1px dashed rgba(167,139,250,.3)' },
+                    h('div', { style: 'font-size:10.5px;color:#c4b5fd;font-weight:600', text: '🧩 Miscellaneous Objects & Agent Item Pack Colab' }),
+                    itemInp,
+                    h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-top:5px;align-items:center' },
+                      h('button', {
+                        class: 'small primary',
+                        onclick: () => dispatchColabItemPack(itemInp.value, 'custom_agent_items'),
+                      }, '🧩 Build Item Pack in Colab'),
+                      world.colabItemPackUrl ? h('a', {
+                        href: world.colabItemPackUrl, target: '_blank', rel: 'noopener', class: 'small',
+                        style: 'color:#c4b5fd;text-decoration:none;padding:3px 7px;border:1px solid rgba(167,139,250,.45);border-radius:6px;font-size:10.5px',
+                      }, '▶ Open Item Pack Colab ↗') : null));
+                })());
             })());
         })(),
 
@@ -6307,6 +6368,6 @@
     setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
     adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
     getTerrainHeight, setWorldScenery, triggerSwarmBuildWave,
-    dispatchColabWorldJob, pullColabWorldOutputs, syncSpaiceAll,
+    dispatchColabWorldJob, dispatchColabItemPack, pullColabWorldOutputs, syncSpaiceAll,
   };
 })();

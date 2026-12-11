@@ -2834,6 +2834,12 @@ def spaice_handler(app, p, ctx):
             include_cities=body.get("include_cities"),
             separate_workspace=bool(body.get("separate_workspace", True)),
         )
+    if sub == "dispatch_colab_items":
+        return spaice_sync.dispatch_colab_item_pack(
+            w,
+            items_prompt=str(body.get("items_prompt") or ""),
+            pack_name=str(body.get("pack_name") or "custom_agent_items"),
+        )
     if sub == "pull_colab":
         with office._lock:
             res = spaice_sync.pull_colab_outputs(w)

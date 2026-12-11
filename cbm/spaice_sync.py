@@ -57,6 +57,8 @@ DEFAULT_TARGET_STATES = ["alabama", "florida", "georgia"]
 COLAB_NOTEBOOK_NAME = "SpAIce_Colab_GPU_World_Builder.ipynb"
 COLAB_JOB_MANIFEST_NAME = "colab_job_manifest.json"
 COLAB_CODE_BUNDLE_NAME = "spaice_code_bundle.zip"
+COLAB_ITEM_PACK_NOTEBOOK = "SpAIce_Colab_GPU_Item_Pack.ipynb"
+COLAB_ITEM_PACK_MANIFEST = "colab_item_pack_manifest.json"
 _ID_RE = re.compile(r"\(ID:\s*([A-Za-z0-9_-]+)\)")
 
 STATE_FILE = config.DATA / "spaice_sync_state.json"
@@ -948,6 +950,199 @@ def dispatch_colab_job(world, radius_chunks=3, center_ix=0, center_iz=0, target_
     }
 
 
+def _parse_item_specs(items_prompt):
+    raw = str(items_prompt or "").strip()
+    if not raw:
+        raw = "solar drone dock, roadside taco stand, retro phone booth, traffic cone cluster, park fountain, ev scooter rack, weather radar beacon, cyber vending machine"
+    parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"[,;\n]+", raw) if p.strip()]
+    out = []
+    seen = set()
+    for p in parts[:40]:
+        slug = re.sub(r"[^a-z0-9]+", "_", p.lower()).strip("_")[:36] or f"item_{len(out)+1}"
+        if slug in seen:
+            continue
+        seen.add(slug)
+        out.append({"slug": slug, "label": p[:48]})
+    return out
+
+
+def build_colab_item_pack_notebook_and_job(world, items_prompt="", pack_name="custom_agent_items"):
+    """Generate a dedicated Colab GPU Item Pack workspace (`SpAIce_Colab_GPU_Item_Pack.ipynb`) + manifest
+    to synthesize multi-part 3D miscellaneous objects & props for agents to place and use in the 3D world."""
+    items = _parse_item_specs(items_prompt)
+    clean_pack = re.sub(r"[^a-z0-9_-]+", "_", str(pack_name or "custom_agent_items").strip().lower()).strip("_") or "custom_agent_items"
+    job_id = f"itempack_{clean_pack}_{time.strftime('%Y%m%d_%H%M%S')}"
+    geo = (world or {}).get("geo_anchor") or {"origin_lat": 25.7650, "origin_lon": -80.1918, "city": "Miami, FL"}
+    job = {
+        "job_id": job_id,
+        "pack_name": clean_pack,
+        "created_at": time.time(),
+        "geo_anchor": geo,
+        "items_prompt": str(items_prompt or ""),
+        "items": items,
+        "drive_folders": DEFAULT_DRIVE_FOLDERS,
+    }
+    work_dir = config.DATA / "colab"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    job_path = work_dir / COLAB_ITEM_PACK_MANIFEST
+    job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+    bundle_info = build_colab_code_bundle(work_dir / COLAB_CODE_BUNDLE_NAME)
+
+    cell1_md = [
+        f"# SpAIce 3D Agent Item Pack Builder (`{clean_pack}`)\n",
+        "\n",
+        "Generates multi-part PBR 3D miscellaneous objects & interactive props on Colab GPU from your Dispatch prompt box,\n",
+        "exports them to **`SpAIce/colab_outputs/`** & **`SpAIce/world_assets/`**, and syncs directly into your agents' 3D world inventory!\n",
+    ]
+    cell2_code = [
+        "# 1. Mount Google Drive, Load SpAIce Codebase & Initialize GPU\n",
+        "import os, sys, json, shutil, time, zipfile\n",
+        "from pathlib import Path\n",
+        "\n",
+        "try:\n",
+        "    from google.colab import drive\n",
+        "    if not Path('/content/drive/MyDrive').exists() and not Path('/content/drive/My Drive').exists():\n",
+        "        drive.mount('/content/drive')\n",
+        "except ImportError:\n",
+        "    pass\n",
+        "\n",
+        "_drive_base = Path('/content/drive/MyDrive') if Path('/content/drive/MyDrive').exists() else Path('/content/drive/My Drive')\n",
+        "SPAICE_DRIVE = Path(os.environ.get('SPAICE_DRIVE_DIR') or str(_drive_base / 'SpAIce'))\n",
+        "for _sub in ('world_assets', 'colab_outputs', 'telemetry_logs', 'backups'):\n",
+        "    (SPAICE_DRIVE / _sub).mkdir(parents=True, exist_ok=True)\n",
+        "\n",
+        "REPO_DIR = Path(os.environ.get('SPAICE_REPO_DIR') or '/content/SpAIce')\n",
+        "BUNDLE_ZIP = SPAICE_DRIVE / 'spaice_code_bundle.zip'\n",
+        "if BUNDLE_ZIP.is_file():\n",
+        "    REPO_DIR.mkdir(parents=True, exist_ok=True)\n",
+        "    with zipfile.ZipFile(BUNDLE_ZIP, 'r') as _zf:\n",
+        "        _zf.extractall(REPO_DIR)\n",
+        "if str(REPO_DIR) not in sys.path:\n",
+        "    sys.path.insert(0, str(REPO_DIR))\n",
+        "\n",
+        "import torch\n",
+        "device = 'cuda' if torch.cuda.is_available() else 'cpu'\n",
+        "gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU Fallback'\n",
+        "print(f'🚀 Colab Item Pack Compute: {device.upper()} ({gpu_name})')\n",
+    ]
+    cell3_code = [
+        "# 2. GPU Procedural Multi-Part 3D Asset Synthesis for Agent Item Pack\n",
+        "import hashlib, math\n",
+        "manifest_file = SPAICE_DRIVE / 'colab_item_pack_manifest.json'\n",
+        "job = json.loads(manifest_file.read_text(encoding='utf-8')) if manifest_file.exists() else {\n",
+        f"    'job_id': '{job_id}', 'pack_name': '{clean_pack}',\n",
+        f"    'items': {repr(items)},\n",
+        "    'geo_anchor': {'origin_lat': 25.7650, 'origin_lon': -80.1918, 'city': 'Miami, FL'},\n",
+        "}\n",
+        "\n",
+        "_PALETTE = ['#38bdf8', '#f59e0b', '#4ade80', '#f472b6', '#a855f7', '#fb7185', '#facc15', '#2dd4bf']\n",
+        "def synthesize_gpu_item_blueprint(spec, idx):\n",
+        "    slug, label = spec['slug'], spec['label']\n",
+        "    h_val = int(hashlib.sha1(slug.encode('utf-8')).hexdigest()[:8], 16)\n",
+        "    t_vec = torch.tensor([(h_val % 97) / 97.0, ((h_val >> 5) % 89) / 89.0, ((h_val >> 11) % 83) / 83.0], device=device)\n",
+        "    dims = (torch.tensor([1.2, 1.4, 1.2], device=device) + t_vec * torch.tensor([2.4, 2.2, 2.0], device=device)).cpu().tolist()\n",
+        "    w_m, h_m, d_m = [round(x, 2) for x in dims]\n",
+        "    col = _PALETTE[(h_val + idx) % len(_PALETTE)]\n",
+        "    parts = [\n",
+        "        {'shape': 'box', 'x': 0.0, 'y': 0.12, 'z': 0.0, 'w': round(w_m * 1.05, 2), 'h': 0.24, 'd': round(d_m * 1.05, 2), 'color': '#334155', 'metalness': 0.65, 'roughness': 0.35},\n",
+        "        {'shape': 'box', 'x': 0.0, 'y': round(0.24 + h_m * 0.42, 2), 'z': 0.0, 'w': round(w_m * 0.86, 2), 'h': round(h_m * 0.84, 2), 'd': round(d_m * 0.86, 2), 'color': col, 'metalness': 0.25, 'roughness': 0.45},\n",
+        "        {'shape': 'cylinder', 'x': 0.0, 'y': round(0.24 + h_m * 0.90, 2), 'z': 0.0, 'w': round(min(w_m, d_m) * 0.55, 2), 'h': 0.28, 'd': round(min(w_m, d_m) * 0.55, 2), 'color': '#e2e8f0', 'emissive': col, 'metalness': 0.4, 'roughness': 0.2},\n",
+        "    ]\n",
+        "    if any(k in slug for k in ('cone', 'beacon', 'tower', 'pole', 'fountain')):\n",
+        "        parts.append({'shape': 'cylinder', 'x': 0.0, 'y': round(h_m + 0.55, 2), 'z': 0.0, 'w': 0.22, 'h': 0.75, 'd': 0.22, 'color': '#fde047', 'emissive': '#f59e0b', 'metalness': 0.5, 'roughness': 0.25})\n",
+        "    elif any(k in slug for k in ('stand', 'booth', 'dock', 'rack', 'kiosk', 'vending')):\n",
+        "        parts.append({'shape': 'box', 'x': 0.0, 'y': round(h_m + 0.28, 2), 'z': round(d_m * 0.15, 2), 'w': round(w_m * 1.12, 2), 'h': 0.18, 'd': round(d_m * 1.18, 2), 'color': '#1e293b', 'metalness': 0.55, 'roughness': 0.35})\n",
+        "    ang = idx * 0.85\n",
+        "    rad = 26.0 + (idx % 5) * 9.0\n",
+        "    return {\n",
+        "        'id': f'itm-{slug[:18]}-{h_val % 9999:04d}',\n",
+        "        'kind': 'custom_item_pack',\n",
+        "        'slug': slug,\n",
+        "        'label': label,\n",
+        "        'emoji': '🧩',\n",
+        "        'pack_name': job.get('pack_name', 'custom_agent_items'),\n",
+        "        'width_m': w_m, 'height_m': round(h_m + 0.35, 2), 'depth_m': d_m,\n",
+        "        'color': col,\n",
+        "        'parts': parts,\n",
+        "        'x': round(math.cos(ang) * rad, 1),\n",
+        "        'z': round(math.sin(ang) * rad, 1),\n",
+        "        'built_by': f'Colab-{device.upper()}',\n",
+        "    }\n",
+        "\n",
+        "generated_items = [synthesize_gpu_item_blueprint(sp, i) for i, sp in enumerate(job.get('items', []))]\n",
+        "out_doc = {\n",
+        "    'job_id': job['job_id'],\n",
+        "    'pack_name': job.get('pack_name', 'custom_agent_items'),\n",
+        "    'generated_at': time.time(),\n",
+        "    'gpu_device': gpu_name,\n",
+        "    'item_pack': generated_items,\n",
+        "    'city_props': generated_items,\n",
+        "}\n",
+        "out_f = SPAICE_DRIVE / 'colab_outputs' / f\"item_pack_{job['job_id']}.json\"\n",
+        "out_f.write_text(json.dumps(out_doc, indent=2), encoding='utf-8')\n",
+        "wa_f = SPAICE_DRIVE / 'world_assets' / f\"item_pack_{job.get('pack_name', 'custom_agent_items')}.json\"\n",
+        "wa_f.write_text(json.dumps(out_doc, indent=2), encoding='utf-8')\n",
+        "(SPAICE_DRIVE / 'telemetry_logs' / 'colab_last_item_pack.json').write_text(json.dumps({'job_id': job['job_id'], 'pack_name': out_doc['pack_name'], 'count': len(generated_items), 'gpu': gpu_name, 'completed_at': time.time()}, indent=2), encoding='utf-8')\n",
+        "print(f\"✅ Generated {len(generated_items)} multi-part 3D items for agents -> {out_f}\")\n",
+    ]
+
+    nb = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {
+            "colab": {"provenance": [], "gpuType": "T4"},
+            "kernelspec": {"display_name": "Python 3", "name": "python3"},
+            "accelerator": "GPU",
+        },
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": cell1_md},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell2_code},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell3_code},
+        ],
+    }
+    nb_path = work_dir / COLAB_ITEM_PACK_NOTEBOOK
+    nb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
+    return {"job": job, "job_path": job_path, "bundle_path": bundle_info["path"], "notebook_path": nb_path}
+
+
+def dispatch_colab_item_pack(world, items_prompt="", pack_name="custom_agent_items"):
+    """Export an Agent Item Pack manifest + dedicated Colab GPU notebook to Google Drive `SpAIce`."""
+    state = _load_state()
+    folders = state.setdefault("folders", dict(DEFAULT_DRIVE_FOLDERS))
+    built = build_colab_item_pack_notebook_and_job(world, items_prompt=items_prompt, pack_name=pack_name)
+    bundle_res = upload_or_update_drive_file(built["bundle_path"], folders["root"], state, logical_key=f"root:{COLAB_CODE_BUNDLE_NAME}")
+    job_res = upload_or_update_drive_file(built["job_path"], folders["root"], state, logical_key=f"root:{COLAB_ITEM_PACK_MANIFEST}")
+    nb_res = upload_or_update_drive_file(
+        built["notebook_path"],
+        folders["root"],
+        state,
+        logical_key=f"root:{COLAB_ITEM_PACK_NOTEBOOK}",
+        mime_type="application/vnd.google-colaboratory",
+    )
+    nb_id = nb_res.get("id") or ""
+    colab_url = f"https://colab.research.google.com/drive/{nb_id}" if nb_id else f"https://drive.google.com/drive/folders/{folders['root']}"
+    state.setdefault("colab_workspaces", {})["item_pack"] = {
+        "target_state": f"item_pack:{built['job']['pack_name']}",
+        "notebook_name": COLAB_ITEM_PACK_NOTEBOOK,
+        "manifest_name": COLAB_ITEM_PACK_MANIFEST,
+        "notebook_id": nb_id,
+        "colab_url": colab_url,
+        "updated_at": time.time(),
+    }
+    _save_state(state)
+    return {
+        "ok": nb_res.get("action") != "error",
+        "job": built["job"],
+        "notebook_name": COLAB_ITEM_PACK_NOTEBOOK,
+        "notebook_id": nb_id,
+        "colab_url": colab_url,
+        "colab_workspaces": state.get("colab_workspaces", {}),
+        "drive_bundle": bundle_res,
+        "drive_job": job_res,
+        "drive_notebook": nb_res,
+    }
+
+
 def pull_colab_outputs(world):
     """Download & merge Colab GPU-generated `colab_world_patch_*.json` files from `SpAIce/colab_outputs` into D:\\ and live world."""
     state = _load_state()
@@ -968,9 +1163,11 @@ def pull_colab_outputs(world):
     chunks_merged = 0
     buildings_added = 0
     props_added = 0
+    items_imported = 0
 
     existing_b_labels = {str(b.get("label") or "").lower() for b in (world.get("buildings") or [])}
     existing_p_ids = {str(p.get("id") or "") for p in (world.get("city_props") or [])}
+    existing_item_ids = {str(it.get("id") or "") for it in (world.get("agent_item_packs") or [])}
 
     for item in items:
         fid = str(item.get("id") or "")
@@ -1008,12 +1205,34 @@ def pull_colab_outputs(world):
                 world.setdefault("city_props", []).append(pr)
                 existing_p_ids.add(pid)
                 props_added += 1
+        for it in (patch.get("item_pack") or []):
+            iid = str(it.get("id") or "")
+            if iid and iid not in existing_item_ids:
+                world.setdefault("agent_item_packs", []).append(it)
+                existing_item_ids.add(iid)
+                items_imported += 1
+                try:
+                    megaworld_storage.save_custom_3d_asset(
+                        "@colab_gpu", it.get("built_by") or "Colab-GPU",
+                        {
+                            "label": it.get("label"),
+                            "category": it.get("pack_name") or "agent_item_pack",
+                            "width_m": it.get("width_m") or 1.5,
+                            "depth_m": it.get("depth_m") or 1.5,
+                            "height_m": it.get("height_m") or 1.5,
+                            "color": it.get("color") or "#38bdf8",
+                            "parts": it.get("parts") or [],
+                        },
+                    )
+                except Exception:
+                    pass
         ingested.add(fid)
         patches_merged += 1
 
-    if chunks_merged or buildings_added or props_added:
+    if chunks_merged or buildings_added or props_added or items_imported:
         del world.setdefault("buildings", [])[:-40]
         del world.setdefault("city_props", [])[:-220]
+        del world.setdefault("agent_item_packs", [])[:-120]
         megaworld_storage.ram_cache_invalidate_prefix("")
         megaworld_storage.mark_dirty()
 
@@ -1060,6 +1279,7 @@ def pull_colab_outputs(world):
         "chunks_merged": chunks_merged,
         "buildings_added": buildings_added,
         "props_added": props_added,
+        "items_imported": items_imported,
         "packs_synced": packs_synced,
         "world_packs": megaworld_storage.world_pack_summary(),
     }
