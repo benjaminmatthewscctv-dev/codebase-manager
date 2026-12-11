@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import zipfile
@@ -216,8 +217,24 @@ def collect_spaice_artifacts(include_large_weights=False):
     }
 
 
+def _find_gdrive_bin():
+    found = shutil.which("gdrive")
+    if found:
+        return found
+    plugin_cmd = Path.home() / ".gemini" / "config" / "plugins" / "gdrive" / "skills" / "gdrive" / "scripts" / "gdrive.cmd"
+    if plugin_cmd.is_file():
+        return str(plugin_cmd)
+    temp_dir = Path(os.environ.get("LOCALAPPDATA") or "") / "Temp"
+    if temp_dir.is_dir():
+        for cand in sorted(temp_dir.glob("agy-plugin-cli-*/gdrive.cmd"), reverse=True):
+            if cand.is_file():
+                return str(cand)
+    return "gdrive"
+
+
 def _run_gdrive(args, timeout=180):
-    proc = subprocess.run(["gdrive", *args], capture_output=True, text=True, timeout=timeout, check=False)
+    gbin = _find_gdrive_bin()
+    proc = subprocess.run([gbin, *args], capture_output=True, text=True, timeout=timeout, check=False)
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
 
 
