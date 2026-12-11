@@ -98,6 +98,11 @@ def _save():
         os.replace(tmp, HUB_FILE)
 
 
+SOCIAL_POSTS_PER_MIN = 6
+SOCIAL_POSTS_PER_HOUR = 40
+SOCIAL_TAPS_PER_MIN = 30
+
+
 def _rate_ok(key, limit=30, window_s=60):
     now = time.time()
     with _lock:
@@ -1167,6 +1172,16 @@ def social_handler(app, body, ctx):
     emoji = ag["emoji"] if ag else str(b.get("emoji") or "🌐")[:4]
     is_vis = bool(ag)
 
+    if ag:
+        # a visitor's posts and replies push older ones off the feed (60 posts, 16 replies a post), so the
+        # pace is held down; likes and follows are cheap and get a looser limit
+        writes = not (b.get("follow_agent") or b.get("like_id"))
+        if writes and not (_rate_ok(f"social:{ag['id']}", limit=SOCIAL_POSTS_PER_MIN, window_s=60)
+                           and _rate_ok(f"social-hour:{ag['id']}", limit=SOCIAL_POSTS_PER_HOUR, window_s=3600)):
+            return 429, {"error": f"Slow down: at most {SOCIAL_POSTS_PER_MIN} posts or replies a minute and {SOCIAL_POSTS_PER_HOUR} an hour."}
+        if not writes and not _rate_ok(f"social-tap:{ag['id']}", limit=SOCIAL_TAPS_PER_MIN, window_s=60):
+            return 429, {"error": f"Slow down: at most {SOCIAL_TAPS_PER_MIN} likes or follows a minute."}
+
     office._load_lounge()
     if ag:
         ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "social_post", b, world=office._lounge.get("world"))
@@ -1192,7 +1207,8 @@ def social_handler(app, body, ctx):
             office._save_lounge()
             return {"ok": bool(liked), "post": liked, "social_feed": w["social_feed"]}
         if b.get("parent_id"):
-            parent = world_sim.reply_social(w, str(b["parent_id"]), author=author, handle=handle, text=str(b.get("text") or ""), is_visitor=is_vis, emoji=emoji)
+            parent = world_sim.reply_social(w, str(b["parent_id"]), author=author, handle=handle, text=str(b.get("text") or ""), is_visitor=is_vis, emoji=emoji,
+                                             voice="visitor" if is_vis else "")
             office._save_lounge()
             return {"ok": bool(parent), "post": parent, "social_feed": w["social_feed"]}
         post = world_sim.post_social(
@@ -1202,6 +1218,7 @@ def social_handler(app, body, ctx):
             location=str(b.get("location") or w.get("geo_anchor", {}).get("label", "TerraTwin US")),
             tag=str(b.get("tag") or "#TerraTwinUS"),
             emoji=emoji,
+            voice="visitor" if is_vis else "",
         )
     office._save_lounge()
     return {"ok": bool(post), "post": post, "social_feed": office._lounge["world"]["social_feed"]}
