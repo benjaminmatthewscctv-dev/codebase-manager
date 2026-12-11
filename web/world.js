@@ -375,7 +375,7 @@
     impactGroup: null, impactPool: [], impactBanner: null,
     camShake: 0, impactFlash: 0, playerKnockTimer: 0, playerKnockVx: 0, playerKnockVz: 0,
     collisionLog: [], damageMap: {}, lastCollisionSyncMs: 0,
-    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], awareness: {},
+    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], trafficNet: { lanes: [], cells: null }, trafficGroup: null, awareness: {},
     sentinelCourt: { venue: {}, waiting_docket: [], recent_verdicts: [], stats: {} },
     sentinelJail: { venue: {}, active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} },
     featureSwitches: { switches: [], pending_requests: [], counts: {} },
@@ -637,6 +637,300 @@
     CBM.toast('🔧 Repaired all vehicles, roadside props & agent health to 100%!');
   }
 
+  // ---------------------------------------------------------------- Street traffic
+  // The rules a moving car keeps:
+  //  * it drives in the right-hand lane of the way it is going, never down the middle of the road;
+  //  * the roads of the loaded chunks are joined into one network: where a road ends on, crosses or runs on into
+  //    another, a car can go from one to the other. At the end of a road it goes on to a road that carries on
+  //    from there (mostly straight on, sometimes a turn); passing a side road it now and then turns off;
+  //    only where nothing leads on (a dead end, or the edge of what is loaded) does it turn round;
+  //  * a chunk's cars start spread along its roads, facing either way, at places worked out from each road's own
+  //    name: none sets off from the first point of its road, and the same chunk starts the same way every time;
+  //  * a car slows for the one in front of it and keeps its distance, and at a crossing it lets the car that
+  //    is already crossing ahead of it go by.
+  function textHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
+    return (h >>> 0) / 4294967296;
+  }
+  const TRAFFIC_PAINTS = ['#e2e8f0', '#1e293b', '#b91c1c', '#1d4ed8', '#f59e0b', '#15803d', '#64748b', '#f8fafc', '#7c3aed', '#0f766e'];
+  const TRAFFIC_CLASSES = ['electric_sedan', 'offroad_suv', 'pickup_truck', 'gt_coupe', 'cargo_van', 'electric_sedan', 'offroad_suv'];
+  const TRAFFIC_MAX = 160;            // moving cars in the whole loaded world
+  const TRAFFIC_PER_CHUNK = 12;       // moving cars one chunk starts with
+  // the roads cars drive on: [speed in m/s, metres of road to a car]
+  const TRAFFIC_ROADS = {
+    motorway: [16.0, 100], trunk: [14.5, 100], primary: [12.5, 110], secondary: [10.5, 150], tertiary: [9.5, 150],
+    unclassified: [8.5, 220], residential: [7.5, 220], living_street: [4.5, 420], service: [4.5, 420],
+  };
+  const TRAFFIC_JOIN_M = 3.5;         // road points this close are one junction
+
+  function clipLineToBox(pts, x0, z0, x1, z1) {
+    // -> the longest part of a line that lies inside a box, its ends cut on the box's edge
+    const runs = [];
+    let run = null;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const ax = pts[i][0], az = pts[i][1], dx = pts[i + 1][0] - ax, dz = pts[i + 1][1] - az;
+      let t0 = 0, t1 = 1, inside = true;
+      const edges = [[-dx, ax - x0], [dx, x1 - ax], [-dz, az - z0], [dz, z1 - az]];
+      for (let e = 0; e < 4 && inside; e++) {
+        const p = edges[e][0], q = edges[e][1];
+        if (p === 0) { if (q < 0) inside = false; continue; }
+        const r = q / p;
+        if (p < 0) { if (r > t1) inside = false; else if (r > t0) t0 = r; }
+        else if (r < t0) inside = false; else if (r < t1) t1 = r;
+      }
+      if (!inside || t1 - t0 <= 1e-9) { run = null; continue; }
+      if (!run || t0 > 0) { run = [[ax + dx * t0, az + dz * t0]]; runs.push(run); }
+      run.push([ax + dx * t1, az + dz * t1]);
+      if (t1 < 1) run = null;
+    }
+    const len = (r) => r.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - r[i - 1][0], p[1] - r[i - 1][1]) : 0), 0);
+    return runs.reduce((best, r) => (len(r) > len(best) ? r : best), []);
+  }
+
+  function measureLane(lane) {
+    const pts = lane.pts, cum = [0];
+    let x0 = pts[0][0], x1 = x0, z0 = pts[0][1], z1 = z0;
+    for (let i = 1; i < pts.length; i++) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+      x0 = Math.min(x0, pts[i][0]); x1 = Math.max(x1, pts[i][0]); z0 = Math.min(z0, pts[i][1]); z1 = Math.max(z1, pts[i][1]);
+    }
+    lane.cum = cum; lane.total = cum[cum.length - 1]; lane.box = [x0, z0, x1, z1]; lane.exits = null;
+    return lane;
+  }
+
+  function trafficLaneOf(chunk, road) {
+    // -> the lane cars drive along for one road of a chunk, or null when cars do not drive on it
+    const hw = String(road.highway || 'residential').replace(/_link$/, '');
+    const kind = TRAFFIC_ROADS[hw];
+    if (!kind) return null;
+    let pts = (road.points || [])
+      .filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+      .map((p) => [Number(p[0]), Number(p[1])]);
+    if (!String(chunk.source || '').startsWith('world_pack:')) {
+      // A road fetched live runs on past the chunk, where the next chunk has it too: each keeps the part inside
+      // its own square. (A pack's roads are already cut to its cells, piece joined to piece.)
+      const size = Number(chunk.size_m) || 320, half = size / 2;
+      const cx = chunk.center ? Number(chunk.center.x) : (Number(chunk.ix) || 0) * size;
+      const cz = chunk.center ? Number(chunk.center.z) : (Number(chunk.iz) || 0) * size;
+      pts = clipLineToBox(pts, cx - half, cz - half, cx + half, cz + half);
+    }
+    const kept = [];
+    pts.forEach((p) => { if (!kept.length || Math.hypot(p[0] - kept[kept.length - 1][0], p[1] - kept[kept.length - 1][1]) > 0.05) kept.push(p); });
+    if (kept.length < 2) return null;
+    const width = Math.max(5.5, Number(road.width_m) || 9.0);
+    const lanesEachWay = width >= 13 ? 2 : 1;
+    const way = String(road.name || '') || String(road.id).replace(/\.\d+$/, '');
+    const lane = measureLane({
+      id: `${chunk.chunk_key}_${road.id}`, chunkKey: chunk.chunk_key, pts: kept, hw, width, lanesEachWay,
+      laneW: width / (lanesEachWay * 2), speed: kind[0] * (0.88 + 0.24 * textHash(way + 'v')), gap: kind[1],
+    });
+    return lane.total >= 12 ? lane : null;
+  }
+
+  function laneAddPoints(lane, dists) {
+    // puts a point on a lane at each distance along it (unless one is there already): a place a car can turn at
+    let added = false;
+    dists.slice().sort((a, b) => a - b).forEach((d) => {
+      const cum = lane.cum;
+      if (d < 1.0 || d > lane.total - 1.0) return;
+      let i = 0;
+      while (i < cum.length - 2 && cum[i + 1] < d) i++;
+      if (d - cum[i] < 1.0 || cum[i + 1] - d < 1.0) return;
+      const f = (d - cum[i]) / (cum[i + 1] - cum[i]);
+      const a = lane.pts[i], b = lane.pts[i + 1];
+      lane.pts.splice(i + 1, 0, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+      cum.splice(i + 1, 0, d);
+      added = true;
+    });
+    if (added) lane.exits = null;
+  }
+
+  function lanesMeet(a, b) {
+    // -> [distances along a, distances along b] where two lanes cross, or where the end of one lies on the other
+    const da = [], db = [];
+    const pad = TRAFFIC_JOIN_M;
+    if (a.box[0] > b.box[2] + pad || b.box[0] > a.box[2] + pad || a.box[1] > b.box[3] + pad || b.box[1] > a.box[3] + pad) return [da, db];
+    for (let i = 0; i + 1 < a.pts.length; i++) {
+      const p = a.pts[i], rx = a.pts[i + 1][0] - p[0], rz = a.pts[i + 1][1] - p[1];
+      for (let j = 0; j + 1 < b.pts.length; j++) {
+        const q = b.pts[j], sx = b.pts[j + 1][0] - q[0], sz = b.pts[j + 1][1] - q[1];
+        const cross = rx * sz - rz * sx;
+        if (Math.abs(cross) < 1e-9) continue;
+        const t = ((q[0] - p[0]) * sz - (q[1] - p[1]) * sx) / cross;
+        const u = ((q[0] - p[0]) * rz - (q[1] - p[1]) * rx) / cross;
+        if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+        da.push(a.cum[i] + t * (a.cum[i + 1] - a.cum[i]));
+        db.push(b.cum[j] + u * (b.cum[j + 1] - b.cum[j]));
+      }
+    }
+    const endOn = (from, onto, out) => {
+      [from.pts[0], from.pts[from.pts.length - 1]].forEach((e) => {
+        let best = pad, at = -1;
+        for (let j = 0; j + 1 < onto.pts.length; j++) {
+          const q = onto.pts[j], sx = onto.pts[j + 1][0] - q[0], sz = onto.pts[j + 1][1] - q[1];
+          const len2 = sx * sx + sz * sz;
+          if (len2 < 1e-9) continue;
+          const f = Math.max(0, Math.min(1, ((e[0] - q[0]) * sx + (e[1] - q[1]) * sz) / len2));
+          const d = Math.hypot(e[0] - (q[0] + sx * f), e[1] - (q[1] + sz * f));
+          if (d < best) { best = d; at = onto.cum[j] + f * (onto.cum[j + 1] - onto.cum[j]); }
+        }
+        if (at >= 0) out.push(at);
+      });
+    };
+    endOn(a, b, db); endOn(b, a, da);
+    return [da, db];
+  }
+
+  function trafficAddLane(net, lane) {
+    // adds a road to the network; where it meets a road already there, both get a point at the meeting place
+    const mine = [];
+    net.lanes.forEach((other) => {
+      const met = lanesMeet(lane, other);
+      if (met[0].length) mine.push(...met[0]);
+      if (met[1].length) laneAddPoints(other, met[1]);
+    });
+    laneAddPoints(lane, mine);
+    net.lanes.push(lane);
+    net.cells = null;
+  }
+
+  function trafficCells(net) {
+    if (net.cells) return net.cells;
+    const cells = new Map();
+    net.lanes.forEach((lane) => {
+      lane.exits = null;
+      lane.pts.forEach((p, i) => {
+        const key = `${Math.floor(p[0] / 8)}_${Math.floor(p[1] / 8)}`;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push({ lane, i });
+      });
+    });
+    net.cells = cells;
+    return cells;
+  }
+
+  function trafficExits(net, lane, i) {
+    // -> the ways on from point i of a lane onto the other lanes that pass there: [{lane, d, dir, hx, hz}]
+    const cells = trafficCells(net);
+    if (!lane.exits) lane.exits = [];
+    if (lane.exits[i]) return lane.exits[i];
+    const p = lane.pts[i], out = [];
+    const gx = Math.floor(p[0] / 8), gz = Math.floor(p[1] / 8);
+    for (let ax = gx - 1; ax <= gx + 1; ax++) for (let az = gz - 1; az <= gz + 1; az++) {
+      (cells.get(`${ax}_${az}`) || []).forEach((v) => {
+        const o = v.lane, j = v.i;
+        if (o === lane || Math.hypot(o.pts[j][0] - p[0], o.pts[j][1] - p[1]) > TRAFFIC_JOIN_M) return;
+        [[1, j, j + 1], [-1, j, j - 1]].forEach(([dir, from, to]) => {
+          if (to < 0 || to >= o.pts.length) return;
+          const len = Math.abs(o.cum[to] - o.cum[from]) || 1;
+          out.push({ lane: o, d: o.cum[j], dir, hx: (o.pts[to][0] - o.pts[from][0]) / len, hz: (o.pts[to][1] - o.pts[from][1]) / len });
+        });
+      });
+    }
+    lane.exits[i] = out;
+    return out;
+  }
+
+  function trafficPose(car) {
+    // -> where a car is (in the right-hand lane of the way it is going) and the way it faces
+    const lane = car.lane, cum = lane.cum, pts = lane.pts;
+    const d = Math.max(0, Math.min(lane.total, car.d));
+    let i = car.segHint || 0;
+    if (i > cum.length - 2 || cum[i] > d || cum[i + 1] < d) { i = 0; while (i < cum.length - 2 && cum[i + 1] < d) i++; }
+    car.segHint = i;
+    const segLen = Math.max(0.01, cum[i + 1] - cum[i]);
+    const f = (d - cum[i]) / segLen;
+    const ux = ((pts[i + 1][0] - pts[i][0]) / segLen) * car.dir, uz = ((pts[i + 1][1] - pts[i][1]) / segLen) * car.dir;
+    const side = lane.laneW * (0.5 + Math.min(car.laneIdx || 0, lane.lanesEachWay - 1));
+    // x is east and z is south, so the right of the way (ux, uz) is (-uz, ux)
+    const bx = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f - uz * side, bz = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f + ux * side;
+    return { x: bx + (car.ox || 0), z: bz + (car.oz || 0), bx, bz, hx: ux, hz: uz, yaw: Math.atan2(ux, uz) };
+  }
+
+  function trafficStep(net, car, dist, rand) {
+    // moves a car `dist` metres on: along its lane, and at a junction onto the road it takes from there
+    const lane = car.lane, cum = lane.cum, last = cum.length - 1;
+    let next;                                                   // the point of the lane the car comes to next
+    if (car.dir > 0) { next = 1; while (next < last && cum[next] <= car.d + 1e-6) next++; }
+    else { next = last - 1; while (next > 0 && cum[next] >= car.d - 1e-6) next--; }
+    const nd = car.d + car.dir * dist;
+    if ((cum[next] - nd) * car.dir > 0) { car.d = nd; return; }  // not there yet
+    const atEnd = next === 0 || next === last;
+    const was = trafficPose(car);
+    const ways = trafficExits(net, lane, next).filter((w) => w.hx * was.hx + w.hz * was.hz > -0.5);   // never back the way it came
+    let take = null;
+    if (ways.length && (atEnd || rand() < 0.22)) {
+      // at the end of a road: mostly straight on; passing a side road: only ever a turn (straight on is its own lane)
+      const weight = ways.map((w) => { const on = w.hx * was.hx + w.hz * was.hz; return atEnd ? (on > 0.8 ? 4 : 1) : (on > 0.9 ? 0 : 1); });
+      let pick = rand() * weight.reduce((s, w) => s + w, 0);
+      for (let k = 0; k < ways.length; k++) { pick -= weight[k]; if (weight[k] > 0 && pick <= 0) { take = ways[k]; break; } }
+    }
+    if (take) { car.lane = take.lane; car.d = take.d; car.dir = take.dir; car.turns = (car.turns || 0) + 1; }
+    else if (atEnd) { car.d = cum[next]; car.dir = -car.dir; car.turnsBack = (car.turnsBack || 0) + 1; }   // nothing leads on: turn round
+    else { car.d = nd; return; }
+    car.segHint = 0; car.ox = 0; car.oz = 0;
+    const now = trafficPose(car);
+    car.ox = was.x - now.x; car.oz = was.z - now.z;             // it swings across to its new lane, it does not jump there
+  }
+
+  function trafficRoomAhead(car, others) {
+    // -> 1 when the way is clear, down to 0 when the car must stop: for the car in front of it going its way, or
+    //    for one crossing just ahead that goes first (the lower id goes first, so no two wait for each other)
+    let room = 1;
+    for (let i = 0; i < others.length; i++) {
+      const o = others[i];
+      if (o === car || o.px === undefined) continue;
+      const dx = o.px - car.px, dz = o.pz - car.pz;
+      if (Math.abs(dx) > 16 || Math.abs(dz) > 16) continue;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 16 || dist < 0.01 || dx * car.hx + dz * car.hz < dist * 0.62) continue;     // not ahead
+      const along = car.hx * o.hx + car.hz * o.hz;
+      if (along > 0.5) room = Math.min(room, Math.max(0, (dist - 6.5) / 9));
+      else if (along > -0.5 && dist < 11 && o.id < car.id) room = 0;
+    }
+    return room;
+  }
+
+  function trafficDrive(net, car, others, dt, rand) {
+    // one frame of a car: its speed for the room it has, then on along the network
+    let room = trafficRoomAhead(car, others);
+    car.held = room < 0.05 ? (car.held || 0) + dt : 0;
+    if (car.held > 6) { room = 0.5; if (car.held > 7.5) car.held = 0; }      // nobody waits for ever
+    const want = car.lane.speed * (car.pace || 1) * room;
+    car.speed += Math.max(-9 * dt, Math.min(3.5 * dt, want - car.speed));
+    if (car.speed > 0.01) trafficStep(net, car, car.speed * dt, rand);
+    const ease = Math.exp(-dt * 2.2);
+    car.ox = (car.ox || 0) * ease; car.oz = (car.oz || 0) * ease;
+    const pose = trafficPose(car);
+    car.px = pose.x; car.pz = pose.z; car.hx = pose.hx; car.hz = pose.hz;
+    return pose;
+  }
+
+  function planChunkTraffic(lanes, room) {
+    // -> the cars a chunk starts with, without their meshes: spread along its roads, facing either way
+    const cars = [];
+    lanes.forEach((lane) => {
+      const count = Math.floor(lane.total / lane.gap + textHash(lane.id + 'n'));
+      for (let k = 0; k < count; k++) {
+        const id = `${lane.id}#${k}`;
+        const car = {
+          id, lane, d: ((k + 0.15 + 0.7 * textHash(id + 'p')) / count) * lane.total, dir: textHash(id + 'd') < 0.5 ? 1 : -1,
+          laneIdx: Math.floor(textHash(id + 'l') * 2), pace: 0.94 + 0.12 * textHash(id + 's'), speed: lane.speed, held: 0, ox: 0, oz: 0,
+          rank: textHash(id + 'r'), home: lane.chunkKey,
+          classId: textHash(id + 'k') < 0.04 ? 'police_cruiser' : TRAFFIC_CLASSES[Math.floor(textHash(id + 'c') * TRAFFIC_CLASSES.length)],
+          color: TRAFFIC_PAINTS[Math.floor(textHash(id + 'h') * TRAFFIC_PAINTS.length)],
+        };
+        const pose = trafficPose(car);
+        car.px = pose.x; car.pz = pose.z; car.hx = pose.hx; car.hz = pose.hz; car.yaw = pose.yaw;
+        cars.push(car);
+      }
+    });
+    cars.sort((a, b) => a.rank - b.rank);                       // when a chunk has more than it may start with, which stay is chance
+    return cars.slice(0, Math.max(0, Math.min(TRAFFIC_PER_CHUNK, room)));
+  }
+
   function buildVehicleMesh(hexColor, isPolice, classId) {
     const g = new THREE.Group();
     const cls = classId || (isPolice ? 'police_cruiser' : 'electric_sedan');
@@ -875,6 +1169,122 @@
     return Math.round(((frontY - rearY) / (sp * 2.0)) * 100);
   }
 
+  // ---------------------------------------------------------------- Water
+  // The rules of water (the manager keeps the same ones, `cbm/earth_stream.py` above `waterway_width_m`):
+  //  * a lake, pond or pool is an outline (a zone of kind "water"); a river, canal or stream is a line with a width;
+  //  * water lies level, in a bed: the ground under it is lowered and the surface is drawn at the shore's height;
+  //  * where the ground and the streets are both made up, the floor of each valley holds water (a pond or a
+  //    creek): a level sheet just over the floor, which roads cross as causeways. Never within 230 m of the
+  //    anchor: the plaza and the built core.
+  const MADE_UP_WATER_CLEAR_M = 230;
+  const WATER_COLOR = '#0b74b8';
+
+  function pointInRing(x, z, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i][0], zi = pts[i][1], xj = pts[j][0], zj = pts[j][1];
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  function distToLine(x, z, pts) {
+    let best = Infinity;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const ax = pts[i][0], az = pts[i][1], sx = pts[i + 1][0] - ax, sz = pts[i + 1][1] - az;
+      const len2 = sx * sx + sz * sz;
+      const f = len2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / len2));
+      best = Math.min(best, Math.hypot(x - (ax + sx * f), z - (az + sz * f)));
+    }
+    return best;
+  }
+
+  function boxOf(pts, pad) {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    pts.forEach((q) => { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); z0 = Math.min(z0, q[1]); z1 = Math.max(z1, q[1]); });
+    return [x0 - pad, z0 - pad, x1 + pad, z1 + pad];
+  }
+
+  function madeUpWaterAt(wx, wz, groundY, tp) {
+    // true where made-up ground lies at its lowest: the floor of a valley (`made_up_water_at` on the manager)
+    if ((Number(tp.amp) || 0) <= 0.01 || Math.hypot(wx, wz) < MADE_UP_WATER_CLEAR_M) return false;
+    return groundY <= (Number.isFinite(Number(tp.min_y_m)) ? Number(tp.min_y_m) : -1.5) + 0.011;
+  }
+
+  function chunkWaterBed(chunk) {
+    // -> a function saying how far the ground is lowered at a point because it is under a lake or a river, or null
+    //    when the chunk has neither. A point on the chunk's edge keeps its height, so that the ground of two
+    //    chunks always meets.
+    const lakes = (chunk.zones || []).filter((z) => z.kind === 'water' && (z.points || []).length >= 3)
+      .map((z) => ({ pts: z.points, box: boxOf(z.points, 0) }));
+    const rivers = (chunk.waterways || []).filter((w) => (w.points || []).length >= 2 && (Number(w.width_m) || 4) >= 14)
+      .map((w) => { const half = (Number(w.width_m) || 4) / 2 - 2; return { pts: w.points, half, box: boxOf(w.points, half) }; });
+    if (!lakes.length && !rivers.length) return null;
+    const within = (b, x, z) => x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3];
+    return (wx, wz, groundY, onEdge) => {
+      if (onEdge) return 0;
+      for (let i = 0; i < lakes.length; i++) if (within(lakes[i].box, wx, wz) && pointInRing(wx, wz, lakes[i].pts)) return 1.0;
+      for (let i = 0; i < rivers.length; i++) if (within(rivers[i].box, wx, wz) && distToLine(wx, wz, rivers[i].pts) <= rivers[i].half) return 0.7;
+      return 0;
+    };
+  }
+
+  function waterMaterial() {
+    // drawn a hair nearer than it lies, so that water just over the ground never flickers with it
+    return new THREE.MeshStandardMaterial({
+      color: WATER_COLOR, roughness: 0.14, metalness: 0.58, envMapIntensity: 1.3,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+    });
+  }
+
+  function lakeLevel(chunk, zn) {
+    // The height a lake's surface lies at: the lowest point of its shore in this chunk. Every chunk that draws the
+    // same lake uses the level the first one found, so the surface is one level sheet.
+    if (!world.waterLevels) world.waterLevels = {};
+    if (typeof world.waterLevels[zn.id] === 'number') return world.waterLevels[zn.id];
+    const size = Number(chunk.size_m) || 320, half = size / 2;
+    const cx = Number(chunk.center && chunk.center.x) || 0, cz = Number(chunk.center && chunk.center.z) || 0;
+    let shore = zn.points.filter((q) => Math.abs(q[0] - cx) <= half && Math.abs(q[1] - cz) <= half);
+    if (!shore.length) shore = pointInRing(cx, cz, zn.points) ? [[cx, cz]] : zn.points;
+    const level = Math.min(...shore.map((q) => getTerrainHeight(q[0], q[1]))) + 0.08;
+    if (zn.id) world.waterLevels[zn.id] = level;
+    return level;
+  }
+
+  function buildWaterwayMesh(ww) {
+    // A river, canal or stream: a ribbon of water along its line, lying on the ground it runs over.
+    const pts = (ww.points || []).filter((q) => Array.isArray(q) && Number.isFinite(Number(q[0])) && Number.isFinite(Number(q[1])));
+    if (pts.length < 2) return null;
+    const half = Math.max(1.2, (Number(ww.width_m) || 4) / 2);
+    const line = [];                                      // a point at least every 10 m, so the ribbon follows the ground
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      const steps = Math.max(1, Math.ceil(len / 10));
+      for (let k = 0; k < steps; k++) line.push([pts[i][0] + ((pts[i + 1][0] - pts[i][0]) * k) / steps, pts[i][1] + ((pts[i + 1][1] - pts[i][1]) * k) / steps]);
+    }
+    line.push(pts[pts.length - 1]);
+    const verts = [], idx = [];
+    line.forEach((q, i) => {
+      const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = -(b[1] - a[1]) / len, nz = (b[0] - a[0]) / len;
+      const lx = q[0] + nx * half, lz = q[1] + nz * half, rx = q[0] - nx * half, rz = q[1] - nz * half;
+      // water lies level from bank to bank: both edges at the higher of the ground on either side
+      const y = Math.max(getTerrainHeight(lx, lz), getTerrainHeight(rx, rz), getTerrainHeight(q[0], q[1])) + 0.07;
+      verts.push(lx, y, lz, rx, y, rz);
+      if (i > 0) { const o = (i - 1) * 2; idx.push(o, o + 1, o + 2, o + 1, o + 3, o + 2); }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = waterMaterial();
+    mat.side = THREE.DoubleSide;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
   function buildChunkTerrainMesh(chunk, biome) {
     const subs = world.deliveryMode === 'fast' ? 20 : 32;
     const size = Number(chunk.size_m) || 320;
@@ -888,6 +1298,18 @@
         subs: chunk.elevation.heights.length - 1,
         heights: chunk.elevation.heights,
       };
+      // The ground here has just changed to the real one: props and agent buildings standing on it were set
+      // on the old ground, so they are built again (once, after the chunks that arrive together).
+      const half = size * 0.5;
+      const onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= half && Math.abs((Number(o.z) || 0) - cz) <= half;
+      if ((world.cityProps || []).some(onIt) || (world.buildings || []).some(onIt)) {
+        clearTimeout(world._groundReseatTimer);
+        world._groundReseatTimer = setTimeout(() => {
+          world.dynamicSig = '';
+          world.propsSig = '';
+          rebuildDynamicSceneObjects();
+        }, 500);
+      }
     }
     const geo = new THREE.PlaneGeometry(size, size, subs, subs);
     geo.rotateX(-Math.PI / 2);
@@ -905,11 +1327,20 @@
     const rockThresh = Number(tp.rock_slope_thresh) || 0.28;
     const snowY = Number(tp.snowline_y_m) || 999.0;
 
+    const bed = chunkWaterBed(chunk);
+    const edge = size * 0.5 - 0.01;
+    const madeUp = !(world.demChunks && world.demChunks[chunk.chunk_key]) && String(chunk.source || '').startsWith('us_');
+    const wetAt = madeUp ? new Uint8Array(count) : null;      // which points of the ground lie on a made-up valley floor
+    let madeUpWater = false;
+    const bedCol = new THREE.Color('#5b6f5a');
+
     for (let i = 0; i < count; i++) {
       const wx = cx + pos.getX(i);
       const wz = cz + pos.getZ(i);
       const wy = getTerrainHeight(wx, wz);
-      pos.setY(i, wy);
+      const drop = bed ? bed(wx, wz, wy, Math.abs(pos.getX(i)) >= edge || Math.abs(pos.getZ(i)) >= edge) : 0;
+      if (madeUp && madeUpWaterAt(wx, wz, wy, tp)) { wetAt[i] = 1; madeUpWater = true; }
+      pos.setY(i, wy - drop);
 
       // Estimate local slope & normalized altitude for natural landscape shading
       const gx = (getTerrainHeight(wx + 4.5, wz) - wy) / 4.5;
@@ -930,6 +1361,7 @@
         const sBlend = Math.min(0.96, (wy - snowY) / 9.0);
         work.lerp(cSnow, sBlend);
       }
+      if (drop > 0) work.copy(bedCol);
       // Subtle brightening so multiplied biome detail texture stays vibrant
       colors[i * 3] = Math.min(1, work.r * 1.32);
       colors[i * 3 + 1] = Math.min(1, work.g * 1.32);
@@ -948,6 +1380,26 @@
     const tMesh = new THREE.Mesh(geo, mat);
     tMesh.position.set(cx, 0, cz);
     tMesh.receiveShadow = true;
+    if (madeUpWater) {
+      // The water of the made-up valley floors in this chunk: a level sheet just over the floor, laid over every
+      // square of the ground that has a corner on the floor, and covered by the ground wherever that rises from it.
+      // The same level in every chunk, so a pond runs on from one to the next.
+      const level = (Number.isFinite(Number(tp.min_y_m)) ? Number(tp.min_y_m) : -1.5) + 0.06;
+      const row = subs + 1, verts = [];
+      for (let r = 0; r < subs; r++) for (let c = 0; c < subs; c++) {
+        const i00 = r * row + c, i10 = i00 + 1, i01 = i00 + row, i11 = i01 + 1;
+        if (!(wetAt[i00] || wetAt[i10] || wetAt[i01] || wetAt[i11])) continue;
+        [i00, i01, i10, i10, i01, i11].forEach((i) => verts.push(pos.getX(i), level, pos.getZ(i)));
+      }
+      const sheetGeo = new THREE.BufferGeometry();
+      sheetGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      sheetGeo.computeVertexNormals();
+      const sheet = new THREE.Mesh(sheetGeo, waterMaterial());
+      sheet.receiveShadow = true;
+      tMesh.add(sheet);
+      if (!world.madeUpWaterSquares) world.madeUpWaterSquares = {};
+      world.madeUpWaterSquares[chunk.chunk_key] = verts.length / 18;
+    }
     return tMesh;
   }
 
@@ -1060,8 +1512,11 @@
       sign.position.set(0, 7.4, 0.34); g.add(sign);
     } else if (Array.isArray(p.parts) && p.parts.length) {
       for (const pt of p.parts) {
-        const sz = Array.isArray(pt.size) ? pt.size : [1.0, 1.0, 1.0];
-        const pos = Array.isArray(pt.pos) ? pt.pos : [0, sz[1] * 0.5, 0];
+        // A part gives its size and place either as lists (`size`, `pos`) or, as the Colab item packs and the
+        // custom 3D asset vault do, as w/h/d and x/y/z, with y the height of its middle above the ground.
+        const num = (v, dflt) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : dflt);
+        const sz = Array.isArray(pt.size) ? pt.size : [num(pt.w, 1.0), num(pt.h, 1.0), num(pt.d, num(pt.w, 1.0))];
+        const pos = Array.isArray(pt.pos) ? pt.pos : [num(pt.x, 0), num(pt.y, sz[1] * 0.5), num(pt.z, 0)];
         const geom = pt.shape === 'cylinder'
           ? new THREE.CylinderGeometry(Math.max(0.05, sz[0] * 0.5), Math.max(0.05, (sz[2] || sz[0]) * 0.5), Math.max(0.08, sz[1]), 12)
           : new THREE.BoxGeometry(Math.max(0.06, sz[0]), Math.max(0.06, sz[1]), Math.max(0.06, sz[2] || sz[0]));
@@ -1738,7 +2193,15 @@
     if (world.demChunks) delete world.demChunks[chunkKey];
     world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
-    world.chunkTraffic = (world.chunkTraffic || []).filter((t) => !String(t.id).startsWith(chunkKey + '_'));
+    if (world.madeUpWaterSquares) delete world.madeUpWaterSquares[chunkKey];
+    // Its roads leave the network, and so do the cars that are on them at that moment.
+    world.trafficNet.lanes = world.trafficNet.lanes.filter((l) => l.chunkKey !== chunkKey);
+    world.trafficNet.cells = null;
+    world.chunkTraffic = (world.chunkTraffic || []).filter((t) => {
+      if (t.lane && t.lane.chunkKey !== chunkKey) return true;
+      if (t.mesh && t.mesh.parent) t.mesh.parent.remove(t.mesh);
+      return false;
+    });
   }
 
   function drapeChunkAerialTiles(chunk) {
@@ -2179,7 +2642,7 @@
       let avgX = 0, avgZ = 0;
       pts.forEach((p) => { avgX += p[0]; avgZ += p[1]; });
       avgX /= pts.length; avgZ /= pts.length;
-      const zy = zn.kind === 'water' ? Math.min(0.18, getTerrainHeight(avgX, avgZ) + 0.08) : (getTerrainHeight(avgX, avgZ) + 0.08);
+      const zy = zn.kind === 'water' ? lakeLevel(chunk, zn) : (getTerrainHeight(avgX, avgZ) + 0.08);
       const zShape = new THREE.Shape();
       zShape.moveTo(pts[0][0], -pts[0][1]);
       for (let i = 1; i < pts.length; i++) zShape.lineTo(pts[i][0], -pts[i][1]);
@@ -2187,7 +2650,7 @@
       const zMesh = new THREE.Mesh(
         new THREE.ShapeGeometry(zShape),
         new THREE.MeshStandardMaterial({
-          color: zn.kind === 'water' ? '#0284c7' : (biome.ground_secondary || '#2f853a'),
+          color: zn.kind === 'water' ? WATER_COLOR : (biome.ground_secondary || '#2f853a'),
           roughness: zn.kind === 'water' ? 0.14 : 0.88,
           metalness: zn.kind === 'water' ? 0.58 : 0.04,
         })
@@ -2195,6 +2658,12 @@
       zMesh.rotation.x = -Math.PI / 2;
       zMesh.position.y = zy;
       grp.add(zMesh);
+    });
+
+    // Rivers, canals & streams (the rules of water are set out above `pointInRing`)
+    (chunk.waterways || []).forEach((ww) => {
+      const wMesh = buildWaterwayMesh(ww);
+      if (wMesh) grp.add(wMesh);
     });
 
     // True 3D Hillside-Conforming Roads with Concrete Sidewalk Curbs, Asphalt Carriageway & Center Striping!
@@ -2340,17 +2809,24 @@
       world.streamedCars.push({ id: cid, label: pc.label || 'Street Vehicle', color: pc.color, x: pc.x, z: pc.z, yaw: yawRad, class_id: pc.class_id, mesh: cm });
     });
 
-    // Live Moving 3D Traffic Vehicles Following Real Streamed OSM Road Polylines & 3D Hills!
-    (chunk.traffic_lanes || []).forEach((ln) => {
-      const tid = `${chunk.chunk_key}_${ln.id}`;
-      if (world.chunkTraffic.some((t) => t.id === tid) || (ln.points || []).length < 2) return;
-      const tm = buildVehicleMesh(ln.color || '#e2e8f0', ln.vehicle_class === 'police_cruiser', ln.vehicle_class);
-      tm.rotation.order = 'YXZ';
-      const x0 = ln.points[0][0], z0 = ln.points[0][1];
-      tm.position.set(x0, getTerrainHeight(x0, z0) + 0.10, z0);
-      grp.add(tm);
-      world.chunkTraffic.push({ id: tid, points: ln.points, seg: 0, dist: 0, dir: 1, speed: Number(ln.speed_mps) || 10.0, mesh: tm });
-    });
+    // Live moving traffic on the chunk's roads (the rules these cars keep are set out above `textHash`)
+    if (!world.trafficNet.lanes.some((l) => l.chunkKey === chunk.chunk_key)) {
+      if (!world.trafficGroup || world.trafficGroup.parent !== world.earthGroup) {
+        world.trafficGroup = new THREE.Group();
+        world.earthGroup.add(world.trafficGroup);
+      }
+      const lanes = (chunk.roads || []).map((rd) => trafficLaneOf(chunk, rd)).filter(Boolean);
+      lanes.forEach((lane) => trafficAddLane(world.trafficNet, lane));
+      planChunkTraffic(lanes, TRAFFIC_MAX - world.chunkTraffic.length).forEach((car) => {
+        const tm = buildVehicleMesh(car.color, car.classId === 'police_cruiser', car.classId);
+        tm.rotation.order = 'YXZ';
+        tm.position.set(car.px, getTerrainHeight(car.px, car.pz) + 0.10, car.pz);
+        tm.rotation.set(0, car.yaw, 0);
+        world.trafficGroup.add(tm);
+        car.mesh = tm;
+        world.chunkTraffic.push(car);
+      });
+    }
 
     // Walk-In 1:1 User Real-Life Address Homes (with Pitched Roof, Driveway, Mailbox, Optional Pool & Driveway 3D Car!)
     (chunk.real_homes || []).forEach((hm) => {
@@ -2424,6 +2900,10 @@
     world.streamedRealHomes = [];
     world.streamedCars = [];
     world.chunkTraffic = [];
+    world.waterLevels = {};
+    world.madeUpWaterSquares = {};
+    world.trafficNet = { lanes: [], cells: null };
+    world.trafficGroup = null;
     world.earthStreamKey = '';
     if (world.earthGroup) { while (world.earthGroup.children.length) world.earthGroup.remove(world.earthGroup.children[0]); }
     if (world.aerialGroup) { while (world.aerialGroup.children.length) world.aerialGroup.remove(world.aerialGroup.children[0]); }
@@ -4901,22 +5381,21 @@
 
     // Animate 3D Traffic Vehicles Driving Along Real Streamed OSM Roads!
     (world.chunkTraffic || []).forEach((ct) => {
-      const pts = ct.points;
-      if (!ct.mesh || !pts || pts.length < 2) return;
-      const p0 = pts[ct.seg], p1 = pts[ct.seg + ct.dir];
-      if (!p0 || !p1) { ct.dir *= -1; return; }
-      const segLen = Math.max(1.0, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]));
-      ct.dist += ct.speed * dt;
-      if (ct.dist >= segLen) {
-        ct.dist = 0;
-        ct.seg += ct.dir;
-        if (ct.seg >= pts.length - 1) { ct.seg = pts.length - 1; ct.dir = -1; }
-        else if (ct.seg <= 0) { ct.seg = 0; ct.dir = 1; }
-        return;
+      if (!ct.mesh || !ct.lane) return;
+      let pose;
+      if ((ct.knockTimer || 0) > 0) {
+        // knocked off its line: it stays where it was pushed, then eases back to its lane
+        ct.speed = 0; ct.ox = 0; ct.oz = 0;
+        pose = trafficPose(ct);
+        ct.ox = ct.mesh.position.x - pose.x; ct.oz = ct.mesh.position.z - pose.z;
+        ct.px = ct.mesh.position.x; ct.pz = ct.mesh.position.z;
+      } else {
+        pose = trafficDrive(world.trafficNet, ct, world.chunkTraffic, dt, Math.random);
       }
-      const frac = ct.dist / segLen;
-      const tx = p0[0] + (p1[0] - p0[0]) * frac, tz = p0[1] + (p1[1] - p0[1]) * frac;
-      const tyaw = Math.atan2(p1[0] - p0[0], p1[1] - p0[1]);
+      const tx = pose.x, tz = pose.z;
+      const turn = Math.atan2(Math.sin(pose.yaw - ct.yaw), Math.cos(pose.yaw - ct.yaw));
+      ct.yaw += turn * Math.min(1, dt * 4.0);                             // comes round a bend or a turn, not snapping to it
+      const tyaw = ct.yaw;
       if ((ct.knockTimer || 0) > 0) {
         ct.knockTimer = Math.max(0, ct.knockTimer - dt);
         ct.mesh.position.y = getTerrainHeight(ct.mesh.position.x, ct.mesh.position.z) + 0.10;
@@ -4926,7 +5405,7 @@
         ct.mesh.rotation.set(getTerrainSlopePitch(tx, tz, tyaw, 2.1), tyaw, 0);
       }
       (ct.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += ct.speed * dt * 2.2; });
-      const tMph = Math.round((ct.speed || 10) * 2.23);
+      const tMph = Math.round((ct.speed || 0) * 2.23);
       const tDirX = Math.sin(tyaw), tDirZ = Math.cos(tyaw);
       // Moving street traffic can knock down jaywalking agents, visitors, or on-foot player!
       world.agents.forEach((a) => {
@@ -5849,6 +6328,30 @@
     return wrap;
   }
 
+  function getWorldStats() {
+    // What is loaded and moving right now, in numbers: for checking the world from outside the page.
+    const cars = (world.chunkTraffic || []).filter((c) => c.lane && c.mesh);
+    return {
+      chunks: Object.keys(world.loadedChunks || {}).length,
+      roadsInNetwork: world.trafficNet.lanes.length,
+      movingCars: cars.length,
+      parkedCars: (world.streamedCars || []).length,
+      cars: cars.map((c) => {
+        const settled = Math.hypot(c.ox || 0, c.oz || 0) < 0.15;
+        const onLine = trafficPose({ lane: c.lane, d: c.d, dir: c.dir, laneIdx: -0.5 });      // the middle of its road
+        return {
+          id: c.id, x: Math.round(c.mesh.position.x * 10) / 10, z: Math.round(c.mesh.position.z * 10) / 10,
+          speed: Math.round((c.speed || 0) * 10) / 10, road: c.lane.id, turns: c.turns || 0, turnedRound: c.turnsBack || 0,
+          // metres to the right of the middle of its road (only meaningful once it has settled into its lane)
+          rightOfMiddle: settled ? Math.round(((c.mesh.position.x - onLine.bx) * -onLine.hz + (c.mesh.position.z - onLine.bz) * onLine.hx) * 100) / 100 : null,
+          roadWidth: c.lane.width,
+        };
+      }),
+      waterSquares: Object.values(world.madeUpWaterSquares || {}).reduce((s, n) => s + n, 0),
+      camera: { x: Math.round(world.cam.x), z: Math.round(world.cam.z) },
+    };
+  }
+
   async function setWorldScenery(presetId, reliefScale) {
     try {
       const nextPreset = presetId !== undefined && presetId !== null ? presetId : (world.sceneryOverride || 'auto_regional');
@@ -6370,7 +6873,7 @@
     syncWorldDbToDDrive, clearBrowserWorldCache, paintWorldSidebar,
     setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
     adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
-    getTerrainHeight, setWorldScenery, triggerSwarmBuildWave,
+    getTerrainHeight, getWorldStats, setWorldScenery, triggerSwarmBuildWave,
     dispatchColabWorldJob, dispatchColabItemPack, pullColabWorldOutputs, syncSpaiceAll,
   };
 })();

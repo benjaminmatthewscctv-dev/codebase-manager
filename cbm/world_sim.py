@@ -1232,6 +1232,23 @@ def register_visitor(world, payload):
     return rec
 
 
+
+def keep_newest_props(props, cap):
+    """Drops the oldest props beyond `cap`, in place. An item that came from an item pack (it carries its own
+    parts) is never dropped for its age: agents build several props a minute, and it would be gone within the hour."""
+    extra = len(props) - int(cap)
+    if extra <= 0:
+        return props
+    kept = []
+    for p in props:
+        if extra > 0 and not (isinstance(p, dict) and p.get("parts")):
+            extra -= 1
+            continue
+        kept.append(p)
+    props[:] = kept
+    return props
+
+
 def spawn_city_prop(
     world, kind="neon_arch", x=None, z=None, built_by="Atlas", label="",
     width_m=None, depth_m=None, height_m=None, heading_deg=0.0,
@@ -1277,7 +1294,7 @@ def spawn_city_prop(
         "at": time.time(),
     }
     props.append(rec)
-    del props[:-220]
+    keep_newest_props(props, 220)
     world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100
     return rec
 
