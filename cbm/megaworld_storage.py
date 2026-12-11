@@ -605,38 +605,185 @@ def _shift_chunk_geom(geom, dx, dz):
     return out
 
 
+PACK_CELL_HALF_M = 161.0     # half a pack cell, and a metre for rounding
+PACK_CELL_M = 320.0
+PACK_EMPTY_REACH_DEG = 0.046  # about 5 km: this near a pack's cells, a place the pack has no cell for is empty
+
+
+SPIKE_STEP_M = 15.0          # a rise this much from one post to the next (20 m) is a wall, not a hillside
+SPIKE_MOST_OF_CELL = 0.25    # a tower, or a block of them, covers no more of a cell than this
+
+
+def _tower_posts(rows, least_m):
+    """The posts of a grid that stand on a tower: far from the cell's middle height (by more than the cell's own
+    ground varies), in a patch with a wall at its edge, and the patch a small part of the cell. A hillside at the
+    edge of a plain is far from the middle height too, but it has no wall; a table-land is too big."""
+    n, m = len(rows), len(rows[0])
+    flat = sorted(float(v) for r in rows for v in r)
+    mid = flat[len(flat) // 2]
+    spread = sorted(abs(v - mid) for v in flat)[len(flat) // 2]
+    limit = max(2 * least_m, 4 * spread)
+    far = {(z, x) for z in range(n) for x in range(m) if abs(float(rows[z][x]) - mid) > limit}
+    towers, seen = set(), set()
+    for start in far:
+        if start in seen:
+            continue
+        patch, todo, wall = set(), [start], False
+        seen.add(start)
+        while todo:
+            z, x = todo.pop()
+            patch.add((z, x))
+            for j, i in ((z - 1, x), (z + 1, x), (z, x - 1), (z, x + 1)):
+                if not (0 <= j < n and 0 <= i < m):
+                    continue
+                if abs(float(rows[z][x]) - float(rows[j][i])) > SPIKE_STEP_M:
+                    wall = True
+                if (j, i) in far and (j, i) not in seen:
+                    seen.add((j, i))
+                    todo.append((j, i))
+        if wall and len(patch) <= SPIKE_MOST_OF_CELL * n * m:
+            towers |= patch
+    return towers, mid
+
+
+def despike_heights(rows, reach=3, least_m=3.0):
+    """A grid of ground heights with its spikes taken out. The elevation tiles a pack is built from have towers
+    left in them in a city centre: posts standing 50 or 200 m over flat streets, with a dip round the foot, and
+    every road near them would climb them. First the towers (`_tower_posts`) are set to the ground beside them.
+    Then any post further from the middle value of the posts round it (`reach` posts each way) than those posts
+    vary among themselves is set to that middle value; a hillside, where the posts round about vary as much as the
+    post does, is left as it is. -> (rows, how many posts were changed)"""
+    n = len(rows)
+    if n < 3 or any(len(r) != len(rows[0]) for r in rows):
+        return rows, 0
+    m = len(rows[0])
+    flat = [float(v) for r in rows for v in r]
+    if max(flat) - min(flat) < 2 * least_m:
+        return rows, 0
+    touched = set()
+    towers, cell_mid = _tower_posts(rows, least_m)
+    if towers:
+        out = [list(r) for r in rows]
+        for z, x in towers:
+            beside = []
+            for far in range(2, max(n, m)):                    # the nearest ground that is not a tower
+                beside = [float(rows[j][i]) for j in range(max(0, z - far), min(n, z + far + 1))
+                          for i in range(max(0, x - far), min(m, x + far + 1)) if (j, i) not in towers]
+                if len(beside) >= 5:
+                    break
+            out[z][x] = round(sorted(beside)[len(beside) // 2] if beside else cell_mid, 1)
+        rows, touched = out, set(towers)
+    for _ in range(4):                 # what is left of a tower's flanks shows only once its top is out of the way
+        out, again = [list(r) for r in rows], False
+        for z in range(n):
+            for x in range(m):
+                around = sorted(float(rows[j][i]) for j in range(max(0, z - reach), min(n, z + reach + 1))
+                                for i in range(max(0, x - reach), min(m, x + reach + 1)))
+                mid = around[len(around) // 2]
+                spread = sorted(abs(v - mid) for v in around)[len(around) // 2]
+                if abs(float(rows[z][x]) - mid) > max(least_m, 2.5 * spread):
+                    out[z][x] = round(mid, 1)
+                    touched.add((z, x))
+                    again = True
+        rows = out
+        if not again:
+            break
+    return rows, len(touched)
+
+
+def _with_clean_ground(geom):
+    """A pack cell with the spikes out of its ground (`despike_heights`), and its lowest and highest put right."""
+    grid = geom.get("elevation")
+    if not isinstance(grid, dict) or not grid.get("is_real_dem") or not grid.get("heights"):
+        return geom
+    rows, changed = despike_heights(grid["heights"])
+    if not changed:
+        return geom
+    lo, hi = min(min(r) for r in rows), max(max(r) for r in rows)
+    return {**geom, "elevation": {**grid, "heights": rows, "min_y_m": round(lo, 2), "max_y_m": round(hi, 2),
+                                  "relief_span_m": round(hi - lo, 2), "despiked": changed}}
+
+
+def _empty_pack_cell(pack_name, near, near_x, near_z, clat, clon, olat, olon):
+    """The cell a pack does not hold because nothing is mapped there (open water, bare land): level ground with
+    nothing on it, where that cell lies in the pack's grid, at the height of the nearest cell's nearest edge. It
+    stands in for the made-up town that would otherwise be put there, whose streets join nothing."""
+    from . import world_pack
+    _gx, _gz, cell_lat, cell_lon = world_pack.cell_of(float(clat), float(clon))
+    mid_x = (cell_lon - float(olon)) * 111412.0 * max(0.25, math.cos(math.radians(float(olat))))
+    mid_z = -(cell_lat - float(olat)) * 111132.0
+    rows_off = int(round((mid_z - near_z) / PACK_CELL_M))      # rows of cells are not in step with each other,
+    east_off = mid_x - near_x                                  # so only the row is counted in whole cells
+    grid = near.get("elevation") if isinstance(near.get("elevation"), dict) else {}
+    rows = [r for r in (grid.get("heights") or []) if r]
+    level = 0.0
+    if rows:
+        if rows_off == 0 and abs(east_off) < PACK_CELL_M * 1.5:        # next door in its row: the side that faces it
+            vals = [r[-1] if east_off > 0 else r[0] for r in rows]
+        elif abs(rows_off) == 1 and abs(east_off) < PACK_CELL_M:       # in the row above or below: that edge
+            vals = rows[-1] if rows_off > 0 else rows[0]
+        else:
+            vals = [v for r in rows for v in r]
+        level = round(sum(float(v) for v in vals) / max(1, len(vals)), 1)
+    out = {"source": f"world_pack:{pack_name}", "empty_cell": True, "biome_id": near.get("biome_id"),
+           "buildings": [], "roads": [], "zones": [], "waterways": [], "world_objects": [], "flora": [],
+           "guardrails": [], "crosswalks": [], "parked_cars": [], "traffic_lanes": []}
+    if rows:
+        out["elevation"] = {**{k: v for k, v in grid.items() if k != "heights"},
+                            "subdivisions": 1, "step_m": PACK_CELL_M, "heights": [[level, level], [level, level]],
+                            "min_y_m": level, "max_y_m": level, "relief_span_m": 0.0,
+                            "cx": round(mid_x, 2), "cz": round(mid_z, 2)}
+    return out
+
+
 def lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon, packs_dir=None):
-    """Look up a pre-built 1:1 320m chunk (real DEM + real OSM buildings/roads/signs/flora) from local SQLite packs on D:\\."""
+    """The cell of a world pack (local SQLite packs on D:\\: real ground, real buildings, roads, signs, plants) that
+    the chunk round (clat, clon) lies in, moved into the world's own metres. Where a pack reaches this far but has no
+    cell here, an empty one (`_empty_pack_cell`); None where no pack reaches."""
     pdir = Path(packs_dir) if packs_dir else WORLD_PACKS_DIR
     if not pdir.is_dir():
         return None
-    lat_pad, lon_pad = 0.0022, 0.0026
+    reach = PACK_EMPTY_REACH_DEG
     cos_lat = max(0.25, math.cos(math.radians(float(olat))))
+    empty = None
     for db_file in sorted(pdir.glob("*.sqlite")):
         try:
             conn = _get_pack_conn(db_file)
-            with _pack_lock:
-                cur = conn.execute(
-                    "SELECT lat, lon, payload_zlib FROM chunks "
-                    "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
-                    "ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC LIMIT 1",
-                    (clat - lat_pad, clat + lat_pad, clon - lon_pad, clon + lon_pad, clat, clat, clon, clon),
-                )
-                row = cur.fetchone()
+            row = None
+            # close by first (the cell itself, or the one next door); only when there is none, the wider look that
+            # tells a place the pack has nothing for from a place the pack does not reach
+            for lat_pad, lon_pad in ((0.0022, 0.0026), (reach, reach)):
+                with _pack_lock:
+                    row = conn.execute(
+                        "SELECT lat, lon, payload_zlib FROM chunks "
+                        "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
+                        "ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC LIMIT 1",
+                        (clat - lat_pad, clat + lat_pad, clon - lon_pad, clon + lon_pad, clat, clat, clon, clon),
+                    ).fetchone()
+                if row:
+                    break
             if not row:
                 continue
             cell_lat, cell_lon, blob = float(row[0]), float(row[1]), row[2]
-            geom = json.loads(zlib.decompress(blob).decode("utf-8"))
+            geom = _with_clean_ground(json.loads(zlib.decompress(blob).decode("utf-8")))
             cell_x = (cell_lon - float(olon)) * 111412.0 * cos_lat
             cell_z = -(cell_lat - float(olat)) * 111132.0
-            if abs(cell_x - float(cx)) > 260.0 or abs(cell_z - float(cz)) > 260.0:
+            # Only the cell the point lies in will do (a cell is 320 m square round its middle). Where the pack has
+            # no cell (open water, empty land) the cell next door is not handed out a second time in its place.
+            if (abs(cell_lat - float(clat)) * 111132.0 > PACK_CELL_HALF_M
+                    or abs(cell_lon - float(clon)) * 111412.0 * max(0.25, math.cos(math.radians(cell_lat))) > PACK_CELL_HALF_M):
+                if empty is None:
+                    empty = _empty_pack_cell(db_file.stem, geom, cell_x, cell_z, clat, clon, olat, olon)
                 continue
             shifted = _shift_chunk_geom(geom, cell_x, cell_z)
+            if isinstance(shifted.get("elevation"), dict):
+                # the cell's ground lies round the cell's own middle, which is not the middle of the chunk asked for
+                shifted["elevation"] = {**shifted["elevation"], "cx": round(cell_x, 2), "cz": round(cell_z, 2)}
             shifted.setdefault("source", f"world_pack:{db_file.stem}")
             return shifted
         except Exception:
             continue
-    return None
+    return empty
 
 
 def world_pack_summary(packs_dir=None):

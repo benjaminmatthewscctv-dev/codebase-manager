@@ -700,6 +700,15 @@
     return lane;
   }
 
+  function roadOneWay(road) {
+    // -> 1: one way, the way the road's points run; -1: one way, against them; 0: both ways. A motorway
+    // carriageway runs one way even where the chunk does not say so (chunks from before that was kept).
+    const said = Number(road.oneway);
+    if (said === 1 || said === -1) return said;
+    if (road.oneway === undefined || road.oneway === null) return /^motorway(_link)?$/.test(String(road.highway || '')) ? 1 : 0;
+    return 0;
+  }
+
   function trafficLaneOf(chunk, road) {
     // -> the lane cars drive along for one road of a chunk, or null when cars do not drive on it
     const hw = String(road.highway || 'residential').replace(/_link$/, '');
@@ -721,7 +730,7 @@
     if (kept.length < 2) return null;
     // A one-way road (1: the way its points run, -1: against them) has all its lanes going that way. Where the
     // map gives the lanes they are used; otherwise the width says how many there are.
-    const oneway = Number(road.oneway) === 1 ? 1 : (Number(road.oneway) === -1 ? -1 : 0);
+    const oneway = roadOneWay(road);
     const width = Math.max(oneway ? 4.2 : 5.5, Number(road.width_m) || 9.0);
     const tagged = Math.max(0, Math.min(10, Math.floor(Number(road.lanes) || 0)));
     const lanesEachWay = oneway
@@ -944,6 +953,206 @@
     });
     cars.sort((a, b) => a.rank - b.rank);                       // when a chunk has more than it may start with, which stay is chance
     return cars.slice(0, Math.max(0, Math.min(TRAFFIC_PER_CHUNK, room)));
+  }
+
+  // ---- Roads as they are drawn: one unbroken ribbon a road, its bends mitred and its ends rounded, so that a
+  // road has no notch at a bend and roads that meet close up on each other. These work on plain numbers (no
+  // three.js), which is how they are tested.
+  function roadCentreLine(pts, maxStep) {
+    // -> the road's points with repeated points dropped and long stretches cut so none is longer than maxStep
+    const out = [];
+    const step = Math.max(1, Number(maxStep) || 11.5);
+    (pts || []).forEach((p) => {
+      const x = Number(p && p[0]), z = Number(p && p[1]);
+      if (!isFinite(x) || !isFinite(z)) return;
+      if (!out.length) { out.push([x, z]); return; }
+      const [px, pz] = out[out.length - 1];
+      const len = Math.hypot(x - px, z - pz);
+      if (len < 0.05) return;
+      const n = Math.min(40, Math.ceil(len / step));
+      for (let s = 1; s <= n; s++) out.push([px + ((x - px) * s) / n, pz + ((z - pz) * s) / n]);
+    });
+    return out.length >= 2 ? out : [];
+  }
+
+  function ribbonSides(line, halfW) {
+    // -> for each point of the line, where the left and the right edge of a ribbon that wide lie, and how sharply
+    // the line turns there (0 = straight on). At a bend the edges meet on the line that halves the bend (a mitre),
+    // which is held to 1.6 half-widths: a sharper bend is closed with a round patch instead (`bends`).
+    const n = line.length, left = [], right = [], bends = [];
+    const dir = (i) => {
+      const dx = line[i + 1][0] - line[i][0], dz = line[i + 1][1] - line[i][1];
+      const l = Math.hypot(dx, dz) || 1;
+      return [dx / l, dz / l];
+    };
+    for (let i = 0; i < n; i++) {
+      const a = i > 0 ? dir(i - 1) : dir(0), b = i < n - 1 ? dir(i) : dir(n - 2);
+      // x is east and z is south: the left of the way (ux, uz) is (uz, -ux)
+      let mx = a[1] + b[1], mz = -(a[0] + b[0]);
+      const ml = Math.hypot(mx, mz);
+      const cosTurn = a[0] * b[0] + a[1] * b[1];
+      if (ml < 1e-6) { mx = b[1]; mz = -b[0]; } else { mx /= ml; mz /= ml; }
+      const along = mx * b[1] + mz * -b[0];                      // cosine of half the bend
+      const reach = halfW * Math.min(1.6, 1 / Math.max(0.2, along));
+      left.push([line[i][0] + mx * reach, line[i][1] + mz * reach]);
+      right.push([line[i][0] - mx * reach, line[i][1] - mz * reach]);
+      if (i > 0 && i < n - 1 && cosTurn < 0.9) bends.push(i);
+    }
+    return { left, right, bends };
+  }
+
+  function pushFacing(out, a, b, c, fx, fy, fz) {
+    // one triangle, wound so that it faces the way (fx, fy, fz)
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const base = out.pos.length / 3;
+    const flip = nx * fx + ny * fy + nz * fz < 0;
+    out.pos.push(a[0], a[1], a[2]);
+    if (flip) out.pos.push(c[0], c[1], c[2], b[0], b[1], b[2]); else out.pos.push(b[0], b[1], b[2], c[0], c[1], c[2]);
+    out.idx.push(base, base + 1, base + 2);
+  }
+
+  function pushDisc(out, x, y, z, r, segs) {
+    // a level round patch, facing up
+    const n = Math.max(6, segs || 10);
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI * 2, a1 = ((k + 1) / n) * Math.PI * 2;
+      pushFacing(out, [x, y, z], [x + Math.cos(a0) * r, y, z + Math.sin(a0) * r], [x + Math.cos(a1) * r, y, z + Math.sin(a1) * r], 0, 1, 0);
+    }
+  }
+
+  function pushRibbon(out, line, ys, halfW, lift, skirt, caps) {
+    // Adds to `out` ({pos: [], idx: []}) a ribbon along `line` ([[x, z], ...]) that lies `lift` above the ground
+    // heights `ys`: its top, its two sides down to `skirt` below the top (0 = no sides), a round patch at each
+    // sharp bend, and with `caps` a round patch at each end (what closes a junction, or rounds off a dead end).
+    if (!line || line.length < 2) return 0;
+    const { left, right, bends } = ribbonSides(line, halfW);
+    for (let i = 0; i < line.length - 1; i++) {
+      const y0 = ys[i] + lift, y1 = ys[i + 1] + lift;
+      const l0 = [left[i][0], y0, left[i][1]], r0 = [right[i][0], y0, right[i][1]];
+      const l1 = [left[i + 1][0], y1, left[i + 1][1]], r1 = [right[i + 1][0], y1, right[i + 1][1]];
+      pushFacing(out, l0, r0, r1, 0, 1, 0);
+      pushFacing(out, l0, r1, l1, 0, 1, 0);
+      if (skirt > 0) {
+        const lx = left[i][0] - line[i][0], lz = left[i][1] - line[i][1];
+        const lb0 = [l0[0], y0 - skirt, l0[2]], lb1 = [l1[0], y1 - skirt, l1[2]];
+        const rb0 = [r0[0], y0 - skirt, r0[2]], rb1 = [r1[0], y1 - skirt, r1[2]];
+        pushFacing(out, l0, l1, lb1, lx, 0, lz); pushFacing(out, l0, lb1, lb0, lx, 0, lz);
+        pushFacing(out, r0, r1, rb1, -lx, 0, -lz); pushFacing(out, r0, rb1, rb0, -lx, 0, -lz);
+      }
+    }
+    bends.forEach((i) => pushDisc(out, line[i][0], ys[i] + lift, line[i][1], halfW, 10));
+    if (caps) {
+      const e = line.length - 1;
+      pushDisc(out, line[0][0], ys[0] + lift, line[0][1], halfW, 12);
+      pushDisc(out, line[e][0], ys[e] + lift, line[e][1], halfW, 12);
+    }
+    return line.length - 1;
+  }
+
+  function pushLaneDashes(out, line, ys, offset, lift, share) {
+    // the broken white line between two lanes: a dash on each stretch of the line, `offset` metres to its right
+    for (let i = 0; i < line.length - 1; i++) {
+      const dx = line[i + 1][0] - line[i][0], dz = line[i + 1][1] - line[i][1];
+      const len = Math.hypot(dx, dz);
+      if (len < 2.5) continue;
+      const ux = dx / len, uz = dz / len, rx = -uz, rz = ux;
+      const t0 = 0.5 - share / 2, t1 = 0.5 + share / 2;
+      const at = (t, side) => [line[i][0] + dx * t + rx * (offset + side), ys[i] + (ys[i + 1] - ys[i]) * t + lift, line[i][1] + dz * t + rz * (offset + side)];
+      const a = at(t0, -0.06), b = at(t0, 0.06), c = at(t1, 0.06), d = at(t1, -0.06);
+      pushFacing(out, a, b, c, 0, 1, 0);
+      pushFacing(out, a, c, d, 0, 1, 0);
+    }
+  }
+
+  function roadLaneLines(rd) {
+    // -> how a road is marked: {oneWay, centre: a yellow line down the middle, lines: [metres right of the middle]}
+    const rw = Number(rd.width_m) || 9.0;
+    const oneWay = roadOneWay(rd) !== 0;
+    const mapped = Math.max(0, Math.min(10, Math.floor(Number(rd.lanes) || 0)));
+    const sameWay = oneWay ? Math.max(1, Math.min(5, mapped || (rw >= 10 ? 2 : 1))) : Math.max(1, Math.min(4, mapped ? Math.floor(mapped / 2) : (rw >= 13 ? 2 : 1)));
+    const laneWide = rw / (sameWay * (oneWay ? 1 : 2));
+    const lines = [];
+    for (let k = 1; k < sameWay; k++) {
+      if (oneWay) lines.push((k - sameWay / 2) * laneWide);
+      else { lines.push(k * laneWide); lines.push(-k * laneWide); }
+    }
+    return { oneWay, centre: rw >= 8.8 && !oneWay, lines, width: rw };
+  }
+
+  function chunkRoadArrays(roads, heightAt) {
+    // -> everything a chunk's roads are drawn with, as four lists of triangles: the pavement bed, the carriageway,
+    // the yellow middle lines and the white lane lines. `heightAt(x, z)` is the ground.
+    const bed = { pos: [], idx: [] }, tar = { pos: [], idx: [] }, mid = { pos: [], idx: [] }, lanes = { pos: [], idx: [] };
+    let drawn = 0;
+    (roads || []).forEach((rd) => {
+      const line = roadCentreLine(rd.points, 11.5);
+      if (line.length < 2) return;
+      const ys = line.map((p) => heightAt(p[0], p[1]));
+      const marks = roadLaneLines(rd);
+      pushRibbon(bed, line, ys, marks.width / 2 + 1.8, 0.17, 0.75, true);
+      pushRibbon(tar, line, ys, marks.width / 2, 0.205, 0, true);
+      if (marks.centre) pushRibbon(mid, line, ys, 0.08, 0.235, 0, false);
+      marks.lines.forEach((off) => pushLaneDashes(lanes, line, ys, off, 0.235, 0.42));
+      drawn++;
+    });
+    return { bed, tar, mid, lanes, drawn };
+  }
+
+  // ---- Looking round the world: the sums behind zoom, pan and tilt
+  const ORBIT_PITCH_MIN = -1.49;      // looking almost straight down
+  const ORBIT_PITCH_MAX = 0.34;       // looking up from the ground: as far as the camera itself can go
+  const CAMERA_FOV_DEG = 68;
+
+  function wheelZoomFactor(deltaY, deltaMode, pinch, pageH) {
+    // a turn of the wheel -> what the camera's distance is multiplied by. It goes by how far the wheel turned, so
+    // one notch of a mouse wheel is one step (15%) and the stream of small turns of a trackpad adds up to the same.
+    let px = Number(deltaY) || 0;
+    if (deltaMode === 1) px *= 33; else if (deltaMode === 2) px *= (Number(pageH) || 800);
+    return Math.exp(Math.max(-0.7, Math.min(0.7, px * (pinch ? 0.011 : 0.0014))));
+  }
+
+  function groundUnderPixel(pose, px, py, viewW, viewH, planeY) {
+    // -> [x, z] of the level ground (height planeY) seen at a point of the view, or null if that point looks at
+    // the sky. `pose` is the camera: {eye: [x, y, z], look: [x, y, z], fov: degrees up and down}.
+    const e = pose.eye, l = pose.look;
+    let fx = l[0] - e[0], fy = l[1] - e[1], fz = l[2] - e[2];
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl; fy /= fl; fz /= fl;
+    let rx = -fz, rz = fx;                                       // forward x up
+    const rl = Math.hypot(rx, rz);
+    if (rl < 1e-6) return null;
+    rx /= rl; rz /= rl;
+    const ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy;   // right x forward
+    const tanV = Math.tan(((pose.fov || CAMERA_FOV_DEG) * Math.PI) / 360);
+    const sx = ((px / Math.max(1, viewW)) * 2 - 1) * tanV * (viewW / Math.max(1, viewH));
+    const sy = (1 - (py / Math.max(1, viewH)) * 2) * tanV;
+    const dx = fx + rx * sx + ux * sy, dy = fy + uy * sy, dz = fz + rz * sx + uz * sy;
+    if (dy > -1e-3) return null;
+    const t = (planeY - e[1]) / dy;
+    if (!(t > 0)) return null;
+    return [e[0] + dx * t, e[2] + dz * t];
+  }
+
+  function zoomAboutPoint(focus, point, factor, reach) {
+    // -> the focus after a zoom that keeps `point` (the ground under the pointer) where it is in the view. A point
+    // further off than `reach` is brought in to it, so a pointer near the skyline does not fling the view away.
+    let gx = point[0] - focus[0], gz = point[1] - focus[1];
+    const far = Math.hypot(gx, gz);
+    if (reach > 0 && far > reach) { gx *= reach / far; gz *= reach / far; }
+    return [focus[0] + gx * (1 - factor), focus[1] + gz * (1 - factor)];
+  }
+
+  function grabPanShift(pose, from, to, viewW, viewH, planeY, most) {
+    // -> how far the focus moves so that the ground taken hold of at `from` ([px, py]) follows the pointer to `to`;
+    // null when either point is on the sky or the move would be further than `most` metres (near the skyline).
+    const a = groundUnderPixel(pose, from[0], from[1], viewW, viewH, planeY);
+    const b = groundUnderPixel(pose, to[0], to[1], viewW, viewH, planeY);
+    if (!a || !b) return null;
+    const sx = a[0] - b[0], sz = a[1] - b[1];
+    if (Math.hypot(sx, sz) > most) return null;
+    return [sx, sz];
   }
 
   // ---- Land and street objects read from the map (the manager's list: `cbm/earth_stream.py`, "what is read from the map")
@@ -1170,28 +1379,43 @@
     };
   }
 
+  function demHeightIn(dm, wx, wz) {
+    // the height of one chunk's ground at a point (a point off its square gets the height of its nearest edge)
+    const half = dm.size * 0.5, subs = dm.subs;
+    const u = Math.max(0, Math.min(subs, ((wx - (dm.cx - half)) / dm.size) * subs));
+    const v = Math.max(0, Math.min(subs, ((wz - (dm.cz - half)) / dm.size) * subs));
+    const x0 = Math.floor(u), z0 = Math.floor(v);
+    const x1 = Math.min(subs, x0 + 1), z1 = Math.min(subs, z0 + 1);
+    const tx = u - x0, tz = v - z0;
+    const r0 = dm.heights[z0], r1 = dm.heights[z1];
+    if (!r0 || !r1) return null;
+    const h00 = Number(r0[x0]) || 0, h10 = Number(r0[x1]) || 0;
+    const h01 = Number(r1[x0]) || 0, h11 = Number(r1[x1]) || 0;
+    return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+  }
+
   function sampleDemHeight(wx, wz) {
+    // The real ground at a point, from the chunk whose ground holds it. A point just beyond the loaded ground
+    // (the end of a road that runs on into a chunk not here yet) takes the nearest edge, not the made-up hills;
+    // `world.demMisses` counts those, so what was built on them can be set down again when the ground arrives.
     const dems = world.demChunks;
     if (!dems) return null;
+    let near = null, nearBy = DEM_EDGE_REACH_M;
     for (const k in dems) {
       const dm = dems[k];
       if (!dm || !dm.heights || !dm.heights.length) continue;
       const half = dm.size * 0.5;
-      if (wx < dm.cx - half || wx > dm.cx + half || wz < dm.cz - half || wz > dm.cz + half) continue;
-      const subs = dm.subs;
-      const u = Math.max(0, Math.min(subs, ((wx - (dm.cx - half)) / dm.size) * subs));
-      const v = Math.max(0, Math.min(subs, ((wz - (dm.cz - half)) / dm.size) * subs));
-      const x0 = Math.floor(u), z0 = Math.floor(v);
-      const x1 = Math.min(subs, x0 + 1), z1 = Math.min(subs, z0 + 1);
-      const tx = u - x0, tz = v - z0;
-      const r0 = dm.heights[z0], r1 = dm.heights[z1];
-      if (!r0 || !r1) continue;
-      const h00 = Number(r0[x0]) || 0, h10 = Number(r0[x1]) || 0;
-      const h01 = Number(r1[x0]) || 0, h11 = Number(r1[x1]) || 0;
-      return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+      const off = Math.max(Math.abs(wx - dm.cx), Math.abs(wz - dm.cz)) - half;
+      if (off <= 0) {
+        const y = demHeightIn(dm, wx, wz);
+        if (y !== null) return y;
+      } else if (off < nearBy) { nearBy = off; near = dm; }
     }
-    return null;
+    if (!near) return null;
+    world.demMisses = (world.demMisses || 0) + 1;
+    return demHeightIn(near, wx, wz);
   }
+  const DEM_EDGE_REACH_M = 120;
 
   function getTerrainHeight(wx, wz) {
     const x = Number(wx) || 0;
@@ -1363,8 +1587,10 @@
   function buildChunkTerrainMesh(chunk, biome) {
     const subs = world.deliveryMode === 'fast' ? 20 : 32;
     const size = Number(chunk.size_m) || 320;
-    const cx = Number(chunk.center && chunk.center.x) || ((Number(chunk.ix) || 0) * size);
-    const cz = Number(chunk.center && chunk.center.z) || ((Number(chunk.iz) || 0) * size);
+    // A world pack's cell is not centred on the chunk it is handed out for: its ground comes with its own middle.
+    const packMid = chunk.elevation && typeof chunk.elevation.cx === 'number' && typeof chunk.elevation.cz === 'number';
+    const cx = packMid ? chunk.elevation.cx : (Number(chunk.center && chunk.center.x) || ((Number(chunk.ix) || 0) * size));
+    const cz = packMid ? chunk.elevation.cz : (Number(chunk.center && chunk.center.z) || ((Number(chunk.iz) || 0) * size));
     if (chunk.elevation && Array.isArray(chunk.elevation.heights) && chunk.elevation.heights.length >= 2 &&
         (chunk.elevation.is_real_dem || String(chunk.source || '').startsWith('world_pack:') || String(chunk.generated_by || '').startsWith('colab'))) {
       if (!world.demChunks) world.demChunks = {};
@@ -1373,6 +1599,7 @@
         subs: chunk.elevation.heights.length - 1,
         heights: chunk.elevation.heights,
       };
+      world.demEpoch = (world.demEpoch || 0) + 1;
       // The ground here has just changed to the real one: props and agent buildings standing on it were set
       // on the old ground, so they are built again (once, after the chunks that arrive together).
       const half = size * 0.5;
@@ -2266,6 +2493,67 @@
     }
   }
 
+  function roadMaterialsFor(biome) {
+    // one set of road materials for each pair of colours, shared by every chunk
+    const tarCol = biome.asphalt_color || '#1e2430', bedCol = biome.sidewalk_color || '#94a3b8';
+    const key = tarCol + '|' + bedCol;
+    if (!world.roadMatSets) world.roadMatSets = {};
+    if (!world.roadMatSets[key]) {
+      // each layer is drawn in front of the one below it wherever the two are too close for the depth buffer to tell
+      const over = (mat, n) => { mat.polygonOffset = true; mat.polygonOffsetFactor = -n; mat.polygonOffsetUnits = -n; return mat; };
+      const tar = over(new THREE.MeshStandardMaterial({ color: tarCol, roughness: 0.60, metalness: 0.18 }), 2);
+      world.roadMaterials.push(tar);
+      world.roadMatSets[key] = {
+        bed: new THREE.MeshStandardMaterial({ color: bedCol, roughness: 0.85, metalness: 0.04 }),
+        tar,
+        mid: over(new THREE.MeshBasicMaterial({ color: '#eab308' }), 4),
+        lanes: over(new THREE.MeshBasicMaterial({ color: '#e5e7eb' }), 4),
+      };
+    }
+    return world.roadMatSets[key];
+  }
+
+  function buildChunkRoadGroup(chunk, biome, chunkGrp) {
+    const mats = roadMaterialsFor(biome || chunk.biome || world.activeBiome || {});
+    const missesBefore = world.demMisses || 0;
+    const arr = chunkRoadArrays(chunk.roads, getTerrainHeight);
+    const rg = new THREE.Group();
+    ['bed', 'tar', 'mid', 'lanes'].forEach((k) => {
+      if (!arr[k].idx.length) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(arr[k].pos, 3));
+      geo.setIndex(arr[k].idx);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mats[k]);
+      mesh.receiveShadow = true;
+      rg.add(mesh);
+    });
+    chunkGrp.userData.roadGroup = rg;
+    chunkGrp.userData.roadsDrawn = arr.drawn;
+    // some of it stood on ground that is not here yet: it is set down again when more ground arrives
+    chunkGrp.userData.roadsOffGround = (world.demMisses || 0) > missesBefore;
+    chunkGrp.userData.roadsEpoch = world.demEpoch || 0;
+    return rg;
+  }
+
+  function reseatRoadsSoon() {
+    // After chunks arrive: the roads of a chunk that ran on past the ground loaded then are drawn again on the
+    // ground loaded now, so a road does not step up or down where two chunks meet.
+    clearTimeout(world._roadReseatTimer);
+    world._roadReseatTimer = setTimeout(() => {
+      Object.values(world.loadedChunks || {}).forEach((cg) => {
+        const u = cg && cg.userData;
+        if (!u || !u.roadsOffGround || !u.chunkData || u.roadsEpoch === (world.demEpoch || 0)) return;
+        if (u.roadGroup) {
+          cg.remove(u.roadGroup);
+          u.roadGroup.children.forEach((m) => { if (m.geometry) m.geometry.dispose(); });
+        }
+        cg.add(buildChunkRoadGroup(u.chunkData, u.chunkData.biome || world.activeBiome || {}, cg));
+        world.roadsReseated = (world.roadsReseated || 0) + 1;
+      });
+    }, 350);
+  }
+
   function removeLoadedEarthChunk(chunkKey) {
     const oldGrp = world.loadedChunks[chunkKey];
     if (oldGrp && world.earthGroup) {
@@ -2756,75 +3044,8 @@
       if (wMesh) grp.add(wMesh);
     });
 
-    // True 3D Hillside-Conforming Roads with Concrete Sidewalk Curbs, Asphalt Carriageway & Center Striping!
-    const swBedMat = new THREE.MeshStandardMaterial({ color: biome.sidewalk_color || '#94a3b8', roughness: 0.85, metalness: 0.04 });
-    const rMat = new THREE.MeshStandardMaterial({ color: biome.asphalt_color || '#1e2430', roughness: 0.60, metalness: 0.18 });
-    world.roadMaterials.push(rMat);
-    const stripeMat = new THREE.MeshBasicMaterial({ color: '#eab308' });
-    const laneLineMat = new THREE.MeshBasicMaterial({ color: '#e5e7eb' });
-    const maxSubLen = 11.5;
-    (chunk.roads || []).forEach((rd) => {
-      const pts = rd.points || [];
-      const rw = rd.width_m || 9.0;
-      // where the white lines between lanes going the same way lie, in metres from the middle of the road
-      const oneWayRoad = Number(rd.oneway) === 1 || Number(rd.oneway) === -1;
-      const mapped = Math.max(0, Math.min(10, Math.floor(Number(rd.lanes) || 0)));
-      const sameWay = oneWayRoad ? Math.max(1, Math.min(5, mapped || (rw >= 10 ? 2 : 1))) : Math.max(1, Math.min(4, mapped ? Math.floor(mapped / 2) : (rw >= 13 ? 2 : 1)));
-      const laneWide = rw / (sameWay * (oneWayRoad ? 1 : 2));
-      const laneLines = [];
-      for (let k = 1; k < sameWay; k++) {
-        if (oneWayRoad) laneLines.push((k - sameWay / 2) * laneWide);
-        else { laneLines.push(k * laneWide); laneLines.push(-k * laneWide); }
-      }
-      for (let i = 0; i < pts.length - 1; i++) {
-        const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
-        const totalLen = Math.hypot(x1 - x0, z1 - z0);
-        if (totalLen < 1.0) continue;
-        const yaw = Math.atan2(x1 - x0, z1 - z0);
-        const nSubs = Math.max(1, Math.min(28, Math.ceil(totalLen / maxSubLen)));
-        for (let s = 0; s < nSubs; s++) {
-          const t0 = s / nSubs, t1 = (s + 1) / nSubs;
-          const sx0 = x0 + (x1 - x0) * t0, sz0 = z0 + (z1 - z0) * t0;
-          const sx1 = x0 + (x1 - x0) * t1, sz1 = z0 + (z1 - z0) * t1;
-          const subHoriz = totalLen / nSubs;
-          const y0 = getTerrainHeight(sx0, sz0);
-          const y1 = getTerrainHeight(sx1, sz1);
-          const dy = y1 - y0;
-          const len3D = Math.hypot(subHoriz, dy);
-          const pitch = -Math.atan2(dy, subHoriz);
-          const mx = (sx0 + sx1) * 0.5, mz = (sz0 + sz1) * 0.5, my = (y0 + y1) * 0.5;
-
-          const sw = new THREE.Mesh(new THREE.BoxGeometry(rw + 3.6, 0.26, len3D + 1.15), swBedMat);
-          sw.rotation.order = 'YXZ';
-          sw.position.set(mx, my + 0.04, mz);
-          sw.rotation.set(pitch, yaw, 0);
-          sw.receiveShadow = true;
-          grp.add(sw);
-
-          const seg = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.24, len3D + 0.95), rMat);
-          seg.rotation.order = 'YXZ';
-          seg.position.set(mx, my + 0.085, mz);
-          seg.rotation.set(pitch, yaw, 0);
-          seg.receiveShadow = true;
-          grp.add(seg);
-
-          if (rw >= 8.8 && !oneWayRoad) {
-            const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, len3D * 0.82), stripeMat);
-            line.rotation.order = 'YXZ';
-            line.position.set(mx, my + 0.215, mz);
-            line.rotation.set(pitch, yaw, 0);
-            grp.add(line);
-          }
-          laneLines.forEach((off) => {
-            const dash = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, len3D * 0.42), laneLineMat);
-            dash.rotation.order = 'YXZ';
-            dash.position.set(mx + Math.cos(yaw) * off, my + 0.215, mz - Math.sin(yaw) * off);
-            dash.rotation.set(pitch, yaw, 0);
-            grp.add(dash);
-          });
-        }
-      }
-    });
+    // Roads on the ground as it is: a ribbon a road, a chunk's roads in four meshes (`buildChunkRoadGroup`)
+    grp.add(buildChunkRoadGroup(chunk, biome, grp));
 
     // GPU-Instanced W-Beam Steel Guardrails, Concrete Jersey Barriers, MUTCD Crosswalks & Regional Native Plants!
     addInstancedGuardrails(grp, chunk.guardrails, chunk.chunk_key);
@@ -2988,6 +3209,7 @@
     });
 
     grp.userData.chunkData = chunk;
+    reseatRoadsSoon();
     grp.userData.detailGroup = detailGrp;
     grp.userData.centerXZ = [(Number(chunk.ix) || 0) * 320, (Number(chunk.iz) || 0) * 320];
     world.earthGroup.add(grp);
@@ -3029,6 +3251,11 @@
     }).catch(() => {});
   }
 
+  function streamRingFor(zoomDist) {
+    // how many chunks out from the one under the view are loaded: one from close by, two from high up
+    return (Number(zoomDist) || 0) >= 150 ? 2 : 1;
+  }
+
   async function streamEarthAroundCamera(force) {
     if (!world.earthMode && world.camMode !== 'explorer') return;
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
@@ -3037,12 +3264,14 @@
     const olat = (world.geoAnchor && world.geoAnchor.origin_lat) || 25.7650;
     const olon = (world.geoAnchor && world.geoAnchor.origin_lon) || -80.1918;
     const scKey = `${world.sceneryOverride || 'auto_regional'}_${Number(world.terrainReliefScale ?? 1).toFixed(2)}`;
-    const anchorKey = `${pyRound4(olat)}_${pyRound4(olon)}:${ix}:${iz}:${world.deliveryMode}:${scKey}`;
+    const ring = streamRingFor(world.zoomDist);
+    const anchorKey = `${pyRound4(olat)}_${pyRound4(olon)}:${ix}:${iz}:${world.deliveryMode}:${scKey}:${ring}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
 
-    const ringOffsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-    const coords = ringOffsets.map(([dx, dz]) => [ix + dx, iz + dz]);
+    const coords = [];
+    for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) coords.push([ix + dx, iz + dz]);
+    coords.sort((a, b) => (Math.abs(a[0] - ix) + Math.abs(a[1] - iz)) - (Math.abs(b[0] - ix) + Math.abs(b[1] - iz)));
     const known_digests = {};
 
     // 1. Instant <30ms Cache-First Render from Browser IndexedDB when using Auto Regional default relief
@@ -3488,7 +3717,7 @@
     world.sunLight = sun; world.hemiLight = hemi;
     world.colliders = []; world.viceColliders = []; world.earthColliders = []; world.dynamicColliders = [];
     world.impactGroup = null; world.impactPool = [];
-    world.trafficLights = []; world.beacons = []; world.roadMaterials = [];
+    world.trafficLights = []; world.beacons = []; world.roadMaterials = []; world.roadMatSets = {};
 
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(9600, 9600), new THREE.MeshStandardMaterial({ map: makeBiomeGroundTex(world.activeBiome, 420, 420), roughness: 0.92 }));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
@@ -4108,7 +4337,7 @@
   }
   function clampPitch(p) {
     if (world.zoomDist > 0.5 || world.camMode === 'third' || world.camMode === 'explorer') {
-      return Math.max(-1.49, Math.min(0.55, p));
+      return Math.max(ORBIT_PITCH_MIN, Math.min(ORBIT_PITCH_MAX, p));
     }
     return Math.max(-1.35, Math.min(1.15, p));
   }
@@ -4158,7 +4387,7 @@
   function zoomByFactor(factor) {
     const f = Number(factor) || 1;
     if (world.zoomDist < 1.25) {
-      if (f > 1.01) setZoomDist(3.2 * f);
+      if (f > 1.0005) setZoomDist(3.2 * f);                     // out of first person on any turn of the wheel, however small
       return;
     }
     if (f < 1 && world.zoomDist <= 1.9 && world.camMode !== 'explorer' && Math.hypot(world.panOffset.x, world.panOffset.z) < 1.2) {
@@ -4166,6 +4395,51 @@
       return;
     }
     setZoomDist(world.zoomDist * f);
+  }
+  function pointerInView(clientX, clientY) {
+    // a point of the page -> [x, y, width, height] within the 3D view
+    const r = world.canvas ? world.canvas.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
+    return [clientX - r.left, clientY - r.top, Math.max(1, r.width), Math.max(1, r.height)];
+  }
+  function setFocusXZ(fx, fz) {
+    // moves what the camera looks at (not who is being played), within the world's bounds
+    const bound = world.earthMode ? 14000 : HALF_MAP;
+    world.panOffset.x = Math.max(-bound, Math.min(bound, fx)) - world.cam.x;
+    world.panOffset.z = Math.max(-bound, Math.min(bound, fz)) - world.cam.z;
+    if (world.earthMode || world.camMode === 'explorer') streamEarthAroundCamera(false);
+  }
+  function zoomAtPointer(factor, clientX, clientY) {
+    // Zoom by a factor. Over the map (looking from afar, panned away, or exploring) the ground under the pointer
+    // stays under the pointer; close behind the one being played, the zoom stays on them.
+    const before = world.zoomDist;
+    const overMap = world.camMode === 'explorer' || before >= 22 || Math.hypot(world.panOffset.x, world.panOffset.z) > 1.2;
+    let hold = null;
+    if (overMap && world.camPose && before >= 1.6 && typeof clientX === 'number') {
+      const [px, py, vw, vh] = pointerInView(clientX, clientY);
+      hold = groundUnderPixel(world.camPose, px, py, vw, vh, world.camPose.groundY);
+    }
+    zoomByFactor(factor);
+    const after = world.zoomDist;
+    if (hold && after >= 1.6 && after !== before) {
+      const [nx, nz] = zoomAboutPoint(getFocusXZ(), hold, after / before, before * 3);
+      setFocusXZ(nx, nz);
+    }
+  }
+  function panWorldByDrag(x0, y0, x1, y1) {
+    // Pan by taking hold of the ground: the place under the pointer stays under it, at any tilt. Near the skyline,
+    // where a small move of the pointer is a long way on the ground, it falls back to a steady pace.
+    ensureOrbitForPan();
+    if (world.camPose) {
+      const [ax, ay, vw, vh] = pointerInView(x0, y0);
+      const [bx, by] = pointerInView(x1, y1);
+      const shift = grabPanShift(world.camPose, [ax, ay], [bx, by], vw, vh, world.camPose.groundY, Math.max(40, (world.zoomDist || 14) * 1.5));
+      if (shift) {
+        const [fx, fz] = getFocusXZ();
+        setFocusXZ(fx + shift[0], fz + shift[1]);
+        return;
+      }
+    }
+    panWorldByPixels(x1 - x0, y1 - y0);
   }
   function ensureOrbitForPan() {
     if (world.zoomDist < 1.5 || world.camMode === 'fpv' || world.camMode === 'dog') {
@@ -4180,29 +4454,21 @@
     const host = world.viewportEl || world.canvas;
     const viewH = Math.max(140, (host && host.clientHeight) || 260);
     const dist = Math.max(4.5, world.zoomDist || 14);
-    const mPerPx = (1.35 * dist) / viewH;
+    const mPerPx = (2 * Math.tan((CAMERA_FOV_DEG * Math.PI) / 360) * dist) / viewH;
     const fx = Math.sin(world.cam.yaw), fz = Math.cos(world.cam.yaw);
     const rx = -Math.cos(world.cam.yaw), rz = Math.sin(world.cam.yaw);
-    const wx = (-dx * rx + dy * fx) * mPerPx;
-    const wz = (-dx * rz + dy * fz) * mPerPx;
-    const bound = world.earthMode ? 14000 : HALF_MAP;
-    const nx = Math.max(-bound, Math.min(bound, world.cam.x + world.panOffset.x + wx));
-    const nz = Math.max(-bound, Math.min(bound, world.cam.z + world.panOffset.z + wz));
-    world.panOffset.x = nx - world.cam.x;
-    world.panOffset.z = nz - world.cam.z;
-    if (world.earthMode || world.camMode === 'explorer') streamEarthAroundCamera(false);
+    // the lower the camera looks along the ground, the further the ground runs for the same move up the view
+    const deep = dy / Math.max(0.35, Math.sin(Math.max(0.05, Math.min(-ORBIT_PITCH_MIN, -world.cam.pitch))));
+    const [cx, cz] = getFocusXZ();
+    setFocusXZ(cx + (-dx * rx + deep * fx) * mPerPx, cz + (-dx * rz + deep * fz) * mPerPx);
   }
   function panWorldStep(fwdSign, rightSign) {
     ensureOrbitForPan();
     const step = Math.max(6, (world.zoomDist || 14) * 0.32);
     const fx = Math.sin(world.cam.yaw), fz = Math.cos(world.cam.yaw);
     const rx = -Math.cos(world.cam.yaw), rz = Math.sin(world.cam.yaw);
-    const bound = world.earthMode ? 14000 : HALF_MAP;
-    const nx = Math.max(-bound, Math.min(bound, world.cam.x + world.panOffset.x + (fx * fwdSign + rx * rightSign) * step));
-    const nz = Math.max(-bound, Math.min(bound, world.cam.z + world.panOffset.z + (fz * fwdSign + rz * rightSign) * step));
-    world.panOffset.x = nx - world.cam.x;
-    world.panOffset.z = nz - world.cam.z;
-    if (world.earthMode || world.camMode === 'explorer') streamEarthAroundCamera(false);
+    const [cx, cz] = getFocusXZ();
+    setFocusXZ(cx + (fx * fwdSign + rx * rightSign) * step, cz + (fz * fwdSign + rz * rightSign) * step);
   }
   function adjustTilt(deltaRad) {
     if (world.zoomDist < 1.5 && deltaRad < -0.05) {
@@ -5222,7 +5488,7 @@
       if (Math.abs(cam.speed) > 0.4) cam.yaw -= inRight * (cam.speed > 0 ? 1 : -1) * 1.95 * dt;
       const fwdX = Math.sin(cam.yaw), fwdZ = Math.cos(cam.yaw);
       const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + fwdX * cam.speed * dt));
-      const nz = Math.max(-roamBound, Math.min(world.earthFlyActive ? roamBound : 350, cam.z + fwdZ * cam.speed * dt));
+      const nz = Math.max(-roamBound, Math.min((world.earthFlyActive || world.earthMode) ? roamBound : 350, cam.z + fwdZ * cam.speed * dt));
       const obsHit = queryObstacleHit(nx, nz, 1.42);
       if (!obsHit) {
         cam.x = nx; cam.z = nz;
@@ -5389,7 +5655,7 @@
       cam.y = kdGy + (world.playerKnockTimer > 0.55 ? 0.58 : (1.75 - (world.playerKnockTimer / 0.55) * 1.17));
       world.speedMph = 0;
     } else {
-      const spd = world.camMode === 'explorer' ? 42.0 : (world.keys['shift'] ? 18.0 : 10.5);
+      const spd = world.camMode === 'explorer' ? Math.max(42.0, (world.zoomDist || 0) * 0.9) : (world.keys['shift'] ? 18.0 : 10.5);
       const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
       const rx = -Math.cos(cam.yaw), rz = Math.sin(cam.yaw);
       const mx = fx * inFwd + rx * inRight, mz = fz * inFwd + rz * inRight;
@@ -5398,7 +5664,7 @@
       if (len > 0.02) {
         const dx = (mx / len) * spd * mag * dt, dz = (mz / len) * spd * mag * dt;
         const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + dx));
-        const nz = Math.max(-roamBound, Math.min(world.earthFlyActive ? roamBound : 360, cam.z + dz));
+        const nz = Math.max(-roamBound, Math.min((world.earthFlyActive || world.earthMode) ? roamBound : 360, cam.z + dz));
         if (world.camMode === 'explorer' || !isBlocked(nx, cam.z, 0.55)) cam.x = nx;
         if (world.camMode === 'explorer' || !isBlocked(cam.x, nz, 0.55)) cam.z = nz;
         world.speedMph = Math.round(spd * mag * 2.0);
@@ -5794,7 +6060,7 @@
     if (isOrbitCamera) {
       const dist = Math.max(1.6, world.zoomDist || (world.camMode === 'explorer' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
       const targetY = focusGy + (world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45));
-      const elevAngle = Math.max(-0.34, Math.min(1.49, -world.cam.pitch));
+      const elevAngle = Math.max(-ORBIT_PITCH_MAX, Math.min(-ORBIT_PITCH_MIN, -world.cam.pitch));
       const horiz = dist * Math.cos(elevAngle);
       eyeX = focusX - Math.sin(world.cam.yaw) * horiz + shkX;
       eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
@@ -5803,7 +6069,10 @@
       const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
       world.camera.lookAt(focusX, targetY + lookUpOffset, focusZ);
+      // where the camera is, for working out what ground lies under the pointer (zoom and pan)
+      world.camPose = { eye: [eyeX, eyeY, eyeZ], look: [focusX, targetY + lookUpOffset, focusZ], fov: CAMERA_FOV_DEG, groundY: focusGy };
     } else {
+      world.camPose = null;
       const lookPitch = clampPitch(world.cam.pitch + (world.playerKnockTimer > 0.5 ? 0.45 : 0));
       if (world.camMode === 'dog' && !world.inCarId) eyeY = Math.max(focusGy + 0.62, world.cam.y - 1.13);
       world.camera.position.set(eyeX + shkX, eyeY + shkY, eyeZ);
@@ -5821,7 +6090,7 @@
 
     let lod0N = 0, lod1N = 0, culledN = 0;
     const lodCut0 = world.camMode === 'explorer' ? 380 : 250;
-    const lodCut1 = world.camMode === 'explorer' ? 920 : 620;
+    const lodCut1 = Math.max(world.camMode === 'explorer' ? 920 : 620, 320 + (world.zoomDist || 0) * 1.6);
     Object.values(world.loadedChunks || {}).forEach((cGrp) => {
       if (!cGrp || !cGrp.userData) return;
       const cxz = cGrp.userData.centerXZ || [0, 0];
@@ -6099,14 +6368,20 @@
       world.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
       world.canvas.addEventListener('mousedown', (e) => {
         const isPan = (e.button === 1 || e.button === 2 || e.shiftKey || world.navMode === 'pan');
+        if (e.button === 1) e.preventDefault();                 // the middle button pans: it does not start the browser's own scrolling
         world.lookDrag = { x: e.clientX, y: e.clientY, pan: isPan };
         world.canvas.style.cursor = isPan ? 'move' : 'grabbing';
       });
       window.addEventListener('mousemove', (e) => {
         if (!world.lookDrag) return;
+        if (e.buttons === 0) {                                  // the button was let go somewhere this page did not see
+          world.lookDrag = null;
+          if (world.canvas) world.canvas.style.cursor = world.navMode === 'pan' ? 'move' : 'grab';
+          return;
+        }
         const dx = e.clientX - world.lookDrag.x, dy = e.clientY - world.lookDrag.y;
         if (world.lookDrag.pan || e.shiftKey) {
-          panWorldByPixels(dx, dy);
+          panWorldByDrag(world.lookDrag.x, world.lookDrag.y, e.clientX, e.clientY);
         } else {
           world.cam.yaw -= dx * 0.0055;
           world.cam.pitch = clampPitch(world.cam.pitch - dy * 0.0048);
@@ -6119,11 +6394,11 @@
       });
       world.canvas.addEventListener('wheel', (e) => {
         e.preventDefault();
-        zoomByFactor(e.deltaY > 0 ? 1.15 : 0.86);
+        zoomAtPointer(wheelZoomFactor(e.deltaY, e.deltaMode, e.ctrlKey, window.innerHeight), e.clientX, e.clientY);
       }, { passive: false });
       world.canvas.addEventListener('dblclick', (e) => {
         e.preventDefault();
-        zoomByFactor(0.66);
+        zoomAtPointer(0.66, e.clientX, e.clientY);
       });
 
       // Mobile Multi-Touch: 1-Finger Orbit+Tilt (or Pan), 2-Finger Pinch-to-Zoom + 2-Finger Map Pan + Twist (independent of Thumbstick!)
@@ -6173,7 +6448,7 @@
           if (world.lookDrag) {
             const dx = only.x - world.lookDrag.x, dy = only.y - world.lookDrag.y;
             if (world.navMode === 'pan') {
-              panWorldByPixels(dx, dy);
+              panWorldByDrag(world.lookDrag.x, world.lookDrag.y, only.x, only.y);
             } else {
               world.cam.yaw -= dx * 0.0062;
               world.cam.pitch = clampPitch(world.cam.pitch - dy * 0.0054);
@@ -6189,10 +6464,10 @@
           if (world.pinchState) {
             if (span > 14 && world.pinchState.span > 14) {
               const ratio = world.pinchState.span / span;
-              if (Math.abs(ratio - 1) > 0.004) zoomByFactor(Math.max(0.80, Math.min(1.25, ratio)));
+              if (Math.abs(ratio - 1) > 0.004) zoomAtPointer(Math.max(0.80, Math.min(1.25, ratio)), midX, midY);
             }
             const dmx = midX - world.pinchState.midX, dmy = midY - world.pinchState.midY;
-            if (Math.hypot(dmx, dmy) > 0.4) panWorldByPixels(dmx, dmy);
+            if (Math.hypot(dmx, dmy) > 0.4) panWorldByDrag(world.pinchState.midX, world.pinchState.midY, midX, midY);
             let dAng = angle - world.pinchState.angle;
             while (dAng > Math.PI) dAng -= Math.PI * 2;
             while (dAng < -Math.PI) dAng += Math.PI * 2;
@@ -6445,6 +6720,9 @@
     return {
       chunks: Object.keys(world.loadedChunks || {}).length,
       roadsInNetwork: world.trafficNet.lanes.length,
+      roadsDrawn: Object.values(world.loadedChunks || {}).reduce((n, g) => n + ((g.userData && g.userData.roadsDrawn) || 0), 0),
+      roadChunksOffGround: Object.values(world.loadedChunks || {}).filter((g) => g.userData && g.userData.roadsOffGround).length,
+      roadsReseated: world.roadsReseated || 0,
       movingCars: cars.length,
       parkedCars: (world.streamedCars || []).length,
       cars: cars.map((c) => {
@@ -6465,7 +6743,12 @@
       land: Object.values(world.landCounts || {}).reduce((all, one) => {
         Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
       }, {}),
-      camera: { x: Math.round(world.cam.x), z: Math.round(world.cam.z) },
+      camera: {
+        x: Math.round(world.cam.x), z: Math.round(world.cam.z), focus: getFocusXZ().map((v) => Math.round(v * 10) / 10),
+        yaw: Math.round(world.cam.yaw * 1000) / 1000, pitch: Math.round(world.cam.pitch * 1000) / 1000,
+        zoom: Math.round((world.zoomDist || 0) * 100) / 100, mode: world.camMode, drag: world.navMode, earth: !!world.earthMode,
+        eye: world.camera ? world.camera.position.toArray().map((v) => Math.round(v * 10) / 10) : null,
+      },
     };
   }
 
