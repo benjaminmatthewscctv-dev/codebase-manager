@@ -2254,8 +2254,10 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
             heights = elev_grid["heights"]
             subs = max(1, int(elev_grid.get("subdivisions") or (len(heights) - 1)))
             half = CHUNK_SIZE_M * 0.5
-            u = max(0.0, min(float(subs), ((float(wx) - (cx - half)) / CHUNK_SIZE_M) * subs))
-            v = max(0.0, min(float(subs), ((float(wz) - (cz - half)) / CHUNK_SIZE_M) * subs))
+            # a pack cell's ground lies round the cell's own middle (megaworld_storage.lookup_world_pack_chunk)
+            gcx, gcz = float(elev_grid.get("cx", cx)), float(elev_grid.get("cz", cz))
+            u = max(0.0, min(float(subs), ((float(wx) - (gcx - half)) / CHUNK_SIZE_M) * subs))
+            v = max(0.0, min(float(subs), ((float(wz) - (gcz - half)) / CHUNK_SIZE_M) * subs))
             x0, z0 = int(math.floor(u)), int(math.floor(v))
             x1, z1 = min(subs, x0 + 1), min(subs, z0 + 1)
             tx, tz = u - x0, v - z0
