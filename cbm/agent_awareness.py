@@ -19,6 +19,8 @@ Pure Python standard library.
 import math
 import time
 
+from . import relationships
+
 AGENT_PERSONA_PROFILES = {
     "Atlas": {
         "name": "Atlas",
@@ -307,6 +309,7 @@ def sense_situation(
             nearby_entities.append({
                 "name": other_nm,
                 "kind": "controlled_pilot" if other_nm == ctrl_who else "teammate",
+                "feeling": relationships.band(relationships.feeling(w, nm, other_nm)),
                 "dist_m": round(d_m, 1),
                 "in_car": bool(st_rec.get("in_car")),
                 "activity": str(st_rec.get("activity") or "Roaming")[:48],
@@ -425,7 +428,24 @@ def compose_situational_monologue(agent_name, sit, action_context=""):
     if close_peer:
         pname = close_peer["name"]
         pcar = "rolling by" if close_peer.get("in_car") else "right here"
-        if nm == "Koda":
+        dist = close_peer["dist_m"]
+        feel = close_peer.get("feeling") or "teammate"
+        # how the two get on shows in what is said on meeting
+        if feel in ("close friend", "friend"):
+            bark = {
+                "Koda": f"🫶 {pname}! My favourite person {pcar} ({dist}m) — pull up!",
+                "Vega": f"🔧 {pname}, {dist}m out. Good. I wanted your eyes on something.",
+                "Nova": f"✨ {pname}! Come see this light with me ({dist}m).",
+                "Atlas": f"🧭 {pname} at {dist}m — glad it's you. Walk with me.",
+            }.get(nm, f"🤝 Good to see you, {pname} ({dist}m)!")
+        elif feel in ("cool", "strained"):
+            bark = {
+                "Koda": f"😶 Oh. {pname} ({dist}m). Keeping it moving.",
+                "Vega": f"👀 {pname}, {dist}m. Keep your distance from my bumper.",
+                "Nova": f"🌫️ {pname} is {dist}m off. I'll take the other side of the street.",
+                "Atlas": f"🧭 {pname} at {dist}m. Noted. Staying on my own route.",
+            }.get(nm, f"😐 {pname} is {dist}m away. Giving them room.")
+        elif nm == "Koda":
             bark = f"👋 Ayo {pname} {pcar} ({close_peer['dist_m']}m)! What's the move in {city.split('·')[0].strip()}?"
         elif nm == "Vega":
             bark = f"👀 {pname} is {close_peer['dist_m']}m out ({pcar}). Watch the paint on my bumper."
@@ -439,6 +459,8 @@ def compose_situational_monologue(agent_name, sit, action_context=""):
         # which goes on into the agent's prompt
         pdoing = "a visiting agent" if close_peer.get("kind") == "external_visitor" else close_peer["activity"]
         thought = f"{w_line} Noticed {pname} ({pdoing}) just {close_peer['dist_m']}m from my position at ({sit['coords']['lat']}, {sit['coords']['lon']})."
+        if feel in relationships.PHRASES:
+            thought += f" {pname} is {relationships.PHRASES[feel]}." if "friend" in feel else f" We are {relationships.PHRASES[feel]}."
         return {"bark": bark[:110], "thought": thought[:240]}
 
     # Priority 3: Teleported to a real-world street address / city or near a Real-Life Home!

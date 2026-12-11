@@ -17,7 +17,7 @@ import time
 import urllib.error
 import uuid
 
-from . import assign, audit, config, desk, dispatch, persona, remote, webtools, world_sim
+from . import assign, audit, config, desk, dispatch, persona, relationships, remote, webtools, world_sim
 
 MAX_AGENTS = 4
 LOUNGE_MAX_MESSAGES = 60
@@ -2148,6 +2148,8 @@ def craft_object(app, item_name, description="", gift_to="", actor="owner"):
     _boost_pet(builder["name"], happiness=8, spark=10, bond=6, xp=25, activity="celebrating", duration_s=8)
     if gift_target:
         _boost_pet(gift_target, happiness=18, spark=10, bond=14, xp=15, activity="celebrating", duration_s=10, gift_label=item["label"])
+        with _lock:
+            relationships.happened(_lounge.setdefault("world", _default_world()), "gift", builder["name"], gift_target)
     _nominate_reward(builder["name"], f"Crafted custom room object '{item['label']}'", trigger="craft", suggested_trophy="spark_crystal")
     _save_lounge()
     audit.log("office.craft", actor=actor, builder=builder["name"], item=item["label"], gift_to=gift_target)
@@ -2249,6 +2251,8 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
 
         part(0, awareness_block)
         part(0, f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.")
+        rel_line = relationships.prompt_line(w_cur, speaker["name"], teammates)
+        part(1, rel_line)                                           # how it gets on with them
         prompt_parts = [
             awareness_block,
             f"Idle teammates in the Office with you right now: {', '.join(teammates) or 'just you'}.",
@@ -2261,6 +2265,8 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             f"Recent Office conversation:\n{transcript}",
         ]
         part(0, prompt_parts[2])                                    # the agent's own status
+        if rel_line:
+            prompt_parts.append(rel_line)
         part(4, prompt_parts[3])                                    # its career
         part(6, prompt_parts[4])                                    # the town's buildings
         part(4, prompt_parts[5])                                    # the room
@@ -2471,6 +2477,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         with _lock:
             _lounge["messages"].append(msg)
             del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            relationships.happened(_lounge.setdefault("world", _default_world()), "chat", speaker["name"], to_who)
             _lounge["turn"] = turn + 1
             if next_q:
                 _lounge["pending_query"] = next_q
@@ -2927,6 +2934,11 @@ def autonomous_world_tick(app, force=False):
             decs.append(entry)
             del decs[:-14]
             made.append((nm, entry, dec["boost"]))
+            if dec.get("social_partner"):
+                relationships.happened(
+                    w, "visit", nm, dec["social_partner"], now=now,
+                    where=(world_sim.CITY_VENUES.get(dec["location"]) or {}).get("short", ""),
+                )
         idle_names = [a["name"] for a in AGENT_ROSTER if a["name"] not in busy_names and a["name"] != ctrl_name]
         w["builder_capacity"] = builders
         build_note = world_sim.autonomous_city_build_step(w, _lounge["pets"], idle_names, seed)
@@ -2944,6 +2956,16 @@ def autonomous_world_tick(app, force=False):
                 "in_car": False,
             })
             del decs[:-18]
+        # the agents who ended this tick in the same place have spent time together (a builder's job may
+        # have sent one of them somewhere else since it decided)
+        here = {m[0]: str((w["agents"].get(m[0]) or {}).get("location") or "") for m in made}
+        relationships.met(
+            w,
+            {name: place for name, place in here.items() if place in world_sim.CITY_VENUES},
+            labels={k: v.get("short", "") for k, v in world_sim.CITY_VENUES.items()},
+            now=now,
+        )
+        relationships.settle(w, now)
 
     for nm, entry, boost in made:
         if boost:
@@ -4074,6 +4096,8 @@ def lounge_action(app, body, ctx):
                         p_xp, summary=f"Co-op assist with {actor_name}: {summary}",
                         effort=p_eff, is_visitor=bool(partner_res.get("is_visitor")),
                     )
+                    if not is_vis and not partner_res.get("is_visitor"):
+                        relationships.happened(_lounge["world"], "shared_work", actor_name, partner_res["agent"])
         _save_lounge()
         return {
             "ok": True,
@@ -4450,6 +4474,7 @@ def world_state(app, ctx):
             "world": w_out,
             "pets": pets_out,
             "awareness": awareness_map,
+            "relationships_view": relationships.view(w_out),
             "sentinel_court": sentinel_trust.court_public_snapshot(),
             "sentinel_jail": sentinel_trust.jail_public_snapshot(),
             "feature_switches": sentinel_trust.list_feature_switches(extra_agents=w_out.get("visitors")),
