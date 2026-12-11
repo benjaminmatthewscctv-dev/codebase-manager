@@ -5874,21 +5874,29 @@
     }
   }
 
-  async function dispatchColabWorldJob(radiusChunks) {
+  async function dispatchColabWorldJob(radiusChunks, targetState, separateWorkspace) {
     try {
       const [fx, fz] = getFocusXZ();
       const cix = Math.round(fx / 320), ciz = Math.round(fz / 320);
-      CBM.toast('🚀 Exporting 3D World job & Colab GPU notebook to Google Drive SpAIce…');
+      const stPick = (targetState !== undefined && targetState !== null) ? String(targetState).trim() : '';
+      const sepWs = separateWorkspace !== undefined ? !!separateWorkspace : true;
+      CBM.toast(stPick
+        ? `🚀 Creating separate Colab GPU workspace for "${stPick}" in Google Drive SpAIce…`
+        : '🚀 Exporting 3D World job & Colab GPU notebook to Google Drive SpAIce…');
       const r = await CBM.api('/api/world-hub/spaice', {
         sub_action: 'dispatch_colab',
         radius_chunks: radiusChunks || 3,
         center_ix: cix,
         center_iz: ciz,
+        target_state: stPick,
+        separate_workspace: sepWs,
       });
       if (r && r.ok) {
         world.colabLastUrl = r.colab_url || '';
+        if (r.colab_workspaces) world.colabWorkspaces = r.colab_workspaces;
         paintWorldSidebar(world.detailEl);
-        CBM.toast(`🚀 Colab GPU job ready (${r.job.chunk_count} chunks)! Click "Open in Google Colab" to run on T4/L4/A100 GPU.`);
+        const nbLbl = r.notebook_name || 'Colab GPU Notebook';
+        CBM.toast(`🚀 ${nbLbl} ready! Click "Open in Google Colab" to generate ${stPick || 'world packs'} on T4/L4/A100 GPU.`);
       }
     } catch (e) {
       CBM.toast(e.message || 'Colab job dispatch failed');
@@ -6092,10 +6100,49 @@
                 swarmOn ? '🧠 Auto-Build Swarm: ON' : '🧠 Auto-Build Swarm: OFF')),
             ...(recentActs.map((ln) => h('div', { style: 'font-size:10.5px;color:#93c5fd;padding:2px 0;border-top:1px solid rgba(255,255,255,.06)', text: ln }))),
             h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)' },
-              h('button', { class: 'small primary', onclick: () => dispatchColabWorldJob(3) }, '🚀 Send Job to Colab GPU (7×7)'),
+              h('button', { class: 'small primary', onclick: () => dispatchColabWorldJob(3, '') }, '🚀 Send Job to Colab GPU (All)'),
               h('button', { class: 'small', onclick: pullColabWorldOutputs }, '📥 Pull Colab GPU World'),
               h('button', { class: 'small', onclick: syncSpaiceAll }, '🔄 Sync SpAIce (GitHub + Drive)'),
-              world.colabLastUrl ? h('a', { href: world.colabLastUrl, target: '_blank', rel: 'noopener', class: 'small', style: 'color:#fde047;text-decoration:none;padding:4px 8px;border:1px solid rgba(253,224,71,.45);border-radius:6px' }, '▶ Open in Google Colab ↗') : null));
+              world.colabLastUrl ? h('a', { href: world.colabLastUrl, target: '_blank', rel: 'noopener', class: 'small', style: 'color:#fde047;text-decoration:none;padding:4px 8px;border:1px solid rgba(253,224,71,.45);border-radius:6px' }, '▶ Open in Google Colab ↗') : null),
+            (() => {
+              const stVal = world.colabStatePick || 'alabama';
+              const wsMap = world.colabWorkspaces || {};
+              const stChoices = [
+                ['alabama', 'Alabama'], ['florida', 'Florida'], ['georgia', 'Georgia'],
+                ['texas', 'Texas'], ['california', 'California'], ['new-york', 'New York'],
+                ['north-carolina', 'North Carolina'], ['south-carolina', 'South Carolina'], ['tennessee', 'Tennessee'],
+                ['washington', 'Washington'], ['colorado', 'Colorado'], ['illinois', 'Illinois'],
+                ['massachusetts', 'Massachusetts'], ['virginia', 'Virginia'], ['arizona', 'Arizona'],
+                ['nevada', 'Nevada'], ['ohio', 'Ohio'], ['pennsylvania', 'Pennsylvania'],
+                ['michigan', 'Michigan'], ['louisiana', 'Louisiana'], ['mississippi', 'Mississippi'],
+                ['us-major-cities', '20 Major US Cities Only'],
+              ];
+              const stInp = h('input', {
+                style: inpS + ';flex:1;min-width:120px',
+                list: 'spaice-us-states-list',
+                value: stVal,
+                placeholder: 'Enter US state (e.g. alabama, texas)…',
+                oninput: (e) => { world.colabStatePick = e.target.value; },
+                onkeydown: (e) => { if (e.key === 'Enter' && stInp.value.trim()) dispatchColabWorldJob(3, stInp.value.trim(), true); },
+              });
+              const dl = h('datalist', { id: 'spaice-us-states-list' },
+                ...stChoices.map(([slug, lbl]) => h('option', { value: slug, label: lbl })));
+              const wsEntries = Object.values(wsMap || {});
+              return h('div', { style: 'margin-top:6px;padding-top:6px;border-top:1px dashed rgba(255,255,255,.10)' },
+                dl,
+                h('div', { style: 'font-size:10.5px;color:#cbd5e1;margin-bottom:4px', text: '🗺️ Build 1 State at a Time (Separate Colab Workspace):' }),
+                h('div', { style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap' },
+                  stInp,
+                  h('button', {
+                    class: 'small primary',
+                    onclick: () => dispatchColabWorldJob(3, stInp.value || world.colabStatePick || 'alabama', true),
+                  }, '🚀 Create State Colab Workspace')),
+                wsEntries.length ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px;margin-top:5px' },
+                  ...wsEntries.slice(-5).map((ws) => h('a', {
+                    href: ws.colab_url, target: '_blank', rel: 'noopener', class: 'small',
+                    style: 'color:#86efac;text-decoration:none;padding:3px 7px;border:1px solid rgba(74,222,128,.40);border-radius:6px;font-size:10.5px',
+                  }, `▶ ${ws.target_state || 'Colab'} ↗`))) : null);
+            })());
         })(),
 
         (() => {

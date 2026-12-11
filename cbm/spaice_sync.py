@@ -398,15 +398,54 @@ def sync_drive(include_large_weights=False):
     return {"ok": True, "folders": folders, "results": results}
 
 
-def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=0):
-    """Generate `colab_job_manifest.json`, `spaice_code_bundle.zip`, and GPU-accelerated `SpAIce_Colab_GPU_World_Builder.ipynb`
-    for one-time compilation of Major US Cities + Full 1:1 Alabama, Florida & Georgia SQLite World Packs."""
+def _normalize_state_slug(raw_state):
+    s = re.sub(r"[^a-z0-9\s_-]+", "", str(raw_state or "").strip().lower())
+    s = re.sub(r"[\s_]+", "-", s).strip("-")
+    aliases = {
+        "al": "alabama", "fl": "florida", "ga": "georgia", "tx": "texas", "ca": "california",
+        "ny": "new-york", "nc": "north-carolina", "sc": "south-carolina", "tn": "tennessee",
+        "wa": "washington", "co": "colorado", "il": "illinois", "ma": "massachusetts",
+        "dc": "district-of-columbia", "va": "virginia", "az": "arizona", "nv": "nevada",
+        "oh": "ohio", "pa": "pennsylvania", "mi": "michigan", "la": "louisiana", "ms": "mississippi",
+    }
+    return aliases.get(s, s)
+
+
+def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=0, target_state="", include_cities=None, separate_workspace=True):
+    """Generate job manifest, `spaice_code_bundle.zip`, and GPU-accelerated `.ipynb` notebook.
+    When `target_state` is set (e.g. `'alabama'`), creates a dedicated per-state Colab workspace notebook & manifest."""
     geo = (world or {}).get("geo_anchor") or {"origin_lat": 25.7650, "origin_lon": -80.1918, "city": "Miami, FL", "sector_id": "us-fl-mia"}
     rad = max(1, min(8, int(radius_chunks or 3)))
     cix, ciz = int(center_ix or 0), int(center_iz or 0)
-    job_id = f"colab_{time.strftime('%Y%m%d_%H%M%S')}"
+    st_slug = _normalize_state_slug(target_state)
+    is_cities_only = st_slug in ("us-major-cities", "cities", "major-cities")
+    if is_cities_only:
+        st_slug = ""
+        target_states = []
+        inc_cities = True
+        ws_tag = "US_Major_Cities"
+        manifest_name = "colab_job_us_major_cities.json" if separate_workspace else COLAB_JOB_MANIFEST_NAME
+        nb_name = "SpAIce_Colab_GPU_US_Major_Cities.ipynb" if separate_workspace else COLAB_NOTEBOOK_NAME
+    elif st_slug and st_slug not in ("all", "bundle", "al-fl-ga"):
+        target_states = [st_slug]
+        inc_cities = bool(include_cities) if include_cities is not None else False
+        ws_tag = st_slug.replace("-", "_").title()
+        manifest_name = f"colab_job_{st_slug}.json" if separate_workspace else COLAB_JOB_MANIFEST_NAME
+        nb_name = f"SpAIce_Colab_GPU_{ws_tag}.ipynb" if separate_workspace else COLAB_NOTEBOOK_NAME
+    else:
+        st_slug = ""
+        target_states = list(DEFAULT_TARGET_STATES)
+        inc_cities = bool(include_cities) if include_cities is not None else True
+        ws_tag = "US_Cities_AL_FL_GA"
+        manifest_name = COLAB_JOB_MANIFEST_NAME
+        nb_name = COLAB_NOTEBOOK_NAME
+
+    job_id = f"colab_{st_slug or 'multi'}_{time.strftime('%Y%m%d_%H%M%S')}"
     job = {
         "job_id": job_id,
+        "workspace_tag": ws_tag,
+        "target_state": st_slug or ("us_major_cities" if is_cities_only else "al_fl_ga_bundle"),
+        "include_cities": inc_cities,
         "created_at": time.time(),
         "geo_anchor": geo,
         "scenery_override": (world or {}).get("scenery_override", "auto_regional"),
@@ -415,24 +454,32 @@ def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=
         "center_ix": cix,
         "center_iz": ciz,
         "chunk_count": (rad * 2 + 1) ** 2,
-        "major_cities": DEFAULT_MAJOR_US_CITIES,
-        "target_states": DEFAULT_TARGET_STATES,
+        "major_cities": DEFAULT_MAJOR_US_CITIES if inc_cities else [],
+        "target_states": target_states,
+        "manifest_name": manifest_name,
+        "notebook_name": nb_name,
         "github_url": DEFAULT_GITHUB_URL,
         "drive_folders": DEFAULT_DRIVE_FOLDERS,
     }
     work_dir = config.DATA / "colab"
     work_dir.mkdir(parents=True, exist_ok=True)
-    job_path = work_dir / COLAB_JOB_MANIFEST_NAME
+    job_path = work_dir / manifest_name
     job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
     bundle_info = build_colab_code_bundle(work_dir / COLAB_CODE_BUNDLE_NAME)
 
+    scope_desc = (
+        f"**Target State:** `{st_slug.upper()}` (`https://download.geofabrik.de/north-america/us/{st_slug}-latest.osm.pbf`)"
+        if target_states == [st_slug] and st_slug
+        else ("**Target Scope:** `20 Major US Cities`" if not target_states else "**Target Scope:** `20 Major US Cities + Alabama, Florida, Georgia`")
+    )
     cell1_md = [
-        "# SpAIce 1:1 3D World — One-Time Google Colab GPU Compiler (Major US Cities + AL, FL, GA)\n",
+        f"# SpAIce 1:1 3D World — Colab GPU Builder ({ws_tag.replace('_', ' ')})\n",
+        "\n",
+        f"{scope_desc}\n",
         "\n",
         "Builds permanent, local-ready **SQLite 3D World Packs** (`.sqlite`) once on Colab GPU and saves them to **`SpAIce/world_assets/`** on Google Drive:\n",
         "1. **Real US Topography:** Downloads `30m` AWS Terrarium DEM tiles and bicubic-upsamples them on CUDA GPU (`T4` / `L4` / `A100`) into `chunk.elevation.heights`.\n",
-        "2. **`us_major_cities.sqlite`:** Compiles 20 Major US Cities with real hills, OSM streets, buildings, traffic signs/signals, hydrants, guardrails, and biome flora.\n",
-        "3. **`alabama.sqlite`, `florida.sqlite`, `georgia.sqlite`:** Streams Geofabrik `.osm.pbf` state extracts + GPU DEM into resumable, checkpointed 1:1 state packs.\n",
+        "2. **Real 1:1 Streets, Buildings, Signs & Flora:** Streams Geofabrik `.osm.pbf` state extracts + GPU DEM into resumable, checkpointed `.sqlite` packs.\n",
         "\n",
         "> **Zero Colab Streaming at Runtime:** Once built, click **`Pull Colab GPU World`** in Dispatch to download the `.sqlite` packs onto `D:\\TerraTwinMegaWorld\\world_packs\\` so your 16+ agents explore locally at `<1 ms`!\n",
     ]
@@ -515,16 +562,20 @@ def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=
         "import numpy as np\n",
         "from cbm import earth_stream, world_sim\n",
         "\n",
-        "job_file = SPAICE_DRIVE / 'colab_job_manifest.json'\n",
+        f"job_file = SPAICE_DRIVE / '{manifest_name}'\n",
+        "if not job_file.exists():\n",
+        "    job_file = SPAICE_DRIVE / 'colab_job_manifest.json'\n",
         "job = json.loads(job_file.read_text(encoding='utf-8')) if job_file.exists() else {\n",
-        "    'job_id': f'colab_{int(time.time())}',\n",
+        f"    'job_id': '{job_id}',\n",
         "    'geo_anchor': {'origin_lat': 25.7650, 'origin_lon': -80.1918, 'city': 'Miami, FL', 'sector_id': 'us-fl-mia'},\n",
         "    'scenery_override': 'auto_regional',\n",
         "    'terrain_relief_scale': 1.0,\n",
         "    'radius_chunks': 3,\n",
-        "    'major_cities': [{'id': 'miami', 'name': 'Miami, FL', 'lat': 25.7650, 'lon': -80.1918, 'radius': 4}],\n",
-        "    'target_states': ['alabama', 'florida', 'georgia'],\n",
+        f"    'include_cities': {repr(inc_cities)},\n",
+        f"    'major_cities': {repr(DEFAULT_MAJOR_US_CITIES if inc_cities else [])},\n",
+        f"    'target_states': {repr(target_states)},\n",
         "}\n",
+        "print(f\"📋 Active Job: {job.get('job_id')} | States: {job.get('target_states')} | Cities: {len(job.get('major_cities') or [])}\")\n",
         "\n",
         "PROGRESS_FILE = SPAICE_DRIVE / 'world_assets' / 'world_build_progress.json'\n",
         "progress = json.loads(PROGRESS_FILE.read_text(encoding='utf-8')) if PROGRESS_FILE.exists() else {'completed_packs': [], 'stats': {}}\n",
@@ -620,7 +671,7 @@ def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=
         "cities_db_local = Path(os.environ['TERRATWIN_STORAGE_ROOT']) / 'us_major_cities.sqlite'\n",
         "cities_db_drive = SPAICE_DRIVE / 'world_assets' / 'us_major_cities.sqlite'\n",
         "\n",
-        "if 'us_major_cities' not in progress.get('completed_packs', []):\n",
+        "if job.get('include_cities', True) and job.get('major_cities') and 'us_major_cities' not in progress.get('completed_packs', []):\n",
         "    conn = open_world_pack_db(cities_db_local)\n",
         "    t_cities = time.perf_counter()\n",
         "    total_city_chunks = 0\n",
@@ -660,7 +711,7 @@ def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=
         "    PROGRESS_FILE.write_text(json.dumps(progress, indent=2), encoding='utf-8')\n",
         "    print(f'✅ Saved us_major_cities.sqlite ({total_city_chunks} chunks) -> {cities_db_drive}')\n",
         "else:\n",
-        "    print('⏭️ us_major_cities.sqlite already completed (skipping).')\n",
+        "    print('⏭️ Major US Cities skipped (disabled for single-state workspace or already completed).')\n",
     ]
     cell5_code = [
         "# 4. Compile Full 1:1 State Packs (Alabama, Florida, Georgia) via Geofabrik .osm.pbf + GPU 30m DEM\n",
@@ -816,30 +867,57 @@ def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=
             {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell5_code},
         ],
     }
-    nb_path = work_dir / COLAB_NOTEBOOK_NAME
+    nb_path = work_dir / nb_name
     nb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
-    return {"job": job, "job_path": job_path, "bundle_path": bundle_info["path"], "notebook_path": nb_path}
+    return {
+        "job": job,
+        "job_path": job_path,
+        "bundle_path": bundle_info["path"],
+        "notebook_path": nb_path,
+        "manifest_name": manifest_name,
+        "notebook_name": nb_name,
+        "target_state": st_slug or ("us_major_cities" if is_cities_only else "all"),
+    }
 
 
-def dispatch_colab_job(world, radius_chunks=3, center_ix=0, center_iz=0):
+def dispatch_colab_job(world, radius_chunks=3, center_ix=0, center_iz=0, target_state="", include_cities=None, separate_workspace=True):
     """Export current world job manifest, code bundle zip, and Colab GPU notebook to Google Drive `SpAIce`."""
     state = _load_state()
     folders = state.setdefault("folders", dict(DEFAULT_DRIVE_FOLDERS))
-    built = build_colab_notebook_and_job(world, radius_chunks=radius_chunks, center_ix=center_ix, center_iz=center_iz)
+    built = build_colab_notebook_and_job(
+        world,
+        radius_chunks=radius_chunks,
+        center_ix=center_ix,
+        center_iz=center_iz,
+        target_state=target_state,
+        include_cities=include_cities,
+        separate_workspace=separate_workspace,
+    )
     bundle_res = upload_or_update_drive_file(built["bundle_path"], folders["root"], state, logical_key=f"root:{COLAB_CODE_BUNDLE_NAME}")
-    job_res = upload_or_update_drive_file(built["job_path"], folders["root"], state, logical_key=f"root:{COLAB_JOB_MANIFEST_NAME}")
+    job_res = upload_or_update_drive_file(built["job_path"], folders["root"], state, logical_key=f"root:{built['manifest_name']}")
     nb_res = upload_or_update_drive_file(
         built["notebook_path"],
         folders["root"],
         state,
-        logical_key=f"root:{COLAB_NOTEBOOK_NAME}",
+        logical_key=f"root:{built['notebook_name']}",
         mime_type="application/vnd.google-colaboratory",
     )
     nb_id = nb_res.get("id") or ""
     colab_url = f"https://colab.research.google.com/drive/{nb_id}" if nb_id else f"https://drive.google.com/drive/folders/{folders['root']}"
+    ws_key = built["target_state"]
+    state.setdefault("colab_workspaces", {})[ws_key] = {
+        "target_state": ws_key,
+        "notebook_name": built["notebook_name"],
+        "manifest_name": built["manifest_name"],
+        "notebook_id": nb_id,
+        "colab_url": colab_url,
+        "updated_at": time.time(),
+    }
     state["last_colab"] = {
         "dispatched_at": time.time(),
         "job_id": built["job"]["job_id"],
+        "target_state": ws_key,
+        "notebook_name": built["notebook_name"],
         "notebook_id": nb_id,
         "colab_url": colab_url,
         "chunk_count": built["job"]["chunk_count"],
@@ -848,8 +926,11 @@ def dispatch_colab_job(world, radius_chunks=3, center_ix=0, center_iz=0):
     return {
         "ok": nb_res.get("action") != "error",
         "job": built["job"],
+        "target_state": ws_key,
+        "notebook_name": built["notebook_name"],
         "notebook_id": nb_id,
         "colab_url": colab_url,
+        "colab_workspaces": state.get("colab_workspaces", {}),
         "drive_bundle": bundle_res,
         "drive_job": job_res,
         "drive_notebook": nb_res,
@@ -983,6 +1064,7 @@ def status():
         "tracked_files_count": len(st.get("files") or {}),
         "last_sync": st.get("last_sync") or {},
         "last_colab": st.get("last_colab") or {},
+        "colab_workspaces": st.get("colab_workspaces") or {},
     }
 
 

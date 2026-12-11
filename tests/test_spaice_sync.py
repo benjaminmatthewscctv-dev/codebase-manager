@@ -76,6 +76,20 @@ class SpaiceSyncTests(unittest.TestCase):
                             compile(src, f"colab_cell_{ci}.py", "exec")
                             self.assertNotIn("check=True", src)
 
+                    # Per-state separate Colab workspace (`alabama`) creates its own notebook & manifest
+                    st_disp = spaice_sync.dispatch_colab_job(w_ctx, target_state="Alabama", separate_workspace=True)
+                    self.assertTrue(st_disp["ok"])
+                    self.assertEqual(st_disp["target_state"], "alabama")
+                    self.assertEqual(st_disp["notebook_name"], "SpAIce_Colab_GPU_Alabama.ipynb")
+                    al_job = json.loads((data_dir / "colab" / "colab_job_alabama.json").read_text(encoding="utf-8"))
+                    self.assertEqual(al_job["target_states"], ["alabama"])
+                    self.assertFalse(al_job["include_cities"])
+                    self.assertEqual(al_job["major_cities"], [])
+                    al_nb = json.loads((data_dir / "colab" / "SpAIce_Colab_GPU_Alabama.ipynb").read_text(encoding="utf-8"))
+                    for ci, cell in enumerate(al_nb["cells"]):
+                        if cell.get("cell_type") == "code":
+                            compile("".join(cell.get("source") or []), f"al_cell_{ci}.py", "exec")
+
     def test_sqlite_world_pack_lookup_and_real_dem_preservation(self):
         import sqlite3, zlib
         from cbm import earth_stream

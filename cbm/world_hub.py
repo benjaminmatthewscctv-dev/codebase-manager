@@ -2830,6 +2830,9 @@ def spaice_handler(app, p, ctx):
             radius_chunks=int(body.get("radius_chunks") or 3),
             center_ix=int(body.get("center_ix") or 0),
             center_iz=int(body.get("center_iz") or 0),
+            target_state=str(body.get("target_state") or ""),
+            include_cities=body.get("include_cities"),
+            separate_workspace=bool(body.get("separate_workspace", True)),
         )
     if sub == "pull_colab":
         with office._lock:
