@@ -1,7 +1,7 @@
 {
   "job_id": "colab_20261210_181510",
   "gpu_device": "Tesla T4",
-  "code_source": "GitHub private repo (git clone)",
+  "code_source": "GitHub private repo (git pull)",
   "geo_anchor": {
     "sector_id": "us-fl-mia",
     "city": "Miami, FL",
@@ -15,6 +15,6 @@
   "chunks_built": 49,
   "buildings_built": 4,
   "props_built": 8,
-  "elapsed_s": 1.09,
-  "completed_at": 1796948148.417879
+  "elapsed_s": 0.07,
+  "completed_at": 1796948358.1817799
 }
