@@ -30,14 +30,16 @@ import math
 import os
 import sqlite3
 import time
+import urllib.parse
 import urllib.request
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PACK_VERSION = 4            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
+PACK_VERSION = 5            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
                             # a cell fewer things than a live chunk has, and without their names, roofs or parks;
-                            # 3 had lakes and ponds but no rivers, canals or streams
+                            # 3 had lakes and ponds but no rivers, canals or streams; 4 knew three street objects
+                            # and two kinds of land, and nothing of a road's lanes or which way it runs
 CELL_M = 320.0
 M_PER_DEG_LAT = 111132.0
 M_PER_DEG_LON = 111412.0
@@ -48,17 +50,19 @@ DEM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.p
 KIND_OBJECT, KIND_ROAD, KIND_BUILDING, KIND_ZONE, KIND_WATERWAY = 0, 1, 2, 3, 4
 # What a cell may hold, and what a thing in it looks like, are those of a chunk the manager fetches live
 # (`earth_stream._fetch_osm_3d_chunk`), so that the viewer draws a pack cell and a live chunk alike.
-DEFAULT_LIMITS = {"roads": 90, "buildings": 160, "objects": 80, "zones": 30, "waterways": 16, "road_points": 40,
-                  "footprint_points": 28, "zone_points": 24, "zone_cells": 64}
+# (the first five numbers are `earth_stream.CHUNK_LIMITS`).
+DEFAULT_LIMITS = {"roads": 140, "buildings": 320, "objects": 160, "zones": 60, "waterways": 24, "road_points": 60,
+                  "footprint_points": 40, "zone_points": 48, "zone_cells": 256}
 WATERWAY_RANK = {"river": 0, "canal": 1, "stream": 2}       # a river before a stream, when a cell has too many
 # Roads a car drives on. A footpath or a cycle track is left out: drawn as a road it would be a street 8 m wide.
 ROAD_RANK = {"motorway": 0, "trunk": 0, "motorway_link": 1, "trunk_link": 1, "primary": 1, "primary_link": 2,
              "secondary": 2, "secondary_link": 3, "tertiary": 3, "tertiary_link": 4, "unclassified": 4,
              "residential": 4, "living_street": 5, "service": 6}
-NODE_KINDS = {"street_lamp": "streetlight", "traffic_signals": "traffic_signal", "bus_stop": "bus_shelter"}
 BUILDING_TAGS = ("building", "height", "building:levels", "building:colour", "building:material", "roof:shape",
                  "name", "addr:housenumber", "addr:street", "landuse", "amenity")
-OSM_KEYS = ("highway", "building", "emergency", "natural", "leisure", "waterway")     # the only tags anything is read from
+# The only tags anything is read from. Which values of them are a street object or a kind of land is set out in
+# `earth_stream` ("what is read from the map"), for a live chunk and a cell alike.
+OSM_KEYS = ("highway", "building", "emergency", "natural", "leisure", "waterway", "amenity", "landuse", "power")
 BLOCK_CELLS = 24            # a block of 24 x 24 cells is about one elevation tile at zoom 12
 
 
@@ -167,23 +171,25 @@ class Staging:
             self.conn.commit()
             self._rows = []
 
-    def add_object(self, node_id, lat, lon, kind):
+    def add_object(self, node_id, lat, lon, kind, rank=0.0):
         gx, gz, clat, clon = cell_of(lat, lon)
         x, z = to_local(lat, lon, clat, clon)
-        self._add(gx, gz, KIND_OBJECT, 0.0, {"id": f"nd-{node_id}", "kind": kind, "x": x, "z": z})
+        self._add(gx, gz, KIND_OBJECT, float(rank), {"id": f"nd-{node_id}", "kind": kind, "x": x, "z": z})
         self.counts["objects"] += 1
 
-    def add_road(self, way_id, highway, pts_ll, name="", max_points=DEFAULT_LIMITS["road_points"]):
+    def add_road(self, way_id, highway, pts_ll, name="", max_points=DEFAULT_LIMITS["road_points"], tags=None):
+        """`tags` is the road's OpenStreetMap tags: its lanes, which way it runs, its speed limit and whether it is
+        a bridge are kept from them (`earth_stream.road_details`). Each piece runs the way the road does."""
         if len(pts_ll) < 2 or highway not in ROAD_RANK:
             return
-        base = highway[:-5] if highway.endswith("_link") else highway
-        width = 14.0 if base in ("motorway", "trunk", "primary") else (10.5 if base in ("secondary", "tertiary") else 7.8)
+        from . import earth_stream
+        details = earth_stream.road_details(tags, highway)
         rank = float(ROAD_RANK[highway])
         for n, ((gx, gz), run) in enumerate(split_line_by_cell(pts_ll)):
             clat, clon = cell_center(gx, gz)
             pts = [list(to_local(la, lo, clat, clon)) for la, lo in thin(run, max_points)]
             self._add(gx, gz, KIND_ROAD, rank, {"id": f"rd-{way_id}" + (f".{n}" if n else ""), "name": str(name or "")[:40],
-                                                "highway": highway, "width_m": width, "points": pts})
+                                                "highway": highway, **details, "points": pts})
             self.counts["road_pieces"] += 1
         self.counts["roads"] += 1
 
@@ -220,8 +226,12 @@ class Staging:
         self.counts["buildings"] += 1
 
     def add_zone(self, way_id, kind, pts_ll, max_points=DEFAULT_LIMITS["zone_points"], max_cells=DEFAULT_LIMITS["zone_cells"]):
-        """A park or a piece of water. The whole outline goes to every cell its edge runs through (at most
-        `max_cells` of them), as a live chunk gets the whole outline of a park it touches."""
+        """A piece of land of one kind (`earth_stream.LAND_KINDS`: water, a park, a wood, a car park...). The whole
+        outline goes to every cell its edge runs through (at most `max_cells` of them), as a live chunk gets the
+        whole outline of a park it touches."""
+        from . import earth_stream
+        if kind not in earth_stream.LAND_KINDS:
+            return
         if len(pts_ll) >= 2 and pts_ll[0] == pts_ll[-1]:
             pts_ll = pts_ll[:-1]
         if len(pts_ll) < 3:
@@ -236,7 +246,7 @@ class Staging:
                     break
         for gx, gz in cells:
             clat, clon = cell_center(gx, gz)
-            self._add(gx, gz, KIND_ZONE, 0.0, {"id": f"zn-{way_id}", "kind": kind,
+            self._add(gx, gz, KIND_ZONE, float(earth_stream.LAND_KINDS[kind]), {"id": f"zn-{way_id}", "kind": kind,
                                                "points": [list(to_local(la, lo, clat, clon)) for la, lo in outline]})
         self.counts["zones"] += 1
 
@@ -271,42 +281,45 @@ class Staging:
                 pass
 
 
+ROAD_TAGS = ("lanes", "oneway", "maxspeed", "bridge", "tunnel", "width", "junction")
+
+
+def stage_node(staging, node_id, tag, lat, lon):
+    """Stage a mapped point if it is a street object. `tag(key)` gives a tag's value, or None."""
+    from . import earth_stream
+    found = earth_stream.street_object_kind({k: tag(k) for k in earth_stream.STREET_OBJECT_KEYS})
+    if found:
+        staging.add_object(node_id, lat, lon, found[0], rank=found[1])
+
+
+def stage_way(staging, way_id, tag, points):
+    """Stage a mapped line or outline as what it is: a building, a road, a waterway or a piece of land; anything
+    else is left out. `points()` gives its (lat, lon) corners and is asked for only when the way is kept."""
+    from . import earth_stream
+    hw = tag("highway")
+    if tag("building"):
+        staging.add_building(way_id, {k: tag(k) for k in BUILDING_TAGS}, points())
+    elif hw in ROAD_RANK:
+        staging.add_road(way_id, hw, points(), name=tag("name") or "", tags={k: tag(k) for k in ROAD_TAGS})
+    elif tag("waterway") in WATERWAY_RANK:
+        staging.add_waterway(way_id, tag("waterway"), points(), name=tag("name") or "", width=tag("width"))
+    else:
+        land = earth_stream.land_kind({**{k: tag(k) for k in earth_stream.LAND_KEYS}, "parking": tag("parking")})
+        if land:
+            staging.add_zone(way_id, land, points())
+
+
 def read_osm_pbf(pbf_path, staging, idx="flex_mem"):
-    """Read roads, buildings and street objects from a `.osm.pbf` into the staging database. Needs `osmium`."""
+    """Read roads, buildings, land and street objects from a `.osm.pbf` into the staging database. Needs `osmium`."""
     import osmium
 
     class _Reader(osmium.SimpleHandler):
         def node(self, n):
-            if not n.location.valid():
-                return
-            t = n.tags
-            kind = ("tree" if t.get("natural") == "tree" else "fire_hydrant" if t.get("emergency") == "fire_hydrant"
-                    else NODE_KINDS.get(t.get("highway")))
-            if kind:
-                staging.add_object(n.id, n.location.lat, n.location.lon, kind)
+            if n.location.valid():
+                stage_node(staging, n.id, n.tags.get, n.location.lat, n.location.lon)
 
         def way(self, w):
-            t = w.tags
-            hw, bld, leisure, nat = t.get("highway"), t.get("building"), t.get("leisure"), t.get("natural")
-            if bld:
-                what = "building"
-            elif hw in ROAD_RANK:
-                what = "road"
-            elif t.get("waterway") in WATERWAY_RANK:
-                what = "waterway"
-            elif nat == "water" or leisure in ("park", "swimming_pool"):
-                what = "zone"
-            else:
-                return
-            pts = [(nd.lat, nd.lon) for nd in w.nodes if nd.location.valid()]
-            if what == "building":
-                staging.add_building(w.id, {k: t.get(k) for k in BUILDING_TAGS}, pts)
-            elif what == "road":
-                staging.add_road(w.id, hw, pts, name=t.get("name") or "")
-            elif what == "waterway":
-                staging.add_waterway(w.id, t.get("waterway"), pts, name=t.get("name") or "", width=t.get("width"))
-            else:
-                staging.add_zone(w.id, "water" if (nat == "water" or leisure == "swimming_pool") else "park", pts)
+            stage_way(staging, w.id, w.tags.get, lambda: [(nd.lat, nd.lon) for nd in w.nodes if nd.location.valid()])
 
     reader, filtered = _Reader(), True
     try:
@@ -576,9 +589,12 @@ def _finish_building(raw):
             "kind": tags.get("building", "yes")[:20], "footprint": raw["footprint"]}
 
 
-def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=2048, progress=None, total=None):
+def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=2048, progress=None, total=None,
+                  keep=None, pack_name=None):
     """Put every staged cell into the pack: what is kept of its roads, buildings and objects, the street life the
-    manager adds to them, and its elevation grid. -> counts, with how much each limit left out."""
+    manager adds to them, and its elevation grid. -> counts, with how much each limit left out. `keep(gx, gz)`
+    says which cells are wanted (all, without it); `pack_name` is the pack's own name when `name` is only that of
+    one part of it (a city of the cities pack)."""
     from . import earth_stream
     lim = {**DEFAULT_LIMITS, **(limits or {})}
     stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0,
@@ -601,6 +617,8 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
             progress(stats)
 
     for gx, gz, got in staging.cells():
+        if keep and not keep(gx, gz):
+            continue
         clat, clon = cell_center(gx, gz)
         biome = earth_stream.classify_us_biome(clat, clon)
         raw_roads, raw_blds, raw_objs, raw_zones = got[KIND_ROAD], got[KIND_BUILDING], got[KIND_OBJECT], got[KIND_ZONE]
@@ -620,7 +638,12 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
         for n, b in enumerate(buildings):
             b["arch"] = earth_stream._building_architecture_details(biome, b["zone"], b["height_m"], b["is_house"],
                                                                     n + len(b["id"]))
-        so, fl, gr, cw, pc, tl = earth_stream._synthesize_street_life(roads, buildings, abs(gx * 31 + gz * 17), biome=biome)
+        seed = abs(gx * 31 + gz * 17)
+        so, fl, gr, cw, pc, tl = earth_stream._synthesize_street_life(roads, buildings, seed, biome=biome)
+        half = CELL_M / 2.0                                     # the woods are planted and the car parks filled
+        wood_trees, lot_parked = earth_stream.land_extras(zones, (-half, -half, half, half), seed, biome, roads,
+                                                          buildings, waterways)
+        fl, pc = fl + wood_trees, pc + lot_parked
         boxes = earth_stream._building_boxes(buildings)
         objects = [o for o in (json.loads(b) for b in raw_objs[:lim["objects"]])
                    if not earth_stream._point_inside_buildings(o["x"], o["z"], boxes, pad_m=0.8)]
@@ -630,7 +653,7 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
         stats["zones"] += len(zones)
         stats["waterways"] += len(waterways)
         pending.append((f"{name}:{gx}:{gz}", clat, clon, biome.get("base_elevation_asl_m", 40.0), {
-            "source": f"world_pack:{name}", "biome_id": biome["id"], "buildings": buildings, "roads": roads,
+            "source": f"world_pack:{pack_name or name}", "biome_id": biome["id"], "buildings": buildings, "roads": roads,
             "zones": zones, "waterways": waterways, "world_objects": (objects + so)[:lim["objects"] + 60], "flora": fl,
             "guardrails": gr,
             "crosswalks": cw, "parked_cars": pc, "traffic_lanes": tl}))
@@ -667,84 +690,589 @@ def build_state_pack(pbf_path, name, db_path, sampler, work_dir=None, limits=Non
     return stats
 
 
-def build_cities_pack(cities, db_path, sampler, done=None, live_osm=True, live_radius=1, on_city=None):
-    """One pack for a list of cities: `{"id", "name", "lat", "lon", "radius"}` each, the radius in cells. Each cell
-    is what the manager itself would show there (`earth_stream.stream_chunk`), with the real ground heights put in.
-    A city in `done` is left alone; `on_city(city, count)` is called after each, with the pack closed, so that the
-    caller can keep a copy and note it as done."""
+AREA_MAP_URLS = ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")
+
+
+def fetch_area(south, west, north, east, timeout=120.0):
+    """Everything the builder reads, for one box of the map, in a single request -> the map's elements. A city is
+    a few kilometres across: one request for it instead of one for each of its cells, which the map server turns
+    away. Raises when no server answers."""
+    from . import earth_stream
+    box = f"({south:.5f},{west:.5f},{north:.5f},{east:.5f})"
+    nodes = "".join(f'node["{k}"~"^({"|".join(sorted(v for kk, v in earth_stream.STREET_OBJECTS if kk == k))})$"]{box};'
+                    for k in earth_stream.STREET_OBJECT_KEYS)
+    land = "".join(f'way["{k}"~"^({"|".join(sorted(v for kk, v in earth_stream.LAND_TAGS if kk == k))})$"]{box};'
+                   for k in earth_stream.LAND_KEYS)
+    query = (f'[out:json][timeout:{int(timeout)}];(way["building"]{box};'
+             f'way["highway"~"^({"|".join(ROAD_RANK)})$"]{box};'
+             f'way["waterway"~"^({"|".join(WATERWAY_RANK)})$"]{box};{land}{nodes});out geom;')
+    last = None
+    for url in AREA_MAP_URLS:
+        try:
+            req = urllib.request.Request(url, data=urllib.parse.urlencode({"data": query}).encode("utf-8"),
+                                         headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"})
+            with urllib.request.urlopen(req, timeout=timeout + 15.0) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace")).get("elements") or []
+        except Exception as e:                                  # the next server is asked
+            last = e
+    raise OSError(f"no map server answered for {box}: {last}")
+
+
+def stage_elements(elements, staging):
+    """Stage the elements of an area fetch, by the rules the map file of a state is read with."""
+    for el in elements:
+        tags = el.get("tags") or {}
+        if el.get("type") == "node" and "lat" in el and "lon" in el:
+            stage_node(staging, el.get("id"), tags.get, float(el["lat"]), float(el["lon"]))
+        elif el.get("type") == "way" and el.get("geometry"):
+            geom = el["geometry"]
+            stage_way(staging, el.get("id"), tags.get,
+                      lambda geom=geom: [(float(g["lat"]), float(g["lon"])) for g in geom if g and "lat" in g and "lon" in g])
+    staging.finish()
+
+
+def _city_from_the_map(city, db_path, sampler, limits=None, fetch=None):
+    """One city into the cities pack from a single fetch of its whole area -> its counts. Raises when the map
+    cannot be had, with the pack untouched."""
+    olat, olon, rad = float(city["lat"]), float(city["lon"]), int(city.get("radius", 4))
+    cgx, cgz = cell_of(olat, olon)[:2]
+    dlat = (rad + 0.5) * CELL_M / M_PER_DEG_LAT
+    dlon = (rad + 0.5) * CELL_M / (M_PER_DEG_LON * _cos(olat))
+    elements = (fetch or fetch_area)(olat - dlat, olon - dlon, olat + dlat, olon + dlon)
+    stage_path = Path(db_path).with_name(f"{city['id']}.staging.sqlite")
+    if stage_path.exists():
+        stage_path.unlink()
+    staging = Staging(stage_path)
+    try:
+        stage_elements(elements, staging)
+
+        def keep(gx, gz):
+            return abs(gx - cgx) <= rad and abs(gz - cgz) <= rad
+
+        centers = [cell_center(gx, gz) for gx, gz in staging.conn.execute("SELECT DISTINCT gx, gz FROM feat") if keep(gx, gz)]
+        if not centers:
+            raise OSError(f"the map has nothing for {city['name']}")
+        sampler.prefetch(centers)
+        conn = open_pack(db_path)
+        try:
+            stats = assemble_pack(staging, conn, city["id"], sampler, limits=limits, total=len(centers), keep=keep,
+                                  pack_name="us_major_cities")
+        finally:
+            close_pack(conn, meta={"name": "us_major_cities", "built_at": time.time()})
+    finally:
+        staging.close(remove=True)
+    return stats
+
+
+def _city_made_up(city, db_path, sampler):
+    """One city into the cities pack as the manager itself would show it with no map to hand: a made-up grid of
+    streets on the real ground. -> the number of cells."""
     from . import earth_stream, megaworld_storage
+    olat, olon, rad = float(city["lat"]), float(city["lon"]), int(city.get("radius", 4))
+    world = {"geo_anchor": {"origin_lat": olat, "origin_lon": olon, "city": city["name"],
+                            "sector_id": f"us-{city['id']}"}, "buildings": [], "city_props": []}
+    chunks = [(dx, dz, earth_stream.stream_chunk(world, ix=dx, iz=dz, live_osm=False, delivery_mode="ultra"))
+              for dx in range(-rad, rad + 1) for dz in range(-rad, rad + 1)]
+    centers = [(c["center"]["lat"], c["center"]["lon"]) for _dx, _dz, c in chunks]
+    sampler.prefetch(centers + [(olat, olon)])
+    datum = sampler.sample_many([(olat, olon, None)])[0].get("base_asl_m", 18.0)
+    grids = sampler.sample_many([(la, lo, datum) for la, lo in centers])
+    rows = []
+    for (dx, dz, chk), grid in zip(chunks, grids):
+        cx, cz = chk["center"]["x"], chk["center"]["z"]
+        rel = dict(megaworld_storage._shift_chunk_geom(chk, -cx, -cz))     # about its own middle
+        rel["elevation"] = grid
+        rel["geometry_source"] = chk.get("source") or ""       # the made-up grid: real streets found later win
+        rel["source"] = "world_pack:us_major_cities"
+        rows.append((f"{city['id']}:{dx}:{dz}", chk["center"]["lat"], chk["center"]["lon"], pack_blob(rel)))
+    conn = open_pack(db_path)
+    try:
+        conn.executemany("INSERT OR REPLACE INTO chunks(cell_key, lat, lon, payload_zlib) VALUES (?, ?, ?, ?)", rows)
+        conn.commit()
+    finally:
+        close_pack(conn, meta={"name": "us_major_cities", "built_at": time.time()})
+    return len(rows)
+
+
+def build_cities_pack(cities, db_path, sampler, done=None, live_osm=True, on_city=None, limits=None, fetch=None):
+    """One pack for a list of cities: `{"id", "name", "lat", "lon", "radius"}` each, the radius in cells. A city
+    is its real streets, buildings and land, fetched whole and cut into cells as a state is. Where the map cannot
+    be had (or `live_osm` is off) the city is a made-up grid on the real ground, marked as such so that real
+    streets found later take its place. A city in `done` is left alone; `on_city(city, count)` is called after
+    each, with the pack closed, so that the caller can keep a copy and note it as done.
+    -> {"cells", "real": [ids], "made_up": [ids], "left_out": {...}}"""
     done = set(done or [])
-    total = 0
+    out = {"cells": 0, "real": [], "made_up": [], "left_out": {}}
     for city in cities:
         if city["id"] in done:
             continue
-        olat, olon, rad = float(city["lat"]), float(city["lon"]), int(city.get("radius", 4))
-        world = {"geo_anchor": {"origin_lat": olat, "origin_lon": olon, "city": city["name"],
-                                "sector_id": f"us-{city['id']}"}, "buildings": [], "city_props": []}
-        chunks = []
-        for dx in range(-rad, rad + 1):
-            for dz in range(-rad, rad + 1):
-                near = live_osm and abs(dx) <= live_radius and abs(dz) <= live_radius
-                earth_stream._live_osm_down_until = 0.0        # a pack is built once: every cell asks the map
-                chunks.append((dx, dz, earth_stream.stream_chunk(world, ix=dx, iz=dz, live_osm=near, delivery_mode="ultra")))
-        centers = [(c["center"]["lat"], c["center"]["lon"]) for _dx, _dz, c in chunks]
-        sampler.prefetch(centers + [(olat, olon)])
-        datum = sampler.sample_many([(olat, olon, None)])[0].get("base_asl_m", 18.0)
-        grids = sampler.sample_many([(la, lo, datum) for la, lo in centers])
-        rows = []
-        for (dx, dz, chk), grid in zip(chunks, grids):
-            cx, cz = chk["center"]["x"], chk["center"]["z"]
-            rel = dict(megaworld_storage._shift_chunk_geom(chk, -cx, -cz))     # about its own middle
-            rel["elevation"] = grid
-            rel["geometry_source"] = chk.get("source") or ""       # real streets, or the made-up grid
-            rel["source"] = "world_pack:us_major_cities"
-            rows.append((f"{city['id']}:{dx}:{dz}", chk["center"]["lat"], chk["center"]["lon"], pack_blob(rel)))
-        conn = open_pack(db_path)
-        try:
-            conn.executemany("INSERT OR REPLACE INTO chunks(cell_key, lat, lon, payload_zlib) VALUES (?, ?, ?, ?)", rows)
-            conn.commit()
-        finally:
-            close_pack(conn, meta={"name": "us_major_cities", "built_at": time.time()})
-        total += len(rows)
+        count = None
+        if live_osm:
+            try:
+                stats = _city_from_the_map(city, db_path, sampler, limits=limits, fetch=fetch)
+                count = stats["cells"]
+                out["real"].append(city["id"])
+                for what, n in stats["left_out"].items():
+                    out["left_out"][what] = out["left_out"].get(what, 0) + n
+            except (OSError, ValueError) as e:
+                print(f"  {city['name']}: the map could not be had ({str(e)[:120]}); a made-up grid for now")
+        if count is None:
+            count = _city_made_up(city, db_path, sampler)
+            out["made_up"].append(city["id"])
+        out["cells"] += count
         if on_city:
-            on_city(city, len(rows))
-    return {"cells": total}
+            on_city(city, count)
+    return out
 
 
 ITEM_PALETTE = ["#38bdf8", "#f59e0b", "#4ade80", "#f472b6", "#a855f7", "#fb7185", "#facc15", "#2dd4bf"]
+ITEM_DETAIL = 2             # 1 was a base, a body and a cap for every name; 2 shapes an item by what its name says it is
+_DARK, _STEEL, _GLASS, _TYRE, _WHITE, _WOOD = "#1e293b", "#94a3b8", "#8ad4ff", "#11151d", "#f1f5f9", "#8b5a2b"
+# What an item is, by a word of its name. The last word that names a kind decides ("ev scooter rack" is a rack).
+ITEM_KINDS = (
+    ("vehicle", ("car", "taxi", "cab", "truck", "pickup", "van", "bus", "suv", "sedan", "coupe", "jeep", "ambulance",
+                 "limo", "cruiser", "wagon")),
+    ("two_wheeler", ("scooter", "bike", "bicycle", "motorcycle", "motorbike", "moped")),
+    ("booth", ("booth", "kiosk", "vending", "machine", "atm", "cabin", "toilet", "terminal")),
+    ("stand", ("stand", "stall", "cart", "market", "bar", "counter", "grill")),
+    ("fountain", ("fountain", "pond", "well", "birdbath")),
+    ("rack", ("rack", "dock", "charger", "station", "hub", "locker", "lockers")),
+    ("mast", ("beacon", "radar", "tower", "antenna", "mast", "pole", "lamp", "light", "lantern", "turbine", "flag")),
+    ("cones", ("cone", "cones", "barrier", "barricade", "bollard", "bollards")),
+    ("seat", ("bench", "seat", "table", "chair", "swing", "hammock")),
+    ("planter", ("tree", "planter", "garden", "flower", "flowers", "bush", "palm", "cactus")),
+    ("sign", ("sign", "billboard", "board", "banner", "screen", "clock")),
+    ("statue", ("statue", "sculpture", "monument", "art", "obelisk", "totem")),
+)
+
+
+def item_kind(slug):
+    """What kind of thing an item's name says it is -> one of ITEM_KINDS, or "crate"."""
+    words = [w for w in str(slug).lower().replace("-", "_").split("_") if w]
+    for word in reversed(words):
+        for kind, names in ITEM_KINDS:
+            if word in names:
+                return kind
+    return "crate"
+
+
+def _part(shape, x, y, z, w, h, d, color, **more):
+    """One part of an item: a box, cylinder, sphere or cone `w` wide, `h` high and `d` deep, its middle `y` above
+    the ground, `x` to the side and `z` to the front. `roll_deg` lays a cylinder on its side (a wheel)."""
+    out = {"shape": shape, "x": round(x, 2), "y": round(y, 2), "z": round(z, 2), "w": round(w, 2), "h": round(h, 2),
+           "d": round(d, 2), "color": color, "metalness": 0.3, "roughness": 0.5}
+    out.update(more)
+    return out
+
+
+def _wheel(x, z, dia=0.66, thick=0.24):
+    return [_part("cylinder", x, dia / 2, z, dia, thick, dia, _TYRE, roll_deg=90, roughness=0.85, metalness=0.1),
+            _part("cylinder", x + (0.02 if x > 0 else -0.02), dia / 2, z, dia * 0.5, thick, dia * 0.5, "#cbd5e1",
+                  roll_deg=90, metalness=0.85, roughness=0.2)]
+
+
+def _vehicle(slug, f, col):
+    bed = "pickup" in slug
+    tall = not bed and any(w in slug for w in ("van", "bus", "ambulance", "truck"))
+    length = 10.5 if "bus" in slug else (5.6 if tall or bed else 4.4 + f(1) * 0.5)
+    wide = 2.5 if "bus" in slug else 1.95 + f(2) * 0.2
+    body_h = 0.75 if not tall else (2.3 if "bus" in slug else 1.7)
+    if "taxi" in slug or "cab" in slug.split("_"):
+        col = "#facc15"
+    if "ambulance" in slug:
+        col = _WHITE
+    parts = [_part("box", 0, 0.42, 0, wide * 0.94, 0.2, length * 0.96, _TYRE, roughness=0.8),
+             _part("box", 0, 0.5 + body_h / 2, 0, wide, body_h, length, col, metalness=0.7, roughness=0.22)]
+    top = 0.5 + body_h
+    if tall and not bed:                                        # a van or a bus: glass along its sides, a cab in front
+        rows = max(2, int(length / 1.6))
+        for k in range(rows):
+            zc = -length / 2 + (k + 0.5) * (length / rows)
+            for side in (-1, 1):
+                parts.append(_part("box", side * (wide / 2 + 0.01), top - 0.55, zc, 0.04, 0.6, length / rows * 0.7, _GLASS,
+                                   metalness=0.85, roughness=0.1))
+        parts.append(_part("box", 0, top - 0.5, length / 2 + 0.01, wide * 0.86, 0.7, 0.04, _GLASS, metalness=0.85, roughness=0.1))
+        parts.append(_part("box", 0, top + 0.06, 0, wide * 0.9, 0.12, length * 0.92, _WHITE, roughness=0.4))
+        if "food" in slug or "taco" in slug or "ice" in slug:   # a hatch to serve from, with an awning
+            parts.append(_part("box", wide / 2 + 0.45, top - 0.35, 0, 0.9, 0.08, length * 0.45, "#ef4444"))
+            parts.append(_part("box", wide / 2 + 0.03, top - 0.85, 0, 0.06, 0.8, length * 0.42, _DARK))
+    else:
+        cab_len = length * (0.34 if bed else 0.5)
+        cab_z = length * (0.12 if bed else -0.04)
+        parts.append(_part("box", 0, top + 0.3, cab_z, wide * 0.88, 0.6, cab_len, _GLASS, metalness=0.85, roughness=0.1))
+        parts.append(_part("box", 0, top + 0.64, cab_z, wide * 0.9, 0.09, cab_len * 0.96, col, metalness=0.7, roughness=0.22))
+        for side in (-1, 1):
+            for end in (-1, 1):                                 # the posts of the cabin
+                parts.append(_part("box", side * wide * 0.43, top + 0.3, cab_z + end * cab_len * 0.48, 0.09, 0.6, 0.09, col,
+                                   metalness=0.7, roughness=0.22))
+        if bed:                                                 # the open bed of a pickup: a floor and three walls
+            bz = -length * 0.27
+            parts.append(_part("box", 0, top + 0.2, -length / 2 + 0.05, wide, 0.4, 0.1, col, metalness=0.7, roughness=0.22))
+            for side in (-1, 1):
+                parts.append(_part("box", side * (wide / 2 - 0.05), top + 0.2, bz, 0.1, 0.4, length * 0.42, col,
+                                   metalness=0.7, roughness=0.22))
+    for side in (-1, 1):
+        for end in (-1, 1):
+            parts += _wheel(side * (wide / 2 - 0.02), end * length * 0.31, dia=0.9 if "bus" in slug else 0.68)
+        parts.append(_part("box", side * wide * 0.33, 0.78, length / 2 + 0.02, 0.36, 0.16, 0.06, "#fef9c3", emissive="#fde68a"))
+        parts.append(_part("box", side * wide * 0.36, 0.82, -length / 2 - 0.02, 0.3, 0.14, 0.06, "#7f1d1d", emissive="#ef4444"))
+        parts.append(_part("box", side * (wide / 2 + 0.12), top + 0.08, length * 0.2, 0.2, 0.12, 0.08, _DARK))
+    parts.append(_part("box", 0, 0.5, length / 2 + 0.06, wide * 0.96, 0.22, 0.16, _DARK))
+    parts.append(_part("box", 0, 0.5, -length / 2 - 0.06, wide * 0.96, 0.22, 0.16, _DARK))
+    parts.append(_part("box", 0, 0.62, -length / 2 - 0.15, 0.5, 0.14, 0.02, _WHITE))
+    if "taxi" in slug or "cab" in slug.split("_"):
+        parts.append(_part("box", 0, top + 0.78, cab_z if not tall else 0, 0.6, 0.18, 0.24, "#fef08a", emissive="#facc15"))
+    if "police" in slug or "cruiser" in slug or "ambulance" in slug:
+        for side, lamp in ((-1, "#ef4444"), (1, "#3b82f6")):
+            parts.append(_part("box", side * 0.3, top + (0.2 if tall else 0.76), 0 if tall else cab_z, 0.5, 0.14, 0.24, lamp, emissive=lamp))
+    return parts
+
+
+def _two_wheeler(slug, f, col):
+    motor = "motor" in slug or "moped" in slug
+    base = 1.25 if not motor else 1.5
+    parts = []
+    for end in (-1, 1):
+        parts += _wheel(0, end * base / 2, dia=0.62 if motor else (0.26 if "scooter" in slug else 0.66),
+                        thick=0.16 if motor else 0.06)
+    wheel_r = parts[0]["w"] / 2
+    deck_y = wheel_r + (0.3 if motor else 0.05)
+    parts.append(_part("box", 0, deck_y, 0, 0.16 if not motor else 0.3, 0.08 if not motor else 0.34, base * 0.9, col,
+                       metalness=0.6, roughness=0.3))
+    parts.append(_part("cylinder", 0, deck_y + 0.5, base / 2 - 0.05, 0.06, 1.0, 0.06, _STEEL, metalness=0.8, roughness=0.25))
+    parts.append(_part("box", 0, deck_y + 1.0, base / 2 - 0.05, 0.56, 0.05, 0.05, _DARK))
+    for side in (-1, 1):
+        parts.append(_part("box", side * 0.26, deck_y + 1.0, base / 2 - 0.05, 0.1, 0.07, 0.07, _TYRE))
+    parts.append(_part("box", 0, deck_y + 0.86, base / 2 + 0.03, 0.12, 0.1, 0.05, "#fef9c3", emissive="#fde68a"))
+    parts.append(_part("box", 0, wheel_r + 0.2, -base / 2 - 0.06, 0.1, 0.06, 0.04, "#7f1d1d", emissive="#ef4444"))
+    if motor or "bike" in slug or "bicycle" in slug:
+        parts.append(_part("box", 0, deck_y + (0.34 if motor else 0.62), -base * 0.16, 0.24, 0.08, 0.46, _DARK, roughness=0.8))
+        parts.append(_part("cylinder", 0, deck_y + 0.3, -base * 0.16, 0.05, 0.6, 0.05, _STEEL, metalness=0.8, roughness=0.25))
+    parts.append(_part("box", 0.12, 0.16, -base * 0.05, 0.04, 0.32, 0.04, _STEEL))      # its stand
+    return parts
+
+
+def _booth(slug, f, col):
+    w, d, h = 1.1 + f(1) * 0.3, 1.1 + f(2) * 0.3, 2.3 + f(3) * 0.3
+    machine = any(k in slug for k in ("vending", "machine", "atm", "terminal"))
+    parts = [_part("box", 0, 0.06, 0, w + 0.14, 0.12, d + 0.14, "#475569", roughness=0.8)]
+    if machine:                                                 # a cabinet with a lit front, a slot and a tray
+        parts.append(_part("box", 0, 0.12 + h / 2, 0, w, h, d * 0.8, col, metalness=0.5, roughness=0.35))
+        parts.append(_part("box", -w * 0.12, 0.12 + h * 0.6, d * 0.4 + 0.01, w * 0.62, h * 0.55, 0.04, "#0f172a", emissive=col))
+        for row in range(3):
+            parts.append(_part("box", -w * 0.12, 0.12 + h * (0.42 + row * 0.17), d * 0.4 + 0.03, w * 0.56, 0.03, 0.03, _STEEL))
+        parts.append(_part("box", w * 0.33, 0.12 + h * 0.62, d * 0.4 + 0.02, w * 0.2, h * 0.28, 0.04, _DARK))
+        parts.append(_part("box", w * 0.33, 0.12 + h * 0.66, d * 0.4 + 0.045, w * 0.12, 0.1, 0.02, "#22c55e", emissive="#22c55e"))
+        parts.append(_part("box", w * 0.33, 0.12 + h * 0.5, d * 0.4 + 0.045, w * 0.1, 0.03, 0.02, _TYRE))
+        parts.append(_part("box", -w * 0.12, 0.12 + h * 0.16, d * 0.4 + 0.02, w * 0.6, h * 0.12, 0.05, _TYRE))
+        parts.append(_part("box", 0, 0.12 + h + 0.08, 0, w * 1.02, 0.16, d * 0.84, _DARK))
+        parts.append(_part("box", 0, 0.12 + h + 0.08, d * 0.42, w * 0.9, 0.12, 0.03, _WHITE, emissive=col))
+        return parts
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            parts.append(_part("box", sx * w / 2, 0.12 + h / 2, sz * d / 2, 0.09, h, 0.09, col, metalness=0.6, roughness=0.3))
+    for sx in (-1, 1):                                          # glass at the sides and the back; the front is the door
+        parts.append(_part("box", sx * w / 2, 0.12 + h * 0.55, 0, 0.03, h * 0.82, d * 0.88, _GLASS, metalness=0.85, roughness=0.1))
+    parts.append(_part("box", 0, 0.12 + h * 0.55, -d / 2, w * 0.88, h * 0.82, 0.03, _GLASS, metalness=0.85, roughness=0.1))
+    parts.append(_part("box", w * 0.2, 0.12 + h * 0.55, d / 2, w * 0.5, h * 0.82, 0.03, _GLASS, metalness=0.85, roughness=0.1))
+    parts.append(_part("box", -w * 0.06, 0.12 + h * 0.5, d / 2 + 0.03, 0.04, 0.3, 0.04, _STEEL, metalness=0.85))
+    parts.append(_part("box", 0, 0.12 + h + 0.1, 0, w + 0.2, 0.2, d + 0.2, col, metalness=0.5, roughness=0.3))
+    parts.append(_part("box", 0, 0.12 + h + 0.1, d / 2 + 0.11, w * 0.8, 0.14, 0.03, _WHITE, emissive="#fde68a"))
+    parts.append(_part("box", 0, 0.12 + h * 0.56, -d / 2 + 0.14, w * 0.34, 0.5, 0.16, _DARK))       # what is used inside
+    parts.append(_part("box", 0, 0.12 + h * 0.4, -d / 2 + 0.18, w * 0.5, 0.04, 0.26, _STEEL))
+    return parts
+
+
+def _stand(slug, f, col):
+    w, d = 2.4 + f(1) * 0.8, 1.5 + f(2) * 0.4
+    cart = "cart" in slug
+    lift = 0.5 if cart else 0.0
+    parts = [_part("box", 0, lift + 0.5, 0, w, 1.0, d, _WOOD if not cart else col, roughness=0.7),
+             _part("box", 0, lift + 1.04, 0, w + 0.16, 0.08, d + 0.2, _WHITE, roughness=0.35),
+             _part("box", 0, lift + 0.55, d / 2 + 0.01, w * 0.9, 0.5, 0.03, col)]
+    if cart:
+        for side in (-1, 1):
+            parts += _wheel(side * (w / 2 - 0.1), -d * 0.2, dia=0.9, thick=0.1)
+        parts.append(_part("box", 0, 0.25, d * 0.42, 0.08, 0.5, 0.08, _DARK))
+        parts.append(_part("box", 0, lift + 0.95, -d / 2 - 0.3, w * 0.7, 0.05, 0.05, _STEEL))
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            parts.append(_part("cylinder", sx * (w / 2 - 0.06), lift + 1.75, sz * (d / 2 - 0.06), 0.06, 1.5, 0.06, _STEEL, metalness=0.8))
+    stripes = 5
+    for k in range(stripes):                                    # a striped awning
+        parts.append(_part("box", -w / 2 - 0.15 + (k + 0.5) * (w + 0.3) / stripes, lift + 2.56, 0.1, (w + 0.3) / stripes, 0.1,
+                           d + 0.6, col if k % 2 == 0 else _WHITE, roughness=0.8))
+    parts.append(_part("box", 0, lift + 2.4, d / 2 + 0.4, w + 0.3, 0.26, 0.04, col))
+    parts.append(_part("box", -w * 0.3, lift + 1.9, -d / 2 + 0.03, w * 0.34, 0.6, 0.04, _DARK, emissive="#fde68a"))
+    for k in range(3):                                          # what is on the counter
+        parts.append(_part("cylinder", -w * 0.3 + k * w * 0.3, lift + 1.2, d * 0.15, 0.22, 0.24, 0.22,
+                           ("#ef4444", "#facc15", "#22c55e")[k], roughness=0.6))
+    parts.append(_part("box", w * 0.32, lift + 1.2, -d * 0.2, 0.4, 0.24, 0.34, _STEEL, metalness=0.8, roughness=0.25))
+    return parts
+
+
+def _fountain(slug, f, col):
+    r = 1.8 + f(1) * 0.9
+    water = "#38bdf8"
+    parts = [_part("cylinder", 0, 0.1, 0, r * 2 + 0.5, 0.2, r * 2 + 0.5, "#94a3b8", roughness=0.85),
+             _part("cylinder", 0, 0.4, 0, r * 2, 0.5, r * 2, "#cbd5e1", roughness=0.7),
+             _part("cylinder", 0, 0.62, 0, r * 2 - 0.3, 0.08, r * 2 - 0.3, water, emissive="#0ea5e9", metalness=0.6, roughness=0.12),
+             _part("cylinder", 0, 1.1, 0, 0.5, 1.2, 0.7, "#cbd5e1", roughness=0.7),
+             _part("cylinder", 0, 1.78, 0, r * 0.95, 0.16, 0.5, "#cbd5e1", roughness=0.7),
+             _part("cylinder", 0, 1.88, 0, r * 0.85, 0.06, r * 0.85, water, emissive="#0ea5e9", metalness=0.6, roughness=0.12),
+             _part("cylinder", 0, 2.3, 0, 0.26, 0.8, 0.36, "#cbd5e1", roughness=0.7),
+             _part("cylinder", 0, 2.76, 0, r * 0.45, 0.12, 0.26, "#cbd5e1", roughness=0.7),
+             _part("sphere", 0, 3.0, 0, 0.36, 0.36, 0.36, col, metalness=0.7, roughness=0.25),
+             _part("cylinder", 0, 3.5, 0, 0.08, 0.7, 0.14, water, emissive="#7dd3fc")]
+    for k in range(6):                                          # jets round the basin, and stones on its rim
+        ang = k * math.pi / 3
+        parts.append(_part("cylinder", math.cos(ang) * r * 0.62, 0.95, math.sin(ang) * r * 0.62, 0.05, 0.6, 0.1, water, emissive="#7dd3fc"))
+        parts.append(_part("sphere", math.cos(ang + 0.5) * (r + 0.02), 0.7, math.sin(ang + 0.5) * (r + 0.02), 0.24, 0.2, 0.24, "#e2e8f0"))
+    return parts
+
+
+def _rack(slug, f, col):
+    units = 3 + int(f(1) * 3)
+    span = units * 0.95
+    d = 1.6
+    parts = [_part("box", 0, 0.06, 0, span + 0.5, 0.12, d + 0.3, "#475569", roughness=0.85)]
+    for k in range(units):
+        x = -span / 2 + (k + 0.5) * span / units
+        if any(w in slug for w in ("dock", "charger", "station", "hub", "locker")):    # a post with a lit head, and a pad
+            parts.append(_part("box", x, 0.75, -d * 0.3, 0.26, 1.3, 0.22, col, metalness=0.55, roughness=0.3))
+            parts.append(_part("box", x, 1.18, -d * 0.3 + 0.12, 0.18, 0.26, 0.02, "#0f172a", emissive="#22c55e"))
+            parts.append(_part("cylinder", x, 0.14, d * 0.12, 0.7, 0.05, 0.7, _DARK, emissive=col))
+            parts.append(_part("box", x + 0.16, 0.6, -d * 0.3 + 0.13, 0.05, 0.5, 0.05, _TYRE))
+        else:                                                   # a hoop to lean a bike or a scooter on
+            parts.append(_part("box", x - 0.3, 0.5, 0, 0.05, 0.76, 0.05, _STEEL, metalness=0.85))
+            parts.append(_part("box", x + 0.3, 0.5, 0, 0.05, 0.76, 0.05, _STEEL, metalness=0.85))
+            parts.append(_part("box", x, 0.9, 0, 0.65, 0.05, 0.05, _STEEL, metalness=0.85))
+    if "scooter" in slug or "bike" in slug:                     # one or two of them standing in it
+        for k in range(0, units, 2):
+            x = -span / 2 + (k + 0.5) * span / units
+            parts.append(_part("box", x, 0.2, 0.25, 0.12, 0.06, 0.9, col, metalness=0.6))
+            parts.append(_part("cylinder", x, 0.65, 0.66, 0.05, 0.9, 0.05, _DARK))
+            parts.append(_part("box", x, 1.1, 0.66, 0.42, 0.04, 0.04, _DARK))
+            for end in (-0.18, 0.68):
+                parts.append(_part("cylinder", x, 0.13, end, 0.24, 0.05, 0.24, _TYRE, roll_deg=90))
+    for sx in (-1, 1):
+        parts.append(_part("cylinder", sx * (span / 2 + 0.1), 1.3, -d * 0.45, 0.08, 2.4, 0.08, _STEEL, metalness=0.8))
+    roof = "#0f172a" if "solar" in slug else col                # a roof over it; solar panels on that, when it is solar
+    parts.append(_part("box", 0, 2.56, -d * 0.1, span + 0.6, 0.08, d + 0.3, roof, metalness=0.5, roughness=0.3))
+    if "solar" in slug:
+        for k in range(units):
+            parts.append(_part("box", -span / 2 + (k + 0.5) * span / units, 2.62, -d * 0.1, span / units - 0.08, 0.03, d + 0.1,
+                               "#1d4ed8", metalness=0.85, roughness=0.15))
+    if "drone" in slug:                                         # a drone on the first pad: a body and four rotors
+        x = -span / 2 + 0.5 * span / units
+        parts.append(_part("box", x, 0.3, d * 0.12, 0.3, 0.1, 0.3, _WHITE))
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                parts.append(_part("cylinder", x + sx * 0.24, 0.36, d * 0.12 + sz * 0.24, 0.26, 0.02, 0.26, _DARK))
+    parts.append(_part("box", span / 2 + 0.1, 1.9, -d * 0.45 + 0.06, 0.5, 0.36, 0.04, _WHITE, emissive=col))
+    return parts
+
+
+def _mast(slug, f, col):
+    h = 5.0 + f(1) * 3.0
+    lamp = any(w in slug for w in ("lamp", "light", "lantern"))
+    parts = [_part("cylinder", 0, 0.15, 0, 1.1, 0.3, 1.3, "#475569", roughness=0.85),
+             _part("box", 0.34, 0.55, 0, 0.3, 0.5, 0.26, _STEEL, metalness=0.7),
+             _part("cylinder", 0, 0.3 + h / 2, 0, 0.14, h, 0.24, _STEEL, metalness=0.8, roughness=0.25)]
+    top = 0.3 + h
+    for k in range(3):                                          # bands up the mast
+        parts.append(_part("cylinder", 0, 0.3 + h * (0.25 + k * 0.25), 0, 0.28, 0.08, 0.28, col))
+    if lamp:
+        parts.append(_part("box", 0.7, top - 0.1, 0, 1.4, 0.08, 0.1, _STEEL, metalness=0.8))
+        parts.append(_part("box", 1.3, top - 0.2, 0, 0.6, 0.14, 0.3, _DARK))
+        parts.append(_part("box", 1.3, top - 0.28, 0, 0.5, 0.04, 0.24, "#fef9c3", emissive="#fde68a"))
+    elif "turbine" in slug:
+        parts.append(_part("box", 0, top, 0.2, 0.4, 0.4, 1.0, _WHITE))
+        for k in range(3):
+            parts.append(_part("box", math.sin(k * 2.094) * 1.2, top + math.cos(k * 2.094) * 1.2, 0.74, 0.16, 2.4, 0.05, _WHITE,
+                               roll_deg=-math.degrees(k * 2.094)))
+    elif "flag" in slug:
+        parts.append(_part("box", 0.75, top - 0.45, 0, 1.5, 0.9, 0.03, col))
+        parts.append(_part("sphere", 0, top + 0.08, 0, 0.2, 0.2, 0.2, "#facc15", metalness=0.8))
+    else:                                                       # a platform with a dish or aerials, and a light on top
+        parts.append(_part("cylinder", 0, top, 0, 1.2, 0.1, 1.2, _DARK))
+        for k in range(4):
+            parts.append(_part("box", math.cos(k * 1.571) * 0.56, top + 0.3, math.sin(k * 1.571) * 0.56, 0.04, 0.5, 0.04, _STEEL))
+        if "radar" in slug or "dish" in slug or "weather" in slug:
+            parts.append(_part("cone", 0.2, top + 0.75, 0, 1.3, 0.5, 1.3, _WHITE, roll_deg=-55))
+            parts.append(_part("cylinder", 0, top + 0.4, 0, 0.12, 0.6, 0.12, _STEEL))
+        else:
+            for k in range(3):
+                parts.append(_part("cylinder", math.cos(k * 2.094) * 0.3, top + 0.8, math.sin(k * 2.094) * 0.3, 0.04, 1.5, 0.04, _STEEL))
+        parts.append(_part("cylinder", 0, top + 1.2, 0, 0.06, 1.4, 0.08, _STEEL, metalness=0.8))
+        parts.append(_part("sphere", 0, top + 1.98, 0, 0.26, 0.26, 0.26, "#fca5a5", emissive="#ef4444"))
+    return parts
+
+
+def _cones(slug, f, col):
+    count = 5 + int(f(1) * 3)
+    parts = []
+    for k in range(count):
+        ang = k * 2.4 + f(k + 2)
+        rad = 0.5 + (k % 3) * 0.55
+        x, z = math.cos(ang) * rad, math.sin(ang) * rad
+        if "barrier" in slug or "barricade" in slug:
+            parts.append(_part("box", x, 0.45, z, 1.4, 0.9, 0.4, "#f97316" if k % 2 == 0 else _WHITE, rot_deg=round(math.degrees(ang))))
+            parts.append(_part("box", x, 0.95, z, 0.2, 0.12, 0.2, "#fde047", emissive="#f59e0b"))
+        elif "bollard" in slug:
+            parts.append(_part("cylinder", x, 0.5, z, 0.2, 1.0, 0.24, _DARK))
+            parts.append(_part("cylinder", x, 0.86, z, 0.22, 0.1, 0.22, "#fde047", emissive="#f59e0b"))
+        else:
+            parts.append(_part("box", x, 0.03, z, 0.46, 0.06, 0.46, _TYRE))
+            parts.append(_part("cone", x, 0.4, z, 0.36, 0.7, 0.36, "#f97316", roughness=0.6))
+            parts.append(_part("cylinder", x, 0.42, z, 0.2, 0.12, 0.24, _WHITE))
+    return parts
+
+
+def _seat(slug, f, col):
+    if "table" in slug:                                         # a picnic table: a top, two benches, two frames
+        parts = [_part("box", 0, 0.76, 0, 1.9, 0.07, 0.8, _WOOD, roughness=0.8)]
+        for side in (-1, 1):
+            parts.append(_part("box", 0, 0.45, side * 0.72, 1.9, 0.06, 0.3, _WOOD, roughness=0.8))
+            parts.append(_part("box", side * 0.75, 0.38, 0, 0.08, 0.76, 1.5, _DARK))
+            parts.append(_part("box", side * 0.75, 0.42, 0, 0.08, 0.06, 1.7, _DARK))
+        if "umbrella" in slug or "parasol" in slug:
+            parts.append(_part("cylinder", 0, 1.6, 0, 0.05, 1.7, 0.05, _STEEL))
+            parts.append(_part("cone", 0, 2.5, 0, 2.4, 0.5, 2.4, col))
+        return parts
+    w = 1.7 + f(1) * 0.4
+    parts = []
+    for k in range(4):                                          # the slats of the seat and of the back
+        parts.append(_part("box", 0, 0.46, -0.16 + k * 0.11, w, 0.04, 0.09, _WOOD, roughness=0.8))
+    for k in range(3):
+        parts.append(_part("box", 0, 0.62 + k * 0.13, -0.27, w, 0.1, 0.04, _WOOD, roughness=0.8))
+    for side in (-1, 1):
+        parts.append(_part("box", side * (w / 2 - 0.1), 0.23, 0, 0.07, 0.46, 0.5, _DARK))
+        parts.append(_part("box", side * (w / 2 - 0.1), 0.7, -0.27, 0.07, 0.5, 0.06, _DARK))
+        parts.append(_part("box", side * (w / 2 - 0.1), 0.66, 0, 0.07, 0.05, 0.5, _DARK))
+    return parts
+
+
+def _planter(slug, f, col):
+    w = 1.3 + f(1) * 0.6
+    parts = [_part("box", 0, 0.3, 0, w, 0.6, w, "#78716c", roughness=0.9),
+             _part("box", 0, 0.62, 0, w + 0.1, 0.06, w + 0.1, "#57534e", roughness=0.9),
+             _part("box", 0, 0.6, 0, w - 0.14, 0.06, w - 0.14, "#3f2d1c", roughness=1.0)]
+    if "cactus" in slug:
+        parts.append(_part("cylinder", 0, 1.5, 0, 0.36, 1.8, 0.4, "#15803d", roughness=0.8))
+        parts.append(_part("cylinder", 0.34, 1.6, 0, 0.2, 0.7, 0.2, "#15803d", roughness=0.8))
+        parts.append(_part("cylinder", -0.34, 1.3, 0, 0.2, 0.6, 0.2, "#15803d", roughness=0.8))
+    elif any(k in slug for k in ("flower", "garden", "bush")):
+        for k in range(7):
+            ang = k * 0.9
+            parts.append(_part("sphere", math.cos(ang) * w * 0.26, 0.84, math.sin(ang) * w * 0.26, 0.44, 0.4, 0.44, "#16a34a", roughness=0.9))
+            parts.append(_part("sphere", math.cos(ang) * w * 0.26, 1.04, math.sin(ang) * w * 0.26, 0.16, 0.16, 0.16,
+                               ITEM_PALETTE[k % len(ITEM_PALETTE)]))
+    else:
+        tall = 3.2 + f(2) * 1.6
+        parts.append(_part("cylinder", 0, 0.6 + tall / 2, 0, 0.2, tall, 0.32, "#5b4636", roughness=0.9))
+        if "palm" in slug:
+            for k in range(7):
+                ang = k * 0.898
+                parts.append(_part("box", math.cos(ang) * 0.9, 0.6 + tall + 0.05, math.sin(ang) * 0.9, 1.9, 0.06, 0.36, "#15803d",
+                                   rot_deg=round(-math.degrees(ang))))
+            parts.append(_part("sphere", 0, 0.6 + tall, 0, 0.4, 0.4, 0.4, "#854d0e"))
+        else:
+            for k, (dx, dy, dz, size) in enumerate(((0, 0.3, 0, 2.2), (0.6, 0, 0.3, 1.5), (-0.5, 0.1, -0.4, 1.6), (0.1, 0.9, -0.2, 1.4))):
+                parts.append(_part("sphere", dx, 0.6 + tall + dy, dz, size, size * 0.85, size, "#15803d" if k % 2 == 0 else "#16a34a", roughness=0.9))
+    return parts
+
+
+def _sign(slug, f, col):
+    big = "billboard" in slug or "screen" in slug
+    w, h = (6.0, 3.0) if big else (1.8 + f(1) * 0.8, 1.1 + f(2) * 0.4)
+    stand = 5.0 if big else 2.2
+    parts = []
+    for side in ((-1, 1) if big else (0,)):
+        parts.append(_part("cylinder", side * w * 0.3, stand / 2, 0, 0.2 if big else 0.1, stand, 0.26 if big else 0.12, _STEEL, metalness=0.8))
+        parts.append(_part("cylinder", side * w * 0.3, 0.08, 0, 0.7, 0.16, 0.7, "#475569"))
+    parts.append(_part("box", 0, stand + h / 2, 0, w + 0.2, h + 0.2, 0.16, _DARK))
+    parts.append(_part("box", 0, stand + h / 2, 0.09, w, h, 0.03, col, emissive=col))
+    parts.append(_part("box", 0, stand + h * 0.72, 0.11, w * 0.8, h * 0.14, 0.02, _WHITE, emissive="#ffffff"))
+    parts.append(_part("box", 0, stand + h * 0.42, 0.11, w * 0.6, h * 0.08, 0.02, _WHITE))
+    parts.append(_part("box", 0, stand + h * 0.26, 0.11, w * 0.5, h * 0.08, 0.02, _WHITE))
+    if "clock" in slug:
+        parts.append(_part("cylinder", 0, stand + h / 2, 0.12, min(w, h) * 0.8, 0.03, min(w, h) * 0.8, _WHITE, roll_deg=0, tilt_deg=90))
+    for k in range(3 if big else 1):                            # lamps that light it
+        parts.append(_part("box", (k - (1 if big else 0)) * w * 0.3, stand - 0.1, 0.5, 0.3, 0.1, 0.16, _DARK, emissive="#fde68a"))
+        parts.append(_part("box", (k - (1 if big else 0)) * w * 0.3, stand - 0.06, 0.26, 0.04, 0.04, 0.5, _STEEL))
+    return parts
+
+
+def _statue(slug, f, col):
+    parts = [_part("box", 0, 0.15, 0, 2.2, 0.3, 2.2, "#94a3b8", roughness=0.85),
+             _part("box", 0, 0.75, 0, 1.5, 0.9, 1.5, "#cbd5e1", roughness=0.75),
+             _part("box", 0, 1.26, 0, 1.7, 0.12, 1.7, "#94a3b8", roughness=0.85),
+             _part("box", 0, 0.8, 0.76, 0.9, 0.4, 0.03, "#a16207", metalness=0.8)]
+    if "obelisk" in slug or "monument" in slug or "totem" in slug:
+        parts.append(_part("cylinder", 0, 3.6, 0, 0.5, 4.6, 0.9, "#e2e8f0", roughness=0.7))
+        parts.append(_part("cone", 0, 6.2, 0, 0.5, 0.6, 0.5, col, metalness=0.8))
+    else:                                                       # a figure: legs, a body, arms, a head, something held up
+        for side in (-1, 1):
+            parts.append(_part("cylinder", side * 0.2, 1.82, 0, 0.2, 1.0, 0.24, col, metalness=0.8, roughness=0.3))
+            parts.append(_part("cylinder", side * 0.46, 2.9, 0, 0.14, 0.9, 0.16, col, metalness=0.8, roughness=0.3,
+                               roll_deg=-side * (20 if side < 0 else 140)))
+        parts.append(_part("cylinder", 0, 2.8, 0, 0.5, 1.0, 0.6, col, metalness=0.8, roughness=0.3))
+        parts.append(_part("sphere", 0, 3.56, 0, 0.42, 0.46, 0.42, col, metalness=0.8, roughness=0.3))
+        parts.append(_part("sphere", 0.86, 3.5, 0, 0.3, 0.3, 0.3, "#fde047", emissive="#f59e0b"))
+    return parts
+
+
+def _crate(slug, f, col):
+    w, h, d = 1.2 + f(1) * 1.6, 1.3 + f(2) * 1.4, 1.2 + f(3) * 1.2
+    parts = [_part("box", 0, 0.1, 0, w * 1.06, 0.2, d * 1.06, "#334155", metalness=0.6, roughness=0.4),
+             _part("box", 0, 0.2 + h / 2, 0, w, h, d, col, metalness=0.35, roughness=0.45)]
+    for k in range(3):                                          # bands round it, a lit panel, vents, a cap with a light
+        parts.append(_part("box", 0, 0.2 + h * (0.2 + k * 0.3), 0, w * 1.02, 0.06, d * 1.02, _DARK))
+    parts.append(_part("box", 0, 0.2 + h * 0.62, d / 2 + 0.02, w * 0.6, h * 0.3, 0.03, "#0f172a", emissive=col))
+    for k in range(4):
+        parts.append(_part("box", -w * 0.24 + k * w * 0.16, 0.2 + h * 0.22, d / 2 + 0.02, w * 0.1, h * 0.16, 0.02, _TYRE))
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            parts.append(_part("box", sx * w * 0.44, 0.05, sz * d * 0.44, 0.16, 0.1, 0.16, _TYRE))
+    cap = min(w, d) * 0.55
+    parts.append(_part("cylinder", 0, 0.2 + h + 0.14, 0, cap, 0.28, cap, "#e2e8f0", emissive=col, metalness=0.4, roughness=0.2))
+    parts.append(_part("sphere", 0, 0.2 + h + 0.36, 0, 0.2, 0.2, 0.2, "#fde047", emissive="#f59e0b"))
+    return parts
+
+
+_ITEM_BUILDERS = {"vehicle": _vehicle, "two_wheeler": _two_wheeler, "booth": _booth, "stand": _stand,
+                  "fountain": _fountain, "rack": _rack, "mast": _mast, "cones": _cones, "seat": _seat,
+                  "planter": _planter, "sign": _sign, "statue": _statue, "crate": _crate}
 
 
 def item_blueprint(spec, idx, pack_name="custom_agent_items", built_by="Dispatch"):
-    """A placeable item from a name: a base, a body and a cap, with a mast or a canopy for some names. Its sizes and
-    colour come from the name alone, so the same name always gives the same item. Plain arithmetic: no graphics
-    card, no network."""
+    """A placeable item from a name, shaped by what the name says it is (`item_kind`): a taxi has a body, a cabin,
+    wheels and lights; a fountain a basin, bowls and jets. Its sizes and colour come from the name alone, so the
+    same name always gives the same item. Plain arithmetic: no graphics card, no network."""
     import hashlib
     slug, label = spec["slug"], spec["label"]
     h = int(hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8], 16)
-    w_m = round(1.2 + (h % 97) / 97.0 * 2.4, 2)
-    h_m = round(1.4 + ((h >> 5) % 89) / 89.0 * 2.2, 2)
-    d_m = round(1.2 + ((h >> 11) % 83) / 83.0 * 2.0, 2)
+
+    def f(n):                                                   # a number from 0 to 1 that is this name's own
+        return int(hashlib.sha1(f"{slug}/{n}".encode("utf-8")).hexdigest()[:6], 16) / 16777215.0
+
     col = ITEM_PALETTE[(h + idx) % len(ITEM_PALETTE)]
-    cap = round(min(w_m, d_m) * 0.55, 2)
-    parts = [
-        {"shape": "box", "x": 0.0, "y": 0.12, "z": 0.0, "w": round(w_m * 1.05, 2), "h": 0.24, "d": round(d_m * 1.05, 2),
-         "color": "#334155", "metalness": 0.65, "roughness": 0.35},
-        {"shape": "box", "x": 0.0, "y": round(0.24 + h_m * 0.42, 2), "z": 0.0, "w": round(w_m * 0.86, 2),
-         "h": round(h_m * 0.84, 2), "d": round(d_m * 0.86, 2), "color": col, "metalness": 0.25, "roughness": 0.45},
-        {"shape": "cylinder", "x": 0.0, "y": round(0.24 + h_m * 0.90, 2), "z": 0.0, "w": cap, "h": 0.28, "d": cap,
-         "color": "#e2e8f0", "emissive": col, "metalness": 0.4, "roughness": 0.2},
-    ]
-    if any(k in slug for k in ("cone", "beacon", "tower", "pole", "fountain")):
-        parts.append({"shape": "cylinder", "x": 0.0, "y": round(h_m + 0.55, 2), "z": 0.0, "w": 0.22, "h": 0.75, "d": 0.22,
-                      "color": "#fde047", "emissive": "#f59e0b", "metalness": 0.5, "roughness": 0.25})
-    elif any(k in slug for k in ("stand", "booth", "dock", "rack", "kiosk", "vending")):
-        parts.append({"shape": "box", "x": 0.0, "y": round(h_m + 0.28, 2), "z": round(d_m * 0.15, 2),
-                      "w": round(w_m * 1.12, 2), "h": 0.18, "d": round(d_m * 1.18, 2), "color": "#1e293b",
-                      "metalness": 0.55, "roughness": 0.35})
+    kind = item_kind(slug)
+    parts = _ITEM_BUILDERS[kind](slug, f, col)
+
+    def across_up(p):                                           # a part laid on its side is as wide as it was high
+        return (p["h"], p["w"]) if abs(p.get("roll_deg") or 0) == 90 else (p["w"], max(p["h"], p["w"] if p.get("roll_deg") else 0))
+
+    xs = [(p["x"] - across_up(p)[0] / 2, p["x"] + across_up(p)[0] / 2) for p in parts]
+    zs = [(p["z"] - p["d"] / 2, p["z"] + p["d"] / 2) for p in parts]
+    w_m = round(max(b for _a, b in xs) - min(a for a, _b in xs), 2)
+    d_m = round(max(b for _a, b in zs) - min(a for a, _b in zs), 2)
+    h_m = round(max(p["y"] + across_up(p)[1] / 2 for p in parts), 2)
     ang, rad = idx * 0.85, 26.0 + (idx % 5) * 9.0
     return {"id": f"itm-{slug[:18]}-{h % 9999:04d}", "kind": "custom_item_pack", "slug": slug, "label": label,
-            "emoji": "\U0001f9e9", "pack_name": pack_name, "width_m": w_m, "height_m": round(h_m + 0.35, 2),
-            "depth_m": d_m, "color": col, "parts": parts, "x": round(math.cos(ang) * rad, 1),
+            "emoji": "\U0001f9e9", "pack_name": pack_name, "item_kind": kind, "detail": ITEM_DETAIL, "width_m": w_m,
+            "height_m": h_m, "depth_m": d_m, "color": col, "parts": parts, "x": round(math.cos(ang) * rad, 1),
             "z": round(math.sin(ang) * rad, 1), "built_by": built_by}
 
 

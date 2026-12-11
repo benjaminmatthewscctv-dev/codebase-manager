@@ -623,7 +623,7 @@ def ensure_sim_state(world, pets, roster):
     return world
 
 
-MAX_SIMULTANEOUS_WORLD_BUILDERS = 16  # 4 Lead Directors (Atlas/Nova/Koda/Vega) + 12 Specialist 3D World Builder Corps
+MAX_SIMULTANEOUS_WORLD_BUILDERS = 20  # 4 Lead Directors (Atlas/Nova/Koda/Vega) + 16 Specialist 3D World Builder Corps
 
 WORLD_BUILDER_CORPS = [
     {"id": "bld_orion", "name": "Orion", "emoji": "🏗️", "color": "#38bdf8", "role": "Structural & Parcel Architect", "specialty": "buildings", "vehicle_class": "pickup_truck", "home_pos": (-46.0, 26.0)},
@@ -638,6 +638,10 @@ WORLD_BUILDER_CORPS = [
     {"id": "bld_flux", "name": "Flux", "emoji": "⚡", "color": "#e879f9", "role": "EV & Autonomous Mobility Builder", "specialty": "ev_transit", "vehicle_class": "electric_sedan", "home_pos": (36.0, -24.0)},
     {"id": "bld_sable", "name": "Sable", "emoji": "🛋️", "color": "#f472b6", "role": "High-Detail Interior Designer", "specialty": "interiors", "vehicle_class": "gt_coupe", "home_pos": (-62.0, -18.0)},
     {"id": "bld_prism", "name": "Prism", "emoji": "🎨", "color": "#fde047", "role": "PBR Atmosphere & Vista Tech", "specialty": "shaders", "vehicle_class": "gt_coupe", "home_pos": (92.0, 96.0)},
+    {"id": "bld_axle", "name": "Axle", "emoji": "🚗", "color": "#f97316", "role": "Kerbside Vehicle Builder", "specialty": "vehicles", "vehicle_class": "pickup_truck", "home_pos": (-30.0, -70.0)},
+    {"id": "bld_piston", "name": "Piston", "emoji": "🚙", "color": "#94a3b8", "role": "Street Fleet & Parking Builder", "specialty": "vehicles", "vehicle_class": "cargo_van", "home_pos": (60.0, 70.0)},
+    {"id": "bld_velvet", "name": "Velvet", "emoji": "🪑", "color": "#c084fc", "role": "Interior Fit-Out Lead", "specialty": "interiors", "vehicle_class": "electric_sedan", "home_pos": (-96.0, 84.0)},
+    {"id": "bld_loom", "name": "Loom", "emoji": "🧶", "color": "#fb7185", "role": "Furnishing & Lighting Fitter", "specialty": "interiors", "vehicle_class": "cargo_van", "home_pos": (104.0, 10.0)},
 ]
 
 SWARM_BUILDING_TEMPLATES = [
@@ -654,6 +658,168 @@ SWARM_BUILDING_TEMPLATES = [
     {"kind": "data_center", "zone": "business", "label": "MoE 30B-A3B Inference Annex", "emoji": "🧠", "w": 15.5, "h": 8.6, "d": 12.5, "color": "#0f172a", "accent": "#38bdf8", "pos": (156.0, -18.0)},
     {"kind": "custom", "zone": "business", "label": "Harbor Overlook Sky-Terrace", "emoji": "🌉", "w": 14.0, "h": 7.0, "d": 11.5, "color": "#1e293b", "accent": "#60a5fa", "pos": (54.0, 122.0)},
 ]
+
+
+MAX_WAVE_BUILDERS = 32      # never more jobs in one wave, whatever the dispatcher allows
+PLACED_VEHICLES_MAX = 60    # cars the builders have stood at kerbs; the oldest goes when there are more
+FIT_OUT_PIECES = 12         # pieces of furniture a building gets from the builders
+VEHICLE_PAINTS = ("#e5e7eb", "#111827", "#9ca3af", "#b91c1c", "#1d4ed8", "#0f766e", "#f59e0b", "#7c3aed", "#f8fafc", "#365314")
+
+
+def builder_capacity(limits=None, usable=None, busy=0):
+    """How many jobs the builders do in one wave -> {"total", "local", "claude", "gemini", "ceiling", "busy", "why"}.
+
+    The builders are scripted: they call no model and spend no API credit. Their number follows the one measure
+    there is of how much this PC and its accounts carry at once, the dispatcher's limits for real agents
+    (`capacity.limits`): so many local, so many Claude, so many Gemini, and no more than its total. A kind that
+    cannot run now (`usable[kind]` false: not installed, not signed in, Ollama down) adds nothing, and the agents
+    busy with real tasks (`busy`) are taken off, so a real task is never crowded out by the world."""
+    if not isinstance(limits, dict):
+        n = MAX_SIMULTANEOUS_WORLD_BUILDERS
+        return {"total": n, "local": n, "claude": 0, "gemini": 0, "ceiling": n, "busy": 0,
+                "why": "the dispatcher's limits are not known here: the builders' own number"}
+    usable = usable if isinstance(usable, dict) else {}
+    out, off = {}, []
+    for kind in ("local", "claude", "gemini"):
+        try:
+            n = max(0, int(limits.get(kind) or 0))
+        except (TypeError, ValueError):
+            n = 0
+        if usable.get(kind, True) is False:
+            off.append(kind)
+            n = 0
+        out[kind] = n
+    try:
+        ceiling = max(1, int(limits.get("total") or sum(out.values()) or 1))
+    except (TypeError, ValueError):
+        ceiling = max(1, sum(out.values()))
+    busy = max(0, int(busy or 0))
+    total = max(2, min(MAX_WAVE_BUILDERS, ceiling, sum(out.values())) - busy)
+    why = (f"{out['local']} local + {out['claude']} Claude + {out['gemini']} Gemini, at most {ceiling} at once"
+           + (f", {busy} busy with tasks" if busy else "") + (f"; not usable now: {', '.join(off)}" if off else ""))
+    return {**out, "total": total, "ceiling": ceiling, "busy": busy, "why": why}
+
+
+KERB_ROADS = ("secondary", "tertiary", "unclassified", "residential", "living_street", "service")
+
+
+def street_spot(world, seed, t, edge_m, taken, clear_m, size_m=0.0):
+    """A clear place beside a street near the anchor -> {"x", "z", "ux", "uz", "road"}, or None for this try `t`.
+
+    The place is to the right of the way the road runs, `edge_m` from the edge of its carriageway: negative is on
+    the carriageway by the kerb (where a car stands), positive is on the pavement. The rules every builder keeps:
+    clear of the junctions at either end of the stretch, never in water, at least `clear_m` from each of `taken`
+    (points) and from the cars already parked there, and, on the pavement, a thing `size_m` across stands on no
+    other road and in no building."""
+    from . import earth_stream
+    n = len(taken)
+    ix, iz = int(earth_stream._spot_hash(seed, t, n) * 3) - 1, int(earth_stream._spot_hash(seed + 1, t, n) * 3) - 1
+    try:
+        chk = earth_stream.stream_chunk(world, ix=ix, iz=iz, live_osm=False)
+    except Exception:
+        return None
+    roads = [r for r in (chk.get("roads") or []) if len(r.get("points") or []) >= 2
+             and str(r.get("highway") or "residential").replace("_link", "") in KERB_ROADS]
+    if not roads:
+        return None
+    rd = roads[int(earth_stream._spot_hash(seed + 2, t, len(roads)) * len(roads)) % len(roads)]
+    pts = rd["points"]
+    si = int(earth_stream._spot_hash(seed + 3, t, len(pts)) * (len(pts) - 1)) % (len(pts) - 1)
+    (x0, z0), (x1, z1) = pts[si][:2], pts[si + 1][:2]
+    seg = math.hypot(x1 - x0, z1 - z0)
+    if seg < 30.0:
+        return None                                             # too near a junction at either end
+    along = 12.0 + earth_stream._spot_hash(seed + 4, t, si) * (seg - 24.0)
+    ux, uz = (x1 - x0) / seg, (z1 - z0) / seg
+    off = max(1.6, float(rd.get("width_m") or 7.8) * 0.5 + edge_m)
+    x, z = x0 + ux * along - uz * off, z0 + uz * along + ux * off           # the right of (ux, uz) is (-uz, ux)
+    half = earth_stream.CHUNK_SIZE_M / 2.0
+    cx, cz = float(chk["center"]["x"]), float(chk["center"]["z"])
+    if abs(x - cx) > half or abs(z - cz) > half:
+        return None                                             # it belongs to the chunk it is drawn with
+    made_up = str(chk.get("source") or "").startswith("us_") and not (chk.get("elevation") or {}).get("is_real_dem")
+    wet = earth_stream.water_test(chk.get("zones"), chk.get("waterways"), chk.get("terrain_params") if made_up else None)
+    if wet and wet(x, z):
+        return None
+    near = [(float(c.get("x") or 0.0), float(c.get("z") or 0.0)) for c in (chk.get("parked_cars") or [])] + list(taken)
+    if any(math.hypot(px - x, pz - z) < clear_m for px, pz in near):
+        return None
+    if edge_m > 0:
+        reach = size_m / 2.0 + 0.6
+        boxes = [(float(b.get("cx") or 0.0), float(b.get("cz") or 0.0), float(b.get("span_x") or 0.0), float(b.get("span_z") or 0.0))
+                 for b in (chk.get("buildings") or [])]
+        boxes += [(float(b.get("x") or 0.0), float(b.get("z") or 0.0), float(b.get("w") or 13.0), float(b.get("d") or 11.0))
+                  for b in (world.get("buildings") or [])]
+        if any(abs(x - bx) <= bw / 2.0 + reach and abs(z - bz) <= bd / 2.0 + reach for bx, bz, bw, bd in boxes):
+            return None
+        if earth_stream.box_intersects_roads(x, z, size_m * 0.7, size_m * 0.7, chk.get("roads") or [], setback_m=0.0):
+            return None
+    return {"x": round(x, 2), "z": round(z, 2), "ux": ux, "uz": uz, "road": str(rd.get("name") or rd.get("id") or "")}
+
+
+def _standing_points(world):
+    """Where the builders' cars and the items they have stood are."""
+    out = [(float(v.get("x") or 0.0), float(v.get("z") or 0.0)) for v in (world.get("placed_vehicles") or [])]
+    out += [(float(p.get("x") or 0.0), float(p.get("z") or 0.0)) for p in (world.get("city_props") or []) if p.get("stood") is True]
+    return out
+
+
+def place_street_vehicle(world, built_by="Axle", seed=0, tries=8):
+    """Stand a car at the kerb of a street near the anchor -> its record, or None when no clear place was found
+    (the rules are `street_spot`'s; 6.5 m is kept between standing cars). The viewer gets it with its chunk's
+    parked cars."""
+    from . import earth_stream, megaworld_storage
+    placed = world.setdefault("placed_vehicles", [])
+    classes = [v for v in megaworld_storage.VEHICLE_CLASSES.values() if v["id"] != "police_cruiser"]
+    taken = _standing_points(world)
+    for t in range(tries):
+        spot = street_spot(world, seed, t, -1.15, taken, 6.5)
+        if not spot:
+            continue
+        vc = classes[int(earth_stream._spot_hash(seed + 5, t, 1) * len(classes)) % len(classes)]
+        rec = {"id": "veh-" + uuid.uuid4().hex[:8], "class_id": vc["id"], "label": vc["label"],
+               "color": VEHICLE_PAINTS[int(earth_stream._spot_hash(seed + 6, t, 2) * len(VEHICLE_PAINTS)) % len(VEHICLE_PAINTS)],
+               "x": spot["x"], "z": spot["z"], "yaw_deg": round(math.degrees(math.atan2(spot["ux"], spot["uz"])), 1),
+               "road": spot["road"], "built_by": built_by, "at": time.time()}
+        placed.append(rec)
+        del placed[:-PLACED_VEHICLES_MAX]
+        return rec
+    return None
+
+
+def stand_item(world, item, seed=0, tries=24):
+    """Give an item from an item pack a proper place -> True when one was found. An item arrives standing in a
+    ring round the anchor, wherever that falls. A vehicle goes to the kerb, along the road; anything else goes on
+    the pavement, facing the street, clear of buildings and of the other items. (The rules are `street_spot`'s.)"""
+    wide, deep = float(item.get("width_m") or 1.5), float(item.get("depth_m") or 1.5)
+    rides = str(item.get("item_kind") or "") in ("vehicle", "two_wheeler")
+    size = max(wide, deep)
+    taken = [pt for pt in _standing_points(world) if pt != (float(item.get("x") or 0.0), float(item.get("z") or 0.0))]
+    for t in range(tries):
+        spot = (street_spot(world, seed, t, -(wide / 2.0 + 0.25), taken, deep / 2.0 + 4.0) if rides
+                else street_spot(world, seed, t, 1.2 + size / 2.0, taken, size / 2.0 + 2.5, size_m=size))
+        if not spot:
+            continue
+        ux, uz = spot["ux"], spot["uz"]
+        item.update(x=spot["x"], z=spot["z"], stood=True, road=spot["road"],
+                    heading_deg=round(math.degrees(math.atan2(ux, uz) if rides else math.atan2(uz, -ux)) % 360.0, 1))
+        return True
+    item["stand_tries"] = int(item.get("stand_tries") or 0) + 1
+    return False
+
+
+def stand_new_items(world, seed=0, most=6):
+    """Stand the items from item packs that have no proper place yet, `most` of them a call -> those stood.
+    An item no place was found for three times over stays where it arrived."""
+    stood = []
+    for item in (world.get("city_props") or []):
+        if len(stood) >= most:
+            break
+        if item.get("kind") != "custom_item_pack" or item.get("stood") is True or int(item.get("stand_tries") or 0) >= 3:
+            continue
+        if stand_item(world, item, seed=seed * 17 + len(stood)):
+            stood.append(item)
+    return stood
 
 
 def ensure_builder_squad(world):
@@ -784,8 +950,9 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
     existing_labels = {str(b.get("label") or "").lower() for b in bldgs}
     actions_log = []
 
-    # Pick a rotating parallel cohort of workers this wave (or all 16 on burst!) so every single builder actively roams & builds
-    wave_n = max(2, min(16, int(actions_per_wave)))
+    # How many jobs this wave: what the caller asks, never more than MAX_WAVE_BUILDERS. With more jobs than
+    # builders, a builder takes a second one.
+    wave_n = max(2, min(MAX_WAVE_BUILDERS, int(actions_per_wave)))
     worker_pool = [
         *[{"name": nm, "is_corps": False, "specialty": ("research_labs" if nm == "Atlas" else "upgrades" if nm == "Nova" else "buildings" if nm == "Koda" else "roads_infra")} for nm in leads],
         *[{"name": b["name"], "is_corps": True, "specialty": b["specialty"], "rec": b} for b in squad],
@@ -804,7 +971,14 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
         b_rec["in_car"] = (rad > 92.0)
         b_rec["last_seen"] = now
 
-    chosen = [worker_pool[(sd + k * 3) % len(worker_pool)] for k in range(min(wave_n, len(worker_pool)))]
+    chosen = [worker_pool[(sd + k * 3) % len(worker_pool)] for k in range(wave_n)]
+    for item in stand_new_items(world, seed=sd):                # what came from an item pack gets a proper place first
+        actions_log.append(f"📦 {str(item.get('label') or 'An item').capitalize()} from the item pack now stands "
+                           + ("at the kerb" if item.get("item_kind") in ("vehicle", "two_wheeler") else "on the pavement")
+                           + (f" of {item['road']}" if item.get("road") and not str(item["road"]).startswith("rd-") else ""))
+    stats["wave_jobs"] = len(chosen)
+    stats["capacity"] = world.get("builder_capacity")
+    stats["vehicles_placed"] = len(world.get("placed_vehicles") or [])
 
     prop_cycle = [
         ("solar_streetlight", "Hillside Solar LED Cobra Light"),
@@ -861,17 +1035,44 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
                     act_text = f"⛰️ {w_name} detailed 320m chunk {q_pick['chunk_key']} with '{pl}'"
             except Exception:
                 pass
+        elif spec == "vehicles":
+            car = place_street_vehicle(world, built_by=w_name, seed=sd * 31 + step_i)
+            if car:
+                site_x, site_z = car["x"], car["z"]
+                act_text = f"🚗 {w_name} stood a {car['label']} at the kerb" + (f" of {car['road']}" if car["road"] and not car["road"].startswith("rd-") else "")
         elif spec == "interiors":
             try:
                 from . import interiors
-                inote = interiors.autonomous_interior_step(world, [w_name], sd + step_i)
-                if inote:
-                    act_text = inote
+                piece = interiors.fit_out_step(world, w_name, sd + step_i)
+                if piece:
+                    site_x, site_z = piece["x"], piece["z"]
+                    act_text = f"🛋️ {w_name} fitted a {piece['label']} into {piece['space_label']}"
+                else:
+                    inote = interiors.autonomous_interior_step(world, [w_name], sd + step_i)
+                    if inote:
+                        act_text = inote
             except Exception:
                 pass
         elif spec == "shaders" and step_i == 0 and (sd % 5 == 0):
             p = apply_shader_preset(world, actor=w_name)
             act_text = f"🎨 {w_name} calibrated 3D atmosphere & PBR shader → {p['label']}"
+
+        if not act_text and step_i % 3 != 0:
+            # A builder with nothing of its own to do helps where there is work that adds up: a building still to
+            # fit out, then a kerb still to fill. (Every third one keeps to the streetscape below.)
+            try:
+                from . import interiors
+                piece = interiors.fit_out_step(world, w_name, sd + step_i)
+            except Exception:
+                piece = None
+            if piece:
+                site_x, site_z = piece["x"], piece["z"]
+                act_text = f"🛋️ {w_name} fitted a {piece['label']} into {piece['space_label']}"
+            elif len(world.get("placed_vehicles") or []) < PLACED_VEHICLES_MAX:
+                car = place_street_vehicle(world, built_by=w_name, seed=sd * 31 + step_i)
+                if car:
+                    site_x, site_z = car["x"], car["z"]
+                    act_text = f"🚗 {w_name} stood a {car['label']} at the kerb"
 
         if not act_text:
             # Default physical 3D world construction: place road-cleared streetscape, greenery, lighting, or EV infra!
@@ -926,9 +1127,11 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
     stats["buildings_built"] = len(world.get("buildings") or [])
     stats["upgrades_completed"] = len(world.get("building_upgrades") or {})
     stats["props_placed"] = len(world.get("city_props") or [])
+    stats["vehicles_placed"] = len(world.get("placed_vehicles") or [])
+    stats["interior_pieces"] = sum(1 for room in (world.get("interiors") or {}).values() for it in room if it.get("fit_out"))
     stats["waves_executed"] = int(stats.get("waves_executed") or 0) + 1
     stats["last_wave_actions"] = actions_log[-10:]
-    summary = f"⚡ {len(chosen)}/{active_total} active builders executed parallel 3D build wave ({stats['buildings_built']} bldgs · {stats['props_placed']} 3D props · {stats['upgrades_completed']} upgrades): {actions_log[0] if actions_log else 'Surveying'}"
+    summary = f"⚡ {len({wk['name'] for wk in chosen})} builders did {len(chosen)} jobs in this wave ({stats['buildings_built']} bldgs · {stats['props_placed']} 3D props · {stats['upgrades_completed']} upgrades): {actions_log[0] if actions_log else 'Surveying'}"
     stats["last_wave_summary"] = summary
 
     try:
@@ -940,6 +1143,7 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
         "ok": True,
         "workers_active": active_total,
         "wave_builders": len(chosen),
+        "capacity": world.get("builder_capacity"),
         "actions": actions_log,
         "summary": summary,
         "stats": stats,
@@ -1588,9 +1792,10 @@ def autonomous_city_build_step(world, pets, idle_names, seed):
         return None
     ensure_builder_squad(world)
     swarm_on = bool((world.get("rulesets") or {}).get("max_swarm_builders", True))
+    cap = world.get("builder_capacity") or builder_capacity()   # the office sets it from the dispatcher's limits
     wave_res = run_parallel_world_build_wave(
         world, pets, idle_leads=idle_names or [],
-        seed=seed, actions_per_wave=6 if swarm_on else 2,
+        seed=seed, actions_per_wave=int(cap.get("total") or MAX_SIMULTANEOUS_WORLD_BUILDERS) if swarm_on else 2,
     )
     action_summary = (wave_res.get("actions") or [""])[0] or wave_res.get("summary") or ""
 

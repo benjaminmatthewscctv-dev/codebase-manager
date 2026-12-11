@@ -827,10 +827,22 @@ def dispatch_colab_job(world, radius_chunks=3, center_ix=0, center_iz=0, target_
     }
 
 
+# What an item pack holds when no names are given: what stands and drives on a city's streets. (The first eight
+# were the whole list once; an item keeps its id by its name, so those already in a world are refreshed, not doubled.)
+DEFAULT_ITEM_NAMES = (
+    "solar drone dock, roadside taco stand, retro phone booth, traffic cone cluster, park fountain, ev scooter rack, "
+    "weather radar beacon, cyber vending machine, "
+    "yellow taxi cab, police cruiser, city bus, pickup truck, delivery van, ambulance, fire truck, sports coupe, "
+    "family sedan, off-road suv, food truck, stretch limo, chopper motorcycle, delivery moped, bmx bike, "
+    "news kiosk, bank atm, hot dog cart, fruit market stall, bike rack, street lamp, billboard sign, bus stop sign, "
+    "park bench, flower planter, palm tree planter, bronze statue, shipping crate"
+)
+
+
 def _parse_item_specs(items_prompt):
     raw = str(items_prompt or "").strip()
     if not raw:
-        raw = "solar drone dock, roadside taco stand, retro phone booth, traffic cone cluster, park fountain, ev scooter rack, weather radar beacon, cyber vending machine"
+        raw = DEFAULT_ITEM_NAMES
     parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"[,;\n]+", raw) if p.strip()]
     out = []
     seen = set()
@@ -949,6 +961,20 @@ def _pack_is_whole(path, expected_size=None):
         return False
 
 
+def _refresh_item(have, item):
+    """An item that is in the world already, built again in more detail: its shape is replaced where it stands.
+    -> 1 when it was, else 0."""
+    for cur in (have or []):
+        if str(cur.get("id") or "") == str(item.get("id") or ""):
+            if int(item.get("detail") or 1) > int(cur.get("detail") or 1) and item.get("parts"):
+                for key in ("parts", "width_m", "height_m", "depth_m", "detail", "item_kind", "color", "label"):
+                    if key in item:
+                        cur[key] = item[key]
+                return 1
+            return 0
+    return 0
+
+
 def pull_colab_outputs(world, include_packs=True):
     """Download & merge Colab GPU-generated `colab_world_patch_*.json` files from `SpAIce/colab_outputs` into D:\\ and live world.
     With `include_packs=False` only those patches (items, props, chunks) are merged; the `.sqlite` world packs, which
@@ -972,6 +998,7 @@ def pull_colab_outputs(world, include_packs=True):
     buildings_added = 0
     props_added = 0
     items_imported = 0
+    items_refreshed = 0
 
     existing_b_labels = {str(b.get("label") or "").lower() for b in (world.get("buildings") or [])}
     existing_p_ids = {str(p.get("id") or "") for p in (world.get("city_props") or [])}
@@ -1013,8 +1040,12 @@ def pull_colab_outputs(world, include_packs=True):
                 world.setdefault("city_props", []).append(pr)
                 existing_p_ids.add(pid)
                 props_added += 1
+            elif pid:
+                items_refreshed += _refresh_item(world.get("city_props"), pr)
         for it in (patch.get("item_pack") or []):
             iid = str(it.get("id") or "")
+            if iid in existing_item_ids:
+                _refresh_item(world.get("agent_item_packs"), it)
             if iid and iid not in existing_item_ids:
                 world.setdefault("agent_item_packs", []).append(it)
                 existing_item_ids.add(iid)
@@ -1037,7 +1068,7 @@ def pull_colab_outputs(world, include_packs=True):
         ingested.add(fid)
         patches_merged += 1
 
-    if chunks_merged or buildings_added or props_added or items_imported:
+    if chunks_merged or buildings_added or props_added or items_imported or items_refreshed:
         del world.setdefault("buildings", [])[:-40]
         from . import world_sim
         world_sim.keep_newest_props(world.setdefault("city_props", []), 220)
@@ -1106,6 +1137,7 @@ def pull_colab_outputs(world, include_packs=True):
         "buildings_added": buildings_added,
         "props_added": props_added,
         "items_imported": items_imported,
+        "items_refreshed": items_refreshed,
         "packs_synced": packs_synced,
         "packs_refused": packs_refused,
         "world_packs": megaworld_storage.world_pack_summary(),

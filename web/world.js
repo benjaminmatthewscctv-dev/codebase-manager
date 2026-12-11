@@ -375,7 +375,7 @@
     impactGroup: null, impactPool: [], impactBanner: null,
     camShake: 0, impactFlash: 0, playerKnockTimer: 0, playerKnockVx: 0, playerKnockVz: 0,
     collisionLog: [], damageMap: {}, lastCollisionSyncMs: 0,
-    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], trafficNet: { lanes: [], cells: null }, trafficGroup: null, awareness: {},
+    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], trafficNet: { lanes: [], cells: null }, trafficGroup: null, streetObjectCounts: {}, landCounts: {}, awareness: {},
     sentinelCourt: { venue: {}, waiting_docket: [], recent_verdicts: [], stats: {} },
     sentinelJail: { venue: {}, active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} },
     featureSwitches: { switches: [], pending_requests: [], counts: {} },
@@ -719,12 +719,20 @@
     const kept = [];
     pts.forEach((p) => { if (!kept.length || Math.hypot(p[0] - kept[kept.length - 1][0], p[1] - kept[kept.length - 1][1]) > 0.05) kept.push(p); });
     if (kept.length < 2) return null;
-    const width = Math.max(5.5, Number(road.width_m) || 9.0);
-    const lanesEachWay = width >= 13 ? 2 : 1;
+    // A one-way road (1: the way its points run, -1: against them) has all its lanes going that way. Where the
+    // map gives the lanes they are used; otherwise the width says how many there are.
+    const oneway = Number(road.oneway) === 1 ? 1 : (Number(road.oneway) === -1 ? -1 : 0);
+    const width = Math.max(oneway ? 4.2 : 5.5, Number(road.width_m) || 9.0);
+    const tagged = Math.max(0, Math.min(10, Math.floor(Number(road.lanes) || 0)));
+    const lanesEachWay = oneway
+      ? Math.max(1, Math.min(5, tagged || (width >= 10 ? 2 : 1)))
+      : Math.max(1, Math.min(4, tagged ? Math.floor(tagged / 2) : (width >= 13 ? 2 : 1)));
     const way = String(road.name || '') || String(road.id).replace(/\.\d+$/, '');
+    const limit = Number(road.maxspeed_mps);
+    const speed = limit >= 2 ? Math.max(3, Math.min(31, limit)) * (0.9 + 0.12 * textHash(way + 'v')) : kind[0] * (0.88 + 0.24 * textHash(way + 'v'));
     const lane = measureLane({
-      id: `${chunk.chunk_key}_${road.id}`, chunkKey: chunk.chunk_key, pts: kept, hw, width, lanesEachWay,
-      laneW: width / (lanesEachWay * 2), speed: kind[0] * (0.88 + 0.24 * textHash(way + 'v')), gap: kind[1],
+      id: `${chunk.chunk_key}_${road.id}`, chunkKey: chunk.chunk_key, pts: kept, hw, width, lanesEachWay, oneway,
+      laneW: width / (lanesEachWay * (oneway ? 1 : 2)), speed, gap: kind[1],
     });
     return lane.total >= 12 ? lane : null;
   }
@@ -823,7 +831,7 @@
         const o = v.lane, j = v.i;
         if (o === lane || Math.hypot(o.pts[j][0] - p[0], o.pts[j][1] - p[1]) > TRAFFIC_JOIN_M) return;
         [[1, j, j + 1], [-1, j, j - 1]].forEach(([dir, from, to]) => {
-          if (to < 0 || to >= o.pts.length) return;
+          if (to < 0 || to >= o.pts.length || (o.oneway && dir !== o.oneway)) return;   // never the wrong way up a one-way street
           const len = Math.abs(o.cum[to] - o.cum[from]) || 1;
           out.push({ lane: o, d: o.cum[j], dir, hx: (o.pts[to][0] - o.pts[from][0]) / len, hz: (o.pts[to][1] - o.pts[from][1]) / len });
         });
@@ -843,7 +851,9 @@
     const segLen = Math.max(0.01, cum[i + 1] - cum[i]);
     const f = (d - cum[i]) / segLen;
     const ux = ((pts[i + 1][0] - pts[i][0]) / segLen) * car.dir, uz = ((pts[i + 1][1] - pts[i][1]) / segLen) * car.dir;
-    const side = lane.laneW * (0.5 + Math.min(car.laneIdx || 0, lane.lanesEachWay - 1));
+    // two-way: lanes counted out from the middle, on the right; one-way: lanes across the whole road
+    const idx = Math.min(car.laneIdx || 0, lane.lanesEachWay - 1);
+    const side = car.mid ? 0 : lane.laneW * (lane.oneway ? idx + 0.5 - lane.lanesEachWay / 2 : 0.5 + idx);
     // x is east and z is south, so the right of the way (ux, uz) is (-uz, ux)
     const bx = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f - uz * side, bz = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f + ux * side;
     return { x: bx + (car.ox || 0), z: bz + (car.oz || 0), bx, bz, hx: ux, hz: uz, yaw: Math.atan2(ux, uz) };
@@ -868,6 +878,11 @@
       for (let k = 0; k < ways.length; k++) { pick -= weight[k]; if (weight[k] > 0 && pick <= 0) { take = ways[k]; break; } }
     }
     if (take) { car.lane = take.lane; car.d = take.d; car.dir = take.dir; car.turns = (car.turns || 0) + 1; }
+    else if (atEnd && lane.oneway) {
+      // a one-way street that leads nowhere (the edge of what is loaded): the car leaves, and one comes in at its start
+      car.d = car.dir > 0 ? 0 : lane.total; car.segHint = 0; car.ox = 0; car.oz = 0; car.cameIn = (car.cameIn || 0) + 1;
+      return;
+    }
     else if (atEnd) { car.d = cum[next]; car.dir = -car.dir; car.turnsBack = (car.turnsBack || 0) + 1; }   // nothing leads on: turn round
     else { car.d = nd; return; }
     car.segHint = 0; car.ox = 0; car.oz = 0;
@@ -916,8 +931,8 @@
       for (let k = 0; k < count; k++) {
         const id = `${lane.id}#${k}`;
         const car = {
-          id, lane, d: ((k + 0.15 + 0.7 * textHash(id + 'p')) / count) * lane.total, dir: textHash(id + 'd') < 0.5 ? 1 : -1,
-          laneIdx: Math.floor(textHash(id + 'l') * 2), pace: 0.94 + 0.12 * textHash(id + 's'), speed: lane.speed, held: 0, ox: 0, oz: 0,
+          id, lane, d: ((k + 0.15 + 0.7 * textHash(id + 'p')) / count) * lane.total, dir: lane.oneway || (textHash(id + 'd') < 0.5 ? 1 : -1),
+          laneIdx: Math.min(lane.lanesEachWay - 1, Math.floor(textHash(id + 'l') * Math.max(2, lane.lanesEachWay))), pace: 0.94 + 0.12 * textHash(id + 's'), speed: lane.speed, held: 0, ox: 0, oz: 0,
           rank: textHash(id + 'r'), home: lane.chunkKey,
           classId: textHash(id + 'k') < 0.04 ? 'police_cruiser' : TRAFFIC_CLASSES[Math.floor(textHash(id + 'c') * TRAFFIC_CLASSES.length)],
           color: TRAFFIC_PAINTS[Math.floor(textHash(id + 'h') * TRAFFIC_PAINTS.length)],
@@ -929,6 +944,66 @@
     });
     cars.sort((a, b) => a.rank - b.rank);                       // when a chunk has more than it may start with, which stay is chance
     return cars.slice(0, Math.max(0, Math.min(TRAFFIC_PER_CHUNK, room)));
+  }
+
+  // ---- Land and street objects read from the map (the manager's list: `cbm/earth_stream.py`, "what is read from the map")
+  // kind of land -> [colour, roughness]; a kind not listed here is drawn as a park
+  const LAND_LOOKS = {
+    forest: ['#1f5a2a', 0.95], sand: ['#d9c79a', 0.95], grass: ['#5f9e4a', 0.9], pitch: ['#3f9b4b', 0.8],
+    parking: ['#3a3f47', 0.85], wetland: ['#4b6b4f', 0.7], farmland: ['#8a7a4a', 0.95],
+  };
+  // kind of street object -> its parts: [shape, w, h, d, x, y, z, colour, emissive]. x is to its side, z to its front.
+  const STREET_OBJECT_PARTS = {
+    stop_sign: [['cyl', 0.07, 2.3, 0.07, 0, 1.15, 0, '#94a3b8'], ['oct', 0.76, 0.05, 0.76, 0, 2.45, 0.05, '#dc2626'], ['box', 0.44, 0.13, 0.02, 0, 2.45, 0.09, '#f8fafc']],
+    bench: [['box', 1.6, 0.07, 0.46, 0, 0.46, 0, '#8b5a2b'], ['box', 1.6, 0.42, 0.06, 0, 0.78, -0.22, '#8b5a2b'],
+      ['box', 0.07, 0.46, 0.42, -0.68, 0.23, 0, '#334155'], ['box', 0.07, 0.46, 0.42, 0.68, 0.23, 0, '#334155']],
+    bin: [['cyl', 0.56, 0.92, 0.56, 0, 0.46, 0, '#14532d'], ['cyl', 0.62, 0.07, 0.62, 0, 0.95, 0, '#1f2937']],
+    mailbox: [['box', 0.5, 1.05, 0.5, 0, 0.62, 0, '#1d4ed8'], ['box', 0.1, 0.2, 0.1, -0.17, 0.1, 0, '#1e293b'], ['box', 0.1, 0.2, 0.1, 0.17, 0.1, 0, '#1e293b'],
+      ['box', 0.36, 0.05, 0.02, 0, 0.92, 0.26, '#f8fafc']],
+    bike_rack: [['box', 1.9, 0.06, 0.06, 0, 0.82, 0, '#94a3b8'], ['box', 0.06, 0.82, 0.06, -0.92, 0.41, 0, '#94a3b8'], ['box', 0.06, 0.82, 0.06, 0.92, 0.41, 0, '#94a3b8'],
+      ['box', 0.06, 0.82, 0.06, -0.3, 0.41, 0, '#94a3b8'], ['box', 0.06, 0.82, 0.06, 0.3, 0.41, 0, '#94a3b8']],
+    power_pole: [['cyl', 0.3, 9.4, 0.3, 0, 4.7, 0, '#5b4636'], ['box', 2.3, 0.12, 0.14, 0, 8.7, 0, '#5b4636'], ['box', 1.5, 0.1, 0.12, 0, 7.9, 0, '#5b4636'],
+      ['cyl', 0.36, 0.5, 0.36, 0.45, 7.2, 0, '#9ca3af']],
+  };
+  const STREET_OBJECT_SOLID = { power_pole: [0.5, 'Power Pole', 90], bench: [1.4, 'Bench', 35], mailbox: [0.6, 'Mailbox', 30], bin: [0.6, 'Litter Bin', 20], stop_sign: [0.3, 'Stop Sign', 25] };
+
+  function streetObjectYaw(o) {
+    // which way a mapped object faces: the map does not say, so its place decides (the same place, the same way)
+    return Number.isFinite(Number(o.yaw_deg)) ? (Number(o.yaw_deg) * Math.PI) / 180 : Math.floor(textHash(`${o.id || ''}${Math.round(o.x)}_${Math.round(o.z)}`) * 4) * (Math.PI / 2);
+  }
+
+  function addStreetObjects(grp, chunk) {
+    // draws a chunk's benches, bins, stop signs, mailboxes, bike racks and power poles: one instanced mesh a part
+    const counts = {};
+    Object.keys(STREET_OBJECT_PARTS).forEach((kind) => {
+      const list = (chunk.world_objects || []).filter((o) => o.kind === kind && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.z)));
+      if (!list.length) return;
+      counts[kind] = list.length;
+      const dummy = new THREE.Object3D();
+      STREET_OBJECT_PARTS[kind].forEach((part) => {
+        const [shape, w, h, d, px, py, pz, colour, emissive] = part;
+        const geom = shape === 'box' ? new THREE.BoxGeometry(w, h, d)
+          : new THREE.CylinderGeometry(w / 2, w / 2, h, shape === 'oct' ? 8 : 10);
+        const mat = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.6, metalness: 0.25, emissive: emissive || '#000000', emissiveIntensity: emissive ? 0.8 : 0 });
+        const inst = new THREE.InstancedMesh(geom, mat, list.length);
+        list.forEach((o, i) => {
+          const yaw = streetObjectYaw(o), x = Number(o.x), z = Number(o.z);
+          const cs = Math.cos(yaw), sn = Math.sin(yaw);
+          dummy.position.set(x + px * cs + pz * sn, getTerrainHeight(x, z) + py, z - px * sn + pz * cs);
+          dummy.rotation.set(shape === 'oct' ? Math.PI / 2 : 0, yaw, 0);   // the face of a sign stands upright
+          dummy.rotation.order = 'YXZ';
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+        });
+        inst.instanceMatrix.needsUpdate = true;
+        grp.add(inst);
+      });
+      const solid = STREET_OBJECT_SOLID[kind];
+      if (solid) list.forEach((o) => addCollider(Number(o.x), Number(o.z), solid[0], solid[0], 'earth', { kind, label: solid[1], chunkKey: chunk.chunk_key, hp: solid[2], passWhenDestroyed: true }));
+    });
+    world.streetObjectCounts[chunk.chunk_key] = counts;
+    return counts;
   }
 
   function buildVehicleMesh(hexColor, isPolice, classId) {
@@ -1517,9 +1592,13 @@
         const num = (v, dflt) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : dflt);
         const sz = Array.isArray(pt.size) ? pt.size : [num(pt.w, 1.0), num(pt.h, 1.0), num(pt.d, num(pt.w, 1.0))];
         const pos = Array.isArray(pt.pos) ? pt.pos : [num(pt.x, 0), num(pt.y, sz[1] * 0.5), num(pt.z, 0)];
-        const geom = pt.shape === 'cylinder'
-          ? new THREE.CylinderGeometry(Math.max(0.05, sz[0] * 0.5), Math.max(0.05, (sz[2] || sz[0]) * 0.5), Math.max(0.08, sz[1]), 12)
-          : new THREE.BoxGeometry(Math.max(0.06, sz[0]), Math.max(0.06, sz[1]), Math.max(0.06, sz[2] || sz[0]));
+        // a cylinder is `w` across at the top and `d` across at the bottom; a cone comes to a point; a sphere is
+        // squeezed to its w, h and d
+        let geom;
+        if (pt.shape === 'cylinder') geom = new THREE.CylinderGeometry(Math.max(0.02, sz[0] * 0.5), Math.max(0.02, (sz[2] || sz[0]) * 0.5), Math.max(0.02, sz[1]), 14);
+        else if (pt.shape === 'cone') geom = new THREE.ConeGeometry(Math.max(0.03, sz[0] * 0.5), Math.max(0.04, sz[1]), 14);
+        else if (pt.shape === 'sphere') { geom = new THREE.SphereGeometry(0.5, 14, 10); geom.scale(Math.max(0.04, sz[0]), Math.max(0.04, sz[1]), Math.max(0.04, sz[2] || sz[0])); }
+        else geom = new THREE.BoxGeometry(Math.max(0.02, sz[0]), Math.max(0.02, sz[1]), Math.max(0.02, sz[2] || sz[0]));
         const mat = new THREE.MeshStandardMaterial({
           color: pt.color || p.color || '#38bdf8',
           metalness: pt.metalness != null ? Number(pt.metalness) : 0.35,
@@ -1529,7 +1608,10 @@
         });
         const m = new THREE.Mesh(geom, mat);
         m.position.set(Number(pos[0]) || 0, Number(pos[1]) || 0, Number(pos[2]) || 0);
-        if (pt.rot_deg) m.rotation.y = (Number(pt.rot_deg) * Math.PI) / 180;
+        // turned about the upright (rot_deg), then laid over sideways (roll_deg: a wheel) or forwards (tilt_deg)
+        m.rotation.order = 'YXZ';
+        m.rotation.set(((Number(pt.tilt_deg) || 0) * Math.PI) / 180, ((Number(pt.rot_deg) || 0) * Math.PI) / 180, ((Number(pt.roll_deg) || 0) * Math.PI) / 180);
+        m.castShadow = true;
         g.add(m);
       }
     } else {
@@ -2194,6 +2276,8 @@
     world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
     if (world.madeUpWaterSquares) delete world.madeUpWaterSquares[chunkKey];
+    delete world.streetObjectCounts[chunkKey];
+    delete world.landCounts[chunkKey];
     // Its roads leave the network, and so do the cars that are on them at that moment.
     world.trafficNet.lanes = world.trafficNet.lanes.filter((l) => l.chunkKey !== chunkKey);
     world.trafficNet.cells = null;
@@ -2635,10 +2719,13 @@
       });
     });
 
-    // Parks & Water Zones (conforming to 3D terrain elevation or water basin level!)
+    // Land of each kind (a park, a wood, a beach, a car park...) and water, at the height of the ground it lies on
+    const landCount = {};
     (chunk.zones || []).forEach((zn) => {
       const pts = zn.points || [];
       if (pts.length < 3) return;
+      landCount[zn.kind || 'park'] = (landCount[zn.kind || 'park'] || 0) + 1;
+      const look = LAND_LOOKS[zn.kind];
       let avgX = 0, avgZ = 0;
       pts.forEach((p) => { avgX += p[0]; avgZ += p[1]; });
       avgX /= pts.length; avgZ /= pts.length;
@@ -2650,15 +2737,18 @@
       const zMesh = new THREE.Mesh(
         new THREE.ShapeGeometry(zShape),
         new THREE.MeshStandardMaterial({
-          color: zn.kind === 'water' ? WATER_COLOR : (biome.ground_secondary || '#2f853a'),
-          roughness: zn.kind === 'water' ? 0.14 : 0.88,
+          color: zn.kind === 'water' ? WATER_COLOR : (look ? look[0] : (biome.ground_secondary || '#2f853a')),
+          roughness: zn.kind === 'water' ? 0.14 : (look ? look[1] : 0.88),
           metalness: zn.kind === 'water' ? 0.58 : 0.04,
+          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: zn.kind === 'parking' ? -3 : -1,
         })
       );
       zMesh.rotation.x = -Math.PI / 2;
       zMesh.position.y = zy;
+      zMesh.receiveShadow = true;
       grp.add(zMesh);
     });
+    world.landCounts[chunk.chunk_key] = landCount;
 
     // Rivers, canals & streams (the rules of water are set out above `pointInRing`)
     (chunk.waterways || []).forEach((ww) => {
@@ -2671,10 +2761,21 @@
     const rMat = new THREE.MeshStandardMaterial({ color: biome.asphalt_color || '#1e2430', roughness: 0.60, metalness: 0.18 });
     world.roadMaterials.push(rMat);
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#eab308' });
+    const laneLineMat = new THREE.MeshBasicMaterial({ color: '#e5e7eb' });
     const maxSubLen = 11.5;
     (chunk.roads || []).forEach((rd) => {
       const pts = rd.points || [];
       const rw = rd.width_m || 9.0;
+      // where the white lines between lanes going the same way lie, in metres from the middle of the road
+      const oneWayRoad = Number(rd.oneway) === 1 || Number(rd.oneway) === -1;
+      const mapped = Math.max(0, Math.min(10, Math.floor(Number(rd.lanes) || 0)));
+      const sameWay = oneWayRoad ? Math.max(1, Math.min(5, mapped || (rw >= 10 ? 2 : 1))) : Math.max(1, Math.min(4, mapped ? Math.floor(mapped / 2) : (rw >= 13 ? 2 : 1)));
+      const laneWide = rw / (sameWay * (oneWayRoad ? 1 : 2));
+      const laneLines = [];
+      for (let k = 1; k < sameWay; k++) {
+        if (oneWayRoad) laneLines.push((k - sameWay / 2) * laneWide);
+        else { laneLines.push(k * laneWide); laneLines.push(-k * laneWide); }
+      }
       for (let i = 0; i < pts.length - 1; i++) {
         const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
         const totalLen = Math.hypot(x1 - x0, z1 - z0);
@@ -2707,13 +2808,20 @@
           seg.receiveShadow = true;
           grp.add(seg);
 
-          if (rw >= 8.8) {
+          if (rw >= 8.8 && !oneWayRoad) {
             const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, len3D * 0.82), stripeMat);
             line.rotation.order = 'YXZ';
             line.position.set(mx, my + 0.215, mz);
             line.rotation.set(pitch, yaw, 0);
             grp.add(line);
           }
+          laneLines.forEach((off) => {
+            const dash = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, len3D * 0.42), laneLineMat);
+            dash.rotation.order = 'YXZ';
+            dash.position.set(mx + Math.cos(yaw) * off, my + 0.215, mz - Math.sin(yaw) * off);
+            dash.rotation.set(pitch, yaw, 0);
+            grp.add(dash);
+          });
         }
       }
     });
@@ -2788,6 +2896,7 @@
       hydInst.instanceMatrix.needsUpdate = true;
       grp.add(hydInst);
     }
+    addStreetObjects(grp, chunk);
     (chunk.world_objects || []).forEach((wo) => {
       if (wo.kind === 'traffic_signal' || wo.kind === 'bus_shelter') {
         grp.add(buildCityPropMesh({ kind: wo.kind === 'traffic_signal' ? 'crosswalk_signal' : 'bus_shelter', x: wo.x, z: wo.z }));
@@ -2902,6 +3011,8 @@
     world.chunkTraffic = [];
     world.waterLevels = {};
     world.madeUpWaterSquares = {};
+    world.streetObjectCounts = {};
+    world.landCounts = {};
     world.trafficNet = { lanes: [], cells: null };
     world.trafficGroup = null;
     world.earthStreamKey = '';
@@ -3442,7 +3553,7 @@
       if (hadPrev) rebuildCanonicalVenues();
     }
     const bSig = JSON.stringify([(world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door, b.detail_level || 1]), upSig]);
-    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, p.detail_level || 1]), upSig]);
+    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, p.detail_level || 1, p.detail || 0, p.heading_deg || 0]), upSig]);
     const needDynColliders = (bSig !== world.dynamicSig) || (pSig !== world.propsSig);
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
@@ -6338,16 +6449,22 @@
       parkedCars: (world.streamedCars || []).length,
       cars: cars.map((c) => {
         const settled = Math.hypot(c.ox || 0, c.oz || 0) < 0.15;
-        const onLine = trafficPose({ lane: c.lane, d: c.d, dir: c.dir, laneIdx: -0.5 });      // the middle of its road
+        const onLine = trafficPose({ lane: c.lane, d: c.d, dir: c.dir, mid: true });           // the middle of its road
         return {
           id: c.id, x: Math.round(c.mesh.position.x * 10) / 10, z: Math.round(c.mesh.position.z * 10) / 10,
           speed: Math.round((c.speed || 0) * 10) / 10, road: c.lane.id, turns: c.turns || 0, turnedRound: c.turnsBack || 0,
           // metres to the right of the middle of its road (only meaningful once it has settled into its lane)
           rightOfMiddle: settled ? Math.round(((c.mesh.position.x - onLine.bx) * -onLine.hz + (c.mesh.position.z - onLine.bz) * onLine.hx) * 100) / 100 : null,
-          roadWidth: c.lane.width,
+          roadWidth: c.lane.width, oneWay: !!c.lane.oneway, wrongWay: !!c.lane.oneway && c.dir !== c.lane.oneway,
         };
       }),
       waterSquares: Object.values(world.madeUpWaterSquares || {}).reduce((s, n) => s + n, 0),
+      streetObjects: Object.values(world.streetObjectCounts || {}).reduce((all, one) => {
+        Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
+      }, {}),
+      land: Object.values(world.landCounts || {}).reduce((all, one) => {
+        Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
+      }, {}),
       camera: { x: Math.round(world.cam.x), z: Math.round(world.cam.z) },
     };
   }
@@ -6382,14 +6499,14 @@
 
   async function triggerSwarmBuildWave(waveSize, toggleEnabled) {
     try {
-      const payload = { action: 'world_swarm_build', wave_size: waveSize || 12 };
+      const payload = { action: 'world_swarm_build', wave_size: waveSize || 0 };   // 0: as many jobs as the agent limits allow
       if (typeof toggleEnabled === 'boolean') payload.enabled = toggleEnabled;
       const r = await CBM.api('/api/office/lounge', payload);
       if (r && r.ok) {
         if (r.world) syncFromOfficeData({ world: r.world });
         paintWorldSidebar(world.detailEl);
         const wv = r.wave || {};
-        CBM.toast(`🏗️ ${wv.wave_builders || 12}/${wv.workers_active || 16} Simultaneous Agents built out the 3D world (${(r.world && (r.world.buildings || []).length) || 0} buildings · ${(r.world && (r.world.city_props || []).length) || 0} 3D assets)!`);
+        CBM.toast(`🏗️ The builders did ${wv.wave_builders || 0} jobs in this wave (${(r.world && (r.world.buildings || []).length) || 0} buildings · ${(r.world && (r.world.city_props || []).length) || 0} 3D assets)!`);
       }
     } catch (e) {
       CBM.toast(e.message || 'Swarm build wave failed');
@@ -6427,8 +6544,9 @@
 
   async function dispatchColabItemPack(itemsPrompt, packName) {
     try {
-      const prompt = String(itemsPrompt || world.colabItemPromptDraft || '').trim() || 'solar drone dock, roadside taco stand, retro phone booth, park fountain, ev scooter rack';
-      world.colabItemPromptDraft = prompt;
+      // no names given: the manager's own list, a street full of things (`spaice_sync.DEFAULT_ITEM_NAMES`)
+      const prompt = String(itemsPrompt || world.colabItemPromptDraft || '').trim();
+      if (prompt) world.colabItemPromptDraft = prompt;
       CBM.toast('🧩 Building Miscellaneous Object / Agent Item Pack Colab GPU workspace…');
       const r = await CBM.api('/api/world-hub/spaice', {
         sub_action: 'dispatch_colab_items',
@@ -6636,14 +6754,18 @@
           const recentActs = Array.isArray(bst.last_wave_actions) ? bst.last_wave_actions.slice(-3) : [];
           return h('div', { style: cardS + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.05)' },
             h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
-              h('b', { style: 'color:#7dd3fc', text: `👷 Max-Agent 3D World Builders (${totalLocalBuilders} Local · 32 Max Cap)` }),
+              h('b', { style: 'color:#7dd3fc', text: `👷 3D World Builders (${totalLocalBuilders} builders · ${(bst.capacity && bst.capacity.total) || bst.wave_jobs || totalLocalBuilders} jobs a wave)` }),
               h('span', { style: 'font-size:10.5px;color:#4ade80;font-weight:700', text: swarmOn ? '● SWARM ACTIVE' : '○ PAUSED' })),
             h('div', { style: 'font-size:11px;color:#cbd5e1;margin-bottom:6px' },
               `Built: ${(world.buildings || []).length} walk-in 3D buildings · ${Object.keys(world.buildingUpgrades || {}).length} Lv.2–5 upgrades · ${(world.cityProps || []).length} streetscape/greenery props · ${bst.chunks_detailed || 0} detailed chunks`),
             h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px' },
-              h('button', { class: 'small primary', onclick: () => triggerSwarmBuildWave(16) }, `⚡ Burst Build Wave (All ${totalLocalBuilders} Agents)`),
+              h('button', { class: 'small primary', onclick: () => triggerSwarmBuildWave(0) }, `⚡ Build Wave Now (${(bst.capacity && bst.capacity.total) || totalLocalBuilders} jobs)`),
               h('button', { class: 'small' + (swarmOn ? ' primary' : ''), onclick: () => triggerSwarmBuildWave(8, !swarmOn) },
                 swarmOn ? '🧠 Auto-Build Swarm: ON' : '🧠 Auto-Build Swarm: OFF')),
+            h('div', { class: 'muted', style: 'font-size:10.5px;margin-bottom:6px' },
+              `Kerbside cars: ${bst.vehicles_placed || 0} · interior pieces fitted: ${bst.interior_pieces || 0}. `
+              + (bst.capacity ? `Jobs a wave follow the agent limits: ${bst.capacity.why}. ` : '')
+              + 'The builders are scripted: they call no model and use no API credit.'),
             ...(recentActs.map((ln) => h('div', { style: 'font-size:10.5px;color:#93c5fd;padding:2px 0;border-top:1px solid rgba(255,255,255,.06)', text: ln }))),
             h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)' },
               h('button', { class: 'small primary', onclick: () => dispatchColabWorldJob(3, '') }, '🚀 Send Job to Colab GPU (All)'),

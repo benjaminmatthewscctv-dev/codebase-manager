@@ -1406,7 +1406,8 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
-                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40)):
+                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40),
+                                        ("placed_vehicles", world_sim.PLACED_VEHICLES_MAX)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)]
                                 if lk == "city_props":            # an item from an item pack is not dropped for its age
@@ -2630,6 +2631,23 @@ _WORLD_SIM_INTERVAL_S = 26
 _last_world_sim = 0.0
 
 
+def _builder_capacity(d, busy=0):
+    """How many jobs the world's builders do in a wave, from the dispatcher's limits and which kinds of agent can
+    run now (`world_sim.builder_capacity`). Reads only what the dispatcher has already found out (its last look at
+    the Claude and Gemini sign-ins and at Ollama): no process is started and nothing is asked over the network."""
+    try:
+        lim = d.limits()
+        seen = dict((getattr(d, "_probe_cache", None) or (0, None))[1] or {})
+        seen["local"] = (getattr(d, "_local_cache", None) or (0, None))[1] or {}
+        usable = {k: bool((seen.get(k) or {}).get("available", True)) for k in ("local", "claude", "gemini")}
+        for k in list(getattr(d, "blocked", {}) or {}):
+            if k in usable:
+                usable[k] = False                               # a run of it just failed for want of a sign-in
+        return world_sim.builder_capacity(lim, usable, busy)
+    except Exception:
+        return world_sim.builder_capacity()
+
+
 def autonomous_world_tick(app, force=False):
     """Sims-style autonomous free-roam & decision engine: idle agents weigh their needs (energy/mood/spark),
     sentient career, and town landmarks to freely decide where to go, whether to drive/patrol, or socialize."""
@@ -2648,7 +2666,8 @@ def autonomous_world_tick(app, force=False):
         d = dispatch.get(app.cfg)
         active, _, _ = _live_tasks(d)
     except Exception:
-        active = []
+        d, active = None, []
+    builders = _builder_capacity(d, len(active))
     # Match snapshot() task assignment order so busy agents stay at Office HQ
     order_idx = [i for i, a in enumerate(AGENT_ROSTER) if a["name"] != ctrl_name] + [
         i for i, a in enumerate(AGENT_ROSTER) if a["name"] == ctrl_name
@@ -2698,6 +2717,7 @@ def autonomous_world_tick(app, force=False):
             del decs[:-14]
             made.append((nm, entry, dec["boost"]))
         idle_names = [a["name"] for a in AGENT_ROSTER if a["name"] not in busy_names and a["name"] != ctrl_name]
+        w["builder_capacity"] = builders
         build_note = world_sim.autonomous_city_build_step(w, _lounge["pets"], idle_names, seed)
         if build_note:
             lead_actor = idle_names[seed % len(idle_names)] if idle_names else "Orion"
@@ -3547,7 +3567,13 @@ def lounge_action(app, body, ctx):
             if "enabled" in b:
                 w.setdefault("rulesets", {})["max_swarm_builders"] = bool(b["enabled"])
                 w.setdefault("rulesets", {})["auto_city_builder"] = bool(b["enabled"])
-            burst_n = max(4, min(16, int(b.get("wave_size") or 12)))
+            try:
+                d_now = dispatch.get(app.cfg)
+                busy_now = len(_live_tasks(d_now)[0])
+            except Exception:
+                d_now, busy_now = None, 0
+            w["builder_capacity"] = _builder_capacity(d_now, busy_now)
+            burst_n = max(4, min(world_sim.MAX_WAVE_BUILDERS, int(b.get("wave_size") or w["builder_capacity"]["total"])))
             wave = world_sim.run_parallel_world_build_wave(
                 w, _lounge["pets"],
                 idle_leads=[a["name"] for a in AGENT_ROSTER],

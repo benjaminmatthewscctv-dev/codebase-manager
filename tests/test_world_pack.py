@@ -353,7 +353,8 @@ def a_small_town():
 
     nodes = [fake_node(*at(10, 10), highway="traffic_signals", name="Main & 1st"),
              fake_node(*at(30, 5), natural="tree"),
-             fake_node(*at(40, 5), amenity="bench")]                               # not something the pack holds
+             fake_node(*at(40, 5), amenity="bench"),
+             fake_node(*at(50, 5), amenity="cafe")]                                # not something the pack holds
     ways = [fake_way(1, [at(-600, 0), at(600, 0)], highway="primary", name="Main Street"),
             fake_way(2, [at(20, 20), at(40, 20), at(40, 40), at(20, 40), at(20, 20)], building="house", building__levels="2"),
             fake_way(3, [at(-100, -100), at(-60, -100), at(-60, -60), at(-100, -60)], building="office", building__levels="9"),
@@ -401,7 +402,7 @@ class StatePack(unittest.TestCase):
         self.assertEqual(stats["read"]["roads"], 1)
         self.assertGreaterEqual(stats["read"]["road_pieces"], 4)                    # 1.2 km of road, 320 m cells
         self.assertEqual(stats["cells"], stats["read"]["road_pieces"])
-        self.assertEqual((stats["buildings"], stats["objects"], stats["zones"]), (2, 2, 1))
+        self.assertEqual((stats["buildings"], stats["objects"], stats["zones"]), (2, 3, 1))     # light, tree, bench
         self.assertEqual(stats["dem"]["cells_fallback"], 0)
         self.assertEqual(list(Path(self.td.name).glob("*.staging.sqlite")), [])
         self.assertEqual([p.name for p in packs.iterdir()], ["testland.sqlite"])    # one plain file, nothing beside it
@@ -599,8 +600,10 @@ class Items(unittest.TestCase):
         self.assertEqual(one["item_pack"], two["item_pack"])
         self.assertIs(one["item_pack"], one["city_props"])
         fountain, rack = one["item_pack"]
-        self.assertEqual(len(fountain["parts"]), 4)                                 # base, body, cap and a mast
-        self.assertEqual(rack["parts"][-1]["shape"], "box")                         # a canopy
+        self.assertEqual((fountain["item_kind"], rack["item_kind"]), ("fountain", "rack"))   # shaped by what the name says
+        self.assertEqual(fountain["detail"], world_pack.ITEM_DETAIL)
+        self.assertGreater(len(fountain["parts"]), 8)
+        self.assertNotEqual([p["shape"] for p in fountain["parts"]], [p["shape"] for p in rack["parts"]])
         self.assertTrue(fountain["id"].startswith("itm-park_fountain-"))
         self.assertEqual(fountain["pack_name"], "p")
         import inspect

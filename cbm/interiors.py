@@ -665,6 +665,67 @@ def vote_shared_design(world, proposal_id, voter, handle="@dispatch_local", vote
     }
 
 
+# What the builders put into a building nobody has furnished, by what the building is: a list of
+# (piece, across, deep, turned) with `across` and `deep` from -1 to 1 over the room (0, 0 is its middle; -1 deep is
+# the back wall). One piece a job, in this order, FIT_OUT_PIECES at most.
+FIT_OUT_PLANS = {
+    "compute": [("persian_rug", 0, 0.1, 0), ("server_rack_blade", -0.8, -0.85, 0), ("server_rack_blade", -0.4, -0.85, 0),
+                ("server_rack_blade", 0.0, -0.85, 0), ("server_rack_blade", 0.4, -0.85, 0), ("triple_monitor_rig", 0.75, -0.2, 270),
+                ("electronics_bench", -0.75, 0.1, 90), ("whiteboard_wall", 0.8, -0.85, 0), ("holo_drafting_table", 0, 0.1, 0),
+                ("floor_arc_lamp", 0.85, 0.7, 0), ("indoor_palm_planter", -0.85, 0.75, 0), ("neon_wall_art", 0.0, -0.95, 0)],
+    "cafe": [("persian_rug", 0.3, 0.2, 0), ("espresso_bar", -0.5, -0.8, 0), ("bookshelf_curated", 0.7, -0.9, 0),
+             ("dining_conference_table", 0.4, 0.2, 0), ("dining_conference_table", -0.5, 0.3, 90), ("sectional_sofa", 0.7, 0.75, 180),
+             ("indoor_palm_planter", -0.88, 0.8, 0), ("indoor_palm_planter", 0.9, -0.3, 0), ("floor_arc_lamp", 0.15, 0.8, 0),
+             ("neon_wall_art", -0.2, -0.95, 0), ("aquarium_reef", -0.9, -0.2, 90), ("arcade_cabinet", 0.9, 0.3, 270)],
+    "home": [("persian_rug", 0, 0.2, 0), ("king_platform_bed", -0.55, -0.65, 0), ("sectional_sofa", 0.5, 0.45, 180),
+             ("bookshelf_curated", 0.75, -0.9, 0), ("dining_conference_table", -0.5, 0.5, 0), ("floor_arc_lamp", 0.88, 0.1, 0),
+             ("indoor_palm_planter", -0.9, 0.85, 0), ("aquarium_reef", 0.2, -0.9, 0), ("triple_monitor_rig", 0.8, -0.4, 270),
+             ("neon_wall_art", -0.55, -0.95, 0), ("arcade_cabinet", -0.9, 0.0, 90), ("indoor_palm_planter", 0.9, 0.85, 0)],
+    "work": [("persian_rug", 0, 0.3, 0), ("triple_monitor_rig", -0.6, -0.8, 0), ("triple_monitor_rig", 0.0, -0.8, 0),
+             ("triple_monitor_rig", 0.6, -0.8, 0), ("dining_conference_table", 0, 0.3, 0), ("whiteboard_wall", -0.9, 0.2, 90),
+             ("sectional_sofa", 0.65, 0.75, 180), ("bookshelf_curated", 0.9, -0.2, 270), ("indoor_palm_planter", -0.88, 0.85, 0),
+             ("floor_arc_lamp", 0.88, 0.4, 0), ("espresso_bar", -0.5, 0.85, 180), ("neon_wall_art", 0.3, -0.95, 0)],
+}
+FIT_OUT_BY_KIND = {"data_center": "compute", "robotics_lab": "compute", "observatory": "compute",
+                   "coffee_roastery": "cafe", "emergency_services": "work"}
+
+
+def fit_out_plan(building):
+    """Which FIT_OUT_PLANS list a building is furnished from."""
+    if str(building.get("zone") or "") == "residential":
+        return "home"
+    return FIT_OUT_BY_KIND.get(str(building.get("kind") or ""), "work")
+
+
+def fit_out_step(world, builder_name, seed=0):
+    """One piece of furniture into a building of the world that has no owner and is not yet fitted out -> the piece
+    (with "space_label"), or None when every such building is done. Only rooms the builders furnished themselves
+    are added to: once anybody else has put a piece in, changes go through a proposal and a vote, as before."""
+    from . import world_sim
+    rooms = world.setdefault("interiors", {})
+    todo = []
+    for b in (world.get("buildings") or []):
+        bid = str(b.get("id") or "")
+        if not bid or b.get("owner"):
+            continue
+        have = rooms.get(bid) or []
+        if len(have) < world_sim.FIT_OUT_PIECES and all(it.get("fit_out") for it in have):
+            todo.append((len(have), bid, b))
+    if not todo:
+        return None
+    todo.sort(key=lambda t: (-t[0], t[1]))                      # finish the room nearest done before starting another
+    count, bid, b = todo[0]
+    meta = get_space_meta(world, bid)
+    if not meta:
+        return None
+    kind, across, deep, turned = FIT_OUT_PLANS[fit_out_plan(b)][count % world_sim.FIT_OUT_PIECES]
+    reach_x, reach_z = max(1.2, meta["w"] * 0.5 - 1.3), max(1.2, meta["d"] * 0.5 - 1.3)
+    piece = _build_item_record(meta, kind, dx=across * reach_x, dz=deep * reach_z, rot_deg=turned, placed_by=builder_name)
+    piece["fit_out"] = True
+    rooms.setdefault(bid, []).append(piece)
+    return {**piece, "space_id": bid, "space_label": str(b.get("label") or "the building")}
+
+
 def autonomous_interior_step(world, idle_names, seed):
     """During downtime, agents refine their own personal interiors OR vote/propose upgrades on shared spaces!"""
     ensure_interiors_state(world)

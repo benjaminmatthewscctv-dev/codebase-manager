@@ -9,6 +9,21 @@ import _audit_isolation  # noqa: F401,E402  a test run stays out of the live aud
 from cbm import agent_arena, agent_awareness, audit, dev_commons, earth_stream, guard, megaworld_storage, office, office_tower, review_vault, sentinel_trust, workroom, world_hub, world_sim
 
 
+_NO_PACKS = None
+
+
+def setUpModule():
+    """These tests are about the world the manager makes up itself: the packs of real streets pulled onto this PC
+    (the default anchor, Miami, is inside the Florida pack) are kept out of them."""
+    global _NO_PACKS
+    _NO_PACKS = mock.patch.object(megaworld_storage, "WORLD_PACKS_DIR", Path(tempfile.gettempdir()) / "cbm-test-no-world-packs")
+    _NO_PACKS.start()
+
+
+def tearDownModule():
+    _NO_PACKS.stop()
+
+
 class _FakeDispatch:
     def __init__(self):
         pass
@@ -1739,8 +1754,10 @@ class WorldHubTests(unittest.TestCase):
                     "enabled": True,
                 }, {"actor": "Owner"})
                 self.assertTrue(burst["ok"])
-                self.assertEqual(len(office._lounge["world"]["builder_squad"]), 12)
+                self.assertEqual(len(office._lounge["world"]["builder_squad"]), len(world_sim.WORLD_BUILDER_CORPS))
                 self.assertGreaterEqual(burst["wave"]["workers_active"], 16)
+                self.assertEqual(burst["wave"]["wave_builders"], 16)                # the size that was asked for
+                self.assertIn("total", office._lounge["world"]["builder_capacity"])  # and what the agent limits allow
                 self.assertGreater(len(office._lounge["world"]["buildings"]), bldgs_before)
                 self.assertGreater(len(office._lounge["world"]["city_props"]), props_before)
 
