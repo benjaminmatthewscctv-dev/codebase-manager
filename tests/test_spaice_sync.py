@@ -51,6 +51,15 @@ class SpaiceSyncTests(unittest.TestCase):
                     self.assertTrue(res2["ok"])
                     self.assertTrue(any(x["action"] == "unchanged" for x in res2["results"]["replay_buffers"]))
 
+                    # Colab GPU job manifest + notebook dispatch & pull
+                    w_ctx = {"geo_anchor": {"origin_lat": 25.765, "origin_lon": -80.1918, "city": "Miami, FL"}, "buildings": [], "city_props": []}
+                    disp = spaice_sync.dispatch_colab_job(w_ctx, radius_chunks=2)
+                    self.assertTrue(disp["ok"])
+                    self.assertIn("colab.research.google.com/drive/drv-123", disp["colab_url"])
+                    nb_json = json.loads((data_dir / "colab" / spaice_sync.COLAB_NOTEBOOK_NAME).read_text(encoding="utf-8"))
+                    self.assertEqual(nb_json["metadata"]["accelerator"], "GPU")
+                    self.assertEqual(len(nb_json["cells"]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

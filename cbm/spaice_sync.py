@@ -7,6 +7,7 @@ Keeps the local Dispatch / TerraTwin workspace synced with:
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 import zipfile
@@ -23,7 +24,12 @@ DEFAULT_DRIVE_FOLDERS = {
     "replay_buffers": "1nv7T4RdU3HtxkESEBjts93nlmNeEBfVf",
     "telemetry_logs": "1Eay-g_NswA_bMMHvPxx_B4Vla6xPMKpZ",
     "backups": "1xARfuAzReTF35a00vCgJ-IEJERi2s-II",
+    "colab_outputs": "1VKTkqbOGdmVsGe1KAIicgjzrtPwBf__k",
 }
+
+COLAB_NOTEBOOK_NAME = "SpAIce_Colab_GPU_World_Builder.ipynb"
+COLAB_JOB_MANIFEST_NAME = "colab_job_manifest.json"
+_ID_RE = re.compile(r"\(ID:\s*([A-Za-z0-9_-]+)\)")
 
 STATE_FILE = config.DATA / "spaice_sync_state.json"
 
@@ -33,12 +39,14 @@ def _load_state():
         try:
             d = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict):
-                d.setdefault("folders", dict(DEFAULT_DRIVE_FOLDERS))
+                merged_folders = {**DEFAULT_DRIVE_FOLDERS, **(d.get("folders") or {})}
+                d["folders"] = merged_folders
                 d.setdefault("files", {})
+                d.setdefault("ingested_colab_patches", [])
                 return d
         except Exception:
             pass
-    return {"folders": dict(DEFAULT_DRIVE_FOLDERS), "files": {}, "last_sync": {}}
+    return {"folders": dict(DEFAULT_DRIVE_FOLDERS), "files": {}, "ingested_colab_patches": [], "last_sync": {}, "last_colab": {}}
 
 
 def _save_state(state):
@@ -213,7 +221,7 @@ def _run_gdrive(args, timeout=180):
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
 
 
-def upload_or_update_drive_file(local_path, folder_id, state, logical_key=None):
+def upload_or_update_drive_file(local_path, folder_id, state, logical_key=None, mime_type=None):
     """Upload `local_path` to Google Drive `folder_id`, or update in-place if already tracked in `state`."""
     p = Path(local_path)
     key = logical_key or f"{folder_id}:{p.name}"
@@ -222,13 +230,14 @@ def upload_or_update_drive_file(local_path, folder_id, state, logical_key=None):
     if existing and existing.get("id") and existing.get("hash") == file_hash:
         return {"action": "unchanged", "name": p.name, "id": existing["id"], "size_bytes": p.stat().st_size}
 
+    extra_mime = ["--mime-type", mime_type] if mime_type else []
     if existing and existing.get("id"):
-        rc, out, err = _run_gdrive(["mutate", "update", existing["id"], str(p)], timeout=300)
+        rc, out, err = _run_gdrive(["mutate", "update", existing["id"], str(p), *extra_mime], timeout=300)
         if rc == 0:
             state["files"][key] = {"id": existing["id"], "name": p.name, "folder_id": folder_id, "hash": file_hash, "updated": time.time()}
             return {"action": "updated", "name": p.name, "id": existing["id"], "size_bytes": p.stat().st_size}
 
-    rc, out, err = _run_gdrive(["mutate", "upload", str(p), "--parent", folder_id, "--json"], timeout=300)
+    rc, out, err = _run_gdrive(["mutate", "upload", str(p), "--parent", folder_id, *extra_mime, "--json"], timeout=300)
     if rc != 0:
         return {"action": "error", "name": p.name, "error": err or out or f"exit {rc}"}
     file_id = ""
@@ -238,6 +247,19 @@ def upload_or_update_drive_file(local_path, folder_id, state, logical_key=None):
             file_id = str(parsed.get("id") or "")
     except Exception:
         pass
+    if not file_id:
+        m = _ID_RE.search(out or "")
+        if m:
+            file_id = m.group(1)
+    if not file_id:
+        rc_s, out_s, _ = _run_gdrive(["readonly", "search", "--name-exact", p.name, "--parent-id", folder_id, "--json"], timeout=30)
+        if rc_s == 0 and out_s:
+            try:
+                arr = json.loads(out_s)
+                if isinstance(arr, list) and arr:
+                    file_id = str(arr[0].get("id") or "")
+            except Exception:
+                pass
     if file_id:
         state["files"][key] = {"id": file_id, "name": p.name, "folder_id": folder_id, "hash": file_hash, "updated": time.time()}
     return {"action": "uploaded", "name": p.name, "id": file_id, "size_bytes": p.stat().st_size}
@@ -295,6 +317,311 @@ def sync_drive(include_large_weights=False):
     return {"ok": True, "folders": folders, "results": results}
 
 
+def build_colab_notebook_and_job(world, radius_chunks=3, center_ix=0, center_iz=0):
+    """Generate `colab_job_manifest.json` + GPU-accelerated `SpAIce_Colab_GPU_World_Builder.ipynb`."""
+    geo = (world or {}).get("geo_anchor") or {"origin_lat": 25.7650, "origin_lon": -80.1918, "city": "Miami, FL", "sector_id": "us-fl-mia"}
+    rad = max(1, min(8, int(radius_chunks or 3)))
+    cix, ciz = int(center_ix or 0), int(center_iz or 0)
+    job_id = f"colab_{time.strftime('%Y%m%d_%H%M%S')}"
+    job = {
+        "job_id": job_id,
+        "created_at": time.time(),
+        "geo_anchor": geo,
+        "scenery_override": (world or {}).get("scenery_override", "auto_regional"),
+        "terrain_relief_scale": float((world or {}).get("terrain_relief_scale", 1.0)),
+        "radius_chunks": rad,
+        "center_ix": cix,
+        "center_iz": ciz,
+        "chunk_count": (rad * 2 + 1) ** 2,
+        "github_url": DEFAULT_GITHUB_URL,
+        "drive_folders": DEFAULT_DRIVE_FOLDERS,
+    }
+    work_dir = config.DATA / "colab"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    job_path = work_dir / COLAB_JOB_MANIFEST_NAME
+    job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+
+    cell1_md = [
+        "# SpAIce 3D World — Google Colab GPU Builder\n",
+        "\n",
+        "Generates 3D terrain heightfields, hillside-pitched roads, regional biome flora, and zoned 3D buildings on Colab GPU (T4 / L4 / A100),\n",
+        "saves the generated world patches to **Google Drive (`SpAIce/colab_outputs/`)**, and optionally syncs updates back to **GitHub (`benjaminmatthewscctv-dev/SpAIce`)**.\n",
+    ]
+    cell2_code = [
+        "# 1. Mount Google Drive & Sync SpAIce GitHub Repository\n",
+        "import os, sys, json, subprocess, time\n",
+        "from pathlib import Path\n",
+        "\n",
+        "from google.colab import drive\n",
+        "drive.mount('/content/drive')\n",
+        "\n",
+        "SPAICE_DRIVE = Path('/content/drive/MyDrive/SpAIce')\n",
+        "(SPAICE_DRIVE / 'colab_outputs').mkdir(parents=True, exist_ok=True)\n",
+        "(SPAICE_DRIVE / 'telemetry_logs').mkdir(parents=True, exist_ok=True)\n",
+        "(SPAICE_DRIVE / 'backups').mkdir(parents=True, exist_ok=True)\n",
+        "\n",
+        "REPO_DIR = Path('/content/SpAIce')\n",
+        "GITHUB_URL = 'https://github.com/benjaminmatthewscctv-dev/SpAIce.git'\n",
+        "if not REPO_DIR.exists():\n",
+        "    subprocess.run(['git', 'clone', GITHUB_URL, str(REPO_DIR)], check=True)\n",
+        "else:\n",
+        "    subprocess.run(['git', '-C', str(REPO_DIR), 'pull', '--ff-only'], check=False)\n",
+        "\n",
+        "if str(REPO_DIR) not in sys.path:\n",
+        "    sys.path.insert(0, str(REPO_DIR))\n",
+        "\n",
+        "import torch\n",
+        "device = 'cuda' if torch.cuda.is_available() else 'cpu'\n",
+        "gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU Fallback'\n",
+        "print(f'Active Colab Compute: {device.upper()} ({gpu_name})')\n",
+    ]
+    cell3_code = [
+        "# 2. GPU-Accelerated 3D Terrain Heightfields & World Chunk Generation\n",
+        "import math\n",
+        "from cbm import earth_stream, world_sim\n",
+        "\n",
+        "job_file = SPAICE_DRIVE / 'colab_job_manifest.json'\n",
+        "job = json.loads(job_file.read_text(encoding='utf-8')) if job_file.exists() else {\n",
+        "    'job_id': f'colab_{int(time.time())}',\n",
+        "    'geo_anchor': {'origin_lat': 25.7650, 'origin_lon': -80.1918, 'city': 'Miami, FL', 'sector_id': 'us-fl-mia'},\n",
+        "    'scenery_override': 'auto_regional',\n",
+        "    'terrain_relief_scale': 1.0,\n",
+        "    'radius_chunks': 2,\n",
+        "    'center_ix': 0,\n",
+        "    'center_iz': 0,\n",
+        "}\n",
+        "\n",
+        "world_ctx = {\n",
+        "    'geo_anchor': job['geo_anchor'],\n",
+        "    'scenery_override': job.get('scenery_override', 'auto_regional'),\n",
+        "    'terrain_relief_scale': float(job.get('terrain_relief_scale', 1.0)),\n",
+        "    'buildings': [],\n",
+        "    'city_props': [],\n",
+        "}\n",
+        "world_sim.ensure_builder_squad(world_ctx)\n",
+        "\n",
+        "def gpu_terrain_grid(cx, cz, tp, subs=32):\n",
+        "    half = 160.0\n",
+        "    xs = torch.linspace(cx - half, cx + half, subs + 1, device=device, dtype=torch.float32)\n",
+        "    zs = torch.linspace(cz - half, cz + half, subs + 1, device=device, dtype=torch.float32)\n",
+        "    gz, gx = torch.meshgrid(zs, xs, indexing='ij')\n",
+        "    amp = float(tp.get('amp', 12.0))\n",
+        "    if amp <= 0.01:\n",
+        "        return torch.zeros_like(gx).cpu().tolist()\n",
+        "    freq = float(tp.get('hill_freq', 0.0039))\n",
+        "    u = (gx + float(tp.get('seed_x', 0.0))) * freq\n",
+        "    v = (gz + float(tp.get('seed_z', 0.0))) * freq\n",
+        "    h1 = torch.sin(u) * torch.cos(v * 0.88) + 0.55 * torch.sin(u * 0.62 + v * 0.74)\n",
+        "    h2 = 0.48 * torch.sin(u * 2.35 + 1.1) * torch.cos(v * 2.15 - 0.7) + 0.24 * torch.cos((u - v) * 3.1)\n",
+        "    h3 = 0.14 * torch.sin(u * 5.2 + v * 4.1)\n",
+        "    rb = float(tp.get('ridge_sharpness', 0.22))\n",
+        "    ridge = (1.0 - torch.abs(torch.sin(u * 1.45 - v * 1.15))) * 2.0 - 1.0\n",
+        "    raw = (h1 * 0.58 + h2 * 0.72 + h3 * 0.50) * (1.0 - rb) + ridge * rb\n",
+        "    dist = torch.hypot(gx, gz)\n",
+        "    plaza = 0.55 + 0.45 * torch.clamp(dist / 48.0, max=1.0)\n",
+        "    y = torch.clamp((raw * 0.5 + 0.36) * amp * plaza, min=float(tp.get('min_y_m', -1.5)))\n",
+        "    return torch.round(y * 100.0).div(100.0).cpu().tolist()\n",
+        "\n",
+        "t0 = time.perf_counter()\n",
+        "rad = int(job.get('radius_chunks', 2))\n",
+        "cix, ciz = int(job.get('center_ix', 0)), int(job.get('center_iz', 0))\n",
+        "chunks_built = []\n",
+        "for dx in range(-rad, rad + 1):\n",
+        "    for dz in range(-rad, rad + 1):\n",
+        "        chk = earth_stream.stream_chunk(world_ctx, ix=cix + dx, iz=ciz + dz, live_osm=False, delivery_mode='ultra')\n",
+        "        tp = chk.get('terrain_params') or {}\n",
+        "        chk['elevation']['heights'] = gpu_terrain_grid(chk['center']['x'], chk['center']['z'], tp, subs=32)\n",
+        "        chk['elevation']['subdivisions'] = 32\n",
+        "        chk['generated_by'] = f'colab_{device}'\n",
+        "        chunks_built.append(chk)\n",
+        "\n",
+        "wave = world_sim.run_parallel_world_build_wave(world_ctx, pets={}, idle_leads=['Atlas', 'Nova', 'Koda', 'Vega'], actions_per_wave=16)\n",
+        "patch = {\n",
+        "    'job_id': job['job_id'],\n",
+        "    'generated_at': time.time(),\n",
+        "    'gpu_device': gpu_name,\n",
+        "    'elapsed_s': round(time.perf_counter() - t0, 2),\n",
+        "    'geo_anchor': job['geo_anchor'],\n",
+        "    'chunks': chunks_built,\n",
+        "    'buildings': world_ctx.get('buildings') or [],\n",
+        "    'city_props': world_ctx.get('city_props') or [],\n",
+        "    'wave_summary': wave.get('summary', ''),\n",
+        "}\n",
+        "out_patch = SPAICE_DRIVE / 'colab_outputs' / f\"colab_world_patch_{job['job_id']}.json\"\n",
+        "out_patch.write_text(json.dumps(patch), encoding='utf-8')\n",
+        "print(f\"Built {len(chunks_built)} GPU chunks + {len(patch['buildings'])} buildings + {len(patch['city_props'])} props in {patch['elapsed_s']}s -> {out_patch}\")\n",
+    ]
+    cell4_code = [
+        "# 3. Sync Telemetry Snapshot & Optional GitHub Commit to benjaminmatthewscctv-dev/SpAIce\n",
+        "telemetry_out = SPAICE_DRIVE / 'telemetry_logs' / 'colab_last_run.json'\n",
+        "telemetry_out.write_text(json.dumps({\n",
+        "    'job_id': job['job_id'],\n",
+        "    'gpu_device': gpu_name,\n",
+        "    'chunks_built': len(chunks_built),\n",
+        "    'buildings_built': len(patch['buildings']),\n",
+        "    'props_built': len(patch['city_props']),\n",
+        "    'completed_at': time.time(),\n",
+        "}, indent=2), encoding='utf-8')\n",
+        "\n",
+        "try:\n",
+        "    from google.colab import userdata\n",
+        "    gh_tok = userdata.get('GITHUB_TOKEN')\n",
+        "except Exception:\n",
+        "    gh_tok = os.environ.get('GITHUB_TOKEN', '')\n",
+        "\n",
+        "if gh_tok:\n",
+        "    auth_url = f'https://{gh_tok}@github.com/benjaminmatthewscctv-dev/SpAIce.git'\n",
+        "    subprocess.run(['git', '-C', str(REPO_DIR), 'config', 'user.email', 'colab@spaice.local'], check=False)\n",
+        "    subprocess.run(['git', '-C', str(REPO_DIR), 'config', 'user.name', 'SpAIce Colab GPU'], check=False)\n",
+        "    (REPO_DIR / 'colab_last_manifest.json').write_text(telemetry_out.read_text(encoding='utf-8'), encoding='utf-8')\n",
+        "    subprocess.run(['git', '-C', str(REPO_DIR), 'add', 'colab_last_manifest.json'], check=False)\n",
+        "    subprocess.run(['git', '-C', str(REPO_DIR), 'commit', '-m', f\"colab(gpu): world build {job['job_id']}\"], check=False)\n",
+        "    subprocess.run(['git', '-C', str(REPO_DIR), 'push', auth_url, 'HEAD:main'], check=False)\n",
+        "    print('Synced colab_last_manifest.json to GitHub SpAIce!')\n",
+        "else:\n",
+        "    print('Saved to Google Drive SpAIce/colab_outputs (add GITHUB_TOKEN in Colab Secrets to also push commits from Colab).')\n",
+    ]
+
+    nb = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {
+            "colab": {"provenance": [], "gpuType": "T4"},
+            "kernelspec": {"display_name": "Python 3", "name": "python3"},
+            "accelerator": "GPU",
+        },
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": cell1_md},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell2_code},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell3_code},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell4_code},
+        ],
+    }
+    nb_path = work_dir / COLAB_NOTEBOOK_NAME
+    nb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
+    return {"job": job, "job_path": job_path, "notebook_path": nb_path}
+
+
+def dispatch_colab_job(world, radius_chunks=3, center_ix=0, center_iz=0):
+    """Export current world job manifest + Colab GPU notebook to Google Drive `SpAIce` and return the Colab launch URL."""
+    state = _load_state()
+    folders = state.setdefault("folders", dict(DEFAULT_DRIVE_FOLDERS))
+    built = build_colab_notebook_and_job(world, radius_chunks=radius_chunks, center_ix=center_ix, center_iz=center_iz)
+    job_res = upload_or_update_drive_file(built["job_path"], folders["root"], state, logical_key=f"root:{COLAB_JOB_MANIFEST_NAME}")
+    nb_res = upload_or_update_drive_file(
+        built["notebook_path"],
+        folders["root"],
+        state,
+        logical_key=f"root:{COLAB_NOTEBOOK_NAME}",
+        mime_type="application/vnd.google-colaboratory",
+    )
+    nb_id = nb_res.get("id") or ""
+    colab_url = f"https://colab.research.google.com/drive/{nb_id}" if nb_id else f"https://drive.google.com/drive/folders/{folders['root']}"
+    state["last_colab"] = {
+        "dispatched_at": time.time(),
+        "job_id": built["job"]["job_id"],
+        "notebook_id": nb_id,
+        "colab_url": colab_url,
+        "chunk_count": built["job"]["chunk_count"],
+    }
+    _save_state(state)
+    return {
+        "ok": nb_res.get("action") != "error",
+        "job": built["job"],
+        "notebook_id": nb_id,
+        "colab_url": colab_url,
+        "drive_job": job_res,
+        "drive_notebook": nb_res,
+    }
+
+
+def pull_colab_outputs(world):
+    """Download & merge Colab GPU-generated `colab_world_patch_*.json` files from `SpAIce/colab_outputs` into D:\\ and live world."""
+    state = _load_state()
+    folders = state.setdefault("folders", dict(DEFAULT_DRIVE_FOLDERS))
+    colab_fid = folders.get("colab_outputs") or DEFAULT_DRIVE_FOLDERS["colab_outputs"]
+    rc, out, err = _run_gdrive(["readonly", "ls", colab_fid, "--json"], timeout=45)
+    if rc != 0:
+        return {"ok": False, "error": err or out or "Failed to list SpAIce/colab_outputs"}
+    try:
+        items = json.loads(out) if out else []
+    except Exception:
+        items = []
+
+    ingested = set(state.get("ingested_colab_patches") or [])
+    dl_dir = config.DATA / "colab" / "downloads"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    patches_merged = 0
+    chunks_merged = 0
+    buildings_added = 0
+    props_added = 0
+
+    existing_b_labels = {str(b.get("label") or "").lower() for b in (world.get("buildings") or [])}
+    existing_p_ids = {str(p.get("id") or "") for p in (world.get("city_props") or [])}
+
+    for item in items:
+        fid = str(item.get("id") or "")
+        name = str(item.get("name") or "")
+        if not fid or not name.endswith(".json") or fid in ingested:
+            continue
+        local_f = dl_dir / name
+        rc_d, _, _ = _run_gdrive(["readonly", "download", fid, "--out", str(local_f)], timeout=120)
+        if rc_d != 0 or not local_f.is_file():
+            continue
+        try:
+            patch = json.loads(local_f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(patch, dict):
+            continue
+        for chk in (patch.get("chunks") or []):
+            ck = str(chk.get("chunk_key") or "")
+            if not ck:
+                continue
+            h_key = hashlib.sha1(ck.encode("utf-8")).hexdigest()[:16]
+            cpath = megaworld_storage.chunk_file_path(h_key)
+            cpath.parent.mkdir(parents=True, exist_ok=True)
+            cpath.write_text(json.dumps(chk), encoding="utf-8")
+            chunks_merged += 1
+        for b in (patch.get("buildings") or []):
+            lbl = str(b.get("label") or "").lower()
+            if lbl and lbl not in existing_b_labels:
+                world.setdefault("buildings", []).append(b)
+                existing_b_labels.add(lbl)
+                buildings_added += 1
+        for pr in (patch.get("city_props") or []):
+            pid = str(pr.get("id") or "")
+            if pid and pid not in existing_p_ids:
+                world.setdefault("city_props", []).append(pr)
+                existing_p_ids.add(pid)
+                props_added += 1
+        ingested.add(fid)
+        patches_merged += 1
+
+    if chunks_merged or buildings_added or props_added:
+        del world.setdefault("buildings", [])[:-40]
+        del world.setdefault("city_props", [])[:-220]
+        megaworld_storage.ram_cache_invalidate_prefix("")
+        megaworld_storage.mark_dirty()
+
+    state["ingested_colab_patches"] = sorted(ingested)[-100:]
+    state.setdefault("last_colab", {}).update({
+        "pulled_at": time.time(),
+        "patches_merged": patches_merged,
+        "chunks_merged": chunks_merged,
+        "buildings_added": buildings_added,
+        "props_added": props_added,
+    })
+    _save_state(state)
+    return {
+        "ok": True,
+        "patches_merged": patches_merged,
+        "chunks_merged": chunks_merged,
+        "buildings_added": buildings_added,
+        "props_added": props_added,
+    }
+
+
 def status():
     st = _load_state()
     return {
@@ -304,6 +631,7 @@ def status():
         "drive_folders": st.get("folders", DEFAULT_DRIVE_FOLDERS),
         "tracked_files_count": len(st.get("files") or {}),
         "last_sync": st.get("last_sync") or {},
+        "last_colab": st.get("last_colab") or {},
     }
 
 

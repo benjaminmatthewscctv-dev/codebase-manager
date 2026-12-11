@@ -5838,6 +5838,55 @@
     }
   }
 
+  async function dispatchColabWorldJob(radiusChunks) {
+    try {
+      const [fx, fz] = getFocusXZ();
+      const cix = Math.round(fx / 320), ciz = Math.round(fz / 320);
+      CBM.toast('🚀 Exporting 3D World job & Colab GPU notebook to Google Drive SpAIce…');
+      const r = await CBM.api('/api/world-hub/spaice', {
+        sub_action: 'dispatch_colab',
+        radius_chunks: radiusChunks || 3,
+        center_ix: cix,
+        center_iz: ciz,
+      });
+      if (r && r.ok) {
+        world.colabLastUrl = r.colab_url || '';
+        paintWorldSidebar(world.detailEl);
+        CBM.toast(`🚀 Colab GPU job ready (${r.job.chunk_count} chunks)! Click "Open in Google Colab" to run on T4/L4/A100 GPU.`);
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'Colab job dispatch failed');
+    }
+  }
+
+  async function pullColabWorldOutputs() {
+    try {
+      CBM.toast('📥 Pulling & merging Colab GPU 3D world patches from Drive SpAIce/colab_outputs…');
+      const r = await CBM.api('/api/world-hub/spaice', { sub_action: 'pull_colab' });
+      if (r && r.ok) {
+        if (r.world) syncFromOfficeData({ world: r.world });
+        clearEarthCache();
+        await streamEarthAroundCamera(true);
+        paintWorldSidebar(world.detailEl);
+        CBM.toast(`✅ Merged ${r.patches_merged || 0} Colab GPU patches (${r.chunks_merged || 0} chunks · ${r.buildings_added || 0} buildings · ${r.props_added || 0} props)!`);
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'Pull from Colab failed');
+    }
+  }
+
+  async function syncSpaiceAll() {
+    try {
+      CBM.toast('🔄 Syncing SpAIce GitHub repo & Google Drive (weights, replay buffers, telemetry & backups)…');
+      const r = await CBM.api('/api/world-hub/spaice', { sub_action: 'sync_all' });
+      if (r && r.ok) {
+        CBM.toast(`✅ Synced SpAIce GitHub (${(r.github && r.github.head) || 'main'}) & Google Drive!`);
+      }
+    } catch (e) {
+      CBM.toast(e.message || 'SpAIce sync failed');
+    }
+  }
+
   function paintWorldSidebar(detailEl) {
     const box = detailEl || world.detailEl;
     if (!box || !box.isConnected) return;
@@ -6005,7 +6054,12 @@
               h('button', { class: 'small primary', onclick: () => triggerSwarmBuildWave(16) }, `⚡ Burst Build Wave (All ${totalLocalBuilders} Agents)`),
               h('button', { class: 'small' + (swarmOn ? ' primary' : ''), onclick: () => triggerSwarmBuildWave(8, !swarmOn) },
                 swarmOn ? '🧠 Auto-Build Swarm: ON' : '🧠 Auto-Build Swarm: OFF')),
-            ...(recentActs.map((ln) => h('div', { style: 'font-size:10.5px;color:#93c5fd;padding:2px 0;border-top:1px solid rgba(255,255,255,.06)', text: ln }))));
+            ...(recentActs.map((ln) => h('div', { style: 'font-size:10.5px;color:#93c5fd;padding:2px 0;border-top:1px solid rgba(255,255,255,.06)', text: ln }))),
+            h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)' },
+              h('button', { class: 'small primary', onclick: () => dispatchColabWorldJob(3) }, '🚀 Send Job to Colab GPU (7×7)'),
+              h('button', { class: 'small', onclick: pullColabWorldOutputs }, '📥 Pull Colab GPU World'),
+              h('button', { class: 'small', onclick: syncSpaiceAll }, '🔄 Sync SpAIce (GitHub + Drive)'),
+              world.colabLastUrl ? h('a', { href: world.colabLastUrl, target: '_blank', rel: 'noopener', class: 'small', style: 'color:#fde047;text-decoration:none;padding:4px 8px;border:1px solid rgba(253,224,71,.45);border-radius:6px' }, '▶ Open in Google Colab ↗') : null));
         })(),
 
         (() => {
@@ -6170,5 +6224,6 @@
     setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
     adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
     getTerrainHeight, setWorldScenery, triggerSwarmBuildWave,
+    dispatchColabWorldJob, pullColabWorldOutputs, syncSpaiceAll,
   };
 })();

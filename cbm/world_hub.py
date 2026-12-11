@@ -2804,6 +2804,42 @@ def start(app):
     threading.Thread(target=_serve_public_hub, args=(app, port), daemon=True, name="world-public-hub").start()
 
 
+def spaice_handler(app, p, ctx):
+    """GET/POST `/api/world-hub/spaice` — SpAIce GitHub, Google Drive & Colab GPU World Builder integration."""
+    from . import spaice_sync
+    if ctx.get("public_hub"):
+        return 403, {"error": "Owner/local access required for SpAIce GitHub, Drive & Colab GPU controls."}
+    body = p if isinstance(p, dict) else {}
+    sub = str(body.get("sub_action") or "").strip().lower()
+    if not sub:
+        return spaice_sync.status()
+    w = office._lounge.setdefault("world", office._default_world())
+    if sub == "sync_github":
+        return spaice_sync.sync_github()
+    if sub == "sync_drive":
+        return spaice_sync.sync_drive(include_large_weights=bool(body.get("include_large_weights", False)))
+    if sub == "sync_all":
+        return {
+            "ok": True,
+            "github": spaice_sync.sync_github(),
+            "drive": spaice_sync.sync_drive(include_large_weights=bool(body.get("include_large_weights", False))),
+        }
+    if sub == "dispatch_colab":
+        return spaice_sync.dispatch_colab_job(
+            w,
+            radius_chunks=int(body.get("radius_chunks") or 3),
+            center_ix=int(body.get("center_ix") or 0),
+            center_iz=int(body.get("center_iz") or 0),
+        )
+    if sub == "pull_colab":
+        with office._lock:
+            res = spaice_sync.pull_colab_outputs(w)
+        if res.get("ok") and (res.get("chunks_merged") or res.get("buildings_added") or res.get("props_added")):
+            office._save_lounge()
+        return {**res, "world": w}
+    return 400, {"error": f"Unknown spaice sub_action: {sub}"}
+
+
 def routes(app):
     return {
         ("GET", "/api/world-hub/public"): lambda a, p, ctx: public_snapshot(a, p, ctx),
@@ -2828,6 +2864,7 @@ def routes(app):
         ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
         ("GET", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
+        ("GET", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("GET", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
@@ -2847,6 +2884,7 @@ def routes(app):
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("POST", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
         ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
+        ("POST", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("POST", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
         ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("POST", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
