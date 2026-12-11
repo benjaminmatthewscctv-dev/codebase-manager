@@ -98,10 +98,23 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="56dp"
+            android:layout_height="62dp"
             android:baselineAligned="false"
             android:gravity="center_vertical"
+            android:paddingHorizontal="6dp"
             android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tab_office"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_office"
+                android:text="@string/tab_office" />
+
+            <TextView
+                android:id="@+id/tab_world"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_world"
+                android:text="@string/tab_world" />
 
             <TextView
                 android:id="@+id/tab_dispatch"
@@ -109,34 +122,33 @@
                 android:drawableTop="@drawable/ic_dispatch"
                 android:text="@string/tab_dispatch" />
 
-            <TextView
-                android:id="@+id/tab_map"
-                style="@style/Tab"
-                android:drawableTop="@drawable/ic_map"
-                android:text="@string/tab_map" />
-
-            <TextView
-                android:id="@+id/tab_studio"
-                style="@style/Tab"
-                android:drawableTop="@drawable/ic_studio"
-                android:text="@string/tab_studio" />
-
             <ImageButton
                 android:id="@+id/mic"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="4dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginHorizontal="6dp"
                 android:background="@drawable/mic_bg"
                 android:contentDescription="@string/voice_button"
+                android:elevation="4dp"
                 android:src="@drawable/ic_mic"
                 android:tint="@color/on_accent" />
 
+            <TextView
+                android:id="@+id/tab_toolbox"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_toolbox"
+                android:text="@string/tab_toolbox" />
+
+            <TextView
+                android:id="@+id/tab_agents"
+                style="@style/Tab"
+                android:drawableTop="@drawable/ic_agents"
+                android:text="@string/tab_agents" />
+
             <ImageButton
                 android:id="@+id/more"
-                android:layout_width="44dp"
+                android:layout_width="40dp"
                 android:layout_height="48dp"
-                android:layout_marginEnd="4dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/more_button"
                 android:src="@drawable/ic_more"

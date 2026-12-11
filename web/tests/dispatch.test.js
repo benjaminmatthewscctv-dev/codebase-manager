@@ -190,6 +190,12 @@ test('control level: its name, the chip and what runs on its own', () => {
   // level 3 and automatic control of the PC are asked about once more; nothing else is
   assert.deepEqual([[1, 3], [2, 3], [3, 3], [1, 2], [3, 0], [0, 1]].map(([a, b]) => D.levelNeedsConfirm(a, b)), [true, true, false, false, false, false]);
   assert.deepEqual([['off', 'auto'], ['ask', 'auto'], ['auto', 'auto'], ['off', 'ask'], ['auto', 'off']].map(([a, b]) => D.pcNeedsConfirm(a, b)), [true, true, false, false, false]);
+  // from a phone every step up is asked about, and no step down is
+  assert.deepEqual([[1, 3], [1, 2], [0, 1], [2, 3], [3, 3], [2, 2], [3, 0], [2, 1]].map(([a, b]) => D.levelNeedsConfirm(a, b, true)), [true, true, true, true, false, false, false, false]);
+  assert.deepEqual([1, 2, 3].map((n) => typeof D.LEVEL_ASK[n]), ['string', 'string', 'string']);
+  // the PC always changes the level; a phone only when the PC says its route may (Tailscale)
+  assert.deepEqual([[false, null], [false, { level_can_change: false }], [true, { level_can_change: true }], [true, { level_can_change: false }], [true, {}], [true, null], [true, { level_can_change: 'yes' }]]
+    .map(([remote, s]) => D.levelEditable(remote, s)), [true, true, true, false, false, false, false]);
 });
 
 test('the consent prompt takes the waiting tasks one at a time, the longest-waiting first', () => {
@@ -614,4 +620,25 @@ test('PC control "ask" works at level 0 and level 1 without unlocking automatic 
   assert.equal(v.blocked, '');
   assert.equal(v.main.disabled, false);
   assert.equal(v.confirm, true);
+});
+
+test('the dock keeps a schedule\'s run only while it is going or waiting for approval', () => {
+  const now = 10000;
+  const tasks = [
+    { id: 't-a', state: 'done', updated: now - 60 },                              // an ordinary job that just ended
+    { id: 't-b', state: 'done', updated: now - 60, schedule: 'Armor watch' },      // a schedule's run that just ended
+    { id: 't-c', state: 'running', updated: now - 5, schedule: 'Armor watch' },
+    { id: 't-d', state: 'needs_approval', updated: now - 900, schedule: 'Nightly build' },
+    { id: 't-e', state: 'running', updated: now - 5, practice: true },
+    { id: 't-f', state: 'done', updated: now - 5000 },
+  ];
+  assert.deepEqual(D.dockTasks(tasks, now).map((t) => t.id), ['t-d', 't-a', 't-c']);
+});
+
+test('the dock says which services are down, and nothing when all is well', () => {
+  assert.equal(D.downNote([]), '');
+  assert.equal(D.downNote(undefined), '');
+  assert.equal(D.downNote([{ key: 'ollama', name: 'Ollama', state: 'down' }, { key: 'tts', name: 'The voice (Kokoro)', state: 'restarting' }]),
+    'Not running: Ollama, The voice (Kokoro) · Restart');
+  assert.equal(D.downNote([{ key: 'tts', name: 'The voice (Kokoro)', state: 'restarting' }]), 'Restarting: The voice (Kokoro)');
 });

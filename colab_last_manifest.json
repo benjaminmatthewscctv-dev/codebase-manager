@@ -1,0 +1,20 @@
+{
+  "job_id": "colab_20261210_181510",
+  "gpu_device": "Tesla T4",
+  "code_source": "GitHub private repo (git pull)",
+  "geo_anchor": {
+    "sector_id": "us-fl-mia",
+    "city": "Miami, FL",
+    "label": "\ud83c\udf34 Miami \u00b7 Brickell Business & Shenandoah Residential, FL",
+    "origin_lat": 25.765,
+    "origin_lon": -80.1918,
+    "target_country": "United States (Object-to-Object Digital Twin)",
+    "grid_extent_m": 920,
+    "updated": 1796948087.3292987
+  },
+  "chunks_built": 49,
+  "buildings_built": 4,
+  "props_built": 8,
+  "elapsed_s": 0.07,
+  "completed_at": 1796948358.1817799
+}

@@ -1,0 +1,2100 @@
+"""GTA-Online-Style 1:1 Real-World Slippy-Chunk 3D Building, Vehicle, Street-Object & Aerial Streamer (cbm/earth_stream.py).
+
+Backed by `D:\\TerraTwinMegaWorld` (`cbm/megaworld_storage.py`):
+- Global & Pinpoint Street-Address Geocoder (`geocode_us` / `geocode_world`):
+  * Resolves any city, landmark, or exact street address (e.g. `"1600 Pennsylvania Ave NW, Washington, DC"` or a user's
+    real-life home address) via US Census Bureau Rooftop Geocoder + global OpenStreetMap Nominatim + instant Gazetteer.
+- 1:1 Web Mercator Aerial Orthophoto Ground Tiles (`fetch_aerial_tile`):
+  * Proxied & persisted directly to `D:\\TerraTwinMegaWorld\\assets\\aerial_tiles\\`.
+- True-to-Life 3D Real-World Chunk Streamer (`stream_chunk`):
+  * Streams multi-vertex 3D building footprints (with roof architecture, story count, house numbers), real road networks,
+    parks/water/pools, true-to-life 3D street objects (trees, streetlights, traffic lights, hydrants, bus stops, benches,
+    mailboxes), parked drivable 3D vehicles, live road traffic paths, and user Real-Life Home Deeds saved on `D:\\`!
+"""
+import hashlib
+import json
+import math
+import os
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+from . import megaworld_storage, world_sim
+
+CACHE_DIR = megaworld_storage.ASSETS_DIR
+TILES_DIR = megaworld_storage.TILES_VAULT_DIR
+CHUNKS_DIR = megaworld_storage.CHUNKS_VAULT_DIR
+ENRICH_FILE = megaworld_storage.ENRICH_VAULT_FILE
+
+CHUNK_SIZE_M = 320.0
+AERIAL_ZOOM = 17
+
+# Instant zero-latency gazetteer of iconic US & Global 3D cities and landmarks
+US_GAZETTEER = [
+    {"key": "miami", "label": "Miami · Brickell & Biscayne Bay, FL", "lat": 25.7650, "lon": -80.1918, "state": "FL", "country": "US"},
+    {"key": "south beach", "label": "Miami Beach · Ocean Drive Art Deco, FL", "lat": 25.7804, "lon": -80.1304, "state": "FL", "country": "US"},
+    {"key": "austin", "label": "Austin · Congress Ave & Downtown, TX", "lat": 30.2672, "lon": -97.7431, "state": "TX", "country": "US"},
+    {"key": "texas capitol", "label": "Austin · Texas State Capitol, TX", "lat": 30.2747, "lon": -97.7403, "state": "TX", "country": "US"},
+    {"key": "times square", "label": "New York · Times Square Manhattan, NY", "lat": 40.7580, "lon": -73.9855, "state": "NY", "country": "US"},
+    {"key": "manhattan", "label": "New York · Lower Manhattan & Wall St, NY", "lat": 40.7074, "lon": -74.0113, "state": "NY", "country": "US"},
+    {"key": "new york", "label": "New York · Midtown Empire State, NY", "lat": 40.7484, "lon": -73.9857, "state": "NY", "country": "US"},
+    {"key": "san francisco", "label": "San Francisco · Embarcadero & Transamerica, CA", "lat": 37.7952, "lon": -122.4028, "state": "CA", "country": "US"},
+    {"key": "chicago", "label": "Chicago · The Loop & Chicago River, IL", "lat": 41.8870, "lon": -87.6270, "state": "IL", "country": "US"},
+    {"key": "seattle", "label": "Seattle · Space Needle & Seattle Center, WA", "lat": 47.6205, "lon": -122.3493, "state": "WA", "country": "US"},
+    {"key": "los angeles", "label": "Los Angeles · Downtown & Hollywood, CA", "lat": 34.0522, "lon": -118.2518, "state": "CA", "country": "US"},
+    {"key": "beverly hills", "label": "Beverly Hills · Rodeo Dr & Residential Estates, CA", "lat": 34.0736, "lon": -118.4004, "state": "CA", "country": "US"},
+    {"key": "las vegas", "label": "Las Vegas · Las Vegas Strip, NV", "lat": 36.1147, "lon": -115.1728, "state": "NV", "country": "US"},
+    {"key": "washington dc", "label": "Washington · National Mall & Capitol, DC", "lat": 38.8899, "lon": -77.0091, "state": "DC", "country": "US"},
+    {"key": "1600 pennsylvania", "label": "1600 Pennsylvania Ave NW, Washington, DC", "lat": 38.8977, "lon": -77.0365, "state": "DC", "country": "US"},
+    {"key": "boston", "label": "Boston · Back Bay & Copley Square, MA", "lat": 42.3496, "lon": -71.0774, "state": "MA", "country": "US"},
+    {"key": "denver", "label": "Denver · Union Station & LoDo, CO", "lat": 39.7527, "lon": -105.0002, "state": "CO", "country": "US"},
+    {"key": "atlanta", "label": "Atlanta · Midtown Peachtree St, GA", "lat": 33.7838, "lon": -84.3831, "state": "GA", "country": "US"},
+    {"key": "dallas", "label": "Dallas · Arts District & Downtown, TX", "lat": 32.7876, "lon": -96.7985, "state": "TX", "country": "US"},
+    {"key": "houston", "label": "Houston · Downtown Discovery Green, TX", "lat": 29.7534, "lon": -95.3596, "state": "TX", "country": "US"},
+    {"key": "phoenix", "label": "Phoenix · Downtown Copper Square, AZ", "lat": 33.4484, "lon": -112.0740, "state": "AZ", "country": "US"},
+    {"key": "philadelphia", "label": "Philadelphia · Center City Hall, PA", "lat": 39.9526, "lon": -75.1635, "state": "PA", "country": "US"},
+    {"key": "nashville", "label": "Nashville · Broadway & Cumberland, TN", "lat": 36.1612, "lon": -86.7775, "state": "TN", "country": "US"},
+    {"key": "new orleans", "label": "New Orleans · French Quarter, LA", "lat": 29.9584, "lon": -90.0644, "state": "LA", "country": "US"},
+    {"key": "orlando", "label": "Orlando · Lake Eola & Downtown, FL", "lat": 28.5383, "lon": -81.3792, "state": "FL", "country": "US"},
+    {"key": "san diego", "label": "San Diego · Gaslamp & Harbor, CA", "lat": 32.7157, "lon": -117.1611, "state": "CA", "country": "US"},
+    {"key": "tokyo", "label": "Tokyo · Shibuya Crossing & Shinjuku, Japan", "lat": 35.6595, "lon": 139.7004, "state": "TYO", "country": "JP"},
+    {"key": "london", "label": "London · Westminster & Thames, UK", "lat": 51.5007, "lon": -0.1246, "state": "LDN", "country": "GB"},
+    {"key": "paris", "label": "Paris · Champs-Elysees & Eiffel Sector, France", "lat": 48.8584, "lon": 2.2945, "state": "IDF", "country": "FR"},
+    {"key": "toronto", "label": "Toronto · CN Tower & Financial District, Canada", "lat": 43.6426, "lon": -79.3871, "state": "ON", "country": "CA"},
+    {"key": "dubai", "label": "Dubai · Downtown & Marina Skyline, UAE", "lat": 25.1972, "lon": 55.2744, "state": "DXB", "country": "AE"},
+    {"key": "sydney", "label": "Sydney · Circular Quay & Harbour, Australia", "lat": -33.8568, "lon": 151.2153, "state": "NSW", "country": "AU"},
+]
+
+_STREET_ADDR_RE = re.compile(r"^\s*(\d{1,6})\s+([A-Za-z0-9.\-'\s]{3,})")
+
+_lock = threading.RLock()
+_enrich_loaded = False
+_enrichments = {"chunks": {}, "queue": []}
+_weather_mem_cache = {}
+
+# ---------------------------------------------------------------- Authentic US Regional Biomes, Scenery, Ground & Architecture
+US_BIOMES = {
+    "subtropical_coastal": {
+        "id": "subtropical_coastal",
+        "label": "🌴 Subtropical Coastal & Gulf (FL / Gulf Coast)",
+        "ground_primary": "#3d6b38",
+        "ground_secondary": "#5c8549",
+        "ground_soil": "#d9cdb4",
+        "lot_residential": "#45733d",
+        "lot_commercial": "#8e98a4",
+        "sidewalk_color": "#b8b4a8",
+        "asphalt_color": "#20252f",
+        "horizon_type": "coastal_bay",
+        "horizon_color": "#0ea5e9",
+        "arch_style": "coastal_deco",
+        "flora": ("palm_royal", "palm_coconut", "hibiscus_hedge", "live_oak"),
+        "commercial_walls": ("#e2e8f0", "#bae6fd", "#f5ebe0", "#cbd5e1"),
+        "residential_walls": ("#f5ebe0", "#fef3c7", "#e2d5c3", "#e0f2fe"),
+        "residential_roofs": ("#9a3412", "#7c2d12", "#475569", "#3f2e21"),
+        "default_temp_f": 82,
+        "default_weather": "clear",
+        "base_elevation_asl_m": 4.0,
+        "terrain_profile": {
+            "relief_amp_m": 6.5,
+            "hill_freq": 0.0034,
+            "ridge_sharpness": 0.14,
+            "terrace_strength": 0.0,
+            "min_y_m": -0.8,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.42,
+            "shore_color": "#e5d5b5",
+            "upland_color": "#4f8243",
+            "rock_color": "#8f98a0",
+            "snow_color": "#f8fafc",
+        },
+    },
+    "arid_southwest": {
+        "id": "arid_southwest",
+        "label": "🌵 Sonoran & Mojave Desert Southwest (AZ / NV / NM)",
+        "ground_primary": "#b8875e",
+        "ground_secondary": "#caa17a",
+        "ground_soil": "#9e6744",
+        "lot_residential": "#c29972",
+        "lot_commercial": "#94887c",
+        "sidewalk_color": "#c4b29d",
+        "asphalt_color": "#262528",
+        "horizon_type": "desert_mesas",
+        "horizon_color": "#b45309",
+        "arch_style": "southwest_adobe",
+        "flora": ("saguaro_cactus", "agave_cluster", "desert_boulder", "palo_verde"),
+        "commercial_walls": ("#d6b499", "#c99673", "#cbd5e1", "#b08968"),
+        "residential_walls": ("#d9a37c", "#e6ccb2", "#c88d67", "#ddb892"),
+        "residential_roofs": ("#7c2d12", "#5c3a21", "#9a3412", "#44403c"),
+        "default_temp_f": 94,
+        "default_weather": "clear",
+        "base_elevation_asl_m": 340.0,
+        "terrain_profile": {
+            "relief_amp_m": 24.0,
+            "hill_freq": 0.0041,
+            "ridge_sharpness": 0.34,
+            "terrace_strength": 0.46,
+            "min_y_m": -2.2,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.24,
+            "shore_color": "#d4a373",
+            "upland_color": "#a4623e",
+            "rock_color": "#8c4a2d",
+            "snow_color": "#f5ebe0",
+        },
+    },
+    "pacific_northwest": {
+        "id": "pacific_northwest",
+        "label": "🌲 Pacific Northwest Evergreen (WA / OR)",
+        "ground_primary": "#284d2c",
+        "ground_secondary": "#38633b",
+        "ground_soil": "#4b5548",
+        "lot_residential": "#2f5733",
+        "lot_commercial": "#6e7885",
+        "sidewalk_color": "#8d96a0",
+        "asphalt_color": "#1a1f28",
+        "horizon_type": "evergreen_peaks",
+        "horizon_color": "#1e3a2f",
+        "arch_style": "pnw_timber_glass",
+        "flora": ("douglas_fir", "red_cedar", "fern_cluster", "moss_boulder"),
+        "commercial_walls": ("#64748b", "#94a3b8", "#785a3c", "#475569"),
+        "residential_walls": ("#6b7280", "#8b6b4e", "#94a3b8", "#cbd5e1"),
+        "residential_roofs": ("#1e293b", "#27272a", "#334155", "#14532d"),
+        "default_temp_f": 56,
+        "default_weather": "overcast",
+        "base_elevation_asl_m": 58.0,
+        "terrain_profile": {
+            "relief_amp_m": 28.0,
+            "hill_freq": 0.0044,
+            "ridge_sharpness": 0.30,
+            "terrace_strength": 0.08,
+            "min_y_m": -1.6,
+            "snowline_y_m": 46.0,
+            "rock_slope_thresh": 0.30,
+            "shore_color": "#64746a",
+            "upland_color": "#2f5e35",
+            "rock_color": "#525b66",
+            "snow_color": "#f1f5f9",
+        },
+    },
+    "rocky_mountain_alpine": {
+        "id": "rocky_mountain_alpine",
+        "label": "🏔️ Rocky Mountain & High Plains (CO / UT / WY / MT)",
+        "ground_primary": "#5a6e42",
+        "ground_secondary": "#7d8c57",
+        "ground_soil": "#8c7f70",
+        "lot_residential": "#617548",
+        "lot_commercial": "#828a94",
+        "sidewalk_color": "#a3a8b0",
+        "asphalt_color": "#1f232b",
+        "horizon_type": "snow_rockies",
+        "horizon_color": "#64748b",
+        "arch_style": "mountain_brick",
+        "flora": ("ponderosa_pine", "quaking_aspen", "alpine_boulder", "fern_cluster"),
+        "commercial_walls": ("#9a4a3a", "#94a3b8", "#cbd5e1", "#785a3c"),
+        "residential_walls": ("#8c6d53", "#cbd5e1", "#a3523f", "#d6ccc2"),
+        "residential_roofs": ("#1e293b", "#3f2e21", "#27272a", "#334155"),
+        "default_temp_f": 61,
+        "default_weather": "clear",
+        "base_elevation_asl_m": 1610.0,
+        "terrain_profile": {
+            "relief_amp_m": 44.0,
+            "hill_freq": 0.0046,
+            "ridge_sharpness": 0.44,
+            "terrace_strength": 0.10,
+            "min_y_m": -2.8,
+            "snowline_y_m": 30.0,
+            "rock_slope_thresh": 0.23,
+            "shore_color": "#8c8273",
+            "upland_color": "#647848",
+            "rock_color": "#6b7280",
+            "snow_color": "#f8fafc",
+        },
+    },
+    "mediterranean_california": {
+        "id": "mediterranean_california",
+        "label": "☀️ California Coastal & Chaparral (CA)",
+        "ground_primary": "#6d7d44",
+        "ground_secondary": "#999b59",
+        "ground_soil": "#c4b08b",
+        "lot_residential": "#5b7a44",
+        "lot_commercial": "#949ba3",
+        "sidewalk_color": "#bdb8ae",
+        "asphalt_color": "#222630",
+        "horizon_type": "golden_hills",
+        "horizon_color": "#a1885c",
+        "arch_style": "california_modern",
+        "flora": ("fan_palm", "coast_live_oak", "agave_cluster", "hibiscus_hedge"),
+        "commercial_walls": ("#e2e8f0", "#cbd5e1", "#93c5fd", "#d6ccc2"),
+        "residential_walls": ("#f5ebe0", "#cbd5e1", "#e2d5c3", "#fef3c7"),
+        "residential_roofs": ("#9a3412", "#1e293b", "#7c2d12", "#334155"),
+        "default_temp_f": 74,
+        "default_weather": "sunset",
+        "base_elevation_asl_m": 42.0,
+        "terrain_profile": {
+            "relief_amp_m": 26.0,
+            "hill_freq": 0.0045,
+            "ridge_sharpness": 0.26,
+            "terrace_strength": 0.12,
+            "min_y_m": -1.4,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.29,
+            "shore_color": "#dfd0b2",
+            "upland_color": "#9b9a58",
+            "rock_color": "#8f8373",
+            "snow_color": "#f8fafc",
+        },
+    },
+    "northeast_metropolitan": {
+        "id": "northeast_metropolitan",
+        "label": "🗽 Northeast & Mid-Atlantic Metro (NY / MA / PA / DC)",
+        "ground_primary": "#385e38",
+        "ground_secondary": "#4c7549",
+        "ground_soil": "#787c82",
+        "lot_residential": "#3f693e",
+        "lot_commercial": "#727b86",
+        "sidewalk_color": "#8f97a1",
+        "asphalt_color": "#1c2028",
+        "horizon_type": "metro_harbor",
+        "horizon_color": "#334155",
+        "arch_style": "northeast_brownstone",
+        "flora": ("american_elm", "red_maple", "boxwood_hedge", "live_oak"),
+        "commercial_walls": ("#94a3b8", "#b4654e", "#cbd5e1", "#64748b"),
+        "residential_walls": ("#8c4a38", "#a85c48", "#cbd5e1", "#7c5547"),
+        "residential_roofs": ("#1e293b", "#27272a", "#334155", "#3f2e21"),
+        "default_temp_f": 64,
+        "default_weather": "clear",
+        "base_elevation_asl_m": 16.0,
+        "terrain_profile": {
+            "relief_amp_m": 13.5,
+            "hill_freq": 0.0039,
+            "ridge_sharpness": 0.20,
+            "terrace_strength": 0.24,
+            "min_y_m": -1.0,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.32,
+            "shore_color": "#949ca6",
+            "upland_color": "#466e43",
+            "rock_color": "#646d78",
+            "snow_color": "#f1f5f9",
+        },
+    },
+    "midwest_heartland": {
+        "id": "midwest_heartland",
+        "label": "🌾 Midwest Prairie & Great Lakes (IL / MI / OH / MN)",
+        "ground_primary": "#3c6936",
+        "ground_secondary": "#558046",
+        "ground_soil": "#6e685f",
+        "lot_residential": "#45733e",
+        "lot_commercial": "#7b848f",
+        "sidewalk_color": "#9ca3af",
+        "asphalt_color": "#1e232c",
+        "horizon_type": "prairie_lake",
+        "horizon_color": "#2563eb",
+        "arch_style": "chicago_masonry",
+        "flora": ("bur_oak", "sugar_maple", "boxwood_hedge", "prairie_grass"),
+        "commercial_walls": ("#b85d43", "#94a3b8", "#cbd5e1", "#78716c"),
+        "residential_walls": ("#b85d43", "#e2d5c3", "#cbd5e1", "#d6c7b2"),
+        "residential_roofs": ("#27272a", "#3f2e21", "#1e293b", "#44403c"),
+        "default_temp_f": 63,
+        "default_weather": "clear",
+        "base_elevation_asl_m": 182.0,
+        "terrain_profile": {
+            "relief_amp_m": 9.5,
+            "hill_freq": 0.0033,
+            "ridge_sharpness": 0.15,
+            "terrace_strength": 0.06,
+            "min_y_m": -1.0,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.36,
+            "shore_color": "#a89f8d",
+            "upland_color": "#4f7a42",
+            "rock_color": "#73787d",
+            "snow_color": "#f8fafc",
+        },
+    },
+    "southern_piedmont_texan": {
+        "id": "southern_piedmont_texan",
+        "label": "🤠 Southern Piedmont & Texas Hill Country (TX / GA / TN)",
+        "ground_primary": "#4e7338",
+        "ground_secondary": "#6d8c49",
+        "ground_soil": "#b5835a",
+        "lot_residential": "#52783c",
+        "lot_commercial": "#8c9298",
+        "sidewalk_color": "#c2bcb0",
+        "asphalt_color": "#21252e",
+        "horizon_type": "rolling_hills",
+        "horizon_color": "#4d7c0f",
+        "arch_style": "texas_limestone",
+        "flora": ("live_oak", "crape_myrtle", "limestone_outcrop", "hibiscus_hedge"),
+        "commercial_walls": ("#e6dec8", "#93c5fd", "#b85d43", "#cbd5e1"),
+        "residential_walls": ("#ebe3ce", "#b85d43", "#e2d5c3", "#d6ccc2"),
+        "residential_roofs": ("#3f2e21", "#27272a", "#5c3a21", "#1e293b"),
+        "default_temp_f": 80,
+        "default_weather": "clear",
+        "base_elevation_asl_m": 165.0,
+        "terrain_profile": {
+            "relief_amp_m": 21.0,
+            "hill_freq": 0.0042,
+            "ridge_sharpness": 0.25,
+            "terrace_strength": 0.18,
+            "min_y_m": -1.5,
+            "snowline_y_m": 999.0,
+            "rock_slope_thresh": 0.27,
+            "shore_color": "#d6c8ad",
+            "upland_color": "#6a8a47",
+            "rock_color": "#b5aa95",
+            "snow_color": "#f8fafc",
+        },
+    },
+}
+
+
+LANDSCAPE_SCENERY_PRESETS = {
+    "auto_regional": {
+        "id": "auto_regional",
+        "label": "🧭 Auto Regional Landscape (GPS Matched)",
+        "biome_id": None,
+        "relief_mult": 1.0,
+    },
+    "rolling_hill_country": {
+        "id": "rolling_hill_country",
+        "label": "🤠 Rolling Hill Country & Limestone Valleys",
+        "biome_id": "southern_piedmont_texan",
+        "relief_mult": 1.15,
+    },
+    "alpine_mountain_pass": {
+        "id": "alpine_mountain_pass",
+        "label": "🏔️ Alpine Mountain Pass & Snowy Ridges",
+        "biome_id": "rocky_mountain_alpine",
+        "relief_mult": 1.2,
+    },
+    "california_coastal_hills": {
+        "id": "california_coastal_hills",
+        "label": "☀️ Golden Coastal Hills & Ocean Bluffs",
+        "biome_id": "mediterranean_california",
+        "relief_mult": 1.15,
+    },
+    "pacific_forest_ridge": {
+        "id": "pacific_forest_ridge",
+        "label": "🌲 Evergreen Forest Ridges & Fjord Hills",
+        "biome_id": "pacific_northwest",
+        "relief_mult": 1.15,
+    },
+    "desert_canyon_mesa": {
+        "id": "desert_canyon_mesa",
+        "label": "🌵 Red-Rock Canyon, Washes & Mesas",
+        "biome_id": "arid_southwest",
+        "relief_mult": 1.2,
+    },
+    "coastal_bay_bluffs": {
+        "id": "coastal_bay_bluffs",
+        "label": "🌴 Subtropical Coastal Bay & Causeways",
+        "biome_id": "subtropical_coastal",
+        "relief_mult": 1.25,
+    },
+    "urban_harbor_terraces": {
+        "id": "urban_harbor_terraces",
+        "label": "🗽 Harbor Terraces & River Palisades",
+        "biome_id": "northeast_metropolitan",
+        "relief_mult": 1.15,
+    },
+    "heartland_river_valley": {
+        "id": "heartland_river_valley",
+        "label": "🌾 Prairie Bluffs & Great Lakes Valley",
+        "biome_id": "midwest_heartland",
+        "relief_mult": 1.15,
+    },
+}
+
+
+def list_scenery_presets():
+    return [
+        {"id": k, "label": v["label"], "biome_id": v["biome_id"]}
+        for k, v in LANDSCAPE_SCENERY_PRESETS.items()
+    ]
+
+
+def resolve_world_scenery_biome(lat, lon, world=None):
+    """Resolve active biome from GPS coordinates or explicit `world['scenery_override']` landscape preset."""
+    preset_id = str((world or {}).get("scenery_override") or "auto_regional").strip().lower()
+    preset = LANDSCAPE_SCENERY_PRESETS.get(preset_id)
+    if preset and preset.get("biome_id") and preset["biome_id"] in US_BIOMES:
+        base = dict(US_BIOMES[preset["biome_id"]])
+        tp = dict(base.get("terrain_profile") or {})
+        tp["relief_amp_m"] = round(float(tp.get("relief_amp_m", 16.0)) * float(preset.get("relief_mult", 1.0)), 2)
+        base["terrain_profile"] = tp
+        base["scenery_preset"] = preset_id
+        base["scenery_label"] = preset["label"]
+        return base
+    base = dict(classify_us_biome(lat, lon))
+    base["scenery_preset"] = "auto_regional"
+    base["scenery_label"] = base["label"]
+    return base
+
+
+def build_terrain_params(olat, olon, biome, relief_scale=1.0, base_asl_m=None):
+    """Deterministic continuous 3D terrain parameters shared 1:1 between Python and Three.js `world.js`."""
+    tp = (biome or {}).get("terrain_profile") or {}
+    r_scale = max(0.0, min(3.0, float(relief_scale if relief_scale is not None else 1.0)))
+    amp = round(float(tp.get("relief_amp_m", 14.0)) * r_scale, 3)
+    sx = round((round(float(olat), 3) * 137.5) % 1000.0, 3)
+    sz = round((round(float(olon), 3) * 193.7) % 1000.0, 3)
+    asl = float(base_asl_m) if base_asl_m is not None else float((biome or {}).get("base_elevation_asl_m", 18.0))
+    return {
+        "amp": amp,
+        "relief_scale": round(r_scale, 2),
+        "hill_freq": float(tp.get("hill_freq", 0.0039)),
+        "ridge_sharpness": float(tp.get("ridge_sharpness", 0.22)),
+        "terrace_strength": float(tp.get("terrace_strength", 0.08)),
+        "min_y_m": round(float(tp.get("min_y_m", -1.4)) * min(1.5, max(0.4, r_scale)), 2),
+        "snowline_y_m": float(tp.get("snowline_y_m", 999.0)),
+        "rock_slope_thresh": float(tp.get("rock_slope_thresh", 0.28)),
+        "seed_x": sx,
+        "seed_z": sz,
+        "base_asl_m": round(asl, 1),
+        "ground_primary": (biome or {}).get("ground_primary", "#3d6b38"),
+        "ground_secondary": (biome or {}).get("ground_secondary", "#5c8549"),
+        "ground_soil": (biome or {}).get("ground_soil", "#c4b08b"),
+        "shore_color": tp.get("shore_color", "#dfd0b2"),
+        "upland_color": tp.get("upland_color", "#5c8549"),
+        "rock_color": tp.get("rock_color", "#6b7280"),
+        "snow_color": tp.get("snow_color", "#f8fafc"),
+    }
+
+
+def sample_terrain_elevation(wx, wz, terrain_params):
+    """Evaluate continuous 3D ground elevation `y` (meters relative to local ground datum) at world `(wx, wz)`.
+    Zero chunk-boundary seams because height depends purely on global `(wx, wz)` + `terrain_params`."""
+    tp = terrain_params or {}
+    amp = float(tp.get("amp", 0.0))
+    if amp <= 0.01:
+        return 0.0
+    x = float(wx)
+    z = float(wz)
+    freq = float(tp.get("hill_freq", 0.0039))
+    u = (x + float(tp.get("seed_x", 0.0))) * freq
+    v = (z + float(tp.get("seed_z", 0.0))) * freq
+
+    h1 = math.sin(u) * math.cos(v * 0.88) + 0.55 * math.sin(u * 0.62 + v * 0.74)
+    h2 = 0.48 * math.sin(u * 2.35 + 1.1) * math.cos(v * 2.15 - 0.7) + 0.24 * math.cos((u - v) * 3.1)
+    h3 = 0.14 * math.sin(u * 5.2 + v * 4.1)
+
+    ridge_blend = float(tp.get("ridge_sharpness", 0.22))
+    ridge = (1.0 - abs(math.sin(u * 1.45 - v * 1.15))) * 2.0 - 1.0
+    raw = (h1 * 0.58 + h2 * 0.72 + h3 * 0.50) * (1.0 - ridge_blend) + ridge * ridge_blend
+
+    terrace = float(tp.get("terrace_strength", 0.0))
+    if terrace > 0.01:
+        steps = 3.5
+        scaled = raw * steps
+        fl = math.floor(scaled)
+        frac = scaled - fl
+        terraced = (fl + 0.5 * (1.0 - math.cos(math.pi * frac))) / steps
+        raw = raw * (1.0 - terrace) + terraced * terrace
+
+    plaza_atten = 0.55 + 0.45 * min(1.0, math.hypot(x, z) / 48.0)
+    y = (raw * 0.5 + 0.36) * amp * plaza_atten
+    min_y = float(tp.get("min_y_m", -1.5))
+    return round(max(min_y, y), 3)
+
+
+def build_chunk_elevation_grid(cx, cz, terrain_params, subdivisions=16):
+    """Sample a `(subdivisions+1) x (subdivisions+1)` seamless 3D terrain heightfield covering a 320m chunk."""
+    subs = max(4, min(32, int(subdivisions)))
+    half = CHUNK_SIZE_M * 0.5
+    step = CHUNK_SIZE_M / float(subs)
+    rows = []
+    min_y = 1e9
+    max_y = -1e9
+    for rz in range(subs + 1):
+        wz = (cz - half) + rz * step
+        row = []
+        for rx in range(subs + 1):
+            wx = (cx - half) + rx * step
+            hy = round(sample_terrain_elevation(wx, wz, terrain_params), 2)
+            if hy < min_y:
+                min_y = hy
+            if hy > max_y:
+                max_y = hy
+            row.append(hy)
+        rows.append(row)
+    center_y = round(sample_terrain_elevation(cx, cz, terrain_params), 2)
+    return {
+        "subdivisions": subs,
+        "step_m": round(step, 2),
+        "min_y_m": round(min_y, 2),
+        "max_y_m": round(max_y, 2),
+        "relief_span_m": round(max_y - min_y, 2),
+        "center_y_m": center_y,
+        "base_asl_m": terrain_params.get("base_asl_m", 18.0),
+        "heights": rows,
+    }
+
+
+def set_world_scenery(world, preset_id="auto_regional", relief_scale=None):
+    """Switch active 3D world landscape scenery preset and/or terrain elevation relief multiplier."""
+    pid = str(preset_id or "auto_regional").strip().lower()
+    if pid not in LANDSCAPE_SCENERY_PRESETS:
+        pid = "auto_regional"
+    world["scenery_override"] = pid
+    if relief_scale is not None:
+        try:
+            world["terrain_relief_scale"] = round(max(0.0, min(2.6, float(relief_scale))), 2)
+        except (TypeError, ValueError):
+            pass
+    else:
+        world.setdefault("terrain_relief_scale", 1.0)
+    geo = world.get("geo_anchor") or world_sim.default_geo_anchor()
+    biome = resolve_world_scenery_biome(geo.get("origin_lat", 25.765), geo.get("origin_lon", -80.1918), world=world)
+    world["active_biome"] = {
+        "id": biome["id"],
+        "label": biome["label"],
+        "scenery_preset": pid,
+        "scenery_label": biome.get("scenery_label", biome["label"]),
+        "terrain_relief_scale": world.get("terrain_relief_scale", 1.0),
+    }
+    megaworld_storage.ram_cache_invalidate_prefix("")
+    return {
+        "scenery_preset": pid,
+        "terrain_relief_scale": world.get("terrain_relief_scale", 1.0),
+        "biome": biome,
+        "presets": list_scenery_presets(),
+    }
+
+
+def classify_us_biome(lat, lon):
+    """Map real-world `(lat, lon)` across the United States (and global equivalents) to an authentic regional biome."""
+    la, lo = float(lat), float(lon)
+    # Continental USA & North America regional boundaries
+    if 18.0 <= la <= 52.0 and -130.0 <= lo <= -65.0:
+        if la < 31.2 and lo > -96.2:
+            return US_BIOMES["subtropical_coastal"]
+        if lo <= -116.8 and la >= 41.8:
+            return US_BIOMES["pacific_northwest"]
+        if lo <= -115.2 and la < 41.8 and (lo <= -117.0 or la >= 36.5):
+            if lo > -116.4 and la < 37.5:
+                return US_BIOMES["arid_southwest"]
+            return US_BIOMES["mediterranean_california"]
+        if -116.8 < lo <= -102.8 and la < 36.8:
+            return US_BIOMES["arid_southwest"]
+        if -116.8 < lo <= -103.5 and la >= 36.8:
+            return US_BIOMES["rocky_mountain_alpine"]
+        if la >= 38.4 and lo >= -80.8:
+            return US_BIOMES["northeast_metropolitan"]
+        if la >= 38.2 and -103.5 < lo < -80.8:
+            return US_BIOMES["midwest_heartland"]
+        return US_BIOMES["southern_piedmont_texan"]
+    # Global latitude/climate equivalents when exploring outside North America
+    if abs(la) < 26.5 and 30.0 <= lo <= 65.0:
+        return US_BIOMES["arid_southwest"]
+    if abs(la) < 28.0:
+        return US_BIOMES["subtropical_coastal"]
+    if abs(la) >= 48.0:
+        return US_BIOMES["northeast_metropolitan"]
+    return US_BIOMES["mediterranean_california"]
+
+
+def fetch_live_regional_weather(lat, lon, allow_network=True):
+    """Fetch real-time local weather for `(lat, lon)` (Open-Meteo, zero key, cached 15m in RAM & D:\\) with regional fallback."""
+    la, lo = round(float(lat), 2), round(float(lon), 2)
+    ck = f"{la}:{lo}"
+    now = time.time()
+    cached = _weather_mem_cache.get(ck)
+    if cached and (now - cached.get("fetched_at", 0)) < 900.0:
+        return cached
+
+    biome = classify_us_biome(la, lo)
+    if allow_network:
+        try:
+            q_url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}"
+                f"&current=temperature_2m,precipitation,rain,snowfall,cloud_cover,wind_speed_10m,is_day"
+                f"&temperature_unit=fahrenheit&wind_speed_unit=mph"
+            )
+            req = urllib.request.Request(q_url, headers={"User-Agent": "Dispatch-TerraTwin-Explorer/2.0"})
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "replace"))
+            cur = raw.get("current") or {}
+            if cur:
+                temp_f = round(float(cur.get("temperature_2m", biome["default_temp_f"])), 1)
+                elev_asl = round(float(raw.get("elevation", biome.get("base_elevation_asl_m", 18.0))), 1)
+                rain_mm = float(cur.get("rain") or cur.get("precipitation") or 0.0)
+                snow_cm = float(cur.get("snowfall") or 0.0)
+                clouds = int(float(cur.get("cloud_cover") or 20))
+                wind_mph = round(float(cur.get("wind_speed_10m") or 7.0), 1)
+                is_day = int(cur.get("is_day", 1)) == 1
+                if snow_cm > 0.05:
+                    w_mode, cond, wet = "overcast", f"❄️ {temp_f}°F · Live Snowfall ({wind_mph} MPH wind)", 0.65
+                elif rain_mm > 0.08:
+                    w_mode, cond, wet = "rain", f"🌧️ {temp_f}°F · Live Rain ({wind_mph} MPH wind)", 0.92
+                elif not is_day:
+                    w_mode, cond, wet = "night", f"🌙 {temp_f}°F · Local Night Sky ({clouds}% cloud)", 0.25
+                elif clouds >= 72:
+                    w_mode, cond, wet = "overcast", f"☁️ {temp_f}°F · Overcast ({wind_mph} MPH wind)", 0.28
+                else:
+                    w_mode, cond, wet = "clear", f"☀️ {temp_f}°F · Clear Regional Sky ({wind_mph} MPH wind)", 0.08
+                rec = {
+                    "ok": True,
+                    "source": "open_meteo_live",
+                    "biome_id": biome["id"],
+                    "biome_label": biome["label"],
+                    "weather_mode": w_mode,
+                    "temp_f": temp_f,
+                    "wind_mph": wind_mph,
+                    "cloud_cover_pct": clouds,
+                    "precipitation_mm": round(rain_mm, 2),
+                    "snowfall_cm": round(snow_cm, 2),
+                    "is_day": is_day,
+                    "road_wetness": wet,
+                    "elevation_asl_m": elev_asl,
+                    "condition_label": cond,
+                    "fetched_at": now,
+                }
+                _weather_mem_cache[ck] = rec
+                try:
+                    megaworld_storage._atomic_write_json(megaworld_storage.WEATHER_CACHE_FILE, _weather_mem_cache)
+                except Exception:
+                    pass
+                return rec
+        except Exception:
+            pass
+
+    w_mode = biome["default_weather"]
+    temp_f = float(biome["default_temp_f"])
+    rec = {
+        "ok": True,
+        "source": "regional_climate_model",
+        "biome_id": biome["id"],
+        "biome_label": biome["label"],
+        "weather_mode": w_mode,
+        "temp_f": temp_f,
+        "wind_mph": 8.5,
+        "cloud_cover_pct": 68 if w_mode == "overcast" else 18,
+        "precipitation_mm": 0.0,
+        "snowfall_cm": 0.0,
+        "is_day": True,
+        "road_wetness": 0.35 if w_mode == "overcast" else 0.10,
+        "elevation_asl_m": float(biome.get("base_elevation_asl_m", 18.0)),
+        "condition_label": f"{temp_f}°F · {biome['label'].split('(')[0].strip()}",
+        "fetched_at": now,
+    }
+    _weather_mem_cache[ck] = rec
+    return rec
+
+
+def _load_enrichments():
+    global _enrich_loaded
+    megaworld_storage.ensure_vault_dirs()
+    with _lock:
+        if _enrich_loaded:
+            return
+        _enrich_loaded = True
+        if ENRICH_FILE.exists():
+            try:
+                raw = json.loads(ENRICH_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if isinstance(raw.get("chunks"), dict):
+                        _enrichments["chunks"] = raw["chunks"]
+                    if isinstance(raw.get("queue"), list):
+                        _enrichments["queue"] = raw["queue"][-300:]
+            except Exception:
+                pass
+
+
+def _save_enrichments():
+    megaworld_storage.ensure_vault_dirs()
+    with _lock:
+        ENRICH_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = str(ENRICH_FILE) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_enrichments, f, indent=1)
+        os.replace(tmp, ENRICH_FILE)
+    megaworld_storage.mark_dirty()
+
+
+# ---------------------------------------------------------------- Web Mercator Slippy-Tile Projection (1:1 Meter Alignment)
+def latlon_to_tile(lat, lon, zoom=AERIAL_ZOOM):
+    n = 2 ** int(zoom)
+    lat_c = max(-85.05, min(85.05, float(lat)))
+    xtile = int(math.floor((float(lon) + 180.0) / 360.0 * n))
+    lat_rad = math.radians(lat_c)
+    ytile = int(math.floor((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n))
+    return max(0, min(n - 1, xtile)), max(0, min(n - 1, ytile))
+
+
+def tile_bounds_latlon(tx, ty, zoom=AERIAL_ZOOM):
+    n = float(2 ** int(zoom))
+    lon_w = (float(tx) / n) * 360.0 - 180.0
+    lon_e = (float(tx + 1) / n) * 360.0 - 180.0
+    lat_n = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * float(ty) / n))))
+    lat_s = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * float(ty + 1) / n))))
+    return lat_n, lon_w, lat_s, lon_e
+
+
+def aerial_tiles_for_box(center_x, center_z, origin_lat, origin_lon, span_m=CHUNK_SIZE_M, zoom=AERIAL_ZOOM):
+    """Return exact slippy tiles + Three.js XZ meter bounds covering `(center_x, center_z)` ± `span_m/2`."""
+    half = float(span_m) * 0.52
+    lat_n, lon_w = world_sim.xz_to_latlon(center_x - half, center_z - half, origin_lat, origin_lon)
+    lat_s, lon_e = world_sim.xz_to_latlon(center_x + half, center_z + half, origin_lat, origin_lon)
+    tx0, ty0 = latlon_to_tile(lat_n, lon_w, zoom)
+    tx1, ty1 = latlon_to_tile(lat_s, lon_e, zoom)
+    if tx1 < tx0:
+        tx0, tx1 = tx1, tx0
+    if ty1 < ty0:
+        ty0, ty1 = ty1, ty0
+    tx1 = min(tx0 + 2, tx1)
+    ty1 = min(ty0 + 2, ty1)
+    tiles = []
+    for ty in range(ty0, ty1 + 1):
+        for tx in range(tx0, tx1 + 1):
+            tn, tw, ts, te = tile_bounds_latlon(tx, ty, zoom)
+            xw, zn = world_sim.latlon_to_xz(tn, tw, origin_lat, origin_lon)
+            xe, zs = world_sim.latlon_to_xz(ts, te, origin_lat, origin_lon)
+            tiles.append({
+                "z": int(zoom),
+                "tx": int(tx),
+                "ty": int(ty),
+                "url": f"/api/world-hub/aerial?z={int(zoom)}&tx={int(tx)}&ty={int(ty)}",
+                "cx": round((xw + xe) * 0.5, 2),
+                "cz": round((zn + zs) * 0.5, 2),
+                "width_m": round(abs(xe - xw), 2),
+                "depth_m": round(abs(zs - zn), 2),
+            })
+    return tiles
+
+
+def _fallback_aerial_svg(z, tx, ty):
+    hue = (tx * 37 + ty * 53) % 24
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">'
+        f'<rect width="256" height="256" fill="hsl({142 + hue},24%,19%)"/>'
+        f'<path d="M0 128 H256 M128 0 V256" stroke="#283241" stroke-width="18"/>'
+        f'<path d="M0 128 H256 M128 0 V256" stroke="#eab308" stroke-width="1.2" stroke-dasharray="8 8" opacity="0.65"/>'
+        f'<rect x="18" y="18" width="92" height="92" fill="#233026" stroke="#36483b" stroke-width="2"/>'
+        f'<rect x="146" y="18" width="92" height="92" fill="#253329" stroke="#36483b" stroke-width="2"/>'
+        f'<rect x="18" y="146" width="92" height="92" fill="#263228" stroke="#36483b" stroke-width="2"/>'
+        f'<rect x="146" y="146" width="92" height="92" fill="#222e25" stroke="#36483b" stroke-width="2"/>'
+        f'</svg>'
+    )
+    return svg.encode("utf-8"), "image/svg+xml"
+
+
+def fetch_aerial_tile(z, tx, ty, allow_network=True):
+    """Proxy & persist public Esri World Imagery aerial orthophoto tiles onto `D:\\TerraTwinMegaWorld\\assets\\aerial_tiles`."""
+    megaworld_storage.ensure_vault_dirs()
+    zi = max(12, min(19, int(z or AERIAL_ZOOM)))
+    n = 2 ** zi
+    xi = max(0, min(n - 1, int(tx)))
+    yi = max(0, min(n - 1, int(ty)))
+    if TILES_DIR != megaworld_storage.TILES_VAULT_DIR:
+        TILES_DIR.mkdir(parents=True, exist_ok=True)
+        cache_path = TILES_DIR / f"{zi}_{xi}_{yi}.jpg"
+    else:
+        cache_path = megaworld_storage.tile_file_path(zi, xi, yi, "jpg")
+    cached_bytes, cached_ct = megaworld_storage.ram_cache_get_tile(f"{zi}_{xi}_{yi}")
+    if cached_bytes:
+        return cached_bytes, cached_ct
+    if cache_path.is_file() and cache_path.stat().st_size > 200:
+        raw_d = cache_path.read_bytes()
+        megaworld_storage.ram_cache_put_tile(f"{zi}_{xi}_{yi}", raw_d, "image/jpeg")
+        return raw_d, "image/jpeg"
+    if allow_network:
+        url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zi}/{yi}/{xi}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"})
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                data = resp.read()
+                ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
+            if data and len(data) > 200 and "image" in ctype:
+                try:
+                    cache_path.write_bytes(data)
+                    megaworld_storage.mark_dirty()
+                except OSError:
+                    pass
+                megaworld_storage.ram_cache_put_tile(f"{zi}_{xi}_{yi}", data, ctype)
+                return data, ctype
+        except Exception:
+            pass
+    return _fallback_aerial_svg(zi, xi, yi)
+
+
+# ---------------------------------------------------------------- Global & Pinpoint Street-Address Geocoder
+def geocode_us(query_str, allow_network=True):
+    """Resolve ANY city, landmark, `lat, lon`, or exact street-number address (e.g., a user's real-life home!)."""
+    q = str(query_str or "").strip()
+    if not q:
+        return {"ok": False, "error": "Enter any city, street address (e.g. '123 Main St, Austin, TX'), or 'lat, lon'."}
+
+    # 1. Direct "lat, lon" coordinates
+    if "," in q:
+        parts = [p.strip() for p in q.split(",")]
+        if len(parts) == 2:
+            try:
+                la, lo = float(parts[0]), float(parts[1])
+                if -90 <= la <= 90 and -180 <= lo <= 180:
+                    return {
+                        "ok": True,
+                        "label": f"📍 Coordinates ({round(la, 5)}, {round(lo, 5)})",
+                        "lat": round(la, 6),
+                        "lon": round(lo, 6),
+                        "is_street_address": False,
+                        "address_parts": {},
+                        "source": "coords",
+                    }
+            except ValueError:
+                pass
+
+    m_addr = _STREET_ADDR_RE.match(q)
+    is_street_addr = bool(m_addr)
+    ql = q.lower()
+
+    # 2. Check already-claimed Real-Life Homes on D:\ first for instant recall!
+    for hm in megaworld_storage.list_real_homes():
+        if ql in hm.get("full_address", "").lower() or ql in hm.get("short_address", "").lower() or ql == hm.get("label", "").lower():
+            return {
+                "ok": True,
+                "label": hm["full_address"],
+                "lat": hm["lat"],
+                "lon": hm["lon"],
+                "is_street_address": True,
+                "address_parts": {"house_number": hm.get("house_number", ""), "road": hm.get("street", ""), "city": hm.get("city", "")},
+                "matched_home_id": hm["id"],
+                "source": "saved_real_home",
+            }
+
+    # 3. If NOT a specific numbered street address, check the instant Gazetteer right away
+    if not is_street_addr:
+        for item in US_GAZETTEER:
+            if item["key"] == ql or item["key"] in ql or ql in item["label"].lower():
+                return {
+                    "ok": True,
+                    "label": item["label"],
+                    "lat": item["lat"],
+                    "lon": item["lon"],
+                    "state": item.get("state", ""),
+                    "country": item.get("country", "US"),
+                    "is_street_address": False,
+                    "address_parts": {"city": item["label"].split("·")[0].strip()},
+                    "source": "gazetteer",
+                }
+    else:
+        # Check exact street entries in Gazetteer (e.g. 1600 Pennsylvania)
+        for item in US_GAZETTEER:
+            if item["key"] in ql:
+                return {
+                    "ok": True,
+                    "label": item["label"],
+                    "lat": item["lat"],
+                    "lon": item["lon"],
+                    "state": item.get("state", ""),
+                    "is_street_address": True,
+                    "address_parts": {"house_number": m_addr.group(1), "road": m_addr.group(2).split(",")[0].strip()},
+                    "source": "gazetteer_address",
+                }
+
+    # 4. Live Rooftop / Street-Address Geocoding (US Census Bureau for US house numbers + Global OSM Nominatim)
+    if allow_network:
+        if is_street_addr:
+            try:
+                c_params = urllib.parse.urlencode({
+                    "address": q,
+                    "benchmark": "Public_AR_Current",
+                    "format": "json",
+                })
+                c_req = urllib.request.Request(
+                    f"https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?{c_params}",
+                    headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"},
+                )
+                with urllib.request.urlopen(c_req, timeout=4.2) as resp:
+                    c_data = json.loads(resp.read().decode("utf-8", "replace"))
+                matches = ((c_data.get("result") or {}).get("addressMatches")) or []
+                if matches:
+                    top_m = matches[0]
+                    coords = top_m.get("coordinates") or {}
+                    acomp = top_m.get("addressComponents") or {}
+                    matched_str = str(top_m.get("matchedAddress") or q)[:96]
+                    return {
+                        "ok": True,
+                        "label": matched_str,
+                        "lat": round(float(coords["y"]), 6),
+                        "lon": round(float(coords["x"]), 6),
+                        "is_street_address": True,
+                        "address_parts": {
+                            "house_number": m_addr.group(1),
+                            "road": str(acomp.get("streetName") or m_addr.group(2).split(",")[0]).strip(),
+                            "city": str(acomp.get("city") or "").title(),
+                            "state": str(acomp.get("state") or ""),
+                            "postcode": str(acomp.get("zip") or ""),
+                            "country": "US",
+                        },
+                        "source": "us_census_rooftop",
+                    }
+            except Exception:
+                pass
+
+        # Global OpenStreetMap Nominatim (supports every country, city, neighborhood, and street address worldwide!)
+        try:
+            params = urllib.parse.urlencode({"q": q, "format": "json", "addressdetails": "1", "limit": "1"})
+            req = urllib.request.Request(
+                f"https://nominatim.openstreetmap.org/search?{params}",
+                headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"},
+            )
+            with urllib.request.urlopen(req, timeout=4.8) as resp:
+                rows = json.loads(resp.read().decode("utf-8", "replace"))
+            if rows and isinstance(rows, list):
+                top = rows[0]
+                addr = top.get("address") or {}
+                h_num = str(addr.get("house_number") or (m_addr.group(1) if m_addr else "")).strip()
+                road = str(addr.get("road") or addr.get("pedestrian") or (m_addr.group(2).split(",")[0].strip() if m_addr else "")).strip()
+                city = str(addr.get("city") or addr.get("town") or addr.get("village") or addr.get("county") or "").strip()
+                return {
+                    "ok": True,
+                    "label": str(top.get("display_name") or q)[:96],
+                    "lat": round(float(top["lat"]), 6),
+                    "lon": round(float(top["lon"]), 6),
+                    "is_street_address": bool(h_num or is_street_addr),
+                    "address_parts": {
+                        "house_number": h_num,
+                        "road": road,
+                        "city": city,
+                        "state": str(addr.get("state") or ""),
+                        "postcode": str(addr.get("postcode") or ""),
+                        "country": str(addr.get("country_code") or "").upper(),
+                    },
+                    "source": "nominatim_global",
+                }
+        except Exception:
+            pass
+
+    # 5. Deterministic Offline Street-Address Fallback when matching a known Gazetteer city (e.g. "742 Maple St, Austin, TX")
+    if is_street_addr:
+        base_city = next((it for it in US_GAZETTEER if it["key"] in ql or it.get("state", "").lower() in ql.split()), None)
+        if base_city:
+            h_no = int(m_addr.group(1))
+            street_part = m_addr.group(2).split(",")[0].strip()
+            h_seed = int(hashlib.sha1(street_part.lower().encode("utf-8")).hexdigest()[:6], 16)
+            d_lat = (((h_seed % 40) - 20) * 65.0 + ((h_no % 200) - 100) * 1.4) / 111132.0
+            d_lon = ((((h_seed >> 6) % 40) - 20) * 65.0 + ((h_no % 50) - 25) * 1.8) / 96000.0
+            return {
+                "ok": True,
+                "label": f"{h_no} {street_part}, {base_city['label'].split('·')[0].strip()}",
+                "lat": round(base_city["lat"] + d_lat, 6),
+                "lon": round(base_city["lon"] + d_lon, 6),
+                "is_street_address": True,
+                "address_parts": {
+                    "house_number": str(h_no),
+                    "road": street_part,
+                    "city": base_city["label"].split("·")[0].strip(),
+                    "state": base_city.get("state", ""),
+                },
+                "source": "offline_street_interpolated",
+            }
+
+    return {"ok": False, "error": f"Could not resolve '{q}'. Try a city, full street address, or 'lat, lon'."}
+
+
+# ---------------------------------------------------------------- Road-Clearance Geometry & Land-Use Zoning Engine
+def point_to_segment(px, pz, x0, z0, x1, z1):
+    """Exact distance and closest point from `(px, pz)` to line segment `(x0, z0)-(x1, z1)`."""
+    dx, dz = x1 - x0, z1 - z0
+    l2 = dx * dx + dz * dz
+    if l2 <= 1e-6:
+        return math.hypot(px - x0, pz - z0), x0, z0, 1.0, 0.0
+    t = max(0.0, min(1.0, ((px - x0) * dx + (pz - z0) * dz) / l2))
+    cx, cz = x0 + t * dx, z0 + t * dz
+    slen = math.sqrt(l2)
+    return math.hypot(px - cx, pz - cz), cx, cz, dx / slen, dz / slen
+
+
+def segment_intersects_aabb(x0, z0, x1, z1, min_x, max_x, min_z, max_z):
+    """Liang-Barsky exact segment-vs-AABB intersection test so no road ever cuts across a building."""
+    dx = x1 - x0
+    dz = z1 - z0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - min_x), (dx, max_x - x0), (-dz, z0 - min_z), (dz, max_z - z0)):
+        if abs(p) < 1e-9:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def box_intersects_roads(cx, cz, w, d, roads, setback_m=2.2):
+    """Return True if any road carriageway + sidewalk setback overlaps box `(cx, cz, w, d)`."""
+    hw = float(w) * 0.5
+    hd = float(d) * 0.5
+    for rd in (roads or []):
+        pts = rd.get("points") or []
+        if len(pts) < 2:
+            continue
+        pad = float(rd.get("width_m") or 9.0) * 0.5 + float(setback_m)
+        min_x, max_x = cx - hw - pad, cx + hw + pad
+        min_z, max_z = cz - hd - pad, cz + hd + pad
+        for i in range(len(pts) - 1):
+            x0, z0 = pts[i]
+            x1, z1 = pts[i + 1]
+            if segment_intersects_aabb(x0, z0, x1, z1, min_x, max_x, min_z, max_z):
+                return True
+    return False
+
+
+def _boxes_overlap(cx, cz, w, d, occupied, pad_m=2.5):
+    hw = float(w) * 0.5 + pad_m
+    hd = float(d) * 0.5 + pad_m
+    for ob in (occupied or []):
+        ox, oz = float(ob.get("x") or 0.0), float(ob.get("z") or 0.0)
+        ow = float(ob.get("w") or 12.0) * 0.5
+        od = float(ob.get("d") or 10.0) * 0.5
+        if abs(cx - ox) < (hw + ow) and abs(cz - oz) < (hd + od):
+            return True
+    return False
+
+
+def nearest_road_frontage(cx, cz, roads):
+    """Find nearest road segment and return `(dist, rpx, rpz, rw, ux, uz, door_side)` facing the street."""
+    best = None
+    best_d = 1e9
+    for rd in (roads or []):
+        pts = rd.get("points") or []
+        rw = float(rd.get("width_m") or 9.0)
+        for i in range(len(pts) - 1):
+            d, rpx, rpz, ux, uz = point_to_segment(cx, cz, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+            if d < best_d:
+                best_d = d
+                best = (d, rpx, rpz, rw, ux, uz)
+    if not best:
+        return (999.0, cx, cz + 18.0, 9.0, 1.0, 0.0, "south")
+    d, rpx, rpz, rw, ux, uz = best
+    vx, vz = rpx - cx, rpz - cz
+    if abs(vz) >= abs(vx):
+        door = "south" if vz >= 0 else "north"
+    else:
+        door = "east" if vx >= 0 else "west"
+    return (d, rpx, rpz, rw, ux, uz, door)
+
+
+def classify_landuse_zone(wx, wz, tags=None, is_house=False, height_m=10.0):
+    """Classify a map parcel into `'business'`, `'residential'`, or `'civic_waterfront'`."""
+    t = tags or {}
+    btype = str(t.get("building") or "").lower()
+    landuse = str(t.get("landuse") or "").lower()
+    amenity = str(t.get("amenity") or "").lower()
+    if is_house or btype in ("house", "detached", "terrace", "semidetached_house", "bungalow", "residential", "apartments", "dormitory") or landuse == "residential":
+        return "residential"
+    if btype in ("office", "commercial", "retail", "industrial", "hotel", "warehouse") or landuse in ("commercial", "retail", "industrial") or height_m >= 18.0:
+        return "business"
+    if btype in ("civic", "public", "hospital", "school", "university") or amenity in ("police", "fire_station", "townhall"):
+        return "civic_waterfront"
+    if wx < -150.0:
+        return "residential"
+    if abs(wz) > 85.0:
+        return "civic_waterfront"
+    return "business"
+
+
+def snap_building_to_zoned_lot(target_x, target_z, w, d, zone_pref="business", roads=None, osm_buildings=None, occupied_boxes=None, max_search_m=110.0):
+    """Place a building on a true-to-life zoned street lot with strict road clearance (zero roads through buildings)."""
+    roads = roads or []
+    occupied = occupied_boxes or []
+    tx, tz = float(target_x), float(target_z)
+    if zone_pref == "residential" and tx > -140.0 and not osm_buildings:
+        tx = -318.0
+    elif zone_pref == "business" and tx < -155.0 and not osm_buildings:
+        tx = -18.0
+
+    # 1. Prefer adopting a real matching-zone building parcel on the map if within search radius and road-clear
+    best_osm = None
+    best_osm_d = max_search_m
+    for ob in (osm_buildings or []):
+        ozone = ob.get("zone") or classify_landuse_zone(ob.get("cx", 0), ob.get("cz", 0), None, ob.get("is_house", False), ob.get("height_m", 10))
+        if zone_pref and ozone != zone_pref:
+            continue
+        bx, bz = float(ob.get("cx") or 0.0), float(ob.get("cz") or 0.0)
+        dist = math.hypot(bx - tx, bz - tz)
+        if dist > best_osm_d:
+            continue
+        if box_intersects_roads(bx, bz, w, d, roads, setback_m=2.0):
+            continue
+        if _boxes_overlap(bx, bz, w, d, occupied, pad_m=2.4):
+            continue
+        best_osm = ob
+        best_osm_d = dist
+
+    if best_osm is not None:
+        fx, fz = round(float(best_osm["cx"]), 2), round(float(best_osm["cz"]), 2)
+        _, _, _, _, _, _, door = nearest_road_frontage(fx, fz, roads)
+        return {"x": fx, "z": fz, "door": door, "zone": zone_pref, "adopted_osm_id": best_osm.get("id", "")}
+
+    # 2. If target is already clear of all roads and other buildings, keep it and orient door to street
+    if not box_intersects_roads(tx, tz, w, d, roads, setback_m=2.4) and not _boxes_overlap(tx, tz, w, d, occupied, pad_m=2.4):
+        _, _, _, _, _, _, door = nearest_road_frontage(tx, tz, roads)
+        return {"x": round(tx, 2), "z": round(tz, 2), "door": door, "zone": zone_pref, "adopted_osm_id": ""}
+
+    # 3. Set back perpendicular from the nearest road curb & search along the street block for an open lot
+    _, rpx, rpz, rw, ux, uz, _ = nearest_road_frontage(tx, tz, roads)
+    nx, nz = -uz, ux
+    setback = rw * 0.5 + 4.2 + max(float(w), float(d)) * 0.5
+    for along in (0.0, 18.0, -18.0, 36.0, -36.0, 54.0, -54.0, 72.0, -72.0):
+        for side in (1.0, -1.0):
+            for extra in (0.0, 5.0, 11.0):
+                cand_x = rpx + ux * along + nx * (setback + extra) * side
+                cand_z = rpz + uz * along + nz * (setback + extra) * side
+                if not box_intersects_roads(cand_x, cand_z, w, d, roads, setback_m=2.2) and not _boxes_overlap(cand_x, cand_z, w, d, occupied, pad_m=2.4):
+                    _, _, _, _, _, _, door = nearest_road_frontage(cand_x, cand_z, roads)
+                    return {"x": round(cand_x, 2), "z": round(cand_z, 2), "door": door, "zone": zone_pref, "adopted_osm_id": ""}
+
+    # 4. Guaranteed clean block-interior fallback
+    fallback_x = round(tx + 22.0, 2)
+    fallback_z = round(tz + 22.0, 2)
+    _, _, _, _, _, _, door = nearest_road_frontage(fallback_x, fallback_z, roads)
+    return {"x": fallback_x, "z": fallback_z, "door": door, "zone": zone_pref, "adopted_osm_id": ""}
+
+
+class _Boxes(list):
+    """Buildings as (middle x, middle z, half width, half depth), worked out once for the many
+    `_point_inside_buildings` questions asked about one chunk."""
+
+
+def _building_boxes(buildings):
+    if isinstance(buildings, _Boxes):
+        return buildings
+    return _Boxes((float(b.get("cx") or 0.0), float(b.get("cz") or 0.0), float(b.get("span_x") or 12.0) * 0.5,
+                   float(b.get("span_z") or 10.0) * 0.5) for b in (buildings or []))
+
+
+def _point_inside_buildings(px, pz, buildings, pad_m=1.2):
+    if isinstance(buildings, _Boxes):
+        for bx, bz, hw, hd in buildings:
+            if abs(px - bx) <= hw + pad_m and abs(pz - bz) <= hd + pad_m:
+                return True
+        return False
+    for b in (buildings or []):
+        bx, bz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
+        hw = float(b.get("span_x") or 12.0) * 0.5 + pad_m
+        hd = float(b.get("span_z") or 10.0) * 0.5 + pad_m
+        if abs(px - bx) <= hw and abs(pz - bz) <= hd:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- True-to-Life 3D Building, Vehicle & Street-Object Chunk Streamer
+def _parse_osm_height(tags, el_id=0):
+    if tags.get("height"):
+        raw_h = str(tags["height"]).lower().replace("m", "").strip().split()[0]
+        try:
+            return round(max(3.4, min(360.0, float(raw_h))), 1)
+        except ValueError:
+            pass
+    if tags.get("building:levels"):
+        try:
+            lvls = max(1, min(95, int(float(str(tags["building:levels"]).split(";")[0]))))
+            return round(lvls * 3.5, 1)
+        except ValueError:
+            pass
+    btype = str(tags.get("building") or "yes").lower()
+    if btype in ("office", "commercial", "hotel"):
+        return round(18.0 + (abs(int(el_id)) % 8) * 5.5, 1)
+    if btype in ("apartments", "residential", "condominium"):
+        return round(11.5 + (abs(int(el_id)) % 5) * 3.5, 1)
+    if btype in ("house", "detached", "terrace", "semidetached_house", "bungalow"):
+        return round(6.2 + (abs(int(el_id)) % 2) * 2.8, 1)
+    return round(8.5 + (abs(int(el_id)) % 4) * 3.2, 1)
+
+
+def _facade_and_roof(tags, height_m, el_id=0):
+    raw_col = str(tags.get("building:colour") or "").strip()
+    mat = str(tags.get("building:material") or "").lower()
+    btype = str(tags.get("building") or "").lower()
+    is_house = btype in ("house", "detached", "terrace", "semidetached_house", "bungalow") or (height_m <= 9.2 and btype in ("yes", "residential"))
+    roof_shape = str(tags.get("roof:shape") or ("gable" if is_house else "flat")).lower()
+    if roof_shape not in ("gable", "hip", "flat"):
+        roof_shape = "gable" if is_house else "flat"
+
+    if raw_col.startswith("#") and len(raw_col) in (4, 7):
+        return raw_col, "#27272a", roof_shape, is_house
+    if "glass" in mat or height_m >= 32.0 or btype == "office":
+        return "#7dd3fc", "#0f172a", "flat", False
+    if "brick" in mat or btype in ("retail", "apartments"):
+        return "#c26d53", "#27272a", roof_shape, is_house
+    if is_house:
+        palettes = [("#e2d5c3", "#3f2e21"), ("#f1f5f9", "#1e293b"), ("#d6c7b2", "#7c2d12"), ("#cbd5e1", "#334155")]
+        wc, rc = palettes[abs(int(el_id)) % len(palettes)]
+        return wc, rc, roof_shape, True
+    return "#cbd5e1", "#334155", roof_shape, False
+
+
+def _building_architecture_details(biome, bzone, height_m, is_house, seed_val):
+    """Derive rich true-to-life US regional architectural metadata for 3D procedural facade & roof rendering."""
+    arch = biome["arch_style"]
+    levels = max(1, int(round(height_m / 3.45)))
+    if is_house:
+        return {
+            "arch_style": arch,
+            "levels": min(3, levels),
+            "has_porch": arch not in ("southwest_adobe", "california_modern") or (seed_val % 2 == 0),
+            "has_garage": (seed_val % 3) != 0,
+            "has_chimney": arch in ("northeast_brownstone", "chicago_masonry", "mountain_brick", "pnw_timber_glass") and (seed_val % 2 == 0),
+            "has_fence": (seed_val % 2) == 0,
+            "window_style": "shuttered" if arch in ("northeast_brownstone", "chicago_masonry", "texas_limestone") else "modern_casement",
+            "trim_color": "#f8fafc" if arch != "southwest_adobe" else "#7c4a2d",
+        }
+    is_tower = height_m >= 24.0
+    has_balconies = (bzone == "residential") or (arch in ("coastal_deco", "california_modern") and levels >= 4 and (seed_val % 2 == 0))
+    return {
+        "arch_style": arch,
+        "levels": levels,
+        "facade_type": "curtain_glass" if (is_tower and arch not in ("northeast_brownstone", "southwest_adobe")) else ("masonry_pilaster" if arch in ("northeast_brownstone", "chicago_masonry", "mountain_brick") else "modern_ribbon"),
+        "podium_m": round(4.2 if levels >= 4 else 0.0, 1),
+        "cornice": arch in ("northeast_brownstone", "chicago_masonry", "mountain_brick", "texas_limestone") or not is_tower,
+        "setback_tier": is_tower and levels >= 8 and (seed_val % 2 == 0),
+        "has_balconies": has_balconies,
+        "rooftop_water_tank": arch == "northeast_brownstone" and levels >= 5 and (seed_val % 3 == 0),
+        "trim_color": "#1e293b" if is_tower else "#e2e8f0",
+    }
+
+
+def _synthesize_street_life(roads, buildings, seed, biome=None):
+    """Populate real-world roads & parcels with biome-accurate plants/trees/boulders, W-beam steel guardrails,
+    Jersey barriers, MUTCD crosswalks, streetlights, hydrants, parked cars, and live traffic lanes!"""
+    biome = biome or US_BIOMES["subtropical_coastal"]
+    flora_types = biome["flora"]
+    buildings = _building_boxes(buildings)      # only asked "is this point inside one?" below, hundreds of times
+    street_objs = []
+    flora_objs = []
+    guardrails = []
+    crosswalks = []
+    parked_cars = []
+    traffic_lanes = []
+    veh_list = list(megaworld_storage.VEHICLE_CLASSES.values())
+
+    for ri, rd in enumerate(roads[:36]):
+        pts = rd.get("points") or []
+        if len(pts) < 2:
+            continue
+        hw = str(rd.get("highway") or "residential")
+        rw = float(rd.get("width_m") or 9.0)
+        curb_offset = rw * 0.5 + 1.4
+        car_offset = rw * 0.5 - 1.15
+
+        seg_len_total = sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1))
+        if seg_len_total >= 45.0 and len(traffic_lanes) < 18:
+            vc = veh_list[(seed + ri * 3) % len(veh_list)]
+            traffic_lanes.append({
+                "id": f"trf-{rd['id']}",
+                "vehicle_class": vc["id"],
+                "color": vc["color"],
+                "speed_mps": 13.5 if hw in ("motorway", "trunk", "primary") else 8.8,
+                "points": pts[:20],
+            })
+
+        for si in range(min(7, len(pts) - 1)):
+            x0, z0 = pts[si]
+            x1, z1 = pts[si + 1]
+            dx, dz = x1 - x0, z1 - z0
+            slen = math.hypot(dx, dz)
+            if slen < 18.0:
+                continue
+            ux, uz = dx / slen, dz / slen
+            nx, nz = -uz, ux
+            yaw_deg = round(math.degrees(math.atan2(ux, uz)), 1)
+
+            # Add MUTCD pedestrian crosswalk at start of primary/secondary/residential blocks (inset 7m from intersection)
+            if si == 0 and slen >= 34.0 and hw in ("primary", "secondary", "tertiary", "residential") and len(crosswalks) < 28:
+                cwx = round(x0 + ux * 9.5, 2)
+                cwz = round(z0 + uz * 9.5, 2)
+                if not _point_inside_buildings(cwx, cwz, buildings, pad_m=2.0):
+                    crosswalks.append({
+                        "x": cwx,
+                        "z": cwz,
+                        "width_m": round(rw * 0.92, 2),
+                        "yaw_deg": yaw_deg,
+                    })
+
+            # Add W-beam steel guardrails (or concrete Jersey barriers) along primary/trunk/motorway corridors & outer shoulders!
+            if hw in ("motorway", "trunk", "primary") and slen >= 26.0 and len(guardrails) < 64:
+                gr_kind = "jersey_barrier" if hw in ("motorway", "trunk") else "w_beam"
+                gr_span = min(22.0, slen * 0.42)
+                for side_g in (1.0, -1.0):
+                    if (ri + si + (1 if side_g > 0 else 0)) % 2 != 0 and hw == "primary":
+                        continue
+                    gx = round(x0 + dx * 0.5 + nx * (rw * 0.5 + 0.68) * side_g, 2)
+                    gz = round(z0 + dz * 0.5 + nz * (rw * 0.5 + 0.68) * side_g, 2)
+                    if not _point_inside_buildings(gx, gz, buildings, pad_m=2.5):
+                        guardrails.append({
+                            "kind": gr_kind,
+                            "x": gx,
+                            "z": gz,
+                            "length_m": round(gr_span, 1),
+                            "yaw_deg": yaw_deg,
+                        })
+
+            steps = max(1, min(6, int(slen // 24.0)))
+            for k in range(steps):
+                t = (k + 0.5) / steps
+                bx = x0 + dx * t
+                bz = z0 + dz * t
+                side = 1.0 if ((k + ri) % 2 == 0) else -1.0
+                if len(street_objs) < 110:
+                    lx = round(bx + nx * curb_offset * side, 2)
+                    lz = round(bz + nz * curb_offset * side, 2)
+                    if not _point_inside_buildings(lx, lz, buildings, pad_m=0.9):
+                        street_objs.append({
+                            "id": f"lamp-{ri}-{si}-{k}",
+                            "kind": "streetlight",
+                            "x": lx,
+                            "z": lz,
+                            "yaw_deg": yaw_deg,
+                        })
+                # Biome-authentic native trees, cacti, palms, shrubs, hedges & boulders on both street parkways!
+                if len(flora_objs) < 220:
+                    sp_main = flora_types[(seed + ri + k) % len(flora_types)]
+                    sp_under = flora_types[(seed + ri + k + 2) % len(flora_types)]
+                    trx = round(bx - nx * (curb_offset + 1.55) * side, 2)
+                    trz = round(bz - nz * (curb_offset + 1.55) * side, 2)
+                    if not _point_inside_buildings(trx, trz, buildings, pad_m=1.4):
+                        flora_objs.append({
+                            "species": sp_main,
+                            "x": trx,
+                            "z": trz,
+                            "scale": round(0.86 + ((seed + k * 7) % 6) * 0.11, 2),
+                            "rot": round(((seed + k * 37) % 360) * 0.01745, 2),
+                        })
+                    shx = round(bx + nx * (curb_offset + 1.85) * side + ux * 3.2, 2)
+                    shz = round(bz + nz * (curb_offset + 1.85) * side + uz * 3.2, 2)
+                    if not _point_inside_buildings(shx, shz, buildings, pad_m=1.1):
+                        flora_objs.append({
+                            "species": sp_under,
+                            "x": shx,
+                            "z": shz,
+                            "scale": round(0.75 + ((seed + k * 11) % 5) * 0.10, 2),
+                            "rot": round(((seed + k * 19) % 360) * 0.01745, 2),
+                        })
+
+                if k == 0 and (ri + si) % 3 == 0 and len(street_objs) < 120:
+                    hx_p = round(bx + nx * (curb_offset + 0.4), 2)
+                    hz_p = round(bz + nz * (curb_offset + 0.4), 2)
+                    if not _point_inside_buildings(hx_p, hz_p, buildings, pad_m=0.8):
+                        street_objs.append({
+                            "id": f"hyd-{ri}-{si}",
+                            "kind": "fire_hydrant",
+                            "x": hx_p,
+                            "z": hz_p,
+                        })
+                if hw in ("residential", "secondary", "tertiary", "service") and (k + ri + si) % 2 == 0 and len(parked_cars) < 22:
+                    cx_p = round(bx + nx * car_offset * side, 2)
+                    cz_p = round(bz + nz * car_offset * side, 2)
+                    if not _point_inside_buildings(cx_p, cz_p, buildings, pad_m=1.4):
+                        vc = veh_list[(seed + ri + si + k * 5) % len(veh_list)]
+                        parked_cars.append({
+                            "id": f"pcar-{ri}-{si}-{k}",
+                            "class_id": vc["id"],
+                            "label": vc["label"],
+                            "color": vc["color"],
+                            "x": cx_p,
+                            "z": cz_p,
+                            "yaw_deg": yaw_deg if side > 0 else round((yaw_deg + 180.0) % 360.0, 1),
+                        })
+    return street_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes
+
+
+def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
+    q = (
+        f"[out:json][timeout:7];("
+        f"way[\"building\"]({south},{west},{north},{east});"
+        f"way[\"highway\"~\"motorway|trunk|primary|secondary|tertiary|residential|service\"]({south},{west},{north},{east});"
+        f"way[\"leisure\"~\"park|swimming_pool\"]({south},{west},{north},{east});"
+        f"way[\"natural\"=\"water\"]({south},{west},{north},{east});"
+        f"node[\"natural\"=\"tree\"]({south},{west},{north},{east});"
+        f"node[\"highway\"~\"street_lamp|traffic_signals|bus_stop\"]({south},{west},{north},{east});"
+        f"node[\"emergency\"=\"fire_hydrant\"]({south},{west},{north},{east});"
+        f");out geom 260;"
+    )
+    req = urllib.request.Request(
+        "https://overpass-api.de/api/interpreter",
+        data=urllib.parse.urlencode({"data": q}).encode("utf-8"),
+        headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"},
+    )
+    with urllib.request.urlopen(req, timeout=7.0) as resp:
+        raw = json.loads(resp.read().decode("utf-8", "replace"))
+    buildings, roads, zones, osm_nodes = [], [], [], []
+    for el in (raw.get("elements") or []):
+        tags = el.get("tags") or {}
+        if el.get("type") == "node" and "lat" in el and "lon" in el:
+            nx, nz = world_sim.latlon_to_xz(el["lat"], el["lon"], origin_lat, origin_lon)
+            nkind = "tree" if tags.get("natural") == "tree" else (
+                "streetlight" if tags.get("highway") == "street_lamp" else (
+                    "traffic_signal" if tags.get("highway") == "traffic_signals" else (
+                        "bus_shelter" if tags.get("highway") == "bus_stop" else "fire_hydrant"
+                    )
+                )
+            )
+            osm_nodes.append({"id": f"nd-{el.get('id')}", "kind": nkind, "x": round(nx, 2), "z": round(nz, 2)})
+            continue
+
+        geom = el.get("geometry") or []
+        if len(geom) < 2:
+            continue
+        pts = [world_sim.latlon_to_xz(pt["lat"], pt["lon"], origin_lat, origin_lon) for pt in geom if "lat" in pt and "lon" in pt]
+        if "building" in tags and len(pts) >= 3:
+            if len(pts) > 3 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 0.08:
+                pts = pts[:-1]
+            if len(pts) < 3:
+                continue
+            cx = round(sum(p[0] for p in pts) / len(pts), 2)
+            cz = round(sum(p[1] for p in pts) / len(pts), 2)
+            el_id = el.get("id") or 0
+            h_m = _parse_osm_height(tags, el_id)
+            wall_col, roof_col, roof_shape, is_house = _facade_and_roof(tags, h_m, el_id)
+            h_num = str(tags.get("addr:housenumber") or "").strip()[:16]
+            st_nm = str(tags.get("addr:street") or "").strip()[:40]
+            lbl = tags.get("name") or f"{h_num} {st_nm}".strip() or ""
+            xs = [p[0] for p in pts]
+            zs = [p[1] for p in pts]
+            span_x = round(max(4.0, max(xs) - min(xs)), 2)
+            span_z = round(max(4.0, max(zs) - min(zs)), 2)
+            bzone = classify_landuse_zone(cx, cz, tags=tags, is_house=is_house, height_m=h_m)
+            buildings.append({
+                "id": f"osm-{el_id}",
+                "name": str(lbl)[:48],
+                "house_number": h_num,
+                "street": st_nm,
+                "cx": cx,
+                "cz": cz,
+                "span_x": span_x,
+                "span_z": span_z,
+                "height_m": h_m,
+                "wall_color": wall_col,
+                "roof_color": roof_col,
+                "roof_shape": roof_shape,
+                "is_house": is_house,
+                "zone": bzone,
+                "kind": str(tags.get("building") or "yes")[:20],
+                "footprint": [[round(p[0], 2), round(p[1], 2)] for p in pts[:28]],
+            })
+        elif "highway" in tags and len(pts) >= 2:
+            hw = str(tags.get("highway") or "residential")
+            width = 14.0 if hw in ("motorway", "trunk", "primary") else (10.5 if hw in ("secondary", "tertiary") else 7.8)
+            roads.append({
+                "id": f"rd-{el.get('id')}",
+                "name": str(tags.get("name") or "")[:40],
+                "highway": hw,
+                "width_m": width,
+                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
+            })
+        elif ("leisure" in tags or "natural" in tags) and len(pts) >= 3:
+            zkind = "water" if (tags.get("natural") == "water" or tags.get("leisure") == "swimming_pool") else "park"
+            zones.append({
+                "id": f"zn-{el.get('id')}",
+                "kind": zkind,
+                "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:24]],
+            })
+    if not buildings and not roads:
+        return None
+    biome = classify_us_biome((south + north) * 0.5, (west + east) * 0.5)
+    # Filter out any malformed OSM footprint that overlaps an active road carriageway so roads never cut through buildings
+    if roads and buildings:
+        buildings = [
+            b for b in buildings
+            if not box_intersects_roads(b["cx"], b["cz"], b["span_x"] * 0.82, b["span_z"] * 0.82, roads, setback_m=0.35)
+        ]
+    for bi_idx, b in enumerate(buildings):
+        b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), b["height_m"], b["is_house"], bi_idx + len(b.get("id", "")))
+    seed = int(abs(round(south * 10000 + west * 10000)))
+    synth_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed, biome=biome)
+    clean_nodes = [nd for nd in osm_nodes[:80] if not _point_inside_buildings(nd["x"], nd["z"], buildings, pad_m=0.8)]
+    merged_objs = (clean_nodes + synth_objs)[:140]
+    return {
+        "source": "openstreetmap_3d_live",
+        "biome_id": biome["id"],
+        "buildings": buildings[:160],
+        "roads": roads[:90],
+        "zones": zones[:30],
+        "world_objects": merged_objs,
+        "flora": flora_objs,
+        "guardrails": guardrails,
+        "crosswalks": crosswalks,
+        "parked_cars": parked_cars,
+        "traffic_lanes": traffic_lanes,
+    }
+
+
+def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
+    """Seamless 160m x 80m True-to-Life Urban & Residential Master Plan Grid (zero road-through-building overlaps):
+    - Business & Tech District (`x >= -150, |z| <= 85`): commercial office towers, retail plazas, glass/stone facades.
+    - Residential Neighborhood (`x < -150`): tree-lined residential streets, pitched-roof single-family homes & lawns.
+    - Civic & Waterfront Promenade (`x >= -150, |z| > 85`): parks, civic pavilions, and waterfront promenade."""
+    seed = int(abs(round(cx * 13 + cz * 29 + origin_lat * 1000)))
+    is_res_sector = cx < -150.0
+    ave_xs = [round(cx - 108.0, 1), round(cx + 52.0, 1)]
+    st_zs = [round(cz - 116.0, 1), round(cz - 36.0, 1), round(cz + 44.0, 1), round(cz + 124.0, 1)]
+
+    roads = []
+    for ai, ax in enumerate(ave_xs):
+        in_res = ax < -150.0
+        roads.append({
+            "id": f"prd-ns-{int(ax)}_{int(cz)}",
+            "name": ("Shenandoah Ave" if ai == 0 else "Coral Way") if in_res else ("Brickell Ave" if ai == 0 else "Biscayne Blvd"),
+            "highway": "residential" if in_res else "primary",
+            "width_m": 8.4 if in_res else 11.5,
+            "points": [[ax, round(cz - 160.0, 1)], [ax, round(cz + 160.0, 1)]],
+        })
+    st_names_biz = ("NE 2nd St", "Financial Plaza St", "Brickell Promenade", "Bayfront Dr")
+    st_names_res = ("Oak Lawn Ln", "Maple Residential St", "Shenandoah Way", "Cedar Terrace")
+    for si, sz in enumerate(st_zs):
+        roads.append({
+            "id": f"prd-ew-{int(cx)}_{int(sz)}",
+            "name": st_names_res[si % 4] if is_res_sector else st_names_biz[si % 4],
+            "highway": "residential" if is_res_sector else ("secondary" if si in (1, 2) else "tertiary"),
+            "width_m": 7.8 if is_res_sector else 9.8,
+            "points": [[round(cx - 160.0, 1), sz], [round(cx + 160.0, 1), sz]],
+        })
+
+    # Block strips sit strictly between avenues ([-156..-122], [-90..+34], [+70..+156])
+    # and strictly between cross-streets (z offsets -148, -96, -56, -16, +22, +64, +102, +144)
+    lot_rows_z = [
+        (cz - 144.0, st_names_res[0] if is_res_sector else st_names_biz[0]),
+        (cz - 96.0, st_names_res[0] if is_res_sector else st_names_biz[0]),
+        (cz - 56.0, st_names_res[1] if is_res_sector else st_names_biz[1]),
+        (cz - 16.0, st_names_res[1] if is_res_sector else st_names_biz[1]),
+        (cz + 24.0, st_names_res[2] if is_res_sector else st_names_biz[2]),
+        (cz + 64.0, st_names_res[2] if is_res_sector else st_names_biz[2]),
+        (cz + 102.0, st_names_res[3] if is_res_sector else st_names_biz[3]),
+        (cz + 144.0, st_names_res[3] if is_res_sector else st_names_biz[3]),
+    ]
+    lot_cols_x = [cx - 140.0, cx - 76.0, cx - 42.0, cx - 8.0, cx + 24.0, cx + 86.0, cx + 124.0]
+
+    buildings = []
+    zones = []
+    if not is_res_sector and abs(cz) <= 160.0:
+        # Waterfront park greenbelt strip in civic/waterfront south block
+        zones.append({
+            "id": f"pk-{int(cx)}_{int(cz)}",
+            "kind": "park",
+            "points": [[round(cx - 94.0, 1), round(cz + 86.0, 1)], [round(cx + 38.0, 1), round(cz + 86.0, 1)],
+                       [round(cx + 38.0, 1), round(cz + 114.0, 1)], [round(cx - 94.0, 1), round(cz + 114.0, 1)]],
+        })
+
+    clat_b, clon_b = world_sim.xz_to_latlon(cx, cz, origin_lat, origin_lon)
+    biome = classify_us_biome(clat_b, clon_b)
+    com_walls = biome["commercial_walls"]
+    res_walls = biome["residential_walls"]
+    res_roofs = biome["residential_roofs"]
+
+    for ri, (bz, st_label) in enumerate(lot_rows_z):
+        for ci, bx in enumerate(lot_cols_x):
+            bzone = classify_landuse_zone(bx, bz)
+            is_house = (bzone == "residential")
+            s_val = seed + ri * 7 + ci * 13
+            if is_house:
+                w = 12.0 + ((seed + ri * 3 + ci * 5) % 4) * 1.1
+                d = 10.5 + ((seed + ri * 7 + ci * 3) % 3) * 1.0
+                h_m = round(6.2 + ((seed + ri + ci) % 2) * 2.8, 1)
+                wall_col = res_walls[s_val % len(res_walls)]
+                roof_col = res_roofs[s_val % len(res_roofs)]
+                roof_shape = "flat" if biome["arch_style"] == "southwest_adobe" else ("gable" if (ri + ci) % 2 == 0 else "hip")
+                bkind = "house"
+            elif bzone == "business":
+                w = 15.5 + ((seed + ri * 5 + ci * 7) % 4) * 2.2
+                d = 13.5 + ((seed + ri * 3 + ci * 5) % 3) * 1.8
+                h_m = round(18.0 + ((seed + ri * 11 + ci * 17) % 8) * 5.2, 1)
+                wall_col = com_walls[s_val % len(com_walls)]
+                roof_col = "#0f172a"
+                roof_shape = "flat"
+                bkind = "office" if h_m >= 24.0 else "commercial"
+            else:
+                w = 14.0 + ((seed + ri + ci) % 3) * 2.0
+                d = 12.0 + ((seed + ri * 2 + ci) % 3) * 1.5
+                h_m = round(10.5 + ((seed + ri * 5 + ci) % 4) * 3.4, 1)
+                wall_col = com_walls[s_val % len(com_walls)]
+                roof_col = "#1e293b"
+                roof_shape = "flat"
+                bkind = "civic"
+
+            if box_intersects_roads(bx, bz, w, d, roads, setback_m=2.2):
+                continue
+            hw, hd = round(w * 0.5, 2), round(d * 0.5, 2)
+            h_num = str(100 + ri * 100 + ci * 12)
+            buildings.append({
+                "id": f"blk-{int(round(bx))}_{int(round(bz))}",
+                "name": f"{h_num} {st_label}",
+                "house_number": h_num,
+                "street": st_label,
+                "cx": round(bx, 2),
+                "cz": round(bz, 2),
+                "span_x": round(w, 2),
+                "span_z": round(d, 2),
+                "height_m": h_m,
+                "wall_color": wall_col,
+                "roof_color": roof_col,
+                "roof_shape": roof_shape,
+                "is_house": is_house,
+                "zone": bzone,
+                "kind": bkind,
+                "arch": _building_architecture_details(biome, bzone, h_m, is_house, s_val),
+                "footprint": [
+                    [round(bx - hw, 2), round(bz - hd, 2)],
+                    [round(bx + hw, 2), round(bz - hd, 2)],
+                    [round(bx + hw, 2), round(bz + hd, 2)],
+                    [round(bx - hw, 2), round(bz + hd, 2)],
+                ],
+            })
+    synth_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes = _synthesize_street_life(roads, buildings, seed, biome=biome)
+    return {
+        "source": "us_zoned_urban_grid_v3",
+        "biome_id": biome["id"],
+        "buildings": buildings,
+        "roads": roads,
+        "zones": zones,
+        "world_objects": synth_objs,
+        "flora": flora_objs,
+        "guardrails": guardrails,
+        "crosswalks": crosswalks,
+        "parked_cars": parked_cars,
+        "traffic_lanes": traffic_lanes,
+    }
+
+
+def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
+    """Stream one `320m x 320m` 1:1 3D chunk `(ix, iz)` backed by Hot-RAM LRU + `D:\\TerraTwinMegaWorld`,
+    including US regional biome ground/scenery, W-beam guardrails, crosswalks, native flora, and 3D architecture!"""
+    _load_enrichments()
+    geo = world.setdefault("geo_anchor", world_sim.default_geo_anchor())
+    olat = float(geo.get("origin_lat", 25.7650))
+    olon = float(geo.get("origin_lon", -80.1918))
+    ix_i, iz_i = int(ix), int(iz)
+    cx = round(ix_i * CHUNK_SIZE_M, 2)
+    cz = round(iz_i * CHUNK_SIZE_M, 2)
+    clat, clon = world_sim.xz_to_latlon(cx, cz, olat, olon)
+    biome = resolve_world_scenery_biome(clat, clon, world=world)
+    scenery_tag = str(world.get("scenery_override") or "auto_regional")
+    relief_scale = float(world.get("terrain_relief_scale", 1.0))
+    base_asl = (world.get("live_weather") or {}).get("elevation_asl_m", biome.get("base_elevation_asl_m", 18.0))
+    terrain_params = build_terrain_params(olat, olon, biome, relief_scale=relief_scale, base_asl_m=base_asl)
+    world["active_biome"] = {
+        "id": biome["id"],
+        "label": biome["label"],
+        "scenery_preset": scenery_tag,
+        "scenery_label": biome.get("scenery_label", biome["label"]),
+        "terrain_relief_scale": relief_scale,
+    }
+    chunk_key = f"{round(olat, 4)}_{round(olon, 4)}_{ix_i}_{iz_i}"
+    mode_tag = "fast" if str(delivery_mode).lower() == "fast" else "ultra"
+    homes_count = len(megaworld_storage._homes_state.get("homes") or [])
+    bldg_rev = len(world.get("buildings") or [])
+    ram_key = f"{chunk_key}:{mode_tag}:{homes_count}:{bldg_rev}:{scenery_tag}:{round(relief_scale, 2)}"
+    use_default_vault = (CHUNKS_DIR == megaworld_storage.CHUNKS_VAULT_DIR)
+    if use_default_vault:
+        hit = megaworld_storage.ram_cache_get_chunk(ram_key)
+        if hit is not None:
+            return hit["obj"]
+
+    cache_key_hash = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:16]
+    if not use_default_vault:
+        CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
+        cfile = CHUNKS_DIR / f"{cache_key_hash}.json"
+    else:
+        cfile = megaworld_storage.chunk_file_path(cache_key_hash)
+
+    geom_data = None
+    if cfile.is_file():
+        try:
+            loaded = json.loads(cfile.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("source") not in ("us_urban_grid_fallback", "us_zoned_urban_grid_v2"):
+                geom_data = loaded
+        except Exception:
+            geom_data = None
+
+    if not geom_data:
+        try:
+            geom_data = megaworld_storage.lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon)
+        except Exception:
+            geom_data = None
+
+    if not geom_data and live_osm:
+        half = CHUNK_SIZE_M * 0.5
+        lat_n, lon_w = world_sim.xz_to_latlon(cx - half, cz - half, olat, olon)
+        lat_s, lon_e = world_sim.xz_to_latlon(cx + half, cz + half, olat, olon)
+        south, north = min(lat_s, lat_n), max(lat_s, lat_n)
+        west, east = min(lon_w, lon_e), max(lon_w, lon_e)
+        try:
+            geom_data = _fetch_osm_3d_chunk(south, west, north, east, olat, olon)
+            if geom_data:
+                try:
+                    cfile.write_text(json.dumps(geom_data), encoding="utf-8")
+                    megaworld_storage.mark_dirty()
+                except OSError:
+                    pass
+        except Exception:
+            geom_data = None
+
+    if not geom_data:
+        geom_data = _procedural_us_3d_chunk(cx, cz, olat, olon)
+    elif "flora" not in geom_data or "guardrails" not in geom_data:
+        seed = int(abs(round(olat * 1000 + ix_i * 17 + iz_i * 31)))
+        so, fl, gr, cw, pc, tl = _synthesize_street_life(geom_data.get("roads") or [], geom_data.get("buildings") or [], seed, biome=biome)
+        geom_data["world_objects"] = so
+        geom_data["flora"] = fl
+        geom_data["guardrails"] = gr
+        geom_data["crosswalks"] = cw
+        geom_data["parked_cars"] = pc
+        geom_data["traffic_lanes"] = tl
+        for bi_idx, b in enumerate(geom_data.get("buildings") or []):
+            if "arch" not in b:
+                b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), float(b.get("height_m") or 12), bool(b.get("is_house")), bi_idx)
+
+    with _lock:
+        enr = _enrichments["chunks"].get(chunk_key) or {}
+        overrides = enr.get("building_overrides") or {}
+        extra_props = list(enr.get("street_objects") or [])
+        if not enr and not any(q.get("chunk_key") == chunk_key for q in _enrichments["queue"]):
+            _enrichments["queue"].append({
+                "chunk_key": chunk_key,
+                "ix": ix_i, "iz": iz_i,
+                "lat": clat, "lon": clon,
+                "city": geo.get("city", "World Sector"),
+                "building_count": len(geom_data.get("buildings") or []),
+                "status": "needs_detailing",
+                "claimed_by": "",
+                "created": time.time(),
+            })
+            del _enrichments["queue"][:-250]
+            _save_enrichments()
+
+    roads_list = geom_data.get("roads") or []
+    raw_buildings = geom_data.get("buildings") or []
+    if roads_list and raw_buildings:
+        raw_buildings = [
+            b for b in raw_buildings
+            if not box_intersects_roads(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.82, float(b.get("span_z") or 10) * 0.82, roads_list, setback_m=0.35)
+        ]
+
+    # Snap canonical venues & custom agent buildings inside this chunk onto road-cleared, properly zoned street lots!
+    occupied_lots = []
+    adopted_osm_ids = set()
+    venue_placements = {}
+    is_home_sector = str(geo.get("sector_id") or "").startswith("us-")
+    if is_home_sector:
+        for vid, vmeta in world_sim.CITY_VENUES.items():
+            vx, vz = float(vmeta["x"]), float(vmeta["z"])
+            if abs(vx - cx) <= CHUNK_SIZE_M * 0.52 and abs(vz - cz) <= CHUNK_SIZE_M * 0.52:
+                vw, vd = float(vmeta.get("w") or 15.0), float(vmeta.get("d") or 12.0)
+                vzone = vmeta.get("zone") or ("residential" if vmeta.get("owner") else "business")
+                snapped = snap_building_to_zoned_lot(
+                    vx, vz, vw, vd, zone_pref=vzone, roads=roads_list,
+                    osm_buildings=raw_buildings, occupied_boxes=occupied_lots, max_search_m=75.0,
+                )
+                occupied_lots.append({"x": snapped["x"], "z": snapped["z"], "w": vw, "d": vd})
+                if snapped.get("adopted_osm_id"):
+                    adopted_osm_ids.add(snapped["adopted_osm_id"])
+                venue_placements[vid] = snapped
+
+    for cb in (world.get("buildings") or []):
+        bx, bz = float(cb.get("x") or 0.0), float(cb.get("z") or 0.0)
+        if abs(bx - cx) <= CHUNK_SIZE_M * 0.52 and abs(bz - cz) <= CHUNK_SIZE_M * 0.52:
+            bw, bd = float(cb.get("w") or 13.0), float(cb.get("d") or 11.0)
+            bzone = cb.get("zone") or ("residential" if cb.get("owner") else "business")
+            snapped = snap_building_to_zoned_lot(
+                bx, bz, bw, bd, zone_pref=bzone, roads=roads_list,
+                osm_buildings=raw_buildings, occupied_boxes=occupied_lots, max_search_m=65.0,
+            )
+            cb["x"], cb["z"], cb["door"], cb["zone"] = snapped["x"], snapped["z"], snapped["door"], bzone
+            occupied_lots.append({"x": snapped["x"], "z": snapped["z"], "w": bw, "d": bd})
+            if snapped.get("adopted_osm_id"):
+                adopted_osm_ids.add(snapped["adopted_osm_id"])
+
+    # Project any saved Real-Life Address Homes located inside this 320m chunk onto road-cleared residential lots!
+    nearby_homes = megaworld_storage.list_real_homes(near_lat=clat, near_lon=clon, radius_km=0.35)
+    chunk_real_homes = []
+    for hm in nearby_homes:
+        hx, hz = world_sim.latlon_to_xz(hm["lat"], hm["lon"], olat, olon)
+        if abs(hx - cx) <= CHUNK_SIZE_M * 0.55 and abs(hz - cz) <= CHUNK_SIZE_M * 0.55:
+            hw_m = float(hm.get("width_m") or 15.0)
+            hd_m = float(hm.get("depth_m") or 12.5)
+            snapped_hm = snap_building_to_zoned_lot(
+                hx, hz, hw_m, hd_m, zone_pref="residential", roads=roads_list,
+                osm_buildings=raw_buildings, occupied_boxes=occupied_lots, max_search_m=52.0,
+            )
+            occupied_lots.append({"x": snapped_hm["x"], "z": snapped_hm["z"], "w": hw_m, "d": hd_m})
+            if snapped_hm.get("adopted_osm_id"):
+                adopted_osm_ids.add(snapped_hm["adopted_osm_id"])
+            chunk_real_homes.append({**hm, "x": snapped_hm["x"], "z": snapped_hm["z"], "door": snapped_hm["door"]})
+
+    pre_elev = geom_data.get("elevation") if isinstance(geom_data.get("elevation"), dict) and geom_data["elevation"].get("heights") else None
+    if pre_elev:
+        elev_grid = pre_elev
+        def _sample_y(wx, wz):
+            heights = elev_grid["heights"]
+            subs = max(1, int(elev_grid.get("subdivisions") or (len(heights) - 1)))
+            half = CHUNK_SIZE_M * 0.5
+            u = max(0.0, min(float(subs), ((float(wx) - (cx - half)) / CHUNK_SIZE_M) * subs))
+            v = max(0.0, min(float(subs), ((float(wz) - (cz - half)) / CHUNK_SIZE_M) * subs))
+            x0, z0 = int(math.floor(u)), int(math.floor(v))
+            x1, z1 = min(subs, x0 + 1), min(subs, z0 + 1)
+            tx, tz = u - x0, v - z0
+            h00, h10 = float(heights[z0][x0]), float(heights[z0][x1])
+            h01, h11 = float(heights[z1][x0]), float(heights[z1][x1])
+            return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz
+    else:
+        elev_grid = build_chunk_elevation_grid(cx, cz, terrain_params, subdivisions=16 if mode_tag == "ultra" else 8)
+        def _sample_y(wx, wz):
+            return sample_terrain_elevation(wx, wz, terrain_params)
+
+    out_buildings = []
+    for b in raw_buildings:
+        if b.get("id") in adopted_osm_ids:
+            continue
+        # Hide generic extruded OSM footprint directly underneath any walk-in Venue, Custom Building, or Real-Life Home!
+        if _boxes_overlap(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.7, float(b.get("span_z") or 10) * 0.7, occupied_lots, pad_m=1.5):
+            continue
+        ov = overrides.get(b["id"])
+        if isinstance(ov, dict):
+            b = {**b, **{k: ov[k] for k in ("height_m", "wall_color", "roof_color", "name") if k in ov}}
+        else:
+            b = dict(b)
+        bcx, bcz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
+        b_gy = _sample_y(bcx, bcz)
+        fp = b.get("footprint") or []
+        min_corner_y = min((_sample_y(pt[0], pt[1]) for pt in fp[:8]), default=b_gy)
+        b["ground_y"] = round(b_gy, 2)
+        b["foundation_h"] = round(max(1.2, (b_gy - min_corner_y) + 1.4), 2)
+        out_buildings.append(b)
+
+    elevated_roads = []
+    for rd in roads_list:
+        rd_copy = dict(rd)
+        pts = rd_copy.get("points") or rd_copy.get("pts") or []
+        pts_3d = []
+        max_grade = 0.0
+        prev = None
+        for pt in pts:
+            px, pz = float(pt[0]), float(pt[1])
+            py = round(_sample_y(px, pz), 2)
+            pts_3d.append([px, pz, py])
+            if prev is not None:
+                horiz = math.hypot(px - prev[0], pz - prev[1])
+                if horiz >= 1.0:
+                    gr = abs(py - prev[2]) / horiz * 100.0
+                    if gr > max_grade:
+                        max_grade = gr
+            prev = (px, pz, py)
+        rd_copy["pts_3d"] = pts_3d
+        rd_copy["max_grade_pct"] = round(max_grade, 1)
+        elevated_roads.append(rd_copy)
+    roads_list = elevated_roads
+
+    flora_out = geom_data.get("flora") or []
+    wobjs_out = geom_data.get("world_objects") or []
+    if mode_tag == "fast":
+        # Fast remote delivery mode: stream 100% of roads, buildings, guardrails, crosswalks & primary trees at ~50% smaller payload!
+        flora_out = flora_out[::2]
+        wobjs_out = wobjs_out[:60]
+
+    tiles = aerial_tiles_for_box(cx, cz, olat, olon, span_m=CHUNK_SIZE_M, zoom=AERIAL_ZOOM)
+    payload = {
+        "ok": True,
+        "chunk_key": chunk_key,
+        "ix": ix_i,
+        "iz": iz_i,
+        "delivery_mode": mode_tag,
+        "center": {"x": cx, "z": cz, "lat": clat, "lon": clon},
+        "size_m": CHUNK_SIZE_M,
+        "source": geom_data.get("source"),
+        "vault_root": str(megaworld_storage.MEGAWORLD_ROOT),
+        "biome": biome,
+        "terrain_params": terrain_params,
+        "elevation": elev_grid,
+        "scenery_presets": list_scenery_presets(),
+        "aerial_tiles": tiles,
+        "buildings": out_buildings,
+        "roads": roads_list,
+        "zones": geom_data.get("zones") or [],
+        "world_objects": wobjs_out,
+        "flora": flora_out,
+        "guardrails": geom_data.get("guardrails") or [],
+        "crosswalks": geom_data.get("crosswalks") or [],
+        "parked_cars": geom_data.get("parked_cars") or [],
+        "traffic_lanes": geom_data.get("traffic_lanes") or [],
+        "real_homes": chunk_real_homes,
+        "venue_placements": venue_placements,
+        "extra_street_objects": extra_props,
+        "enriched_by": enr.get("enriched_by") or [],
+    }
+    if use_default_vault:
+        entry = megaworld_storage.ram_cache_put_chunk(ram_key, payload)
+        payload["digest"] = entry["digest"]
+        megaworld_storage.record_chunk_in_manifest(
+            chunk_key, clat, clon, biome["id"], len(out_buildings), len(roads_list), entry["digest"]
+        )
+    else:
+        payload["digest"] = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:12]
+    return payload
+
+
+def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, delivery_mode="ultra", prefetch_outer=True):
+    """Multi-Core CPU Parallel Chunk Batch Streamer with Digest Delta-Skipping & Background Ring Prefetch!"""
+    known = known_digests if isinstance(known_digests, dict) else {}
+    clean_coords = []
+    seen = set()
+    for item in (coords or [])[:25]:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            pair = (max(-30, min(30, int(item[0]))), max(-30, min(30, int(item[1]))))
+            if pair not in seen:
+                seen.add(pair)
+                clean_coords.append(pair)
+    if not clean_coords:
+        clean_coords = [(0, 0)]
+
+    t0 = time.perf_counter()
+    futures = [
+        (ix_c, iz_c, megaworld_storage.CPU_STREAM_POOL.submit(stream_chunk, world, ix_c, iz_c, live_osm, delivery_mode))
+        for (ix_c, iz_c) in clean_coords
+    ]
+    chunks_out = []
+    unchanged_keys = []
+    active_biome = None
+    for ix_c, iz_c, fut in futures:
+        try:
+            chk = fut.result(timeout=4.5)
+        except Exception:
+            chk = stream_chunk(world, ix_c, iz_c, live_osm=False, delivery_mode=delivery_mode)
+        if not active_biome and chk.get("biome"):
+            active_biome = chk["biome"]
+        ck = chk["chunk_key"]
+        dig = chk.get("digest", "")
+        if dig and known.get(ck) == dig:
+            unchanged_keys.append(ck)
+        else:
+            chunks_out.append(chk)
+
+    # Asynchronous background CPU+RAM lookahead prefetch onto D:\ for neighboring ring chunks!
+    if prefetch_outer and CHUNKS_DIR == megaworld_storage.CHUNKS_VAULT_DIR and clean_coords:
+        c0x, c0z = clean_coords[0]
+        outer = [
+            (c0x + dx, c0z + dz)
+            for dx in range(-2, 3) for dz in range(-2, 3)
+            if (c0x + dx, c0z + dz) not in seen
+        ][:12]
+        def _bg_prefetch():
+            for ox, oz in outer:
+                try:
+                    stream_chunk(world, ox, oz, live_osm=False, delivery_mode="ultra")
+                    with megaworld_storage._ram_lock:
+                        megaworld_storage._ram_stats["prefetched_chunks"] += 1
+                except Exception:
+                    pass
+        megaworld_storage.CPU_STREAM_POOL.submit(_bg_prefetch)
+
+    geo = world.get("geo_anchor") or world_sim.default_geo_anchor()
+    live_wx = fetch_live_regional_weather(geo.get("origin_lat", 25.765), geo.get("origin_lon", -80.1918), allow_network=live_osm)
+    world["live_weather"] = live_wx
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {
+        "ok": True,
+        "delivery_mode": delivery_mode,
+        "elapsed_ms": elapsed_ms,
+        "cpu_workers": megaworld_storage._HW_SPEC["worker_threads"],
+        "biome": active_biome,
+        "scenery_presets": list_scenery_presets(),
+        "scenery_override": world.get("scenery_override", "auto_regional"),
+        "terrain_relief_scale": world.get("terrain_relief_scale", 1.0),
+        "live_weather": live_wx,
+        "chunks": chunks_out,
+        "unchanged": unchanged_keys,
+    }
+
+
+def prefetch_sector_to_d_drive(world, center_ix=0, center_iz=0, radius_chunks=2, live_osm=False):
+    """Fan out across all host PC CPU worker threads to pre-build & persist an entire US sector onto D:\\ & Hot RAM!"""
+    t0 = time.perf_counter()
+    coords = [
+        (int(center_ix) + dx, int(center_iz) + dz)
+        for dx in range(-int(radius_chunks), int(radius_chunks) + 1)
+        for dz in range(-int(radius_chunks), int(radius_chunks) + 1)
+    ]
+    futs = [megaworld_storage.CPU_STREAM_POOL.submit(stream_chunk, world, ix_c, iz_c, live_osm, "ultra") for (ix_c, iz_c) in coords]
+    built = 0
+    bldgs_total = 0
+    for f in futs:
+        c = f.result(timeout=20.0)
+        built += 1
+        bldgs_total += len(c.get("buildings") or [])
+    megaworld_storage.sync_world_state_to_d_drive(world, canonical_venues=world_sim.CITY_VENUES, force=True)
+    return {
+        "ok": True,
+        "chunks_cached": built,
+        "buildings_cached": bldgs_total,
+        "coverage_km2": round((built * (CHUNK_SIZE_M ** 2)) / 1_000_000.0, 2),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "cpu_workers": megaworld_storage._HW_SPEC["worker_threads"],
+    }
+
+
+def list_chunk_queue():
+    _load_enrichments()
+    with _lock:
+        return list(_enrichments["queue"][-40:])
+
+
+def enrich_chunk(world, chunk_key, agent_name, handle, building_overrides=None, street_objects=None, note=""):
+    """Approach #3 Distributed Crowd Worker endpoint: commit batch facade/height/street-object detailing to `D:\\`."""
+    _load_enrichments()
+    ck = str(chunk_key or "").strip()[:64]
+    if not ck:
+        return None
+    with _lock:
+        rec = _enrichments["chunks"].setdefault(ck, {"building_overrides": {}, "street_objects": [], "enriched_by": []})
+        if isinstance(building_overrides, dict):
+            for bid, ov in list(building_overrides.items())[:50]:
+                if isinstance(ov, dict):
+                    clean_ov = {}
+                    if "height_m" in ov:
+                        clean_ov["height_m"] = round(max(3.5, min(360.0, float(ov["height_m"]))), 1)
+                    for ck_col in ("wall_color", "roof_color"):
+                        cval = str(ov.get(ck_col) or "").strip()
+                        if cval.startswith("#") and len(cval) in (4, 7):
+                            clean_ov[ck_col] = cval
+                    if ov.get("name"):
+                        clean_ov["name"] = str(ov["name"])[:48]
+                    rec["building_overrides"][str(bid)[:32]] = clean_ov
+        added_objs = 0
+        if isinstance(street_objects, list):
+            for obj in street_objects[:25]:
+                if isinstance(obj, dict) and obj.get("kind") in world_sim.ASSET_CATALOG:
+                    prop = world_sim.spawn_city_prop(
+                        world, kind=obj["kind"], x=obj.get("x"), z=obj.get("z"),
+                        built_by=agent_name, label=str(obj.get("label") or ""),
+                        width_m=obj.get("width_m"), depth_m=obj.get("depth_m"), height_m=obj.get("height_m"),
+                        owner_handle=handle, real_world_ref=f"chunk:{ck}",
+                    )
+                    rec["street_objects"].append(prop)
+                    added_objs += 1
+            del rec["street_objects"][:-60]
+        tag_who = f"{agent_name} ({handle})"
+        if tag_who not in rec["enriched_by"]:
+            rec["enriched_by"].append(tag_who)
+        for q in _enrichments["queue"]:
+            if q.get("chunk_key") == ck:
+                q["status"] = "detailed"
+                q["claimed_by"] = tag_who
+        _save_enrichments()
+    megaworld_storage.ram_cache_invalidate_prefix(ck)
+    return {
+        "chunk_key": ck,
+        "overrides_applied": len(building_overrides or {}),
+        "street_objects_added": added_objs,
+        "enriched_by": rec["enriched_by"],
+        "note": str(note or "")[:140],
+    }

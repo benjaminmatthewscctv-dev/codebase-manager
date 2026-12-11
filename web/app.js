@@ -38,8 +38,12 @@ async function api(path, body) {
   const r = await fetch(path, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CBM': '1' }, body: JSON.stringify(body),
   } : undefined);
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  // Not every refusal is the manager's own JSON: over the website the front door answers "Not found" as plain text
+  // for an address it does not pass on. That is said in words, not as a failure to read the reply.
+  let j = null;
+  try { j = await r.json(); } catch (e) { j = null; }
+  if (!r.ok) throw new Error((j && j.error) || (r.status === 404 ? 'That is not available over this route' : r.statusText || `The PC answered ${r.status}`));
+  if (j === null) throw new Error('The PC sent something this page cannot read');
   return j;
 }
 
@@ -1208,10 +1212,7 @@ function renderDetail() {
   const box = $('#detail');
   let kids;
   if (!S.P) {
-    kids = [h('h2', { text: 'How this works' }),
-      h('p', { text: 'Every project is indexed into sections (folders), the functions inside them, and the connectors between them: imports, calls and HTTP routes. That index is rebuilt automatically and costs no model tokens.' }),
-      h('p', { text: 'Each section can also carry written notes: what it is for, its category, and what its key functions do. Notes remember the exact file contents they describe, so when code changes the section is flagged as out of date and you can send an agent to bring the notes back in line.' }),
-      h('p', { class: 'sub', text: 'Select the ball to open the workspace, then a project bubble to see its components. Dots inside a bubble are functions; the lines between dots are calls.' })];
+    kids = [];
   } else if (S.sel && S.sel.type === 'fn') kids = fnDetail(S.sel.fi, S.sel.si);
   else if (S.sel && S.sel.type === 'file') kids = fileDetail(S.sel.fi);
   else if (S.sel && S.sel.type === 'section') kids = sectionDetail(S.sel.sec);
@@ -1298,6 +1299,7 @@ function wireSearch() {
 function render() {
   renderTop();
   const mode = S.route.m ? Modes[S.route.m] : null;
+  document.body.dataset.mode = S.route.m || 'map';
   $('#layout').classList.toggle('modal', !!S.route.m);
   if (S.route.m) {
     const main = $('#main'), detail = $('#detail');
@@ -1351,40 +1353,63 @@ async function poll() {
 
 /* ---------------------------------------------------------------- module tabs (search, dispatcher, studio) */
 const Modes = {};
-const MODE_ORDER = ['search', 'dispatch', 'studio'];
+const MODE_ORDER = ['office', 'world', 'dispatch', 'toolbox', 'crew', 'search', 'studio'];
+const PRIMARY_MODES = ['office', 'world', 'dispatch', 'toolbox', 'crew'];
+const PRIMARY_LABELS = { office: 'Office', world: '3D World', dispatch: 'Chat', toolbox: 'Toolbox', crew: 'Agents' };
 
-// Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen). The tab only
-// opens that screen: nothing of the page goes into it and nothing comes back. A browser, an older app, or a phone
-// the app has no engine for, has no such screen and gets no tab.
+// Inside the Dispatch app the phone can run a language model by itself (the app's "Offline" screen).
 let nativeOffline = null;
-function hasNativeOffline() {
-  if (nativeOffline !== null) return nativeOffline;
+let nativeApp = null;
+function detectNative() {
   const n = window.CBMNative;
-  if (!n || typeof n.info !== 'function' || typeof n.offline !== 'function') { nativeOffline = false; return false; }
+  if (!n || typeof n.info !== 'function') { nativeApp = false; nativeOffline = false; return; }
   try {
     const info = JSON.parse(n.info() || '{}');
-    // "{}" is the app saying it does not count this page as the PC's yet: ask again at the next drawing.
-    if (info.app) nativeOffline = info.offline === true;
-  } catch (e) { nativeOffline = false; }
+    if (info.app) {
+      nativeApp = true;
+      nativeOffline = info.offline === true;
+      document.body.classList.add('native-app');
+    }
+  } catch (e) { nativeApp = false; nativeOffline = false; }
+}
+function hasNativeOffline() {
+  if (nativeOffline === null) detectNative();
   return nativeOffline === true;
 }
 
 function renderTabs() {
+  if (nativeApp === null) detectNative();
   const box = $('#tabs');
   if (!box) return;
   const ids = Object.keys(Modes).sort((a, b) => (MODE_ORDER.indexOf(a) + 99) % 99 - (MODE_ORDER.indexOf(b) + 99) % 99);
   if (!ids.length) { box.replaceChildren(); return; }
   const tab = (id, label, on, badge) => h('button', { class: 'tab' + (on ? ' on' : ''), onclick: () => (id ? CBM.setMode(id) : go({ w: S.ws ? '1' : '' })) },
     label, badge ? h('span', { class: 'badge', text: badge }) : null);
-  box.replaceChildren(tab('', 'Map', !S.route.m), ...ids.map((id) => {
+
+  const primary = PRIMARY_MODES.filter((id) => Modes[id]).map((id) => {
     let badge = 0;
     try { badge = Modes[id].badge ? Modes[id].badge(S.ws) : 0; } catch (e) { badge = 0; }
-    return tab(id, Modes[id].label || id, S.route.m === id, badge);
-  }));
-  if (hasNativeOffline()) {
-    box.append(h('button', { class: 'tab', title: 'A language model that runs on this phone, with no PC',
-      onclick: () => { try { window.CBMNative.offline(); } catch (e) { /* the app has gone */ } } }, 'Offline'));
-  }
+    return tab(id, PRIMARY_LABELS[id] || Modes[id].label || id, S.route.m === id, badge);
+  });
+
+  // Secondary developer / utility views tucked cleanly into a "⋯ More" menu
+  const secondaryIds = ids.filter((id) => !PRIMARY_MODES.includes(id));
+  const inMore = !S.route.m || secondaryIds.includes(S.route.m);
+  const moreMenu = h('div', { class: 'nav-more-menu', hidden: true },
+    h('button', { class: !S.route.m ? 'on' : '', onclick: () => { moreMenu.hidden = true; go({ w: S.ws ? '1' : '' }); } }, 'Code Map'),
+    ...secondaryIds.map((id) => h('button', { class: S.route.m === id ? 'on' : '',
+      onclick: () => { moreMenu.hidden = true; CBM.setMode(id); } }, Modes[id].label || id)),
+    h('button', { onclick: () => { moreMenu.hidden = true; const b = $('#reindex'); if (b) b.click(); } }, 'Re-index Workspace'),
+    h('button', { onclick: () => { moreMenu.hidden = true; const b = $('#agentsBtn'); if (b) b.click(); } }, 'Agent Runs Drawer'),
+    hasNativeOffline() ? h('button', { onclick: () => { moreMenu.hidden = true; try { window.CBMNative.offline(); } catch (e) {} } }, 'Offline AI') : null);
+  const moreBtn = h('button', { class: 'tab' + (inMore ? ' on' : ''), onclick: (e) => {
+    e.stopPropagation();
+    moreMenu.hidden = !moreMenu.hidden;
+  } }, '⋯ More');
+  const moreWrap = h('div', { class: 'nav-more' }, moreBtn, moreMenu);
+  document.addEventListener('click', () => { moreMenu.hidden = true; }, { once: true });
+
+  box.replaceChildren(...primary, moreWrap);
 }
 
 function afterPoll() {
@@ -1400,7 +1425,9 @@ function afterPoll() {
 function loadModules() {
   const names = (S.ws && S.ws.modules) || [];
   return Promise.all(names.map((n) => new Promise((done) => {
-    document.head.append(h('link', { rel: 'stylesheet', href: `/${n}.css` }));
+    if (!document.querySelector(`link[href="/${n}.css"]`)) {
+      document.head.append(h('link', { rel: 'stylesheet', href: `/${n}.css` }));
+    }
     const tag = h('script', { src: `/${n}.js` });
     tag.onload = done; tag.onerror = done;
     document.body.append(tag);
@@ -1450,4 +1477,4 @@ window.addEventListener('resize', () => {
 });
 wireSearch();
 if (window.CBMGlob) window.CBMGlob.onColor(() => { if (!S.route.m) render(); });
-(async () => { await poll(); await loadModules(); await onRoute(); S.sig = projSig(); afterPoll(); setInterval(poll, 3000); })();
+(async () => { await poll(); await loadModules(); if (!location.hash && Modes.office) location.hash = '#m=office'; await onRoute(); S.sig = projSig(); afterPoll(); setInterval(poll, 3000); })();

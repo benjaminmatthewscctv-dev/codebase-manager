@@ -2,10 +2,28 @@
   "roots": ["D:/"],
   "containers": ["D:/salavage"],
   "ignore_projects": ["7.1", "tools"],
-  "agent_concurrency": 4,
+  "ignore_dirs": ["workroom", "desk"],
+  "agent_concurrency": 32,
   "remote": {"enabled": true, "host": "tailscale", "port": 8766, "lan": true, "lan_port": 8768, "web": true, "web_port": 8769, "web_front_port": 8770},
   "dispatch": {
-    "local_model": "orcarouter/Qwen3.8-27B-Uncensored:latest",
-    "router": ["claude:haiku", "ollama:resident"]
+    "limits": {"total": 32, "local": 16, "claude": 12, "gemini": 10},
+    "world_max_builders": 16,
+    "local_model": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M",
+    "supervisor_model": "hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M",
+    "supervise_every": 5,
+    "router": ["ollama:hf.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED:Q4_K_M", "ollama:resident"],
+    "workroom_root": "workroom",
+    "desk_dir": "desk",
+    "gpu_primary": true,
+    "cpu_small_concurrent": true,
+    "cpu_threads": 12,
+    "hot_ram_cache": true,
+    "max_agent_flow": true,
+    "hot_ram_budget_gb": 24.0,
+    "vram_cohort_handoff": true,
+    "model_scout_enabled": true,
+    "model_scout_auto_pull": false,
+    "model_scout_share_with_agents": true,
+    "model_scout_hours": 12
   }
 }

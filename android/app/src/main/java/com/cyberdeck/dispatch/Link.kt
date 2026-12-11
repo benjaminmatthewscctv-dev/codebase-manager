@@ -228,6 +228,12 @@ object Link {
         ctx: Context, paired: Pairing, path: String, body: ByteArray, contentType: String, call: Api.Call? = null,
     ): Api.Reply = via(ctx, paired, call) { Api.postBytes(it, path, body, contentType, call = call) }
 
+    /** [Api.download] over the route in use. */
+    fun download(
+        ctx: Context, paired: Pairing, path: String, to: java.io.File, limit: Long,
+        call: Api.Call? = null, progress: ((Long) -> Unit)? = null,
+    ): Api.Reply = via(ctx, paired, call) { Api.download(it, path, to, limit, call = call, progress = progress) }
+
     private fun via(ctx: Context, paired: Pairing, call: Api.Call?, send: (Pairing) -> Api.Reply): Api.Reply {
         val app = ctx.applicationContext
         val need = synchronized(lock) { current == null || chosenFor != changes }

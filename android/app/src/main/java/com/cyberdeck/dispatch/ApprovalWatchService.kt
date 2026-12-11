@@ -22,7 +22,11 @@ import java.util.concurrent.TimeUnit
  * ended while the app was not on screen (what the persona said about it). A notification only opens the app on that
  * task; approving or denying is done there, where the plan and the requested scope can be read first.
  *
- * An administrator command waiting for a fingerprint gets an alert of its own, on its own channel. Tapping it opens
+ * A Windows program an agent asks to use, when the PC's dispatcher leaves that to you, gets an alert that opens
+ * Agents, Desk, where you answer.
+ *
+ * An administrator command waiting for a fingerprint gets an alert of its own, on its own channel (so does a
+ * request for control of the PC's desktop, which is allowed the same way). Tapping it opens
  * the consent screen (AdminActivity) for that request. It has no Allow button in the notification and never will:
  * the command has to be read on the consent screen, and allowed there with a fingerprint.
  *
@@ -64,6 +68,11 @@ class ApprovalWatchService : Service() {
             }
         )
         nm.createNotificationChannel(
+            NotificationChannel(CH_UPDATE, getString(R.string.channel_update), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = getString(R.string.channel_update_description)
+            }
+        )
+        nm.createNotificationChannel(
             NotificationChannel(CH_ADMIN, getString(R.string.channel_admin), NotificationManager.IMPORTANCE_HIGH).apply {
                 description = getString(R.string.channel_admin_description)
             }
@@ -94,10 +103,12 @@ class ApprovalWatchService : Service() {
                 it.scheduleWithFixedDelay({ pollSafely() }, 0, POLL_SECONDS, TimeUnit.SECONDS)
             }
         }
+        DispatchOfficeWidget.startLiveTicker(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
+        DispatchOfficeWidget.stopLiveTicker()
         poller?.shutdownNow()
         poller = null
         running = false
@@ -132,6 +143,8 @@ class ApprovalWatchService : Service() {
                 val state = reply.json() ?: return status(getString(R.string.watch_unreachable))
                 review(state)
                 answers(pairing, state)
+                updateReview(state)
+                DispatchOfficeWidget.refreshAll(this)
             }
             401 -> {
                 // The device was revoked on the PC. Say so once and stop asking.
@@ -180,16 +193,82 @@ class ApprovalWatchService : Service() {
         }
         if (alerted != waiting.keys) PairStore.setAlerted(this, waiting.keys)
         val admins = adminReview(admin)
+        val asks = askReview(ProgramAsk.waiting(state))
+        val tbPending = toolboxReview(state.optJSONObject("toolbox")?.optInt("pending") ?: 0)
         val parts = ArrayList<String>()
         if (waiting.isNotEmpty()) parts.add(resources.getQuantityString(R.plurals.watch_waiting, waiting.size, waiting.size))
         if (admins > 0) parts.add(resources.getQuantityString(R.plurals.watch_admin_waiting, admins, admins))
-        status(
-            when (parts.size) {
-                0 -> getString(R.string.watch_none)
-                1 -> parts[0]
-                else -> getString(R.string.watch_both, parts[0], parts[1])
-            }
-        )
+        if (asks > 0) parts.add(resources.getQuantityString(R.plurals.watch_ask_waiting, asks, asks))
+        if (tbPending > 0) parts.add("$tbPending tool approval(s) in Toolbox")
+        status(if (parts.isEmpty()) getString(R.string.watch_none) else parts.reduce { a, b -> getString(R.string.watch_both, a, b) })
+    }
+
+    private var lastToolboxPending = 0
+
+    private fun toolboxReview(pending: Int): Int {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (pending > 0 && pending != lastToolboxPending) {
+            val intent = Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .setAction(MainActivity.ACTION_OPEN_TOOLBOX)
+            val open = PendingIntent.getActivity(this, 7, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val body = getString(R.string.toolbox_alert_text)
+            val n = Notification.Builder(this, CH_APPROVALS)
+                .setSmallIcon(R.drawable.ic_stat_glob)
+                .setColor(getColor(R.color.accent))
+                .setContentTitle(getString(R.string.toolbox_alert_title))
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setTimeoutAfter(ADMIN_ALERT_MS)
+                .build()
+            nm.notify("toolbox", ID_ASK + 1, n)
+        } else if (pending == 0 && lastToolboxPending > 0) {
+            nm.cancel("toolbox", ID_ASK + 1)
+        }
+        lastToolboxPending = pending
+        return pending
+    }
+
+    /**
+     * Alert for each program an agent has started asking for since the last poll; withdraw alerts for requests no
+     * longer waiting (answered, or the five minutes ran out). -> how many are waiting.
+     */
+    private fun askReview(waiting: Set<String>?): Int {
+        if (waiting == null) return 0
+        val nm = getSystemService(NotificationManager::class.java)
+        val alerted = PairStore.askAlerted(this)
+        for (id in waiting) {
+            if (id !in alerted) nm.notify(id, ID_ASK, askAlert())
+        }
+        for (id in alerted) {
+            if (id !in waiting) nm.cancel(id, ID_ASK)
+        }
+        if (alerted != waiting) PairStore.setAskAlerted(this, waiting)
+        return waiting.size
+    }
+
+    /** Says that a program is asked for and opens Agents, Desk. Which one, and the answer, are there, never here. */
+    private fun askAlert(): Notification {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .setAction(MainActivity.ACTION_OPEN_DESK)
+        val open = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val body = getString(R.string.ask_alert_text)
+        return Notification.Builder(this, CH_APPROVALS)
+            .setSmallIcon(R.drawable.ic_stat_glob)
+            .setColor(getColor(R.color.accent))
+            .setContentTitle(getString(R.string.ask_alert_title))
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            // A request waits five minutes; no answer is a no. The alert goes by itself soon after.
+            .setTimeoutAfter(ADMIN_ALERT_MS)
+            .build()
     }
 
     /**
@@ -208,6 +287,40 @@ class ApprovalWatchService : Service() {
         }
         if (alerted != waiting) PairStore.setAdminAlerted(this, waiting)
         return waiting.size
+    }
+
+    /**
+     * One alert for each newer build the PC offers (its version is part of the state just read). The alert only opens
+     * the update screen; a build that is withdrawn, or installed, takes its alert away.
+     */
+    private fun updateReview(state: JSONObject) {
+        val offered = Update.offeredCode(state)
+        val nm = getSystemService(NotificationManager::class.java)
+        if (offered <= Update.installedCode(this)) {
+            nm.cancel(ID_UPDATE)
+            return
+        }
+        if (offered <= PairStore.updateAlerted(this)) return
+        PairStore.setUpdateAlerted(this, offered)
+        val name = Update.offeredName(state)
+        val open = PendingIntent.getActivity(
+            this, 0, UpdateActivity.intent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        nm.notify(
+            ID_UPDATE,
+            Notification.Builder(this, CH_UPDATE)
+                .setSmallIcon(R.drawable.ic_stat_glob)
+                .setColor(getColor(R.color.accent))
+                .setContentTitle(
+                    if (name.isEmpty()) getString(R.string.update_alert_title_plain) else getString(R.string.update_alert_title, name)
+                )
+                .setContentText(getString(R.string.update_alert_text))
+                .setStyle(Notification.BigTextStyle().bigText(getString(R.string.update_alert_text)))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     /**
@@ -352,6 +465,9 @@ class ApprovalWatchService : Service() {
         private const val ID_ANSWER = 4
         private const val ID_ADMIN = 5
         private const val CH_ADMIN = "admin"
+        private const val ID_UPDATE = 6
+        private const val ID_ASK = 7
+        private const val CH_UPDATE = "update"
         private const val ADMIN_ALERT_MS = 6 * 60_000L
         private const val MAX_ANSWERS = 3      // per poll; anything more is in the app
         private const val ACTION_STOP = "com.cyberdeck.dispatch.STOP_WATCH"

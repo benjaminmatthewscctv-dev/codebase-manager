@@ -233,7 +233,7 @@ _lan_state = {"listening": False, "error": None}
 _web_state = {"listening": False, "error": None}
 _funnel = {}                # port -> (when asked, the public address Funnel gives it)
 FUNNEL_PORT = 10000         # Funnel offers 443, 8443 and 10000; the first two are in use on this PC
-WEB_SCRIPT = r"D:\_migration\RUN-11-DISPATCH-WEB-FUNNEL.cmd"
+WEB_SCRIPT = config.script_path("RUN-11-DISPATCH-WEB-FUNNEL.cmd")
 
 
 def _tailscale(*args, timeout=8):
@@ -307,7 +307,7 @@ def lan_info(cfg):
     info = {"enabled": s["lan"], "port": s["lan_port"], "listening": _lan_state["listening"],
             "error": _lan_state["error"], "addresses": [a for a in [lan_bind()] if a] if s["lan"] else [],
             "cert_sha256": None,
-            "firewall": r"D:\_migration\RUN-10-DISPATCH-LAN-FIREWALL.cmd"}
+            "firewall": config.script_path("RUN-10-DISPATCH-LAN-FIREWALL.cmd")}
     if s["lan"]:
         try:
             info["cert_sha256"] = lan_cert()[2]

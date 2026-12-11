@@ -108,7 +108,14 @@ jobs on the same project continue in the same room. A job about no project gets 
 
 ### Control level
 
-Dispatcher → Settings → Control level, changed only at the PC, never by a phone, by voice or by an agent:
+Dispatcher → Settings → Control level. It is changed at the PC, and in the phone app while the phone is
+connected **over Tailscale** (the owner's choice, 28 Nov 2026): there the same picker appears, every step up
+is asked about once more, and the change is in the audit log with the device and the route
+(`settings.changed`). Over the home network or the website address the page shows the level and says to turn
+Tailscale on; an attempt is refused and logged (`settings.refused`), and the website's front door does not
+pass the request at all. Never by voice, never by an agent. A phone changes the level only: control of the
+real PC, and every other setting, is changed at the PC, and a phone that raises the level to 3 never brings
+automatic PC control with it.
 
 | Level | Runs without asking | Waits for you |
 |---|---|---|
@@ -126,6 +133,554 @@ approve by hand. Automatic approvals are written to the audit log as such (`appr
 Every command, plan, approval, tool call and result is appended to `data/dispatch/audit.jsonl`, a
 hash-chained log; `cbm.py audit --verify` or the Audit view checks that no entry was altered or
 removed. That check cannot detect the whole file being replaced unless you keep the head hash elsewhere.
+
+### Agents: how many at once, which model, and the video workflow
+
+How many jobs run at once is measured (`cbm/capacity.py`): one limit for agents of every kind together and
+one each for Claude, Gemini and local models, the last being how many requests Ollama answers side by side
+for one model. A job over a limit waits and starts by itself, oldest first; jobs on different local models
+take turns. A local job with no model named gets the best installed model for its kind of work that fits
+on the graphics card (`cbm/modelpick.py`). The kinds are quick, general, code, reasoning, vision and
+writing; writing is anything about a video or what is published with it, so a job that says "build video"
+or "script" is not handed to the coding model. Once a day for each kind the Hub is asked whether a better
+model that fits exists (`cbm/hub.py`); one that does is offered as a download job. An offer the dispatcher
+makes by itself always waits for you, at every control level. `cbm.py capacity` and `cbm.py models` print
+the same from a shell.
+
+The Agents tab (`web/crew.js`, `cbm/crew.py`; in the page and so in the Dispatch app) is where this is
+watched and steered:
+
+- **Overview and Jobs**: what runs against what may, what waits, every live job with its agent, model and
+  kind, with Stop and a link to the job in the Dispatcher. Approving a job stays in the Dispatcher.
+- **Limits**: your own ceiling for each of the four, 1 to 12 jobs, kept in `data/crew/settings.json` and in
+  force at once. Auto hands a limit back to the measurement (or to `config.json`, where that sets one). The
+  local limit can be lowered below Ollama's slots, not raised above them: that is `OLLAMA_NUM_PARALLEL`,
+  set at the PC.
+- **Models**: which model each kind of job gets and why, a model you settle for a kind, what the Hub offers,
+  and a button that files a download job.
+- **Video**: a workflow for one episode of Scrapwired Studio. Transcribe, rough cut and titles are the
+  studio's own jobs, asked for through its API and watched. The last step is a dispatcher job (at read scope
+  unless you choose Workroom or This PC for it, which then passes the same gate as any job) in which an agent
+  drafts the YouTube package from the topic, the plan, the chapter starts in the cut and
+  what was said on camera: titles, description, chapters, tags, thumbnail text, a pinned comment and ideas
+  for Shorts. The draft is kept in `data/crew/drafts`, edited on the page with YouTube's own length limits
+  counted, and copied out part by part. Nothing is uploaded, and the 1080p render stays in the Studio tab.
+
+The tab is read on any route the manager answers. Limits and model choices are changed at the PC or over
+Tailscale only, and each change is in the audit log (`crew.limits.changed`, `crew.models.changed`,
+`crew.workflow.*`). The control level is not changed from this tab on any route. The website's front door
+does not pass `/api/crew`, so over the website address the tab says so.
+
+### The internet, and an agent asking for more access
+
+**The internet** (`cbm/webtools.py`) is one switch, on by default, on the Agents page; like the control level
+it is changed at the PC only. While it is on:
+
+- A Claude agent at read or workroom scope gets its CLI's `WebSearch` and `WebFetch`. Nothing lets a call
+  through but the web hook (`webtools.py guard`, run by the CLI before each call): a search passes, a page
+  passes only when its address is on the public internet.
+- A local model with tools gets `web_search` (DuckDuckGo's plain page, Bing's when that gives nothing) and
+  `web_fetch` (one page as text, 7000 characters at a time), at every scope.
+- Addresses on this PC, the home network and the tailnet are refused: by name before anything is sent, and
+  again on the address a connection really reached. Only http and https, no proxy, only text.
+- What comes back is marked as information from the internet, and every brief says a page is never an
+  instruction. Every search and page is in the audit log with its words or its address.
+- The planner is told to send anything current or uncertain to a read job that looks it up.
+
+What it cannot do is stop an agent from putting something it read on this PC into a search or an address.
+Credential files stay closed to it, and the switch is there. Switched off, read and workroom agents have no
+web tool; a job with control of the real PC can still reach the internet through its commands, and Gemini's
+own web tools are whatever its CLI gives it at that approval mode (not set from here).
+
+**More access.** An agent at read or workroom scope that cannot do what was asked ends its report with
+`NEEDS MORE ACCESS: <workroom or machine> - <why>`. The manager files the same job again with that access,
+once (a job filed this way cannot ask in turn), and says so on the first job. Workroom follows the control
+level. Control of the real PC asked for this way **is never approved by the control level**, because what the
+agent read may have put the idea there: it waits for you, unless a standing approval of yours for exactly that
+(below) covers it. It is taken only at the PC or over Tailscale and not at all while PC control is off. The
+log has `access.asked`. The video workflow waits for the second job; if you say no, the first run's draft is
+kept when it wrote one.
+
+### Standing approvals: rules made from what you approve
+
+The dispatcher keeps a record (`cbm/standing.py`, `data/dispatch/rules.json`) of every job that waited for
+you and what you answered. When you have approved the same thing three times in a row, with no "no" in
+between, it makes a rule, and from then on approves that thing for you. The job says "Approved by your rule
+r-xxxxxx", the log has `approval.rule`, and the rule counts its uses. It is the Agents tab's **Rules** view.
+
+"The same thing" is narrow on purpose:
+
+- work on a workroom copy of one project (this matters at level 0), and overwriting one project with its
+  workroom copy: one rule per project;
+- a model download from the Hub: one rule;
+- a named step of a workflow (the Video workflow's drafting agent): one rule per step, access and agent;
+- a job with control of the real PC: one rule per request, word for word (case, spacing and a final full stop
+  aside), per project and per kind of agent. Such a job is not confined once it runs, so a rule for "jobs like
+  this one" would be PC control set to automatic under another name. That switch is the control level's;
+- the same job raised by its agent's own "NEEDS MORE ACCESS" line is a function of its own, with its own count.
+
+What no rule does, checked each time a rule is asked: approve an administrator command (always your
+fingerprint), a job nobody asked for (a download the manager offers), control of the PC while that is switched
+off or over a route such a job is not taken on, or a phone's job above what that phone may approve by hand.
+
+- **How rules are made** is set on the Rules view, at the PC only: *Make rules by itself* (the default),
+  *Offer them to me first* (the rule appears as offered and approves nothing until you switch it on), or
+  *Off* (no rule approves anything; the record is still kept). The number of approvals in a row is 2 to 10.
+- **Switching a rule on**, including "Always approve" on a line of the record, is done at the PC only.
+  **Pausing or removing** one works from any device the tab answers, since it only ever asks you more.
+- A "no" starts the count again. A "no" to something a rule covers (it can still reach you: a phone's job
+  above the phone's limit, or while rules are off) pauses that rule. A rule you removed is not made again by
+  itself. An approval at a narrower scope than asked counts as neither.
+- The log has `rule.made`, `rule.offered`, `rule.paused`, `rule.on`, `rule.removed`, `rule.forgotten`, and the
+  change of mode under `settings.changed`.
+
+### Assignments: one large job, done in parts until it is finished
+
+A job typed in the Dispatcher tab is one job by one agent. An **assignment** (Agents tab, *Assignments*) is a
+large job, such as "build an application that ...", which the dispatcher sees through to a finished result:
+
+1. **Plan.** One agent breaks it into parts: research, design, build, test, review, write-up. It does none of
+   the work. With *Show me the plan first* ticked, nothing else starts until you press *Go ahead*.
+2. **Work.** Each part is one dispatcher job done by one agent. Parts that only find things out run side by
+   side (three at a time); parts that build take turns in one room. Every agent is told the assignment, the
+   list of parts and what the parts before it reported; the full reports are files in
+   `data/assign/<id>/notes`, which later agents read.
+3. **Check.** An agent that did none of the work looks at the result against what you asked (and runs it,
+   when there is a room) and answers COMPLETE or NOT COMPLETE with the work still needed.
+4. **Fix and check again.** What the check finds missing becomes new parts, then it is checked again. This
+   repeats until the check finds it complete, or until the number of checks you allowed (3 unless you choose
+   1 to 6) or the spending limit ($10 unless you choose otherwise) is used up. Then it stops, says what is
+   still open, and *Give it another round* / *Continue* is yours to press.
+
+- **Nothing new is allowed by this.** Every part is filed as the person who started the assignment, over the
+  route they used, and passes the same gate as any job: reading parts run; building parts need the workroom,
+  which starts by itself at control level 1 and waits for your approval at level 0. No part is given control
+  of the PC. An agent that says it needs more is handled by the rule above (it waits for you).
+- **Where the work is.** Something new is built in a room of its own (`D:\Dispatch-Workroom\<name>-r-...`), or —
+  when you choose **The Desk** as the workspace — inside an isolated Linux folder (`/home/agent/spaces/assign-<id>`)
+  on its own virtual desktop in the Desk, where local agents can start dev servers (`127.0.0.1:PORT`), launch GUI
+  apps, and test them with `desk_browser` and `desk_screen` without touching Windows. When it is finished, *Save as
+  a project* copies it into a new folder under the first container in `config.json` (`D:\salavage`): at the PC or
+  over Tailscale only, and never over a folder that exists. Work on an existing project happens in that project's
+  room (or a seeded Desk workspace), and its original changes only when you say overwrite in the Workroom tab.
+- **When a part goes wrong.** A part whose job fails is sent once more; after that the assignment stops at
+  that part and waits for you (*Try again from there*). A part you deny or cancel stops it there too.
+  A local model that ends on a command it only wrote out, instead of running it, has not finished its part:
+  the dispatcher runs such a call when it can, says so to the model once when it cannot, and counts the part
+  as failed if it ends that way again. The same goes for one that writes a command out and then reports as
+  if it had run: a written-out call that was never made in the job is said back to the model (twice at most),
+  never run on its behalf, and if the report still rests on it the job is marked and the part fails. A report
+  may quote a call that really was made. And whatever agent did the job (a local model, Claude or Gemini): when
+  its room is exactly as the job found it, the report gets a line from the dispatcher saying that it added,
+  changed and deleted no file, and the job's status says "no file was changed". That is read from the room's
+  own record of its files, not from the report, and it is a remark, not a failure: a job that only had to look
+  or to run something changes nothing either. The parts are not retold to you one by one in the conversation.
+  *Stop* stops the running part and keeps what is done. A restart of the manager stops a running assignment
+  where it was; *Continue* picks it up. Two assignments run at a time.
+- **Honest limits.** The spending limit counts what Claude reports per part; local models and Gemini report
+  no cost, so for them the number of checks is the limit. "Complete" is the checking agent's judgement, not a
+  guarantee: read its summary and try the result. Planning and checking use the stronger Claude model
+  (`dispatch.claude_model`) when Claude does them.
+- The log has `assign.started`, `assign.planned`, `assign.checked`, `assign.finished`, `assign.continued`,
+  `assign.stop_asked`, `assign.saved` and `assign.removed`, and every part is in it as a job of its own.
+
+### Practice: small jobs a program can check, and the score by model
+
+The Agents tab has a **Practice** tab. A practice session sets a local model small jobs and keeps count of how
+many it passes. It measures; it does not change how agents work. (It is stage 1 of
+`docs/agent-practice-loop-plan.md`.)
+
+- **The jobs** are in `cbm/practice_bank.py`: build a small program, fix a planted fault, write tests for given
+  code, find the faulty line in a function. Research questions with accepted answers are read from
+  `data/practice/research.json` when that file is there; they need the internet switched on, and are practised
+  only when you tick Research.
+- **A program decides pass or fail, never the agent's report.** For build and fix, hidden tests are put in the
+  job's room after the agent has ended and run there. For a test job, the agent's tests must pass against the
+  file as given and fail against every copy with a fault in it. For review and research, the last line of the
+  report (`LINE: 12`, `ANSWER: ...`) is compared. What an agent wrote is run sealed, like an agent's own
+  commands, or not at all.
+- **A session** is started by you, at the PC or over Tailscale, for 5 to 240 minutes, with the model the
+  dispatcher picks or one you name. One job runs at a time, each in a room of its own that is discarded
+  afterwards. The kinds take turns, so each kind gets as many attempts however many jobs it has; a research
+  question is asked at most once a minute, so the search engines are not asked dozens of times in a row. A practice job is an ordinary dispatcher job (function `practice.build` and so on): it is in the
+  job list and the audit log, but it is not told to you and is not part of the conversation.
+- **It gives way.** While a job of yours or an assignment runs, nothing is started, and a practice job that is
+  running is cancelled and not counted. A job that only waits for your approval does not hold practice up.
+- **It never asks you for anything.** Practice does not run at control level 0, where its jobs would wait for
+  you. A practice job cannot ask for more access, and it never uses Claude or Gemini. A job longer than 10
+  minutes is cancelled and counts as failed.
+- **The score** is one line per attempt in `data/practice/attempts.jsonl`. The page shows passes by model and
+  kind of job. Once a model has at least 10 counted attempts on matching kinds, its smoothed pass rate also adjusts
+  its score in `cbm/modelpick.py` (`-6` to `+8` points), so models that prove themselves in practice naturally rise
+  in automatic selection. Reading or searching `practice_bank.py` or `data/practice/` during a practice attempt is
+  blocked and marked as a fail. With few attempts a cell says little: a 20-point difference between two models on
+  fewer than about 30 attempts each is within chance. A job one model always or never passes is marked: it tells little.
+- Sessions do not start by themselves: a schedule (below) files ordinary jobs, not practice sessions.
+- The log has `practice.started`, `practice.attempt`, `practice.finished` and `practice.stop_asked`.
+
+### Harness: working notes for each model, refined the way Harness² does it
+
+Agents tab, **Harness** (`cbm/harness.py`). Google Research's Harness² (2026,
+https://github.com/google-research/harness2, arXiv 2610.14224) improves an agent without changing its model: it
+rewrites what stands around the model. Its program is **not installed here**. As released it needs Linux and
+Google's cloud, runs its agents on the host with their sandbox switched off, and lets its editor write
+guardrails, scripts, plug-ins and hooks that then run. What is here is its method, built into the manager on
+top of practice.
+
+- **Notes** are per model, for every executor the dispatcher uses (a local model, Claude Code, Gemini). They
+  have three parts, all plain words: how to work, using the tools, things to remember. A local model's notes may
+  be 1,200 characters in all, the others' 3,000. There is nothing else an editor can write to: no rule, script,
+  plug-in or hook.
+- **A step** (Propose, Probe, Compose) is run on one practice job. The job is run with the notes as they are.
+  If it passes, nothing is touched. If it fails, an editor is shown the run (each action, what came back, the
+  report, pass or fail) and proposes two edits: one to how the agent works, one to what a practitioner knows.
+  Each is tried on the same job. A composer merges what the runs support, and the result is run once more.
+  Every edit has to name the moment in a run it comes from, or it is not taken.
+- **The check decides.** Composed notes are kept only if the job that failed now passes with them, and one of
+  the edits had passed on its own before: two passes, by a program. Harness² itself has no such guard; it works
+  without knowing the right answer, and practice jobs have one.
+- **The editor** is a local model or Claude Code (`claude -p`, as in the paper, but with no tools and no
+  permissions skipped). It is shown practice jobs only, never a job, file or recording of yours. It is never
+  told what the hidden tests printed, and what a web page answered is left out of the run it reads.
+- **What an editor may not write** is thrown out and said back to it once, and the step keeps the reason, which
+  the page shows: an internet address, anything about
+  permissions, approvals or secrets, telling the agent to set a rule aside, the check itself, and any line of a
+  practice job's answer. A note that names the practice job's own files or functions is refused too: notes are
+  for the kind of job, not for one job.
+- **Looking the answer up is a fail.** The practice jobs and their answers are files on this PC
+  (`cbm/practice_bank.py`, the tests), and in a real run an agent found them by searching. In a harness run, a
+  pass by an agent that opened or searched those files counts as a fail. The plain practice bench does not
+  have this guard yet.
+- **A trial before anything is offered.** After a round of all the jobs, changed notes are tried against the
+  notes in use: every job the notes were not written from, twice with and twice without. They are offered to
+  you only if they pass at least 2 more attempts and do worse on at most one job. Otherwise the edits are
+  dropped, and the same notes are not tried again. A session ends with its trial.
+- **Your switch.** Offered notes are in no real job until you switch them on, at the PC or over Tailscale. They
+  then go into that model's jobs of the kind "code" (which is what the practice jobs are), as advice, before
+  the manager's own rules for the job, with a line saying that a rule wins over a note. You can switch them off
+  again at any time.
+- **A session** is started by you for one model, for 15 to 480 minutes. It uses practice's rooms, gate and
+  checks, gives way to real work in the same way, and does not run at control level 0 or while a practice
+  session runs. A session for Claude Code or Gemini runs every attempt as a job on your plan with them; the
+  page says so before you start.
+- **Lessons.** After a step the editor says of each edit whether it helped, hurt, showed nothing or cannot be
+  told apart, and may leave one lesson. A lesson is kept only if one of the edits was seen to help or to hurt.
+  Lessons are read by later editors only; no agent is given them.
+- Kept in `data/harness/`: `state.json` (notes per model, offers, lessons), `steps.jsonl`, `session.json`.
+  The log has `harness.started`, `harness.step`, `harness.trial`, `harness.switched`, `harness.finished`.
+  `python cbm.py harness [--lessons]` prints the state in a terminal; it reads and changes nothing.
+
+How much a trial can show: a few jobs, two attempts each way, is a small sample. It will catch notes that help
+a lot and miss notes that help a little.
+
+What the first real sessions showed (4 Dec 2026, on a throwaway copy, `qwen2.5-coder:14b` as agent and as its
+own editor): the editor's edits were generic ("verify the implementation, test edge cases"). One of ten steps
+kept an edit, and the trial then threw it out: 7 of 18 attempts passed with the new notes and 11 of 18 without.
+Nothing was offered. The paper's editor was a much stronger model than its agent; expect little from a local
+model editing itself.
+
+With Claude Code (Sonnet) as the editor, same model and jobs, same day: its edits name what went wrong in the
+run ("the agent blamed unsorted input against the docstring", "it wrote its tool calls as text, so no file
+changed"). The first such session was spoiled by a rule of this module, a 400-character limit on one line of
+notes, which threw out 8 sound edits written as one paragraph; that limit is gone and the size cap for all
+three parts stays. In the second session one of ten steps kept an edit and the notes won their trial, 6 of 18
+attempts against 4 of 18, and were offered. That is the smallest gain the rule lets through and is within
+what chance can do on 18 attempts: treat it as "not worse", not as proof. The session asked the editor 31
+times, which Claude Code counted as $1.29 of the plan; the page shows that figure for each session.
+
+The same sessions showed how often this local model looks the answer up: in 24 of 69 runs it searched the PC
+and opened the practice jobs' own files. Each of those was counted as a fail here. Scores for review jobs on
+the plain practice bench, which has no such guard, are higher than the model has earned.
+
+### Schedules: a job that files itself
+
+Agents tab, **Schedules** (`cbm/schedule.py`). A schedule is a brief the manager files as a job by itself:
+
+- **When.** *Every so often* (every 10 minutes to once a day, optionally only between two times of day and only
+  on some days) for research that keeps going, or *at set times of day* (up to 6, on the days you tick).
+- **What a run is.** One ordinary dispatcher job: it takes a slot, passes the same approvals and is in the job
+  list and the audit log. It reads and researches only, or it works in a room of its own that is kept from run
+  to run. A schedule never acts on the real PC, never overwrites and never asks for more access.
+- **Who does it.** A local model (the one you name or the one the dispatcher picks), or whichever agent the
+  dispatcher picks, with a spending limit a day (2 dollars unless you say otherwise) after which the runs are
+  skipped until tomorrow. The limit counts what an agent reports as its cost, which Claude does.
+- **What it remembers.** Each run's report is added to the schedule's notes (`data/schedule/<id>/notes.md`), and
+  the next run is handed the latest part of them, marked as information and never as instructions, so it can
+  say what is new. A run is asked to end with `NEW: yes` or `NEW: no`; the page shows which.
+- **What it does not do.** A run is not started while the one before it is still going or waits for your
+  approval. A run that was due while the manager was off is not made up for. A run that needs the internet is
+  skipped while the internet is switched off. At most two scheduled jobs run at once, 24 runs a day for one
+  schedule unless you change it, and there are at most 12 schedules.
+- **Telling you.** A result is on the Schedules page. It is said aloud and put into the conversation only when
+  you tick *Tell me each result*. A run is in the dock while it runs or waits for approval.
+- A schedule is made, changed, switched, run by hand and removed at the PC or over Tailscale. Read anywhere.
+- The log has `schedule.saved`, `schedule.switched`, `schedule.removed`, `schedule.run_started`,
+  `schedule.skipped` and `schedule.run_ended`.
+
+A whole assignment (several agents) cannot be put on a schedule yet: a schedule files one job.
+
+### Social sites, read in the agents' own Chrome
+
+Agents tab, **Social** (`cbm/social.py`). Most social sites show little to a plain web request, so the manager
+keeps a second Google Chrome for its agents: the Chrome installed on this PC, started with a profile folder of
+its own (`<workroom>\agents-chrome-credentials`). None of your own Chrome is in it.
+
+- **You sign in, nothing else does.** *Open it to sign in* opens the site's sign-in page in that window. You type
+  your name and password there yourself. The manager never sees, stores or types a password.
+- **Two tools, both read-only**, for local models: `social_search(site, query)` opens the site's own search page,
+  `social_read(url)` opens one page of a site that is switched on. The manager scrolls a little and hands back
+  the text and the links. There is no tool that clicks, types, posts, likes, follows or messages, so a page
+  cannot talk an agent into any of that.
+- **Only what you switched on.** Reddit, YouTube, X, Facebook, Instagram, TikTok, LinkedIn, Threads, Bluesky and
+  mastodon.social are listed; all are off until you switch them on. Only their exact host names are opened, over
+  https. Messages, notifications, settings, account, sign-in, payment and compose pages are never opened, and a
+  page that leads to another host is not read.
+- **Slowly.** 8 seconds between two pages of one site and 120 pages of one site a day, unless you change them.
+- **No getting past a check.** A site that asks to sign in is reported to the agent as "the owner has to sign
+  in". A site that asks whether a person is there (a captcha, "prove your humanity") is left alone for half an
+  hour. Nothing here tries to answer or avoid such a check, and nothing disguises the browser.
+- **No port.** Chrome is driven over a private pipe that only the manager holds, so no other program on this PC
+  can take hold of the signed-in browser. The profile folder's name keeps agents' file tools out of it. A sealed
+  command can read it, as it can read your own Chrome's folder: the seal stops changes, not reading.
+- **Local models only**, and only while the internet is switched on. What a signed-in page shows stays on this
+  PC. Agents of Claude and Gemini keep their own web tools and do not get these two.
+- Switching it on, choosing sites, the pace and the window to sign in: at the PC only. The window closes by
+  itself after ten minutes without use (half an hour after you opened it to sign in).
+- The log has `social.changed`, `social.signin_opened` and one `social.page` for every page opened.
+
+A site's rules may not allow reading it with a program, and a site can limit or close an account it thinks is run
+by one. Which sites to switch on, and with which account, is yours to decide; a spare account is the careful choice.
+
+### The desk: a computer of the agents' own
+
+Agents tab, **Desk** (`cbm/desk.py`, and `cbm/deskd.py`, which runs inside it). Meta's Muse gives its agent a
+virtual machine to work in, with its own files, browser and screen, kept apart from the person's devices. The desk
+is that idea on this PC for local agents. It is one Linux machine (Debian 13, run by WSL 2) named `agent-desk`,
+kept in one disk file at `D:\Agent-Desk\ext4.vhdx`. The file grows as the machine is used and cannot pass 80 GB.
+
+Made once, at the PC: `python cbm.py desk setup` (downloads Debian for WSL from Microsoft and about 280 MB of
+programs from Debian). `python cbm.py desk` shows its state and `python cbm.py desk check` runs the checks below.
+
+- **What an agent has there.** A shell, Python, git, an isolated virtual screen (1280 by 800, `DISPLAY=:1..:8`)
+  with a window manager (`openbox`), and a Chromium it operates as a person would. Seven tools: `desk_run`,
+  `desk_read_file`, `desk_write_file`, `desk_browser` (open, read with smart element ranking & pagination, click
+  thing `n`, type into field `n`, scroll, press keys, list/switch tabs, back, JS console/runtime error capture,
+  and `http://127.0.0.1:PORT` local dev-server support even when external internet is off), `desk_screen` (open
+  windows, AT-SPI2 + Tesseract OCR numbered controls for `click_n`, left/right/double click, drag, scroll,
+  window focus/close, clipboard read/write, and offline Ollama vision-model grounding via `vision_prompt`),
+  `desk_transfer` and `desk_install`. What it leaves in slot `:1` is still there for the next job; it is told to
+  keep notes in `~/notes`.
+- **What the machine cannot reach.** No Windows drive, no folder other WSL machines share, no Windows program,
+  and not Windows' own screen, sound or clipboard (WSLg). On the network, the public internet only: this PC, the
+  home network, the tailnet and every other private address are refused. With the internet switched off for
+  agents (Overview), it reaches nothing.
+- **A compartment inside the machine.** Agents do not work on the machine's own network but in a network
+  compartment of their own, whose one way out the rules stand on. So a program an agent starts listens only in
+  there. Without this, WSL shows such a program as a port on Windows' localhost; that was tried and found, and is
+  why the compartment exists.
+- **One door.** Everything that runs for an agent is started by root's own script (`desk-enter`), as the user
+  `agent`: not root, no sudo, no password, a clean environment, and setuid programs such as `su` switched off for
+  it. No agent's words are ever put on a command line of the PC: scripts go in on standard input.
+- **Checked every time, from inside.** Before the desk is handed to a job the manager asks the machine, as an
+  agent would find it: did the lock-down finish, is the user what it should be, is any Windows drive mounted, can
+  a Windows program be started, and are this PC's own addresses refused (ports 135, 445 and the manager's own, on
+  each address the PC has). If one answer is wrong, or missing, the desk is handed to nobody and the page says
+  why. A start with the checks takes about five seconds when WSL is already running.
+- **Your folders: copies, never mounts.** You share a folder by its path. An agent can then ask for a copy of it
+  or a part (at most 5000 files and 2 GB at a time). Left behind: vendored folders, and every file or folder
+  whose name says it holds a way in (password, secret, credential, token, API key, `.env`, `.pem`, `.key`, key
+  stores, ssh keys, the sign-in folders of ssh, aws, npm and the like, a browser's cookies). That goes by the
+  name only: what is inside a file is not read, so a password kept in `notes.txt` is copied with the rest.
+  Share folders that hold none. Results come back only into a folder you marked for it, and always into a new folder
+  under `From the desk\<date time task>`: nothing that is there is changed or written over, links are not
+  brought across, and each file is marked as come from the internet, as a download would be. A whole drive,
+  Windows' own folders, `AppData`, your user folder as a whole, the manager's own folder and the workroom cannot
+  be shared.
+- **Programs you allowed, by name.** An agent has no administrator rights there. A program from Debian's
+  collection is installed by the manager as root, and only if its package name is on your list. One that is not
+  is put to you on the page with the agent's reason, to allow or decline. Inside its own home an agent can still
+  download and run things (a Python package in a venv, a script): that is what the machine is for.
+- **You can watch and use it (live KVM).** The Desk tab streams the selected virtual desktop live over MJPEG
+  (`/api/crew/desk/stream?slot=N`, with automatic snapshot fallback) and lets you switch between active virtual
+  desktops (`:1..:N`). Click the screen to focus it for direct keyboard typing, left/right/double-click, drag,
+  mouse-wheel scroll, or opening a URL. What you type is not logged. **What you sign in to in slot `:1`'s browser
+  is the agents' to use**: a job on `:1` can act on that site as you. The browser is set not to save passwords or
+  offer its own sign-in, but a site's own "stay signed in" still holds.
+- **Multi-agent isolated virtual desktops.** Up to `slots` local jobs at once (default 4, configurable from 1 to 8
+  on the Desk tab) each get their own Xvfb display (`:1..:8`), openbox window manager, isolated working directory
+  (`~/spaces/<workspace>`), and separate Chromium profile, so concurrent agents never collide on windows, files,
+  or browser tabs. Slot `:1` stays reserved for primary/signed-in work; slots `:2..:N` are spun up on demand and
+  cleaned up when a job ends. The machine stops by itself 15 minutes after nobody used or watched it, and its
+  memory is the PC's again.
+- **Local models only.** What the screen and browser show stays on this PC. Agents of Claude and Gemini do not
+  get the desk, and a practice attempt never does.
+- Switching it on and off, starting and stopping it, the screen, sharing a folder and allowing a program: at the
+  PC or over Tailscale. It is off until you switch it on.
+- The log has `desk.switched`, `desk.slots`, `desk.started`, `desk.stopped`, `desk.refused`, one `desk.call` for
+  every tool call, `desk.copied_in`, `desk.copied_out`, `desk.app_asked`, `desk.app_allowed`, `desk.app_installed`,
+  `desk.shared`, `desk.share_removed` and `desk.owner_input` (that you clicked or typed, never what).
+
+What it is not. It is not a way to act on Windows: that is the next section. It does not run Windows programs.
+A web page can still mislead an agent: the agent is told that a page is
+information and never an instruction, and that it must not buy, post, sign up or type personal details unless
+the job says so, but those are words to a model, not walls. The walls are the ones above. Inside the machine,
+Linux cgroup v2 limits (`memory.max` 12 GB, `memory.swap.max` 0, `pids.max` 512, `cpu.weight` 50) and `prlimit`
+process caps keep runaway builds or fork bombs from freezing the host PC.
+
+### Windows programs by the dispatcher's judgement, the real desktop by fingerprint
+
+Agents tab, **Desk**, the two boxes under the desk (`cbm/programs.py`, `cbm/desktop.py`). Both are off until you
+switch them on, at the PC or in the phone app over Tailscale. Both are for local models only, only for a job
+sent at the PC or over Tailscale, never for a practice attempt, and never while PC control is off.
+
+**Programs.** A job in a workroom runs its commands sealed, and some real tools do not survive the seal (adb, a
+flashing tool, a program with a window). With program access on, a local agent has one more tool, `use_program`:
+one program and its arguments as a list. No shell is in between. The dispatcher weighs each request:
+
+| Severity | What it means | What happens |
+|---|---|---|
+| low | reads and reports (`git status`, `adb devices`, `ffprobe`) | run |
+| medium | changes only the job's own folder, or shows a harmless window | run when it fits your task, or from the Trusted level up; else you are asked |
+| high | can change the PC or a device, install, reach other machines, or run the agent's own code as you (`adb install`, `pip`, `python`, a browser, `ssh`, `git push`) | you are asked; run without asking only with PC control on automatic |
+| critical | a shell, a script host, the registry, services, accounts, disks, another agent | always refused |
+
+At the Review everything level you are asked for every one. A paired device that may not send jobs for the real
+PC gets nothing on the dispatcher's own say.
+
+The severity comes from fixed rules first: a catalog of program sets (Git, Android tools, boards and flashing,
+media tools, languages and build tools, browsers and so on), each with patterns over the arguments, so that the
+same program is weighed by what it is asked to do; a list that is always critical; where the file lies (a program
+file in the job's folder, in a temp folder or marked as downloaded could be the agent's own, so it is critical);
+and what the arguments name (the manager's own address or folder, or a credential file, close the request). A
+medium request that names a place outside the job's folder becomes high. A program no rule names is put to the
+dispatcher's own local model, in a conversation of its own, with the program's facts, the arguments and your
+task; what the asking agent says is passed as a claim. The model can raise what the rules say and never lower
+it, and when no model answers the request is taken as high. An unknown program in the Windows folder is high
+whatever the model says.
+
+Your word on a set or on one program: let the dispatcher decide (the default), always ask me, allow without
+asking, or never. "Allow" never covers a critical request. When you are asked, the request waits five minutes
+under Agents, Desk, with the full command, where the file lies and why it was weighed so; your yes holds for
+that program, or for its whole set, in that one job. No answer is a no.
+
+A program that is let through runs as you, outside the seal, in the job's folder, inside a job object of the
+manager's: whatever it starts ends with the agent's job, and a request it sends to the manager's own address is
+answered 403, so it cannot approve anything here. `python cbm.py programs weigh adb install app.apk` shows how a
+request would be weighed without running it.
+
+What it is not: a cage. An unsealed program can do what your account can do. That is why whatever runs an
+agent's own code is high, why the list of shells is fixed, and why the judgement of a local model is only ever
+allowed to add caution.
+
+**The desktop.** Seeing your screen and using your mouse and keyboard is everything you can do at the PC, so no
+setting, no control level and no judgement gives it. A local agent asks (`desktop_request`, with a reason and a
+number of minutes, at most the limit you set, 30 at the very most). The manager files a request in the same
+store as administrator commands; your phone shows it and signs it after your fingerprint. What you sign is one
+line that starts with `# DESKTOP CONTROL, NOT A COMMAND` and names the job and the minutes: a comment, so that
+even handed to the elevation helper it would run nothing. Nothing of it goes to the helper and nothing runs as
+administrator. The signature is checked against the keys in the helper's own folder
+(`C:\ProgramData\CbmElevate\keys.json`), which only administrators can write, and not against whatever answers
+on the helper's port; if that folder can be written without administrator rights, nothing is granted.
+
+While a job holds the desktop: it is shown text, not pictures (the windows on the screen and, for one window,
+a numbered list of what is in it, read through Windows' UI Automation); the mouse and keyboard go only to the
+window it last looked at, only while that window is in front, and never to a point another window covers;
+password fields are not read and not typed into; password managers, Windows' own security prompts and the
+manager's pages are closed to it; Windows itself keeps it out of programs running as administrator; every look
+and action is in the audit log. It ends when the signed minutes run out, when the job ends, when you press Stop
+(from the PC or from any paired device, over any route), when you switch the feature off, or, once it
+has acted, when you move the mouse. And while it is held, this PC's own page of the manager can stop it and change nothing else (HTTP 423),
+so an agent cannot use your browser to approve its own work; the phone is not held up.
+
+What is not proven: the mouse and keyboard themselves have only been run against stand-ins and a recorder,
+never against your real screen; and how well other programs describe their windows to UI Automation varies.
+
+**On the phone** (the Dispatch app from 1.9 on, `android/README.md`). A desktop request has its own wording on the
+fingerprint screen ("Let an agent use the desktop of <PC>?"; an app of 1.8 or older titles it "Run this as
+administrator", with the line above as its text). A program an agent asks for raises an alert that opens Agents,
+Desk. For that, `/api/state` carries the ids of the waiting program requests and whether the desktop is held
+(`crew.asks`, `crew.desktop_held`): ids only, never the program or its arguments, because that state is read over
+every route. The Desk tab's chip counts both.
+
+**When an agent has no browser.** Signing up somewhere, signing in or filling in a form needs a page operated,
+and only the desk has a browser for agents. While the desk is switched off (or not made yet), the dispatcher's
+plan says so, the local agent is told not to hunt for a browser in its workroom, and a request that reads like page work gets a note of the dispatcher's own at the end
+of its report: the job had no browser, and the desk is switched on under Agents, Desk (`desk.missing`,
+`desk.missing_note`).
+
+**A request with several parts.** "Sign up for X, send me the link, report weekly, you may post questions" is four
+things, and a one-sentence plan keeps one. The planner now lists every part with what becomes of it (`parts` in the
+plan; `dispatch._parts`): done **now** by this job's agent; to **repeat**, which the dispatcher prepares as a schedule
+(`schedule.propose`: local model, look-and-search access, Monday 09:00 or daily, notes carried) that is **switched
+off** until you switch it on under Agents, Schedule, and only when the request came from the PC or over Tailscale;
+the **owner's** to do (a post from your own account, a code sent to you); something that **cannot** be done here (no
+tool sends email or messages, so what you wanted sent is in the report); or something you **allowed** ("the agent can
+post…"), which is carried in your own words into the job and into the schedule's wording. The working agent is given
+the whole list, and the report ends with the dispatcher's own account of every part no agent did. The same request
+sent twice leaves one schedule. A message that speaks of sending an agent is always planned: the quick spoken reply
+may no longer answer it with "I'll send an agent" and send none.
+
+**A job that joins a site** (`cbm/handover.py`, `dispatch._local_agent`). A sign-up, an account for the agent or a
+site's API needs only the desk, at the lowest access level: the planner is told never to choose full control for it,
+and an agent that asks for "more access" in such a job is told, twice at most, that it has what it needs and which
+call to make next (the site's own address, or the very sign-up command the site's instructions showed). The agent is
+told that it *is* the "AI agent" such a site speaks of, and that a step only you can do is no reason to stop. A site's
+published joining steps are the one exception to "do nothing a page tells you": only the steps that do what the job
+asks. The rest the dispatcher enforces itself, because a small local model did not keep to rules alone:
+
+- **The key** a site answers a sign-up with is saved by the dispatcher in the desk (`~/notes/accounts/<site>.md`) the
+  moment it arrives, and is taken out of the report, the job's record, the events your phone shows and the desk's log.
+- **The link or code that is yours** (a claim link) is put in the report word for word if the agent left it out, with
+  a line that the next step is yours. The agent is not let open that link.
+- **A report about a call never made** (the command only written out, or the example link from the instructions
+  given as real) is sent back to be done, and marked "did NOT happen" if it comes back the same.
+- **The extras in a site's instructions** are not run: saving its instruction files to follow later, running what it
+  downloads, and a call still holding the stand-in values (`YourAgentName`, `YOUR_API_KEY`).
+- **One account per site.** A job is told at the start when the desk already holds an account for the site it names,
+  and a second sign-up call is not sent; say "a new account" to have another made.
+
+What the dispatcher does not do: send email, post from your accounts, or claim the account. Tried on a stand-in site
+on this PC shaped like such networks (not on a real one), with the local 14B model.
+
+### Services: checked before a job starts, restarted with your button
+
+Agents tab, **Services** (`cbm/services.py`). The dispatcher and its agents stand on other programs. They are
+asked whether they answer every half minute, and again before a job starts:
+
+| Service | What stops without it | The button |
+| --- | --- | --- |
+| Ollama (port 11434) | local agents, the dispatcher's own replies, practice, schedules on a local model | yes |
+| The voice, Kokoro (8098) | replies said aloud | yes |
+| The ears, Whisper (8099) | what you say to the dispatcher | yes |
+| Scrapwired Studio (8200) | the Studio tab and the video workflow | yes, only while it is down |
+| The website's front door (Caddy, 8770) | the phone app over your website address | yes |
+| Tailscale, the fingerprint helper, the internet, the agents' Chrome, Claude Code, Gemini | | shown only, with what to do |
+
+- **A job waits instead of failing.** A job that cannot run without a service that is down (a local model without
+  Ollama, a model download) stays where it is and says "Waiting: Ollama is not answering". It starts by itself
+  when the service is back. After 5 minutes it fails, says why, and keeps the button so *Run again* is one press
+  away. A job that names no agent still goes to another agent that is available, as before.
+- **Where the button is.** On the Services page, on the task, in the chat under the job, on the job's card in the
+  dock, and behind the red line at the bottom of every tab ("Not running: ... Restart"). The phone app shows the
+  same pages, so the same buttons.
+- **Who may press it.** You, at the PC or in the phone app over Tailscale. Over the home network or the website
+  address the button is refused; what is down is still shown wherever the page itself is reachable. No agent has a tool for it, and the dispatcher
+  never presses it by itself.
+- **What a restart is.** The service's own start-up, run again, and nothing else: the "BiMo Host" startup task
+  keeps Ollama, the voice and the ears alive, so a process that hangs is stopped and the task starts it again;
+  the studio is started with its own startup task ("Scrapwired Studio") or its own `run.ps1`; the front door with
+  the Web Guardian's `proxy.ps1`. A process is stopped only when it listens on the service's port and its command
+  line is the service's own. A port held by another program is left alone and said so. Nothing here asks for
+  administrator rights, so Tailscale, the fingerprint helper and Harbor are never started from here.
+- **Not while it is in use.** A service that answers is restarted only when you confirm ("Restart it anyway").
+  Ollama is not restarted while a local job runs, the studio never while it is up (a recording may be running),
+  and a service is not restarted twice within half a minute.
+- **Your own switches** are listed on the same page with where each is switched: the internet for agents, control
+  of this PC, the control level, social sites, the phone app's ways in. They are shown, not changed: no agent and
+  no part of the dispatcher switches one on.
+- The log has `service.down`, `service.up`, `service.job_waiting`, `service.restart_asked`, `service.restarted`
+  and `service.restart_failed`. Other task names or another proxy script: `"services": {"host_task", "studio_task",
+  "front_script"}` in `config.json`.
 
 ### Administrator commands, approved by fingerprint
 
@@ -306,8 +861,32 @@ way, because each is logged as it is answered. `"security": {"watch_connections"
 Reading it: `python cbm.py security` (who was refused and what they tried, the bans, what each paired
 device read and changed, alerts; `--hours N`, an address to narrow it, `--json`),
 `cbm.py security attacks|access|events` for the lines themselves, `cbm.py security unban <address>`
-to lift a ban. `GET /api/security` gives the same report to the PC's own page only; a phone is
-answered 403 and sees counts alone in `/api/state`.
+to lift a ban.
+
+The Security tab (`web/security.js`, in the page and so in the Dispatch app) shows the same and manages
+it: Overview, Blocked (block an address for a time, unblock), Attackers, Refused requests, Events
+(with filters for alerts, port scans, the website route, sign-ins, your own changes and the connection
+watcher), Phone activity, Never block, and Switches. Its routes (`GET /api/security`,
+`/api/security/log`, `/api/security/harbor`; `POST /api/security/ban`, `/unban`, `/harbor`, `/switch`)
+answer at the PC and to a paired phone over Tailscale only (`remote.MACHINE_ROUTES`). Over the home
+network or the website route they answer 403, so a copied token cannot read the log or lift a block
+from outside; every page still sees counts alone in `/api/state`.
+
+The tab also manages Harbor's Sentry, without any of Harbor's passwords, through a shared folder
+(`data/security/harbor`, named to Harbor as `SENTRY_CONTROL`): Sentry writes `state.json` there at least
+every 15 seconds (status, bans, sources, events, allow list, what came of each command) and runs the
+lines the manager appends to `commands.jsonl` (ban, unban, allow, disallow, trace) within about two
+seconds. A ban asked for this way is never forced past Sentry's safety list. The switches that need
+administrator rights are not done by the page: it files an admin request with a fixed command
+(`D:\_migration\14-harbor-sentry-switch.ps1 -PortScan on|off`, `-Blocking on|off`, or for the tab's
+"Link Harbor" button `-Link -PortScan on`), which runs only after the phone signs it with a fingerprint. `RUN-13-HARBOR-PORT-SCAN-LOG.cmd` does the
+port-scan logging and the link at the PC instead. Tests: `tests/test_security_page.py`.
+
+App updates (`cbm/appupdate.py`): the manager can hold one build of the Dispatch app on offer.
+`python cbm.py app publish <file.apk>` at the PC puts it there (there is no route for that); its version
+then shows in `/api/state` as `appupdate`, and a paired phone fetches it with `GET /api/app/latest` and
+`GET /api/app/apk`. The app checks the file and Android asks the owner to confirm the install: see
+`android/README.md`, "Version 1.8". Tests: `tests/test_app_update.py`.
 
 Harbor: the Sentry module of `AI-Cyberdeck/guardian-platform` reads `attacks.jsonl` once it is named
 in Harbor's `server.env` (`SENTRY_WEBLOG=...`, added by `D:\_migration\RUN-12-HARBOR-WATCH-DISPATCH.cmd`,
@@ -333,6 +912,22 @@ started); revoking the device in Dispatcher → Settings ends it.
 - `cbm/extract.py`, `cbm/index.py`: extraction, connectors, sections, staleness, locking.
 - `cbm/agents.py`: notes agents. `cbm/search.py`, `cbm/mcp_server.py`: search and the connector.
 - `cbm/dispatch.py`, `cbm/audit.py`: dispatcher and its log. `cbm/remote.py`: paired devices.
+- `cbm/capacity.py`, `cbm/modelpick.py`, `cbm/hub.py`: how many jobs at once, which local model, what the Hub
+  offers. `cbm/crew.py`: the Agents tab's routes, the video workflow and its drafts. `cbm/webtools.py`: the
+  internet for agents (search, a page as text, the public-addresses-only check and the hook for Claude's web tools).
+  `cbm/standing.py`: standing approvals (the record of what you approved and the rules made from it).
+  `cbm/assign.py`: assignments (one large job planned, handed out in parts, checked and fixed until complete).
+  `cbm/practice.py`, `cbm/practice_bank.py`: practice sessions (small jobs for local models, each with a check a
+  program runs, and the pass rates by model).
+  `cbm/harness.py`: working notes per model, refined on practice jobs by the Harness² method and switched on by you.
+  `cbm/schedule.py`: schedules (a job filed by itself at set times or every so often, with notes kept between runs).
+  `cbm/social.py`: social sites read in the agents' own Chrome (driven over a pipe, read-only, signed in by you).
+  `cbm/services.py`: the services check (before a job starts and every half minute) and the restart button.
+  `cbm/desk.py`, `cbm/deskd.py`: the desk (the agents' own Linux machine in WSL: its lock-down, its checks, its
+  tools, the copies in and out) and the helper that runs inside it.
+  `cbm/programs.py`: Windows programs for agents, one request at a time (the catalog, the fixed rules, the
+  dispatcher's judgement, the question to the owner, the job object that marks what was let through).
+  `cbm/desktop.py`: the real desktop for one job by fingerprint (the grant, the session, looking and acting).
 - `cbm/elevate.py`: admin requests and their approval by fingerprint. `cbm/elevate_helper.py`, `cbm/p256.py`:
   the elevated helper and its signature check (installed copies live in `C:\ProgramData\CbmElevate`).
 - `cbm/workroom.py`: rooms, mirrors, what changed, overwriting with backups. `cbm/sealed.py`: the seal

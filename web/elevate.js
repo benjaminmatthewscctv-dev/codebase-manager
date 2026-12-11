@@ -127,7 +127,9 @@
     const command = String(pick('command')), exp = s && isNum(s.exp) ? s.exp : r && isNum(r.exp) ? r.exp : null;
     const cd = countdown(exp, c.now), state = r ? text(r.state) : '';
     const variant = promptVariant({ state: state || 'waiting', expired: cd.expired, unreadable: !!r && !s, bridge: !!c.bridge, phone: c.phone, ready: c.ready, why: c.why });
-    return { rid: text(p.request) || (r ? text(r.id) : ''), known: !!r, state, command, differs: !!(s && planned && planned !== s.command),
+    const grant = isGrant({ kind: r && r.kind, command });
+    if (grant && variant.kind === 'fingerprint' && !variant.nokey) variant.text = GRANT_READ;
+    return { grant, rid: text(p.request) || (r ? text(r.id) : ''), known: !!r, state, command, differs: !!(s && planned && planned !== s.command),
       reason: String(pick('reason')), cwd: String(pick('cwd')), host: s && s.host ? String(s.host) : r && r.host ? String(r.host) : '',
       exp, left: cd.left, expired: variant.kind === 'expired', variant };
   }
@@ -154,10 +156,16 @@
       plan: { scope: 'admin', executor: 'helper', model: 'admin', target: 'this PC, as administrator', command: text(s.command), reason: text(s.reason), cwd: text(s.cwd),
         request: req.id, summary: '' } };
   }
+  // A request that is a grant, not a command: an agent asking for this PC's real desktop (cbm/desktop.py). Its
+  // "command" is the one line you read and sign; nothing is run.
+  const isGrant = (req) => !!req && (req.kind === 'desktop' || /^# DESKTOP CONTROL/.test(text(req.command)));
+  const GRANT_READ = 'This is not a command. Approving gives an agent this PC\'s screen, mouse and keyboard for the time written below. Approve it only if you want that now.';
   // What became of a request, in a sentence.
   function outcomeLine(req) {
     const r = req || {}, ok = approvedLine(r.key, r.approved_by), exit = r.result && isNum(r.result.exit) ? r.result.exit : isNum(r.exit) ? r.exit : null;
     if (r.state === 'waiting') return 'Waiting for your fingerprint on your phone.';
+    if (isGrant(r) && r.state === 'done') return (ok ? ok + '. ' : '') + 'The desktop was given to that job for the time written in the request.';
+    if (isGrant(r) && r.state === 'expired') return 'Nobody approved it in time, so the desktop was not given.';
     if (r.state === 'running') return (ok ? ok + '. ' : '') + 'The command is running now.';
     if (r.state === 'done') return (ok ? ok + '. ' : '') + 'The command ran and finished' + (exit != null ? ` (exit code ${exit}).` : '.');
     if (r.state === 'failed') return (ok ? ok + '. ' : '') + (sentence(r.error) || 'The command failed.');
@@ -172,6 +180,12 @@
   function toastFor(prev, req) {
     const r = req || {};
     if (!prev || prev === r.state) return '';
+    if (isGrant(r)) {
+      if (prev !== 'waiting') return '';
+      return r.state === 'done' ? 'Approved with your fingerprint. The agent has this PC\'s desktop for the time you signed.'
+        : r.state === 'denied' ? 'Desktop control was not allowed. Nothing was given.'
+          : r.state === 'expired' ? 'The request for the desktop expired. Nothing was given.' : '';
+    }
     const failed = 'The administrator command failed' + (r.error ? ': ' + r.error : '') + '.';
     if (prev === 'waiting') {
       if (r.state === 'running') return 'Approved with your fingerprint. The administrator command is running.';

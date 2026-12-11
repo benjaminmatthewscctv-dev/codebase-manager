@@ -113,7 +113,16 @@
     return rows;
   }
   // Does a change of the control level, or of PC control, need a second look before it is saved?
-  const levelNeedsConfirm = (from, to) => to === 3 && from !== 3;
+  // At the PC only level 3 is asked about once more; from a phone every step up is (remote: true).
+  const levelNeedsConfirm = (from, to, remote) => (to === 3 && from !== 3) || (!!remote && Number.isInteger(from) && to > from);
+  // What stepping up to a level means, for the question asked before it is saved.
+  const LEVEL_ASK = {
+    1: 'Work in the workroom then runs without asking you first: agents change copies and test them sealed. Overwriting an original still waits for you.',
+    2: 'Overwriting an original with its workroom copy then runs without asking you first. Every replaced file is backed up.',
+    3: 'Everything is then approved automatically: work in the workroom and overwriting your originals both run without asking you first.',
+  };
+  // Whether this page may change the level: at the PC always; on a phone when the PC says the route allows it.
+  const levelEditable = (isRemote, settings) => !isRemote || !!(settings && settings.level_can_change === true);
   const pcNeedsConfirm = (from, to) => to === 'auto' && from !== 'auto';
 
   /* ---- the consent prompt: one waiting task at a time, the one that has waited longest first */
@@ -181,9 +190,20 @@
 
   const DOCK_KEEP = 600; // seconds a finished task stays in the dock
   function dockTasks(tasks, now) {
-    const keep = (tasks || []).filter((t) => t && t.id && (stateInfo(t.state).active || now - (t.updated || 0) <= DOCK_KEEP));
+    // a practice job (practice.py) is the manager's own exercise: it is in the job list, never in the dock
+    // a schedule's run (schedule.py) is in the dock while it runs or waits for approval; once over it is on the Schedules page
+    const keep = (tasks || []).filter((t) => t && t.id && !t.practice
+      && (stateInfo(t.state).active || (!t.schedule && now - (t.updated || 0) <= DOCK_KEEP)));
     const first = (t) => (t.state === 'needs_approval' ? 0 : 1);
     return keep.map((t, i) => [t, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map((x) => x[0]);
+  }
+
+  // What the dock says when something the features stand on is down (cbm/services.py); '' when all is well.
+  function downNote(services) {
+    const down = (services || []).filter((s) => s && s.name);
+    if (!down.length) return '';
+    const busy = down.every((s) => s.state === 'restarting');
+    return (busy ? 'Restarting: ' : 'Not running: ') + down.map((s) => s.name).join(', ') + (busy ? '' : ' · Restart');
   }
 
   const pad = (n) => String(n).padStart(2, '0');
@@ -549,13 +569,14 @@
     const direct = isDirect(plan), result = t.result ? String(t.result) : '';
     const facts = direct ? '' : taskFacts(t).join(' · ');
     x.direct = direct;
+    x.service = t.service && t.service.key ? t.service : null; // the service this job waits for, or failed for want of
     x.admin = isAdmin(plan); // its result is a command's output, shown as it was printed
     // The room an agent worked in, once the task has ended: its changes can be reviewed and copied to the original from there.
     x.room = t.room && t.room.id && !stateInfo(state).active ? t.room : null;
     // The persona's own lines: what it said when it put an agent on the job, and the face that goes with what it says now.
     x.say = t.say ? String(t.say) : '';
     x.mood = lineMood(t);
-    if (state === 'planning') x.live = PLANNING_LINE;
+    if (state === 'planning') x.live = x.service && status ? status : PLANNING_LINE; // held for a service: it says which
     else if (state === 'needs_approval') { if (t.plan) x.ask = true; else x.live = 'Your approval is needed. Loading the details…'; }
     else if (state === 'queued' || state === 'running') { x.live = status || (state === 'queued' ? 'Waiting to start…' : 'Working…'); x.activity = true; }
     else if (state === 'done') {
@@ -748,8 +769,8 @@
   }
 
   const pure = { STATES, stateInfo, stateClass, SCOPE_ORDER, SCOPE_NAME, scopeRank, scopeName, oldScope, scopePhrase, folderName, narrowerScopes, approvalChoices,
-    LEVEL_NAMES, PC_LABEL, levelInfo, levelChip, autoLines, levelNeedsConfirm, pcNeedsConfirm, consentQueue, consentPick, consentTone, consentTitle, askedBy,
-    consentView, byManager, rerunScopes, grantText, fingerprintBy, isAdmin, dockTasks, clock, stamp, duration,
+    LEVEL_NAMES, PC_LABEL, levelInfo, levelChip, autoLines, levelNeedsConfirm, pcNeedsConfirm, LEVEL_ASK, levelEditable, consentQueue, consentPick, consentTone, consentTitle, askedBy,
+    consentView, byManager, rerunScopes, grantText, fingerprintBy, isAdmin, dockTasks, downNote, clock, stamp, duration,
     money, truncate, actorText, summariseEvents, eventKey, summaryOf, mergeTasks, speechFor, transitions, pickMime, baseMime, srAction, micError,
     rms, silenceTracker, modelOptions, auditEntry, valueText, dataLines, auditText, needsRefresh, chatStale, taskFacts, when, clip, atBottom,
     avatarState, planSentence, chatTask, exchangeOf, chatOrder, PLANNING_LINE, stickAfter,
@@ -789,7 +810,9 @@
     sending: false, sendErr: '', act: '', actId: '', actErr: '', confirmMachine: '', rerunScope: '', promptOpen: false,
     chat: { known: [], shown: [], full: new Map(), created: new Map(), busy: new Set(), queue: [], err: new Map(), rows: new Map(), open: new Set(),
       wide: new Set(), listed: false, listBusy: false, listAt: 0, stick: true, top: 0, timer: 0, stage: null, stageBad: false, jump: '',
-      mood: '', moodTimer: 0, moodTalking: false },
+      mood: '', moodTimer: 0, moodTalking: false,
+      sessionSince: (() => { try { return Number(W.localStorage && W.localStorage.getItem('dp_session_since') || 0); } catch (e) { return 0; } })(),
+      sessionMode: 'current', focusTask: '', sessOpen: false },
     feedKeys: [], feedTask: '', feedStick: true, prev: null, dockRow: null, dockNote: null, dockItems: new Map(), pop: null,
     focus: null, scroll: 0, wantDetail: false, scopeWant: null, scopeBusy: false, serverAt: 0,
     audit: { map: new Map(), head: null, task: null, type: '', busy: false, err: '', token: 0, loaded: false, exhausted: false, capped: false,
@@ -1278,6 +1301,7 @@
     const exec = chosenExecutor(), model = exec === 'auto' ? '' : chosenModel(exec);
     const body = { text, source, executor: exec };
     if (model) body.model = model;
+    if (st.lane && st.lane !== 'auto') body.lane = st.lane;
     if (source === 'voice' && heard && heard.text) { body.heard = heard.text; if (heard.clip) body.clip = heard.clip; }
     return body;
   }
@@ -1292,6 +1316,7 @@
       if (!el.text.value.trim() || body.heard) dropVoice(el); // the recording went with this message, not with the next
       voice.interim = ''; voice.note = '';
       st.sending = false;
+      if (st.chat.sessionMode === 'task') { st.chat.sessionMode = 'current'; st.chat.focusTask = ''; }
       sent(task);
     } catch (e) {
       st.sending = false; st.sendErr = 'The dispatcher did not take the task: ' + e.message;
@@ -1433,6 +1458,21 @@
     return act('deny', '/api/elevate/deny', { id }, (r) => { st.consent.decided.set(id, Date.now()); lib.keep(r); });
   };
   const cancel = (t) => act('cancel', '/api/dispatch/cancel', { id: t.id }, keepTask);
+  // A service a job waits for is started again from the job itself: one fixed recipe on the PC (cbm/services.py),
+  // taken at the PC or over Tailscale. The job starts by itself when the service answers.
+  async function restartService(svc) {
+    if (st.svcBusy) return;
+    st.svcBusy = svc.key;
+    if (st.root) paintTask();
+    try {
+      await CBM.api('/api/crew/services/restart', { key: svc.key });
+      CBM.toast('Restarting ' + svc.name + '. A job that waits for it starts when it is back.');
+    } catch (e) { CBM.toast(/\b404\b|not found/i.test(e.message) ? 'A service is restarted at the PC or with Tailscale on.' : e.message); }
+    st.svcBusy = '';
+    if (st.root) { paintTask(); scheduleFast(); }
+  }
+  const serviceButton = (svc) => h('button', { type: 'button', class: 'primary', 'data-k': 'service', disabled: !!st.svcBusy,
+    text: st.svcBusy === svc.key ? 'Restarting…' : 'Restart ' + svc.name, onclick: (e) => { e.stopPropagation(); restartService(svc); } });
   const rerun = (t, scope = st.rerunScope) => act('rerun', '/api/dispatch/rerun', scope ? { id: t.id, scope } : { id: t.id }, sent);
   const errBox = (t) => (st.actErr && st.actId === t.id ? h('div', { class: 'err', role: 'alert', text: 'That did not work: ' + st.actErr }) : null);
 
@@ -1923,31 +1963,6 @@
 
   function closeTask() { go(st.view, ''); reveal(st.root); }
   function altContent() {
-    if (st.view === 'audit') {
-      return [h('h2', { text: 'About the audit log' }),
-        h('p', { text: 'The dispatcher writes each step of handling a request to this log as it happens. Select an entry to see everything recorded with it.' }),
-        h('p', { text: 'Verify integrity re-checks the whole log. A pass shows that no entry was altered or removed since it was written.' }),
-        h('p', { class: 'sub', text: 'A pass cannot show that the whole file was not swapped for a different one. To be able to tell, copy the head hash and the number of entries somewhere outside this PC after a check, and compare them later.' })];
-    }
-    if (st.view === 'settings') {
-      return [h('h2', { text: 'About the control level' }),
-        h('p', { text: 'The control level sets how much the Dispatcher may do without asking you. At every level, reading and answering runs on its own, and whatever waits is put to you as a prompt on the screen.' }),
-        h('p', { class: 'sub', text: 'Control of this PC is separate: it lets an agent act on the real PC instead of a copy. "Ask me each time" is available at every level; "Automatic" is available at level 3.' }),
-        h('h2', { text: 'About remote use' }),
-        h('p', { text: 'A paired phone sees this same dashboard over Tailscale. It can send tasks, watch them and approve them, up to the scope you allow here.' }),
-        h('p', { class: 'sub', text: 'Pairing and revoking are done only at the PC, and so is changing the control level. "Voice on this device" is kept on each device.' }),
-        h('h2', { text: 'About administrator commands' }),
-        h('p', { text: 'Some things need administrator rights on this PC. Such a command is never run on trust: it is shown to you, and the PC runs it once, exactly as shown, only after your phone has signed it with a key that your fingerprint unlocks.' }),
-        h('p', { class: 'sub', text: 'The key stays inside your phone and is enrolled at the PC by hand. This page holds no key: it can show a command and refuse it, never approve it.' }),
-        h('h2', { text: 'About the persona' }),
-        h('p', { text: `${pname()} is the character that answers you: it talks with you itself, and puts an agent on the job when work is needed. You give it its name and its personality, and it remembers what it learns about you as you talk.` }),
-        h('p', { text: 'Rating what it says is how you teach it. "Good" keeps a reply as an example of what you want. "Not like that" lets you write what it should have said, and a rule for it to follow from now on.' }),
-        h('p', { class: 'sub', text: 'The persona pack holds the character, what it knows about you, its rules and the conversations it can learn from, so that the same character can be given to BiMo.' }),
-        h('h2', { text: 'About voice learning' }),
-        h('p', { text: 'The dispatcher hears you and speaks with the same engines BMO uses, and both run on this PC. While "Learn from my voice" is on, what you say into the microphone here is kept with the words that were recognised.' }),
-        h('p', { text: 'Checking those words is how you teach it: play a recording, fix the words if they are wrong, and press Enter. The bundle for BMO holds the recordings, their words and what was measured about how you speak.' }),
-        h('p', { class: 'sub', text: 'Recordings stay on this PC. They are never sent to an online service.' })];
-    }
     if (st.sel) {
       if (st.taskErr) {
         return [h('h2', { text: 'Task ' + st.sel }), h('div', { class: 'err', text: 'Could not load this task: ' + st.taskErr }),
@@ -1956,24 +1971,7 @@
       }
       return [h('div', { class: 'sub', text: 'Loading task…' })];
     }
-    if (st.view === 'workroom') {
-      return [h('h2', { text: 'About the workroom' }),
-        h('p', { text: 'A job that changes files does not touch your project. It gets a room: a copy of the project in the workroom\'s folder. The agent changes the copy, and the commands it runs are sealed in that room: they can read what they need and write nowhere else.' }),
-        h('p', { text: 'Open a room to see what changed in it, file by file, with the lines that were added and removed. A file you do not want changed can be put back as the original has it.' }),
-        h('p', {}, h('b', { text: 'Overwrite the original' }), ' copies the room\'s changed files over your project. It always asks first and shows every file. Each file it replaces is backed up before it is replaced.'),
-        h('p', { class: 'sub', text: 'A conflict is a file that changed in the original after the copy was made. An overwrite leaves it alone until you say which version to keep. Files deleted in a room stay in the original.' })];
-    }
-    return [h('h2', { text: 'How the Dispatcher works' }),
-      h('p', { text: 'Say or type what you want done. The dispatcher plans the task, picks a project and who runs it, and works out how far the job needs to reach.' }),
-      h('p', { text: 'There are four reaches, smallest first:' }),
-      h('ul', { class: 'list' },
-        h('li', {}, h('b', { text: 'Read only: ' }), 'look and answer. This never asks.'),
-        h('li', {}, h('b', { text: 'Workroom: ' }), 'an agent works on a copy of the project in a room of its own and runs commands sealed there. The original is never touched.'),
-        h('li', {}, h('b', { text: 'Overwrite an original: ' }), 'copy what changed in a room back over the original. Every replaced file is backed up first.'),
-        h('li', {}, h('b', { text: 'Control of this PC: ' }), 'an agent acts on the real PC. This is off unless you switch it on.')),
-      h('p', { text: 'The control level, in Settings, decides which of these run on their own and which wait for you. When one waits, a prompt asks you on the screen: nothing is ever allowed by voice.' }),
-      h('p', {}, h('b', { text: 'An administrator command ' }), 'stands apart from these: one command run with administrator rights on this PC. It always waits, and it is approved only in the Dispatch app on your phone, with your fingerprint.'),
-      h('p', { class: 'sub', text: 'Progress shows here and in the strip at the bottom of every tab. Every step is written to the audit log.' })];
+    return [];
   }
 
   // who: the name to put on the line when it was not the agent that spoke but the persona, acknowledging the task.
@@ -2003,6 +2001,8 @@
 
   function renderDetail() {
     const el = st.el, t = taskView() && st.task && st.task.id === st.sel ? st.task : null;
+    const host = st.side && st.side.parentElement;
+    if (host && host.id === 'detail') host.classList.toggle('dp-empty', !t && !st.sel);
     show(el.dTask, !!t); show(el.dAlt, !t);
     if (!t) return fill(el.dAlt, JSON.stringify([taskView() ? 'tasks' : st.view, taskView() ? st.sel : '', st.taskErr, st.view === 'settings' ? pname() : '']), altContent);
     const info = stateInfo(t.state), p = t.plan, need = t.state === 'needs_approval', busy = !!st.act;
@@ -2076,8 +2076,9 @@
     if (st.rerunScope && !scopes.includes(st.rerunScope)) st.rerunScope = '';
     // Whether the level lets the chosen scope start by itself: said under the picker, so "Run again" holds no surprise.
     const lv = levelNow(), runsAlone = st.rerunScope === 'read' || (st.rerunScope === 'workroom' && lv != null && lv >= 1) || (st.rerunScope === 'machine' && pcNow() === 'auto');
-    fill(el.dActions, JSON.stringify([t.id, t.state, st.act, need || st.actId !== t.id ? '' : st.actErr, st.rerunScope, direct, copies, scopes, runsAlone, adm]), () => {
+    fill(el.dActions, JSON.stringify([t.id, t.state, st.act, need || st.actId !== t.id ? '' : st.actErr, st.rerunScope, direct, copies, scopes, runsAlone, adm, t.service ? t.service.key : '', st.svcBusy || '']), () => {
       const out = [];
+      if (t.service && t.service.can_restart) out.push(serviceButton(t.service));
       if (['planning', 'queued', 'running'].includes(t.state)) {
         out.push(h('button', { type: 'button', disabled: busy, text: st.act === 'cancel' ? 'Cancelling…' : 'Cancel task', onclick: () => cancel(t) }));
       }
@@ -2468,6 +2469,8 @@
       h('div', { class: 'dp-gel dp-gel-ai dp-gel-live' },
         h('div', { class: 'dp-liverow' }, h('span', { class: 'dp-dots', 'aria-hidden': 'true' }, h('i', {}), h('i', {}), h('i', {})), r.liveText),
         r.toggle, r.feed));
+    r.svc = h('div', { class: 'dp-slot' });
+    r.live.lastChild.appendChild(r.svc);
     r.end = h('div', { class: 'dp-slot' });
     r.rate = h('div', { class: 'dp-rate dp-hide' });
     r.note = h('div', { class: 'dp-turnnote dp-hide' });
@@ -2499,11 +2502,13 @@
       r.toggle.textContent = open ? 'Hide activity' : 'Show activity';
       r.toggle.setAttribute('aria-expanded', String(open));
       if (open) feedInto(r.feed, r, t);
+      const sv = x.service && x.service.can_restart ? x.service : null;
+      fill(r.svc, JSON.stringify([sv ? sv.key : '', st.svcBusy || '']), () => (sv ? [h('div', { class: 'dp-btnrow' }, serviceButton(sv))] : []));
     }
 
     const e = x.end;
     const okBy = e && x.admin && t.grant ? 'Approved ' + grantText(t.grant) + '.' : '';
-    fill(r.end, JSON.stringify(e ? [e, x.avatar, ch.wide.has(id), st.actId === id ? [st.act, st.actErr] : !!st.act, x.room ? roomSig(t) : 0, okBy] : 0), () => {
+    fill(r.end, JSON.stringify(e ? [e, x.avatar, ch.wide.has(id), st.actId === id ? [st.act, st.actErr] : !!st.act, x.room ? roomSig(t) : 0, okBy, x.service ? x.service.key : '', st.svcBusy || ''] : 0), () => {
       if (!e) return [];
       const wide = ch.wide.has(id), folded = clip(e.text, RESULT_CHARS, RESULT_LINES), kids = [];
       if (e.note) kids.push(h('div', { class: 'dp-endnote', text: e.note }));
@@ -2525,7 +2530,7 @@
       if (e.facts) kids.push(h('div', { class: 'dp-turnmeta', text: e.facts }));
       if (x.room) { const room = roomNodes(t); if (room.length) kids.push(h('div', { class: 'dp-turnroom' }, ...room)); }
       if (e.rerun) {
-        kids.push(h('div', { class: 'dp-btnrow' }, h('button', { type: 'button', disabled: !!st.act,
+        kids.push(h('div', { class: 'dp-btnrow' }, x.service && x.service.can_restart ? serviceButton(x.service) : null, h('button', { type: 'button', disabled: !!st.act,
           // the scope picker belongs to the selected task's panel, so it applies only to that task
           text: st.act === 'rerun' && st.actId === id ? (x.admin ? 'Asking…' : 'Starting…') : x.admin ? 'Ask again' : 'Run again', onclick: () => rerun(t, x.admin ? '' : st.sel === id ? st.rerunScope : '') })));
         const err = errBox(t);
@@ -2544,14 +2549,98 @@
     r.note.textContent = bad ? 'Could not load the details of this task: ' + bad.text : '';
     show(r.note, !!bad);
   }
+  async function startNewSession() {
+    const ch = st.chat;
+    let since = Date.now() / 1000;
+    try {
+      const r = await CBM.api('/api/dispatch/new_session', {});
+      if (r && r.since) since = r.since;
+    } catch (e) {
+      try { takePersona(await CBM.api('/api/persona/thread', {})); } catch (e2) { /* persona may be off */ }
+    }
+    ch.sessionSince = since;
+    try { if (W.localStorage) W.localStorage.setItem('dp_session_since', String(since)); } catch (e) { /* private mode */ }
+    ch.sessionMode = 'current';
+    ch.focusTask = '';
+    ch.stick = true;
+    renderChat();
+    if (st.cel && st.cel.text) st.cel.text.focus();
+    CBM.toast('New session started — conversation context reset so projects do not mix.');
+  }
+  async function deleteChat(id, ev) {
+    if (ev) ev.stopPropagation();
+    try {
+      await CBM.api('/api/dispatch/delete', { id });
+      const ch = st.chat;
+      ch.known = ch.known.filter((t) => t.id !== id);
+      ch.shown = ch.shown.filter((t) => t.id !== id);
+      ch.full.delete(id); ch.created.delete(id); ch.err.delete(id);
+      st.extras = (st.extras || []).filter((t) => t.id !== id);
+      if (CBM.S.ws && CBM.S.ws.dispatch && Array.isArray(CBM.S.ws.dispatch.tasks)) {
+        CBM.S.ws.dispatch.tasks = CBM.S.ws.dispatch.tasks.filter((t) => t.id !== id);
+      }
+      if (ch.focusTask === id) { ch.focusTask = ''; ch.sessionMode = 'current'; }
+      if (st.selected === id) { st.selected = ''; st.detail = null; }
+      renderChat(); renderList(); renderDetail();
+      CBM.toast('Chat deleted');
+    } catch (e) { CBM.toast(e.message || 'Could not delete chat'); }
+  }
+  function renderChatSessions(allShown) {
+    const box = st.el && st.el.sessList, ch = st.chat;
+    if (!box) return;
+    const srvSince = Number((CBM.S.ws && CBM.S.ws.dispatch && CBM.S.ws.dispatch.session_since) || 0);
+    if (srvSince > ch.sessionSince) {
+      ch.sessionSince = srvSince;
+      try { if (W.localStorage) W.localStorage.setItem('dp_session_since', String(srvSince)); } catch (e) { /* ignore */ }
+    }
+    if (st.el.sessCur) st.el.sessCur.classList.toggle('on', ch.sessionMode === 'current');
+    if (st.el.sessAll) st.el.sessAll.classList.toggle('on', ch.sessionMode === 'all');
+    if (st.el.sessToggle) st.el.sessToggle.textContent = `History (${allShown.length})`;
+    if (st.el.sess) st.el.sess.classList.toggle('open', !!ch.sessOpen);
+    const items = allShown.slice(0, 40);
+    if (!items.length) {
+      box.replaceChildren(h('div', { class: 'dp-sempty', text: 'No prior requests yet.' }));
+      return;
+    }
+    box.replaceChildren(...items.map((t) => {
+      const sel = ch.sessionMode === 'task' && ch.focusTask === t.id;
+      const live = t.state === 'running' || t.state === 'planning' || t.state === 'queued';
+      const dotCls = t.state === 'running' || t.state === 'planning' ? 'run'
+        : t.state === 'needs_approval' ? 'warn' : t.state === 'failed' || t.state === 'denied' ? 'bad' : 'done';
+      return h('div', { class: 'dp-srow' + (sel ? ' on' : '') },
+        h('button', { type: 'button', class: 'dp-sitem',
+          onclick: () => {
+            ch.sessionMode = 'task'; ch.focusTask = t.id; ch.sessOpen = false; ch.stick = true;
+            go('chat', t.id); renderChat();
+          } },
+        h('span', { class: 'dp-sdot ' + dotCls, 'aria-hidden': 'true' }),
+        h('span', { class: 'dp-sbody' },
+          h('span', { class: 'dp-stitle', text: truncate(t.text || t.id, 54) }),
+          h('span', { class: 'dp-smeta', text: [t.executor || 'local', CBM.ago(t.created || t.updated)].filter(Boolean).join(' · ') }))),
+        !live ? h('button', { type: 'button', class: 'dp-sdel', title: 'Delete this chat', 'aria-label': 'Delete this chat',
+          onclick: (ev) => deleteChat(t.id, ev) }, '×') : null);
+    }));
+  }
   function renderChat() {
     if (!st.root || st.view !== 'chat') return;
-    const ch = st.chat, el = st.el, shown = chatTasks();
+    const ch = st.chat, el = st.el, allShown = chatTasks();
+    renderChatSessions(allShown);
+    let shown = allShown;
+    let lines = [...st.persona.lines.values()];
+    if (ch.sessionMode === 'task' && ch.focusTask) {
+      shown = allShown.filter((t) => t.id === ch.focusTask);
+      lines = lines.filter((l) => l.task === ch.focusTask);
+    } else if (ch.sessionMode === 'current' && ch.sessionSince > 0) {
+      shown = allShown.filter((t) => (t.created || t.updated || 0) >= ch.sessionSince - 1);
+      lines = lines.filter((l) => (l.at || 0) >= ch.sessionSince - 1);
+    }
     let { info, bad } = serviceNote();
-    const rows = chatRows(chatOrder(shown, (t) => t.created), [...st.persona.lines.values()], (t) => t.created);
+    const rows = chatRows(chatOrder(shown, (t) => t.created), lines, (t) => t.created);
     if (!info && !rows.length) {
-      info = 'Nothing here yet. Type a message below, or tap the microphone and say it. '
-        + (persona() ? `${pname()} answers, or picks who should do it and reports back here.` : 'The dispatcher picks who should do it and reports back here.');
+      info = ch.sessionMode === 'current' && ch.sessionSince > 0
+        ? 'New session ready. Type a message below, or pick any prior request from the sidebar.'
+        : 'Nothing here yet. Type a message below, or tap the microphone and say it. '
+          + (persona() ? `${pname()} answers, or picks who should do it and reports back here.` : 'The dispatcher picks who should do it and reports back here.');
     }
     el.talkNote.textContent = info;
     el.talkNote.className = (bad ? 'err' : 'dp-talknote') + (info ? '' : ' dp-hide');
@@ -3646,7 +3735,9 @@
     st.scopeBusy = false; renderSettings();
   }
 
-  /* ---- control level: one slider for the level and one for control of this PC. Changed at the PC only. */
+  /* ---- control level: one slider for the level and one for control of this PC. The level is changed at the PC,
+     and in the phone app while it is connected over Tailscale (the PC says so: level_can_change). Control of
+     this PC is changed at the PC only. */
   async function saveLevel(patch) {
     const L = st.level;
     if (L.busy) return;
@@ -3661,15 +3752,15 @@
   // Level 3, and automatic control of the PC, are asked about once more before they are saved.
   function pickLevel(v) {
     const L = st.level, now = levelNow();
-    if (L.busy || validLevel(v) == null) return;
+    if (L.busy || validLevel(v) == null || !levelEditable(isRemote, st.server)) return;
     if (v === now) L.confirm = null;
-    else if (levelNeedsConfirm(now, v)) L.confirm = { kind: 'level', v };
+    else if (levelNeedsConfirm(now, v, isRemote)) L.confirm = { kind: 'level', v };
     else return saveLevel({ level: v });
     renderSettings();
   }
   function pickPc(v) {
     const L = st.level, now = pcNow();
-    if (L.busy || !PC_LABEL[v]) return;
+    if (L.busy || !PC_LABEL[v] || isRemote) return;
     if (v === now) L.confirm = null;
     else if (pcNeedsConfirm(now, v)) L.confirm = { kind: 'pc', v };
     else return saveLevel({ pc_control: v });
@@ -3689,7 +3780,8 @@
     const lv = L.want != null ? L.want : levelNow(), pc = L.pcWant || pcNow();
     const asked = L.confirm, shown = asked && asked.kind === 'level' ? asked.v : lv, pcShown = asked && asked.kind === 'pc' ? asked.v : pc;
     const choices = s && Array.isArray(s.pc_control_choices) ? s.pc_control_choices.filter((c) => PC_LABEL[c]) : [];
-    fillKeep(el.setLevel, JSON.stringify([isRemote, lv, pc, asked, L.busy, s ? [s.levels, s.auto, choices, s.scopes] : 0]), () => {
+    const canLevel = levelEditable(isRemote, s), via = (s && s.route) || '';
+    fillKeep(el.setLevel, JSON.stringify([isRemote, canLevel, via, lv, pc, asked, L.busy, s ? [s.levels, s.auto, choices, s.scopes] : 0]), () => {
       const out = [h('h3', { text: 'Control level' })];
       if (lv == null) { out.push(h('div', { class: 'sub', text: 'Checking…' })); return out; }
       const info = levelInfo(shown, levels), levelLine = (i) => `Level ${i.level} · ${i.name}`;
@@ -3698,13 +3790,16 @@
         h('ul', { class: 'dp-autolist' }, rows.map((r) => h('li', { class: r.off ? 'dp-auto-off' : r.auto ? 'dp-auto-on' : 'dp-auto-wait' },
           h('span', { class: 'dp-autodot', 'aria-hidden': 'true' }), h('b', { text: r.name }), h('span', { class: 'dp-autotext', text: r.text })))),
         h('div', { class: 'sub', text: 'A job sent from a paired phone never runs on its own above the highest scope a phone may approve.' })];
-      if (isRemote) { // read-only on a phone
-        out.push(h('div', {}, h('b', { text: levelLine(info) }), h('span', { class: 'sub', text: ' · this is changed at the PC' })),
+      if (!canLevel) { // a phone that is not on Tailscale: read-only
+        const over = { lan: 'the home network', web: 'the website address' }[via];
+        out.push(h('div', {}, h('b', { text: levelLine(info) })),
           info.text ? h('div', { text: info.text }) : null,
+          h('div', { class: 'sub', 'data-k': 'lvl-why', text: `The level is changed at the PC, or in this app over Tailscale.${over ? ` This phone is connected over ${over}: turn Tailscale on and it can be changed here.` : ''}` }),
           h('div', {}, h('b', { text: 'Control of this PC: ' }), `${PC_LABEL[pc]}. ${PC_TEXT[pc]}`),
           ...autoBox);
         return out;
       }
+      if (isRemote) out.push(h('div', { class: 'sub', 'data-k': 'lvl-why', text: 'This phone is connected over Tailscale, so the level can be changed here. Stepping up is asked about once more.' }));
       const name = h('b', { class: 'dp-lvlname', text: levelLine(info) }), text = h('div', { class: 'dp-lvltext', text: info.text });
       out.push(h('div', { class: 'dp-lvl' },
         h('input', { type: 'range', class: 'dp-range dp-lvlrange', min: '0', max: '3', step: '1', value: String(shown), 'data-k': 'level', disabled: L.busy,
@@ -3717,16 +3812,20 @@
         h('span', { class: 'dp-lvln', text: String(n) }), h('span', { class: 'dp-lvlt', text: i.name })); }))),
       h('div', { class: 'dp-lvlnow' }, name, L.busy && L.want != null ? h('span', { class: 'sub', text: ' · saving…' }) : null), text);
       if (asked && asked.kind === 'level') {
+        const to = levelInfo(asked.v, levels);
         out.push(h('div', { class: 'dp-approve dp-confirm' },
-          h('h4', { text: 'Switch to level 3, Full control?' }),
-          h('p', { text: 'Everything is then approved automatically: work in the workroom and overwriting your originals both run without asking you first.' }),
-          h('p', { class: 'sub', text: 'Control of this PC keeps its own switch. Set to automatic at this level, agents would act on the real PC without asking as well.' }),
+          h('h4', { text: `Switch to level ${to.level}, ${to.name}?` }),
+          h('p', { text: LEVEL_ASK[asked.v] || to.text }),
+          asked.v === 3 ? h('p', { class: 'sub', text: isRemote ? 'Control of this PC keeps its own switch, which is changed at the PC only: it stays as it is.'
+            : 'Control of this PC keeps its own switch. Set to automatic at this level, agents would act on the real PC without asking as well.' }) : null,
           h('div', { class: 'dp-btnrow' },
-            h('button', { type: 'button', class: 'dp-danger', 'data-k': 'lvl-yes', disabled: L.busy, text: 'Yes, switch to Full control', onclick: () => saveLevel({ level: 3 }) }),
+            h('button', { type: 'button', class: 'dp-danger', 'data-k': 'lvl-yes', disabled: L.busy, text: `Yes, switch to ${to.name}`, onclick: () => saveLevel({ level: asked.v }) }),
             h('button', { type: 'button', 'data-k': 'lvl-no', disabled: L.busy, text: `Stay at level ${lv}`, onclick: () => { L.confirm = null; renderSettings(); } }))));
       }
       out.push(...autoBox, h('h4', { text: 'Control of this PC' }));
-      if (choices.length > 1) {
+      if (isRemote) {
+        out.push(h('div', {}, h('b', { text: PC_LABEL[pc] + '. ' }), PC_TEXT[pc]), h('div', { class: 'sub', text: 'This one is changed at the PC only.' }));
+      } else if (choices.length > 1) {
         const pcName = h('b', { class: 'dp-lvlname', text: PC_LABEL[pcShown] }), pcText = h('div', { class: 'dp-lvltext', text: PC_TEXT[pcShown] });
         out.push(h('div', { class: 'dp-lvl dp-lvl-pc' },
           h('input', { type: 'range', class: 'dp-range dp-lvlrange', min: '0', max: String(choices.length - 1), step: '1', value: String(Math.max(0, choices.indexOf(pcShown))), 'data-k': 'pc',
@@ -3884,13 +3983,15 @@
     if (!p) return;
     const t = liveTasks().find((x) => x.id === p.id);
     if (!t || !p.anchor.isConnected) return closePop();
-    fill(p.box, JSON.stringify([t.state, t.status, t.text, CBM.ago(t.updated)]), () => [
+    const sv = t.service && t.service.can_restart ? t.service : null; // the service it waits for: restarted from here too
+    fill(p.box, JSON.stringify([t.state, t.status, t.text, CBM.ago(t.updated), sv ? sv.key : '', st.svcBusy || '']), () => [
       h('div', { class: 'dp-poptop' }, h('span', { class: 'dp-pill ' + stateClass(t.state), text: stateInfo(t.state).label }), h('span', { class: 'sub', text: CBM.ago(t.updated) })),
       h('div', { class: 'dp-poptask', text: t.text || '' }),
       h('div', { class: 'dp-popstatus', text: t.status || '' }),
       h('div', { class: 'dp-btnrow' },
         t.state === 'needs_approval' ? h('button', { type: 'button', class: 'primary', text: 'Review and decide', onclick: () => { closePop(); openConsent(t.id); } }) : null,
-        h('button', { type: 'button', class: t.state === 'needs_approval' ? '' : 'primary', text: 'Open task', onclick: () => openFromDock(t.id) }),
+        sv ? serviceButton(sv) : null,
+        h('button', { type: 'button', class: t.state === 'needs_approval' || sv ? '' : 'primary', text: 'Open task', onclick: () => openFromDock(t.id) }),
         h('button', { type: 'button', text: 'Close', onclick: closePop })),
     ]);
     const dock = CBM.dock.getBoundingClientRect(), at = p.anchor.getBoundingClientRect();
@@ -3937,6 +4038,12 @@
     }
     const items = d && Array.isArray(d.tasks) ? dockTasks(d.tasks, nowS()) : [];
     keyed(st.dockRow, st.dockItems, items, makeBubble, updateBubble);
+    // a service that is down is said here on every tab; the line opens the page with its restart button
+    if (!st.dockSvc) st.dockSvc = h('button', { type: 'button', class: 'dp-docknote dp-docksvc', onclick: () => CBM.setMode('crew', { view: 'services' }) });
+    if (st.dockSvc.parentNode !== dock) dock.insertBefore(st.dockSvc, st.dockRow);
+    const svcNote = downNote(d && d.services);
+    if (st.dockSvc.textContent !== svcNote) st.dockSvc.textContent = svcNote;
+    show(st.dockSvc, svcNote);
     let note = '';
     if (!d) note = 'Dispatcher: not running';
     else if (d.error) note = 'Dispatcher problem: ' + truncate(d.error, 90);
@@ -4066,7 +4173,50 @@
     c.talkBtn = h('button', { type: 'button', class: 'dp-talkbtn', 'aria-pressed': 'false', onclick: () => (convo.on ? convoEnd('') : convoStart()) },
       icon('dp-ic-talk', sv('path', { d: 'M4 5.5h16v10.5h-8.5L7 20v-4H4z' })), c.talkLabel);
     c.barge = h('button', { type: 'button', class: 'dp-barge dp-hide', text: 'Stop and listen', title: 'Stop the speech and listen to you now', onclick: convoBarge });
+    const LANES = [
+      ['auto', '⚡ Auto'],
+      ['chat', '💬 Chat'],
+      ['research', '🔎 Research'],
+      ['code', '💻 Code'],
+      ['crew', '👥 All 4 Agents'],
+    ];
+    st.lane = st.lane || 'auto';
+    c.laneInfo = h('span', { style: 'margin-left:auto;font-size:11px;color:var(--muted);font-family:var(--mono,monospace);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px' });
+    const paintLanes = () => {
+      c.laneBtns.forEach(([k, btn]) => {
+        btn.style.background = st.lane === k ? 'rgba(217,119,87,.22)' : 'transparent';
+        btn.style.color = st.lane === k ? 'var(--accent, #d97757)' : 'var(--muted)';
+        btn.style.borderColor = st.lane === k ? 'rgba(217,119,87,.55)' : 'rgba(255,255,255,.10)';
+      });
+      const ls = CBM.S && CBM.S.ws && CBM.S.ws.lanes;
+      if (ls && (ls.workspace || ls.project || ls.topic)) {
+        const wsName = ls.project || (ls.workspace ? ls.workspace.split(/[\\/]/).pop() : '');
+        c.laneInfo.textContent = wsName ? `📁 ${wsName}` : `🧵 ${String(ls.topic || '').slice(0, 34)}`;
+      } else {
+        c.laneInfo.textContent = '';
+      }
+    };
+    c.laneBtns = LANES.map(([k, lbl]) => {
+      const btn = h('button', {
+        type: 'button',
+        style: 'font-size:11.5px;padding:3px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.10);background:transparent;color:var(--muted);cursor:pointer;white-space:nowrap',
+        text: lbl,
+        onclick: () => {
+          st.lane = k;
+          paintLanes();
+          CBM.api('/api/sessions/current', { lane_override: k }).catch(() => {});
+        },
+      });
+      return [k, btn];
+    });
+    c.laneBar = h('div', {
+      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:2px 2px 6px 2px',
+      'aria-label': 'Execution lane',
+    }, ...c.laneBtns.map((x) => x[1]), c.laneInfo);
+    st.paintLanes = paintLanes;
+    paintLanes();
     c.bar = h('div', { class: 'dp-chatbar', 'data-voice': 'idle', 'data-convo': 'off' },
+      c.laneBar,
       h('div', { class: 'dp-cline' }, c.convo, c.convoNote, c.micLabel, c.heard, c.review, c.engine), c.voiceErr, c.sendErr,
       h('div', { class: 'dp-crow' }, c.text, c.mic, c.send),
       h('div', { class: 'dp-cfoot' }, c.who, c.barge, c.talkBtn, h('span', { class: 'dp-chint', text: 'Enter sends · Shift+Enter starts a new line' })));
@@ -4081,7 +4231,21 @@
       } }, el.talkNote, el.turns);
     // The composer growing, the keyboard opening or the window changing size all resize the conversation: keep its end in view.
     if (W.ResizeObserver) new W.ResizeObserver(() => chatStick()).observe(el.talk);
-    el.view_chat = h('div', { class: 'dp-view dp-chat dp-hide' }, el.stage, el.talk, c.bar);
+    el.sessCur = h('button', { type: 'button', class: 'dp-sfilt on', text: 'Current',
+      onclick: () => { ch.sessionMode = 'current'; ch.focusTask = ''; ch.stick = true; renderChat(); } });
+    el.sessAll = h('button', { type: 'button', class: 'dp-sfilt', text: 'All',
+      onclick: () => { ch.sessionMode = 'all'; ch.focusTask = ''; ch.stick = true; renderChat(); } });
+    el.sessToggle = h('button', { type: 'button', class: 'small dp-stoggle', text: 'History',
+      onclick: () => { ch.sessOpen = !ch.sessOpen; renderChatSessions(chatTasks()); } });
+    el.sessList = h('div', { class: 'dp-slist', role: 'list', 'aria-label': 'Prior requests' });
+    el.sess = h('aside', { class: 'dp-csess', 'aria-label': 'Sessions and prior requests' },
+      h('div', { class: 'dp-shead' },
+        h('button', { type: 'button', class: 'primary dp-newbtn', text: '+ New session', onclick: startNewSession }),
+        el.sessToggle),
+      h('div', { class: 'dp-sbar' }, el.sessCur, el.sessAll),
+      el.sessList);
+    el.cmain = h('div', { class: 'dp-cmain' }, el.stage, el.talk, c.bar);
+    el.view_chat = h('div', { class: 'dp-view dp-chat dp-hide' }, el.sess, el.cmain);
 
     // The header: the views, and the control level as a chip that opens its setting.
     el.chipBox = h('div', { class: 'dp-chipbox' });

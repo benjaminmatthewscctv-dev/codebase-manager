@@ -33,7 +33,23 @@ object AdminRequest {
         val askedBy: String,
         val task: String?,
         val exp: Long,
-    )
+    ) {
+        /** "desktop" when this asks for control of the PC's desktop and not for a command to be run; else null. */
+        val grant: String? = grantOf(command)
+    }
+
+    /** How the one line begins that the PC writes when an agent asks for the desktop. It is a comment, not a command. */
+    const val DESKTOP_LINE = "# DESKTOP CONTROL, NOT A COMMAND: "
+
+    /**
+     * What a request grants when it is not a command to run: "desktop", or null for a command. Read from the text
+     * that is signed, like everything else. Only a single line with nothing hidden in it counts, so a command cannot
+     * borrow the gentler wording by starting with that line and carrying more on the next.
+     */
+    fun grantOf(command: String): String? =
+        if (command.startsWith(DESKTOP_LINE) && command.none { it == '\n' || it == '\r' || it == '\t' } &&
+            concealedCount(command) == 0
+        ) "desktop" else null
 
     /** A request id as the PC makes them: "a-" and eight hex digits. Checked before an id goes anywhere. */
     fun isId(id: String?): Boolean = id != null && ID.matches(id)

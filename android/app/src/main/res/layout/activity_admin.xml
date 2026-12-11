@@ -94,6 +94,7 @@
                 android:visibility="gone">
 
                 <TextView
+                    android:id="@+id/command_label"
                     style="@style/Label"
                     android:text="@string/admin_label_command" />
 
@@ -122,6 +123,7 @@
                     android:visibility="gone" />
 
                 <TextView
+                    android:id="@+id/folder_label"
                     style="@style/Label"
                     android:text="@string/admin_label_folder" />
 

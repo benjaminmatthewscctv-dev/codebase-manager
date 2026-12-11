@@ -72,6 +72,9 @@ class ApiTest {
                 extra = "Location: /api/state\r\n"
                 302 to ""
             }
+            // The app update: a file of a known size and content (cbm/appupdate.py streams the published APK).
+            !post && path == "/api/app/apk?code=9" -> 200 to "apk-".repeat(50_000)
+            !post && path == "/api/app/apk?code=8" -> 409 to """{"error":"that build is no longer the one on offer","code":9}"""
             !post && path == "/api/state" -> 200 to """{"dispatch":{"tasks":[{"id":"t-1","state":"needs_approval"}],"pending":1}}"""
             post && path == "/api/dispatch" -> {
                 lastBody = String(body, Charsets.UTF_8)
@@ -107,6 +110,56 @@ class ApiTest {
             write("HTTP/1.1 $code X\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n$extra\r\n".toByteArray())
             write(bytes)
             flush()
+        }
+    }
+
+    @Test
+    fun downloadsAFileToDiskAndSaysHowFarItIs() {
+        val to = java.io.File.createTempFile("dispatch", ".apk")
+        to.delete()
+        var seen = 0L
+        var calls = 0
+        try {
+            val r = Api.download(Pairing(base, "good-token"), "/api/app/apk?code=9", to, 200_000) { seen = it; calls++ }
+            assertEquals(200, r.code)
+            assertEquals(200_000L, to.length())
+            assertEquals("apk-".repeat(50_000), to.readText())
+            assertEquals(200_000L, seen)
+            assertTrue(calls >= 1)
+        } finally {
+            to.delete()
+        }
+    }
+
+    @Test
+    fun aDownloadThatIsRefusedOrTooLongLeavesNoFile() {
+        val to = java.io.File.createTempFile("dispatch", ".apk")
+        try {
+            assertEquals(409, Api.download(Pairing(base, "good-token"), "/api/app/apk?code=8", to, 200_000).code)
+            assertTrue(!to.exists())
+            assertEquals(401, Api.download(Pairing(base, "old-token"), "/api/app/apk?code=9", to, 200_000).code)
+            assertTrue(!to.exists())
+            // More arrives than the PC said the file holds: cut off, nothing kept.
+            val long = Api.download(Pairing(base, "good-token"), "/api/app/apk?code=9", to, 150_000)
+            assertEquals(0, long.code)
+            assertTrue(!to.exists())
+        } finally {
+            to.delete()
+        }
+    }
+
+    @Test
+    fun aDownloadNeverCarriesTheTokenOverPlainHttpOutsideTheTailnet() {
+        val to = java.io.File.createTempFile("dispatch", ".apk")
+        try {
+            val before = connections
+            val r = Api.download(Pairing("http://192.168.1.32:${server.localPort}", "good-token"), "/api/app/apk?code=9", to, 200_000)
+            assertEquals(0, r.code)
+            assertEquals(Api.Fault.BLOCKED, r.fault)
+            assertEquals(before, connections)
+            assertTrue(!to.exists())
+        } finally {
+            to.delete()
         }
     }
 

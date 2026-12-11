@@ -1,0 +1,56 @@
+/* Security tab. Colours come from the shared theme variables. */
+.sec-main { padding: 10px 12px 28px; max-width: 980px; width: 100%; }
+.sec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.sec-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+.sec-sel, .sec-in { min-height: 38px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel);
+  max-width: 100%; }
+.sec-in { flex: 1 1 180px; min-width: 0; }
+.sec-in:focus, .sec-sel:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+.sec-chips { display: flex; gap: 6px; margin: 8px 0 10px; overflow-x: auto; padding-bottom: 2px; }
+.sec-chip { flex: none; min-height: 36px; padding: 4px 12px; border-radius: 18px; background: var(--panel2); color: var(--muted);
+  white-space: nowrap; }
+.sec-chip.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.sec-chip .badge { margin-left: 6px; }
+.sec-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.sec-box { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 10px 12px; min-width: 0;
+  margin-bottom: 10px; }
+.sec-cards .sec-box { margin-bottom: 0; }
+.sec-cards { margin-bottom: 10px; }
+.sec-box h3 { margin: 0 0 8px; font-size: 14px; }
+.sec-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 4px 12px; margin-bottom: 6px; }
+.sec-facts b { font-size: 16px; }
+.sec-row { padding: 8px 0; border-top: 1px solid var(--border); min-width: 0; }
+.sec-box > .sec-row:first-of-type { border-top: 0; padding-top: 2px; }
+.sec-main1 { overflow-wrap: anywhere; line-height: 1.7; }
+.sec-main1 .mono { font-weight: 600; }
+.sec-sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; margin-top: 2px; }
+.sec-time { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.sec-tried { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code-bg); border-radius: 4px; padding: 4px 6px;
+  margin-top: 4px; font-size: 12px; }
+.sec-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sec-acts button { min-height: 34px; }
+.sec-acts button.danger { color: var(--danger); border-color: var(--danger); }
+.sec-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.sec-form .primary { min-height: 38px; min-width: 76px; }
+.sec-pill { display: inline-block; padding: 0 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel2);
+  color: var(--muted); font-size: 12px; line-height: 20px; white-space: nowrap; margin-right: 4px; vertical-align: middle; }
+.sec-pill.ok { color: var(--fresh); border-color: var(--fresh); }
+.sec-pill.warn { color: var(--stale); border-color: var(--stale); }
+.sec-pill.bad { color: var(--danger); border-color: var(--danger); }
+.sec-none { color: var(--muted); padding: 8px 0; }
+.sec-warn { border: 1px solid var(--stale); border-radius: 8px; background: var(--panel); padding: 10px 12px; margin-bottom: 10px;
+  overflow-wrap: anywhere; }
+.sec-warn p { margin: 8px 0 0; }
+.sec-warn .sec-acts { margin-top: 10px; }
+.sec-confirm { position: fixed; left: 12px; right: 12px; bottom: 64px; z-index: 40; max-width: 520px; margin: 0 auto;
+  border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); padding: 12px 14px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.35); overflow-wrap: anywhere; }
+.sec-confirm .sec-acts button { min-height: 40px; min-width: 96px; }
+.sec-side p { color: var(--muted); margin: 8px 0; }
+.sec-side h2 { margin: 0 0 6px; font-size: 15px; }
+@media (max-width: 600px) {
+  .sec-main { padding: 8px; }
+  .sec-acts button, .sec-chip { min-height: 40px; }
+  .sec-sel { flex: 1 1 120px; }
+  .sec-form .primary { flex: 1 1 100%; }
+}

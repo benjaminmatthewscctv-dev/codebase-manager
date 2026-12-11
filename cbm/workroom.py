@@ -63,12 +63,13 @@ def opt(cfg, key):
 
 
 def root(cfg):
-    """The folder that holds every room: <drive of the first workspace root>/Dispatch-Workroom unless configured."""
+    """The folder that holds every room: configured workroom_root (relative paths resolve under TOOL_DIR),
+    else <drive of the first workspace root>/Dispatch-Workroom."""
     r = opt(cfg, "workroom_root")
-    if not r:
-        drive = os.path.splitdrive(os.path.abspath(cfg["roots"][0]))[0]
-        r = os.path.join(drive + os.sep, "Dispatch-Workroom")
-    return Path(os.path.abspath(r))
+    if r:
+        return config.resolve_path(r)
+    drive = os.path.splitdrive(os.path.abspath(cfg["roots"][0]))[0]
+    return Path(os.path.abspath(os.path.join(drive + os.sep, "Dispatch-Workroom")))
 
 
 def skip_dir(name, extra=()):
@@ -203,9 +204,21 @@ def selftest(base):
         _rm_tree(box)
 
 
-def room_env(room_dir):
+_OFFLINE_SITECUSTOMIZE = (
+    "import os, socket\n"
+    "if os.environ.get('CBM_NO_NETWORK') == '1':\n"
+    "    def _blocked(*a, **k):\n"
+    "        raise OSError('Outbound network is disabled in this deterministic offline workroom sandbox.')\n"
+    "    socket.socket.connect = _blocked\n"
+    "    socket.socket.connect_ex = _blocked\n"
+    "    socket.create_connection = _blocked\n"
+    "    socket.getaddrinfo = _blocked\n"
+)
+
+
+def room_env(room_dir, no_network=False):
     """The environment a sealed command gets: the owner's, without secrets, with temporary files and caches kept in
-    the room (everywhere else is read-only to it)."""
+    the room (everywhere else is read-only to it). When `no_network=True`, outbound Python/HTTP sockets are blocked."""
     env = plain_env()
     keep = Path(room_dir) / ".room"
     tmp, cache = keep / "tmp", keep / "cache"
@@ -216,6 +229,21 @@ def room_env(room_dir):
                 "npm_config_cache": str(cache / "npm"), "PYTHONPYCACHEPREFIX": str(cache / "pycache"),
                 "GRADLE_USER_HOME": str(cache / "gradle"), "DOTNET_CLI_HOME": str(cache / "dotnet"),
                 "CBM_ROOM_DIR": str(room_dir)})
+    if no_network:
+        offline_dir = keep / "offline_py"
+        offline_dir.mkdir(parents=True, exist_ok=True)
+        sc = offline_dir / "sitecustomize.py"
+        if not sc.is_file():
+            sc.write_text(_OFFLINE_SITECUSTOMIZE, encoding="utf-8")
+        prev_pp = env.get("PYTHONPATH") or ""
+        env["PYTHONPATH"] = str(offline_dir) + (os.pathsep + prev_pp if prev_pp else "")
+        env.update({
+            "CBM_NO_NETWORK": "1",
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "ALL_PROXY": "http://127.0.0.1:9",
+            "NO_PROXY": "",
+        })
     return env
 
 
@@ -223,13 +251,20 @@ def _shell():
     return shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
 
 
-def ps_script(command):
+def ps_script(command, no_network=False):
     """One PowerShell command as the text of a script file. Run from a file because, with a command passed on the
     command line, Windows PowerShell writes its errors as XML. The last line passes on the exit code of the last
     program the command ran. Write it with encoding "utf-8-sig"."""
+    net_guard = ""
+    if no_network:
+        net_guard = (
+            "function Invoke-WebRequest { throw 'Outbound network is disabled in this offline workroom sandbox.' }\n"
+            "function Invoke-RestMethod { throw 'Outbound network is disabled in this offline workroom sandbox.' }\n"
+            "function Start-BitsTransfer { throw 'Outbound network is disabled in this offline workroom sandbox.' }\n"
+        )
     return ("$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = "
             "New-Object System.Text.UTF8Encoding $false; $OutputEncoding = [Console]::OutputEncoding } catch {}\n"
-            + command + "\nif ($LASTEXITCODE -is [int]) { exit $LASTEXITCODE }\n")
+            + net_guard + command + "\nif ($LASTEXITCODE -is [int]) { exit $LASTEXITCODE }\n")
 
 
 def ps_argv(script_path):
@@ -242,7 +277,7 @@ def plain_env():
     return {k: v for k, v in os.environ.items() if not _ENV_DROP.search(k)}
 
 
-def exec_sealed(room_dir, command, timeout=None, limits=None):
+def exec_sealed(room_dir, command, timeout=None, limits=None, no_network=False):
     """Run one PowerShell command sealed in a room. Called only by the launcher (`cbm.py room exec`). -> exit code"""
     room_dir = Path(room_dir).resolve()
     if not (room_dir / ".room").is_dir():
@@ -254,10 +289,10 @@ def exec_sealed(room_dir, command, timeout=None, limits=None):
         cwd = str(work[0] if work else room_dir)
     f = room_dir / ".room" / "tmp" / f"cmd-{uuid.uuid4().hex[:10]}.ps1"     # a file in the room: see ps_script
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(ps_script(command), encoding="utf-8-sig")
+    f.write_text(ps_script(command, no_network=no_network), encoding="utf-8-sig")
     argv = ps_argv(f)
     try:
-        code, late = sealed.run(argv, cwd, room_env(room_dir), timeout=timeout, limits=limits)
+        code, late = sealed.run(argv, cwd, room_env(room_dir, no_network=no_network), timeout=timeout, limits=limits)
     except sealed.SealError as e:
         print(f"The sealed command could not be started: {e}", file=sys.stderr)
         return 126
@@ -315,11 +350,13 @@ class Rooms:
                 pass
         return sorted(out, key=lambda r: (r["state"] != "open", -r.get("updated", 0)))
 
-    def find(self, source):
-        """The open room that mirrors this folder (source None: the scratch room), or None."""
+    def find(self, source, assignment=None):
+        """The open room that mirrors this folder (source None: the scratch room), or None. A room made for an
+        assignment (assign.py) is that assignment's alone: it is found only when the assignment is named."""
         want = _real(source) if source else None
         for room in self.list():
-            if room["state"] == "open" and (_real(room["source"]) if room.get("source") else None) == want:
+            mirrors = (_real(room["source"]) if room.get("source") else None) == want
+            if room["state"] == "open" and mirrors and (room.get("assignment") or None) == (assignment or None):
                 return room
         return None
 
@@ -367,21 +404,22 @@ class Rooms:
         return res
 
     # ---- opening a room
-    def open(self, name, source=None, actor="local", project=None, fresh=False, progress=None):
-        """The room for a folder: the one already open for it, or a new mirror. -> (room, created)"""
+    def open(self, name, source=None, actor="local", project=None, fresh=False, progress=None, assignment=None):
+        """The room for a folder: the one already open for it, or a new mirror. -> (room, created)
+        `assignment`: the id of the assignment this room belongs to; no other job is ever given it."""
         with self.opening:
-            return self._open(name, source, actor, project, fresh, progress)
+            return self._open(name, source, actor, project, fresh, progress, assignment)
 
-    def _open(self, name, source, actor, project, fresh, progress):
+    def _open(self, name, source, actor, project, fresh, progress, assignment=None):
         if source:
             source = os.path.abspath(str(source))
             if not os.path.isdir(source):
                 raise Refused(f"{source} is not a folder on this PC")
-            if inside(source, root(self.cfg)) or inside(root(self.cfg), source):
-                raise Refused("the workroom cannot mirror itself or a folder that contains it")
+            if inside(source, root(self.cfg)):
+                raise Refused("the workroom cannot mirror itself or a folder inside it")
         with self.lock:
             if not fresh:
-                room = self.find(source)
+                room = self.find(source, assignment)
                 if room:
                     return room, False
             base = root(self.cfg)
@@ -395,7 +433,7 @@ class Rooms:
             room = {"id": rid, "name": str(name or "scratch")[:60], "project": project, "source": source,
                     "dir": str(folder), "work": str(work), "created": time.time(), "updated": time.time(),
                     "by": actor, "state": "open", "files": 0, "bytes": 0, "skipped": [], "applied": [],
-                    "tasks": [], "sealed": False}
+                    "tasks": [], "sealed": False, **({"assignment": str(assignment)} if assignment else {})}
         try:
             folder.mkdir()
             try:
@@ -423,6 +461,7 @@ class Rooms:
         max_bytes = int(opt(self.cfg, "workroom_max_mb")) * 1024 * 1024
         max_file = int(opt(self.cfg, "workroom_file_mb")) * 1024 * 1024
         work, files, total, skipped, last = Path(room["work"]), manifest["files"], 0, [], time.time()
+        wr_root = os.path.normcase(os.path.abspath(str(root(self.cfg))))
         stack = [("", room["source"])]
         while stack:
             rel, path = stack.pop()
@@ -437,7 +476,7 @@ class Rooms:
                     continue
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if skip_dir(e.name, extra):
+                        if skip_dir(e.name, extra) or os.path.normcase(os.path.abspath(e.path)) == wr_root:
                             skipped.append(r + "/")
                         else:
                             (work / r).mkdir(exist_ok=True)
@@ -525,7 +564,7 @@ class Rooms:
 
     def summary(self, room, counts=True):
         s = {k: room.get(k) for k in ("id", "name", "project", "source", "dir", "work", "created", "updated", "by",
-                                      "state", "files", "bytes", "sealed")}
+                                      "state", "files", "bytes", "sealed", "assignment")}
         s["skipped"] = room.get("skipped_count", len(room.get("skipped") or []))
         s["busy"] = self.in_use(room["id"])
         s["applied"] = len(room.get("applied") or [])
@@ -716,12 +755,12 @@ class Rooms:
         self._save(room)
 
     # ---- the agent's guard
-    def guard_file(self, room, can_run):
+    def guard_file(self, room, can_run, web=False):
         """Write what the guard hook (guard.py) needs to confine an agent to this room. -> path of the file"""
         path = self._meta(room["id"]) / "guard.json"
         _write_json(path, {
             "room": room["dir"], "work": room["work"], "python": sys.executable, "cbm": CBM,
-            "sealed": bool(can_run), "memory_mb": int(opt(self.cfg, "workroom_memory_mb")),
+            "sealed": bool(can_run), "web": bool(web), "memory_mb": int(opt(self.cfg, "workroom_memory_mb")),
             "processes": int(opt(self.cfg, "workroom_processes")), "timeout_s": int(opt(self.cfg, "workroom_command_s")),
             "secret": SECRET_NAMES})
         return str(path)
@@ -831,7 +870,8 @@ def _cmd_room(a, cfg):
             sys.exit(2)
         sys.stdout.flush()
         code = exec_sealed(a.dir, command, timeout=a.timeout or None,
-                           limits={"memory_mb": a.memory_mb, "processes": a.processes})
+                           limits={"memory_mb": a.memory_mb, "processes": a.processes},
+                           no_network=bool(getattr(a, "no_network", False)))
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(code if 0 <= code < 256 else 1)
@@ -881,4 +921,5 @@ def add_cli(subparsers):
     p.add_argument("--timeout", type=float, default=0)
     p.add_argument("--memory-mb", type=int, default=DEFAULTS["workroom_memory_mb"])
     p.add_argument("--processes", type=int, default=DEFAULTS["workroom_processes"])
+    p.add_argument("--no-network", action="store_true", help="exec: block outbound network sockets in the sealed room")
     return {"room": _cmd_room}

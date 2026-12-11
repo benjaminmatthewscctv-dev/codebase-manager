@@ -4,17 +4,25 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.WindowManager
 import android.net.Uri
 import android.net.http.SslCertificate
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
@@ -30,6 +38,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
@@ -66,7 +75,7 @@ class MainActivity : Activity() {
     private lateinit var stateSecondary: Button
     private lateinit var tabs: Map<String, View>
 
-    private var wanted = HASH_DISPATCH      // the place in the page to show, as a URL hash
+    private var wanted = HASH_OFFICE        // default to the Claude Code 4-agent Office dashboard
     private var route: Routes.Route? = null // the route of the PC the page was last loaded over
     private var screen = Screen.CONNECTING  // what is on show
     private var started = false             // between onStart and onStop
@@ -104,11 +113,16 @@ class MainActivity : Activity() {
         statePrimary = findViewById(R.id.state_primary)
         stateSecondary = findViewById(R.id.state_secondary)
         tabs = mapOf(
+            HASH_OFFICE to findViewById(R.id.tab_office),
+            HASH_WORLD to findViewById(R.id.tab_world),
             HASH_DISPATCH to findViewById(R.id.tab_dispatch),
-            HASH_MAP to findViewById(R.id.tab_map),
-            HASH_STUDIO to findViewById(R.id.tab_studio),
+            HASH_TOOLBOX to findViewById(R.id.tab_toolbox),
+            HASH_AGENTS to findViewById(R.id.tab_agents),
         )
-        for ((hash, tab) in tabs) tab.setOnClickListener { navigate(hash) }
+        for ((hash, tab) in tabs) tab.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            navigate(hash)
+        }
 
         // The keyboard takes the bar's place while the user types into the page. This runs once per opening or
         // closing (see fitSystemBars). The page must keep the focus through it, or the keyboard would close again:
@@ -124,7 +138,10 @@ class MainActivity : Activity() {
         // is only the fallback, so the button is there whenever the phone has a microphone.
         findViewById<View>(R.id.mic).apply {
             visibility = if (packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) View.VISIBLE else View.GONE
-            setOnClickListener { micPressed() }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                micPressed()
+            }
         }
         namePersona()
         findViewById<View>(R.id.more).setOnClickListener { showMenu(it) }
@@ -132,9 +149,15 @@ class MainActivity : Activity() {
         setUpWebView()
         setUpBack()
 
-        wanted = savedInstanceState?.getString(STATE_HASH) ?: taskHash(intent) ?: HASH_DISPATCH
+        wanted = savedInstanceState?.getString(STATE_HASH) ?: placeHash(intent) ?: HASH_OFFICE
+        applySavedAccent()
         selectTab(wanted)
         connect()
+        if (intent?.action == Intent.ACTION_ASSIST) {
+            window.decorView.postDelayed({ micPressed() }, 450)
+        } else {
+            handleSpecialIntent(intent)
+        }
 
         // The watcher does not survive a reboot or a force stop; opening the app brings it back if it is turned on.
         if (PairStore.watch(this)) ApprovalWatchService.start(this)
@@ -143,7 +166,133 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        taskHash(intent)?.let { navigate(it) }
+        placeHash(intent)?.let { navigate(it) }
+        handleSpecialIntent(intent)
+    }
+
+    private fun handleSpecialIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            ACTION_OPEN_DEBRIEF -> window.decorView.postDelayed({ showAgentDebrief() }, 300)
+            ACTION_OPEN_OFFLINE -> openLocalAi()
+            ACTION_WIDGET_VOICE -> window.decorView.postDelayed({ micPressed() }, 350)
+            ACTION_WIDGET_CHAT_AGENT -> window.decorView.postDelayed({ showWidgetChatDialog(isDispatcher = false) }, 250)
+            ACTION_WIDGET_CHAT_DISPATCH -> window.decorView.postDelayed({ showWidgetChatDialog(isDispatcher = true) }, 250)
+            Intent.ACTION_SEND -> {
+                val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                if (shared.isEmpty()) return
+                if (shared.contains("codemap://", ignoreCase = true) || shared.contains("/pair?t=", ignoreCase = true)) {
+                    startActivity(Intent(this, PairActivity::class.java).apply {
+                        action = Intent.ACTION_SEND
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, shared)
+                    })
+                    return
+                }
+                showShareDialog(shared)
+            }
+        }
+    }
+
+    /** Quick-send dialog launched when tapping the Agent Office or Dispatcher chatbox on the home-screen widget. */
+    private fun showWidgetChatDialog(isDispatcher: Boolean) {
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val laneValues = arrayOf("auto", "research", "code", "crew", "chat")
+        val laneLabels = arrayOf("⚡ Auto Lane", "🔎 Deep Research", "💻 Claude Code Build", "👥 All 4 Agents", "💬 Direct Chat")
+        var laneSpinner: android.widget.Spinner? = null
+        if (isDispatcher) {
+            laneSpinner = android.widget.Spinner(this).apply {
+                adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, laneLabels)
+            }
+            box.addView(laneSpinner)
+        }
+        val input = EditText(this).apply {
+            hint = if (isDispatcher) getString(R.string.assist_hint) else getString(R.string.assist_hint_office)
+            setSingleLine(false)
+            maxLines = 4
+        }
+        box.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle(if (isDispatcher) "❯ Dispatch · Claude-Style Lanes" else "💬 Agent Office Chat")
+            .setView(box)
+            .setPositiveButton(if (isDispatcher) "Send" else "Post") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setPositiveButton
+                val pickedLane = laneSpinner?.selectedItemPosition?.let { laneValues.getOrNull(it) } ?: "auto"
+                val app = applicationContext
+                io.execute {
+                    val reply = if (isDispatcher) {
+                        val payload = JSONObject().put("text", txt).put("source", "text")
+                        if (pickedLane != "auto") payload.put("lane", pickedLane)
+                        Link.post(app, pairing, "/api/dispatch", payload)
+                    } else {
+                        Link.post(app, pairing, "/api/office/note", JSONObject().put("text", txt))
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        if (reply.code in 200..299) {
+                            toast(if (isDispatcher) "Sent to Dispatch ($pickedLane)" else "Sent to Agent Office")
+                            navigate(if (isDispatcher) HASH_DISPATCH else HASH_OFFICE)
+                            DispatchOfficeWidget.refreshAll(this)
+                        } else {
+                            toast(getString(R.string.voice_failed_unreachable))
+                        }
+                    }
+                }
+            }
+            .setNeutralButton("🎙 Voice") { _, _ -> micPressed() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Native Share-to-Dispatch sheet: dispatch a task, share with Office agents, or teach Personal Context. */
+    private fun showShareDialog(shared: String) {
+        val input = EditText(this).apply {
+            setText(shared)
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.share_title)
+            .setView(input)
+            .setPositiveButton("🚀 Dispatch") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setPositiveButton
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/dispatch", JSONObject().put("text", txt).put("source", "text"))
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.code in 200..299) "Dispatched to Qwen 4" else getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        navigate(HASH_DISPATCH)
+                    }
+                }
+            }
+            .setNeutralButton("💬 Office") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setNeutralButton
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/office/note", JSONObject().put("text", txt))
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.code in 200..299) "Shared with Office agents" else getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        navigate(HASH_OFFICE)
+                    }
+                }
+            }
+            .setNegativeButton("🧠 Save Context") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) return@setNegativeButton
+                val label = txt.take(28).replace(Regex("\\s+"), " ")
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/context/teach",
+                        JSONObject().put("label", label).put("meaning", txt).put("kind", "topic"))
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.code in 200..299) "Saved to Personal Context" else getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -209,6 +358,9 @@ class MainActivity : Activity() {
             allowContentAccess = false
             setSupportMultipleWindows(false)           // target=_blank links load here and go through the origin check
             setGeolocationEnabled(false)
+            // Disable browser pinch-zoom so dual-thumb 3D World analog joystick + camera look never conflict!
+            builtInZoomControls = false
+            displayZoomControls = false
             // Android 13+ gives the page prefers-color-scheme from the app theme. Android 10 to 12 can only darken
             // the page itself, which is still better than a white page in a dark app.
             if (Build.VERSION.SDK_INT in Build.VERSION_CODES.Q..Build.VERSION_CODES.S_V2) {
@@ -220,6 +372,8 @@ class MainActivity : Activity() {
         // Dark until the page has painted, so there is never a white flash. The WebView is drawn by the GPU
         // (hardwareAccelerated in the manifest), which the glob canvases and video need.
         web.setBackgroundColor(getColor(R.color.bg))
+        // Ensure GPU hardware layer for smooth 60 FPS Three.js 1km² 3D World rendering
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         // The keyboard only opens for a view that holds the focus. A WebView can take it by default; this says so
         // outright, and show() hands it over when the page appears.
         web.isFocusable = true
@@ -599,10 +753,12 @@ class MainActivity : Activity() {
     private fun selectTab(hash: String) {
         val mode = hash.removePrefix("#").split('&').firstOrNull { it.startsWith("m=") }?.substring(2) ?: ""
         val current = when (mode) {
+            "office" -> HASH_OFFICE
+            "world" -> HASH_WORLD
             "dispatch" -> HASH_DISPATCH
-            "studio" -> HASH_STUDIO
-            "" -> HASH_MAP            // every route without a mode is the map
-            else -> null              // another tab of the page, such as Search
+            "toolbox" -> HASH_TOOLBOX
+            "crew" -> HASH_AGENTS
+            else -> null              // secondary pages (Map, Studio, Search, Security)
         }
         for ((key, tab) in tabs) tab.isSelected = key == current
     }
@@ -700,34 +856,374 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ menu
 
+    /** Dispatch 3.0 native Command Center bottom sheet (replaces cramped overflow PopupMenu). */
     private fun showMenu(anchor: View) {
-        val menu = PopupMenu(this, anchor)
-        menu.inflate(R.menu.main_menu)
-        menu.menu.findItem(R.id.menu_host).title = getString(R.string.menu_host, pairing.host)
-        // Which way the PC is being reached, where it can be seen without being in the way. A PC with a single
-        // address has nothing to choose between, and the line is left out.
+        val dlg = Dialog(this)
+        val view = layoutInflater.inflate(R.layout.sheet_menu, null)
+        dlg.setContentView(view)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         val shown = Link.shown()
-        menu.menu.findItem(R.id.menu_route).apply {
-            isVisible = shown != null || !Link.onlyPaired(this@MainActivity)
-            title = if (shown != null) getString(R.string.menu_route, Link.label(this@MainActivity, shown.kind), shown.address)
-            else getString(R.string.menu_route_none)
-        }
-        menu.menu.findItem(R.id.menu_watch).isChecked = PairStore.watch(this)
-        menu.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.menu_watch -> if (PairStore.watch(this)) stopWatching() else askToWatch()
-                R.id.menu_admin_key -> startActivity(Intent(this, AdminKeyActivity::class.java))
-                R.id.menu_local_ai -> openLocalAi()
-                R.id.menu_reload -> connect()
-                R.id.menu_forget -> confirmForget()
+        val routeText = if (shown != null) "${Link.label(this, shown.kind)} · ${shown.address}" else getString(R.string.menu_route_none)
+        view.findViewById<TextView>(R.id.sheet_host).text = "${pairing.host}  •  $routeText"
+        view.findViewById<TextView>(R.id.sheet_title).setTextColor(savedAccentColor())
+        val watchBtn = view.findViewById<Button>(R.id.act_watch)
+        watchBtn.text = if (PairStore.watch(this)) "Watcher: ON" else "Watcher: OFF"
+
+        fun bind(id: Int, fn: () -> Unit) {
+            view.findViewById<View>(id).setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                dlg.dismiss()
+                fn()
             }
-            true
         }
-        menu.show()
+        bind(R.id.act_mission) { promptIdleMission() }
+        bind(R.id.act_debrief) { showAgentDebrief() }
+        bind(R.id.act_craft) { promptCraftItem() }
+        bind(R.id.act_wild) { toggleTomagyattchi() }
+        bind(R.id.act_world) { showWorldControlDialog() }
+        bind(R.id.act_rewards) { judgePendingRewards() }
+        bind(R.id.act_context) { showContextUsers() }
+        bind(R.id.act_theme) { promptAccentTheme() }
+        bind(R.id.act_assistant) { openAssistantSettings() }
+        bind(R.id.act_offline) { openLocalAi() }
+        bind(R.id.act_watch) { if (PairStore.watch(this)) stopWatching() else askToWatch() }
+        bind(R.id.act_map) { navigate(HASH_MAP) }
+        bind(R.id.act_key) { startActivity(Intent(this, AdminKeyActivity::class.java)) }
+        bind(R.id.act_update) { startActivity(UpdateActivity.intent(this)) }
+        bind(R.id.act_reload) { connect() }
+        bind(R.id.act_forget) { confirmForget() }
+        dlg.show()
+    }
+
+    /** Native 1km² 3D City & Sims quick-control dialog: send agents across all 5 districts, step Sims AI, or cycle weather. */
+    private fun showWorldControlDialog() {
+        val agents = arrayOf("all", "Atlas", "Nova", "Koda", "Vega")
+        val agentLabels = arrayOf("All Idle Agents", "Atlas", "Nova", "Koda", "Vega")
+        val zones = arrayOf(
+            "social_plaza", "marina", "home", "store", "gym", "pool",
+            "data_center", "emergency_services", "robotics_lab", "coffee_roastery", "observatory", "office"
+        )
+        val zoneLabels = arrayOf(
+            "🌐 Vice Social Plaza (Visitor Hub)",
+            "🛥️ Vice Yacht Marina",
+            "🏡 Sunset Suburbs (Owned Homes)",
+            "🛒 CyberMart Plaza",
+            "🏋️ IronWorks Gym",
+            "🏊 Palm Coast · SunDeck Pool",
+            "🖥️ Quantum Data Center",
+            "🚨 Emergency Services HQ",
+            "🤖 ScrapWired Robotics Lab",
+            "☕ Bean & Byte Roastery",
+            "🔭 Starlight Observatory",
+            "🏢 Dispatch Office HQ"
+        )
+
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val agentSpin = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, agentLabels)
+        }
+        val zoneSpin = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, zoneLabels)
+        }
+        box.addView(agentSpin)
+        box.addView(zoneSpin)
+
+        AlertDialog.Builder(this)
+            .setTitle("🌍 3D City · 1km² Sims Controls")
+            .setView(box)
+            .setPositiveButton("Send Agent") { _, _ ->
+                val who = agents[agentSpin.selectedItemPosition]
+                val loc = zones[zoneSpin.selectedItemPosition]
+                val app = applicationContext
+                io.execute {
+                    val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_move").put("agent", who).put("location", loc))
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (r.code in 200..299) "🌍 Sent $who → ${zoneLabels[zoneSpin.selectedItemPosition]}" else getString(R.string.voice_failed_unreachable))
+                        navigate(HASH_WORLD)
+                        DispatchOfficeWidget.refreshAll(this)
+                    }
+                }
+            }
+            .setNeutralButton("⚡ Sims Step") { _, _ ->
+                val app = applicationContext
+                io.execute {
+                    val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_sim_tick"))
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (r.code in 200..299) "🧠 Agents made new autonomous Sims decisions!" else getString(R.string.voice_failed_unreachable))
+                        navigate(HASH_WORLD)
+                    }
+                }
+            }
+            .setNegativeButton("🌤️ Weather") { _, _ ->
+                val app = applicationContext
+                io.execute {
+                    val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "world_weather"))
+                    val mode = r.json()?.optString("weather") ?: ""
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (r.code in 200..299) "🌤️ City Weather: ${mode.uppercase()}" else getString(R.string.voice_failed_unreachable))
+                        navigate(HASH_WORLD)
+                    }
+                }
+            }
+            .show()
+    }
+
+    /** Trigger Dispatcher Trophy Judge on all pending award nominations. */
+    private fun judgePendingRewards() {
+        val app = applicationContext
+        io.execute {
+            val r = Link.post(app, pairing, "/api/office/lounge", JSONObject().put("action", "judge_all_rewards"))
+            val j = r.json()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (r.code in 200..299 && j != null) {
+                    val appN = j.optInt("approved", 0)
+                    val denN = j.optInt("denied", 0)
+                    toast(if (appN + denN > 0) "⚖️ Dispatcher judged: $appN approved, $denN denied" else "No pending awards to judge")
+                    DispatchOfficeWidget.refreshAll(this)
+                } else {
+                    toast(getString(R.string.voice_failed_unreachable))
+                }
+            }
+        }
+    }
+
+    private fun savedAccentColor(): Int {
+        val hex = getSharedPreferences("dispatch_ui", MODE_PRIVATE).getString("accent", "#D97757") ?: "#D97757"
+        return try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#D97757") }
+    }
+
+    private fun applySavedAccent() {
+        val accent = savedAccentColor()
+        val muted = getColor(R.color.muted)
+        val states = arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf())
+        val csl = ColorStateList(states, intArrayOf(accent, muted))
+        findViewById<View>(R.id.mic)?.backgroundTintList = ColorStateList.valueOf(accent)
+        for (v in tabs.values) {
+            if (v is TextView) {
+                v.setTextColor(csl)
+                v.compoundDrawableTintList = csl
+            }
+        }
+    }
+
+    /** Let the user customize the native Dispatch 3.0 accent color on the fly. */
+    private fun promptAccentTheme() {
+        val names = arrayOf("Terracotta (Default)", "Cyber Cyan", "Emerald Green", "Neon Violet", "Amber Gold")
+        val hexes = arrayOf("#D97757", "#38BDF8", "#3FB950", "#A371F7", "#E3B341")
+        AlertDialog.Builder(this)
+            .setTitle("Choose Dispatch Accent Theme")
+            .setItems(names) { _, which ->
+                getSharedPreferences("dispatch_ui", MODE_PRIVATE).edit().putString("accent", hexes[which]).apply()
+                applySavedAccent()
+                Toast.makeText(this, "Theme: ${names[which]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Prompt for a custom Idle Mission so all 4 Office agents pivot onto that focus during downtime. */
+    private fun promptIdleMission() {
+        val input = EditText(this).apply {
+            hint = "e.g. Research AI hardware enclosure & battery options…"
+            setSingleLine(false)
+            maxLines = 3
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🎯 Set Agent Idle Mission")
+            .setView(input)
+            .setPositiveButton("Set Mission") { _, _ ->
+                val mission = input.text?.toString()?.trim().orEmpty()
+                io.execute {
+                    val r = Link.post(applicationContext, pairing, "/api/office/lounge",
+                        JSONObject().put("action", "mission").put("mission", mission))
+                    runOnUiThread {
+                        if (r.code in 200..299) {
+                            Toast.makeText(this, if (mission.isEmpty()) "Idle Mission reset to default" else "🎯 Mission updated!", Toast.LENGTH_SHORT).show()
+                            navigate(HASH_OFFICE)
+                        } else {
+                            Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            .setNeutralButton("Reset Default") { _, _ ->
+                io.execute {
+                    Link.post(applicationContext, pairing, "/api/office/lounge", JSONObject().put("action", "mission").put("mission", ""))
+                    runOnUiThread { Toast.makeText(this, "Idle Mission reset to default", Toast.LENGTH_SHORT).show(); navigate(HASH_OFFICE) }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** The "Offline" screen: a language model on the phone itself, which needs neither the PC nor a network. */
     private fun openLocalAi() = startActivity(Intent(this, LocalAiActivity::class.java))
+
+    /** Toggle Tomagyattchi wild leisure & comedy mode in the PC Agent Office and jump to the Office tab. */
+    private fun toggleTomagyattchi() {
+        io.execute {
+            try {
+                val r = Link.post(applicationContext, pairing, "/api/office/lounge", JSONObject().put("action", "tomagyattchi"))
+                val on = r.json()?.optBoolean("tomagyattchi") == true
+                runOnUiThread {
+                    if (r.code in 200..299) {
+                        Toast.makeText(this, if (on) "🔥 Tomagyattchi Mode ON" else "Tomagyattchi Mode OFF", Toast.LENGTH_SHORT).show()
+                        navigate(HASH_OFFICE)
+                    } else {
+                        Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Prompt for any custom room object name and have the Office agents build & place it in the 2D room. */
+    private fun promptCraftItem() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.craft_dialog_hint)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.craft_dialog_title)
+            .setView(input)
+            .setPositiveButton(R.string.craft_dialog_build) { _, _ ->
+                val item = input.text?.toString()?.trim().orEmpty()
+                if (item.isEmpty()) return@setPositiveButton
+                io.execute {
+                    try {
+                        val body = JSONObject().put("action", "craft").put("item", item)
+                        val r = Link.post(applicationContext, pairing, "/api/office/lounge", body)
+                        runOnUiThread {
+                            if (r.code in 200..299) {
+                                Toast.makeText(this, "🔨 Agents are building \"$item\"…", Toast.LENGTH_SHORT).show()
+                                navigate(HASH_OFFICE)
+                            } else {
+                                Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Fetch a live structured debrief of current agent tasks & business ideas from the PC. */
+    private fun showAgentDebrief() {
+        io.execute {
+            try {
+                val r = Link.get(applicationContext, pairing, "/api/office/debrief")
+                val text = r.json()?.optString("text")?.ifBlank { null }
+                    ?: r.json()?.optJSONObject("latest")?.optString("summary")
+                    ?: "No active agent updates yet."
+                runOnUiThread {
+                    if (r.code in 200..299) {
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.debrief_title)
+                            .setMessage(text)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .setNeutralButton(R.string.assist_open) { _, _ -> navigate(HASH_OFFICE) }
+                            .show()
+                    } else {
+                        Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Show the Personal Context Engine's active user profile & allow switching or adding a user. */
+    private fun showContextUsers() {
+        io.execute {
+            try {
+                val r = Link.get(applicationContext, pairing, "/api/context")
+                val j = r.json()
+                val active = j?.optString("active_user") ?: "owner"
+                val usersArr = j?.optJSONArray("users")
+                val ids = mutableListOf<String>()
+                val labels = mutableListOf<String>()
+                if (usersArr != null) {
+                    for (i in 0 until usersArr.length()) {
+                        val u = usersArr.optJSONObject(i) ?: continue
+                        val uid = u.optString("id")
+                        val nm = u.optString("name", uid)
+                        ids.add(uid)
+                        labels.add(if (uid == active) "● $nm ($uid)" else "$nm ($uid)")
+                    }
+                }
+                val counts = j?.optJSONObject("profile")?.optJSONObject("counts")
+                val cCount = counts?.optInt("concepts") ?: 0
+                val pCount = counts?.optInt("preferences") ?: 0
+                runOnUiThread {
+                    if (r.code !in 200..299) {
+                        Toast.makeText(this, getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("${getString(R.string.context_title)} ($cCount concepts · $pCount prefs)")
+                        .setItems(labels.toTypedArray()) { _, which ->
+                            val target = ids.getOrNull(which) ?: return@setItems
+                            io.execute {
+                                Link.post(applicationContext, pairing, "/api/context/user",
+                                    JSONObject().put("action", "switch").put("user_id", target))
+                                runOnUiThread { Toast.makeText(this, "Active context: $target", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                        .setPositiveButton("+ Add User") { _, _ ->
+                            val inp = EditText(this).apply { hint = "New user name"; setSingleLine(true) }
+                            AlertDialog.Builder(this)
+                                .setTitle("Add Context User")
+                                .setView(inp)
+                                .setPositiveButton("Add") { _, _ ->
+                                    val nm = inp.text?.toString()?.trim().orEmpty()
+                                    if (nm.isEmpty()) return@setPositiveButton
+                                    io.execute {
+                                        Link.post(applicationContext, pairing, "/api/context/user",
+                                            JSONObject().put("action", "add").put("name", nm).put("activate", true))
+                                        runOnUiThread { Toast.makeText(this, "Added & switched to $nm", Toast.LENGTH_SHORT).show() }
+                                    }
+                                }
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .show()
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: getString(R.string.voice_failed_unreachable), Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Open Android's Digital Assistant settings so the user can choose Dispatch as their device assistant. */
+    private fun openAssistantSettings() {
+        for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
+        Toast.makeText(this, getString(R.string.assist_settings_missing), Toast.LENGTH_LONG).show()
+    }
 
     private fun confirmForget() {
         // The fingerprint key is not part of the pairing (the PC trusts it separately), so forgetting leaves it alone.
@@ -963,14 +1459,38 @@ class MainActivity : Activity() {
         const val ACTION_OPEN_TASK = "com.cyberdeck.dispatch.OPEN_TASK"
         const val EXTRA_TASK = "task"
 
+        /** Open the page on Agents, Desk: where a program an agent asks for is answered. */
+        const val ACTION_OPEN_DESK = "com.cyberdeck.dispatch.OPEN_DESK"
+        const val ACTION_OPEN_OFFICE = "com.cyberdeck.dispatch.OPEN_OFFICE"
+        const val ACTION_OPEN_WORLD = "com.cyberdeck.dispatch.OPEN_WORLD"
+        const val ACTION_OPEN_CHAT = "com.cyberdeck.dispatch.OPEN_CHAT"
+        const val ACTION_OPEN_DEBRIEF = "com.cyberdeck.dispatch.OPEN_DEBRIEF"
+        const val ACTION_OPEN_OFFLINE = "com.cyberdeck.dispatch.OPEN_OFFLINE"
+        const val ACTION_WIDGET_CHAT_AGENT = "com.cyberdeck.dispatch.WIDGET_CHAT_AGENT"
+        const val ACTION_WIDGET_CHAT_DISPATCH = "com.cyberdeck.dispatch.WIDGET_CHAT_DISPATCH"
+        const val ACTION_WIDGET_VOICE = "com.cyberdeck.dispatch.WIDGET_VOICE"
+
+        /** Open the Toolbox permission queue where Severity Index tool approvals wait. */
+        const val ACTION_OPEN_TOOLBOX = "com.cyberdeck.dispatch.OPEN_TOOLBOX"
+
+        fun openTaskIntent(context: android.content.Context, taskId: String): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_TASK, taskId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
         /** True while this screen is showing: the watcher then leaves the persona's answers to the page. */
         @Volatile
         var visible = false
             private set
 
+        private const val HASH_OFFICE = "#m=office"
+        private const val HASH_WORLD = "#m=world"
         private const val HASH_DISPATCH = "#m=dispatch"
+        private const val HASH_TOOLBOX = "#m=toolbox"
+        private const val HASH_AGENTS = "#m=crew"
         private const val HASH_MAP = "#w=1"
         private const val HASH_STUDIO = "#m=studio"
+        private const val HASH_DESK = "#m=crew&x.view=desk"
         private const val STATE_HASH = "hash"
         private const val BLANK = "about:blank"
         private const val REQ_MIC = 1
@@ -987,5 +1507,16 @@ class MainActivity : Activity() {
 
         private fun taskHash(intent: Intent?): String? =
             intent?.getStringExtra(EXTRA_TASK)?.takeIf { TASK_ID.matches(it) }?.let { taskHash(it) }
+
+        /** The place in the page an intent asks for: a fixed one of this app's own, never a hash from outside. */
+        private fun placeHash(intent: Intent?): String? = when (intent?.action) {
+            ACTION_OPEN_OFFICE, ACTION_WIDGET_CHAT_AGENT -> HASH_OFFICE
+            ACTION_OPEN_WORLD -> HASH_WORLD
+            ACTION_OPEN_CHAT, ACTION_WIDGET_CHAT_DISPATCH -> HASH_DISPATCH
+            ACTION_OPEN_DESK -> HASH_DESK
+            ACTION_OPEN_TOOLBOX -> HASH_TOOLBOX
+            Intent.ACTION_ASSIST -> HASH_DISPATCH
+            else -> taskHash(intent)
+        }
     }
 }

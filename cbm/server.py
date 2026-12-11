@@ -34,9 +34,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import agents, config, index, query, remote, sealed, security
+from . import agents, config, desktop, index, programs, query, remote, sealed, security
 
-EXTENSIONS = ("search", "studio", "dispatch", "talk", "persona", "workroom", "elevate", "security")
+EXTENSIONS = ("ram_cache", "model_scout", "office", "world_hub", "lanes", "entities", "reinforce", "context_engine", "toolbox", "integrations", "supervisor", "search", "studio", "dispatch", "talk", "persona", "workroom", "elevate", "security", "appupdate", "crew")
 STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
                 ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json",
                 ".json": "application/json", ".woff2": "font/woff2"}
@@ -425,6 +425,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_header("Content-Length", str(out.length))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             sent = 0
             for chunk in out.chunks:
@@ -487,6 +489,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if ctype == "text/html":
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+                             "frame-ancestors 'none'; base-uri 'self'")
         if enc:
             self.send_header("Content-Encoding", enc)
         self.end_headers()
@@ -609,6 +618,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "requests from inside the workroom cannot change anything here"
                                         if who == "sealed" else
                                         "could not tell which program on this PC sent this request, so it was refused"})
+            # A program an agent was let use outside the seal (programs.py) is the owner's account all the same:
+            # what it sends here changes nothing either.
+            if programs.guest_peer(self.client_address[1], self.server.server_address[1]):
+                return self._send(403, {"error": "requests from a program an agent was let use cannot change "
+                                                 "anything here"})
+            # While an agent holds the real desktop (desktop.py) it could click in the owner's own browser, so
+            # this PC's page can take the desktop back and nothing else. The phone is not held up by this.
+            if url.path not in desktop.OPEN_WHILE_HELD and desktop.held():
+                return self._send(423, {"error": "an agent holds this PC's desktop right now, so this PC's own page "
+                                                 "can stop it and change nothing else until that ends. Press Stop "
+                                                 "under Agents, Desk, or use your phone."})
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         ctx = {"actor": actor, "remote": self.remote, "route": self.route, "raw": raw, "type": ctype}
         try:

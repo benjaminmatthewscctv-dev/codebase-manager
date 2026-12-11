@@ -3,8 +3,12 @@
     <string name="app_name">Dispatch</string>
 
     <!-- Bottom bar -->
-    <string name="tab_dispatch">Dispatcher</string>
-    <string name="tab_map">Map</string>
+    <string name="tab_office">Office</string>
+    <string name="tab_world">World</string>
+    <string name="tab_dispatch">Chat</string>
+    <string name="tab_toolbox">Toolbox</string>
+    <string name="tab_agents">Agents</string>
+    <string name="tab_map">Code Map</string>
     <string name="tab_studio">Studio</string>
     <string name="voice_button">Talk to the Dispatcher</string>
     <string name="voice_button_named">Talk to %1$s</string>
@@ -19,8 +23,10 @@
     <string name="menu_route">Route: %1$s (%2$s)</string>
     <string name="menu_route_none">No route to the PC works right now</string>
     <string name="menu_watch">Watch for approvals and answers</string>
+    <string name="menu_assistant">Set as device assistant</string>
     <string name="menu_admin_key">Fingerprint key</string>
     <string name="menu_local_ai">Offline model</string>
+    <string name="menu_update">Check for an update</string>
     <string name="menu_reload">Reload</string>
     <string name="menu_forget">Forget this PC</string>
 
@@ -161,7 +167,7 @@
     <string name="answer_failed">That didn\'t work: %1$s</string>
     <string name="answer_failed_plain">the task failed</string>
     <string name="channel_approvals">Approvals needed</string>
-    <string name="channel_approvals_description">A dispatcher task is waiting for your approval</string>
+    <string name="channel_approvals_description">A dispatcher task is waiting for your approval, or an agent asks to use a program on your PC</string>
     <string name="watch_title">Watching for approvals and answers</string>
     <string name="watch_starting">Connecting to the PC…</string>
     <string name="watch_none">Connected. Nothing is waiting.</string>
@@ -178,14 +184,64 @@
 
     <!-- Admin approvals in the watcher -->
     <string name="channel_admin">Admin approvals</string>
-    <string name="channel_admin_description">An administrator command on your PC is waiting for your fingerprint</string>
-    <string name="admin_alert_title">An admin command is waiting for your fingerprint</string>
-    <string name="admin_alert_text">Tap to read the command and decide. Nothing runs unless you allow it.</string>
+    <string name="channel_admin_description">An administrator command, or an agent asking for your PC\'s desktop, is waiting for your fingerprint</string>
+    <string name="admin_alert_title">A request is waiting for your fingerprint</string>
+    <string name="admin_alert_text">An admin command, or an agent asking for the PC\'s desktop. Tap to read it and decide. Nothing happens unless you allow it.</string>
     <plurals name="watch_admin_waiting">
-        <item quantity="one">%1$d admin command is waiting for your fingerprint</item>
-        <item quantity="other">%1$d admin commands are waiting for your fingerprint</item>
+        <item quantity="one">%1$d request is waiting for your fingerprint</item>
+        <item quantity="other">%1$d requests are waiting for your fingerprint</item>
     </plurals>
     <string name="watch_both">%1$s; %2$s</string>
+    <plurals name="watch_ask_waiting">
+        <item quantity="one">%1$d program request is waiting for your answer</item>
+        <item quantity="other">%1$d program requests are waiting for your answer</item>
+    </plurals>
+    <string name="ask_alert_title">An agent asks to use a program on your PC</string>
+    <string name="ask_alert_text">Tap to read which and answer under Agents, Desk. With no answer in five minutes it is refused.</string>
+    <string name="toolbox_alert_title">Tool approval waiting in Toolbox</string>
+    <string name="toolbox_alert_text">Tap to review the Severity Index and Toolbox Agent insight, then Allow or Reject.</string>
+
+    <!-- Device Assistant overlay -->
+    <string name="assist_title">❯ Dispatch Voice Assistant</string>
+    <string name="assist_hint">Ask Qwen 4 Dispatcher or send a task…</string>
+    <string name="assist_hint_office">Message the Agent Office…</string>
+    <string name="assist_send">Send</string>
+    <string name="assist_voice">Speak</string>
+    <string name="assist_listening">🎙 Listening… speak now</string>
+    <string name="assist_processing_voice">Processing speech…</string>
+    <string name="assist_open">Open Office</string>
+    <string name="assist_offline">Offline AI</string>
+    <string name="assist_sending">Sending to Qwen 4 Dispatcher…</string>
+    <string name="assist_sending_office">Sending to Agent Office…</string>
+    <string name="assist_office_sent">Sent to Office · waiting for agent reply…</string>
+    <string name="assist_waiting_reply">Sent (%1$s) · waiting for reply…</string>
+    <string name="assist_replied">Voice Persona replied</string>
+    <string name="assist_sent">Sent to your PC (%1$s)</string>
+    <string name="assist_not_paired">Pair with your PC in Dispatch first, or tap Offline AI.</string>
+    <string name="assist_settings_missing">Open Android Settings → Apps → Default apps → Digital assistant app and choose Dispatch.</string>
+
+    <!-- Home-Screen Agent Office Widget -->
+    <string name="widget_label">Agent Office</string>
+    <string name="widget_desc">Live 4-agent Office view with customizable Agent or Dispatcher chatbox (top or bottom).</string>
+    <string name="widget_config_title">Configure Agent Office Widget</string>
+    <string name="menu_tomagyattchi">🔥 Toggle Tomagyattchi Mode</string>
+    <string name="menu_craft_item">🔨 Build Room Object…</string>
+    <string name="craft_dialog_title">Build an Object for the Office</string>
+    <string name="craft_dialog_hint">e.g. neon fish tank, lava lamp, bonsai tree…</string>
+    <string name="craft_dialog_build">Build &amp; Place</string>
+    <string name="menu_debrief">📋 Agent Debrief</string>
+    <string name="menu_context_user">🧠 Personal Context &amp; Users…</string>
+    <string name="debrief_title">Agent Activity Debrief</string>
+    <string name="context_title">Personal Context Engine</string>
+    <string name="shortcut_office">Office</string>
+    <string name="shortcut_office_long">Open Agent Office</string>
+    <string name="shortcut_chat">New Chat</string>
+    <string name="shortcut_chat_long">Chat with Dispatcher</string>
+    <string name="shortcut_debrief">Debrief</string>
+    <string name="shortcut_debrief_long">Live Agent Debrief</string>
+    <string name="shortcut_offline">Offline AI</string>
+    <string name="shortcut_offline_long">On-device Offline AI</string>
+    <string name="share_title">Send to Dispatch</string>
 
     <!-- The consent screen for an administrator command (AdminActivity) -->
     <string name="admin_title_ask">Run this as administrator on %1$s?</string>
@@ -195,6 +251,17 @@
     <string name="admin_loading">Asking your PC for the request…</string>
     <string name="admin_expires_in">Expires in %1$s</string>
     <string name="admin_label_command">Command</string>
+    <string name="admin_label_grant">What you would allow</string>
+    <string name="grant_title_ask">Let an agent use the desktop of %1$s?</string>
+    <string name="grant_title_other">Desktop control for %1$s</string>
+    <string name="grant_allow">Allow with fingerprint</string>
+    <string name="grant_prompt_title">Allow desktop control</string>
+    <string name="grant_prompt_description">Your fingerprint signs the request shown on the screen behind this, and nothing else. No command is run.</string>
+    <string name="grant_denying">Telling the PC not to allow it…</string>
+    <string name="grant_done_title">Allowed</string>
+    <string name="grant_done_detail">The agent can now see the PC\'s screen and use its mouse and keyboard, for the time the request names. It ends sooner when the job ends, when you press Stop under Agents, Desk, or when you move the mouse at the PC. Nothing was run as administrator.</string>
+    <string name="grant_denied_detail">Nothing was allowed. The agent does not get the desktop.</string>
+    <string name="grant_expired_detail">Nothing was allowed. If it is still needed, the agent has to ask again.</string>
     <string name="admin_label_folder">Folder</string>
     <string name="admin_label_reason">Reason</string>
     <string name="admin_label_asked">Asked by</string>
@@ -302,4 +369,44 @@
     <string name="adminkey_remove_confirm">Remove</string>
     <string name="adminkey_removed">The key was removed from this phone. Your PC still trusts key %1$s until you revoke it there: at the PC, in an administrator window, run\n\nhelper.py revoke %1$s\n\n(the helper is in C:\\ProgramData\\CbmElevate).</string>
     <string name="adminkey_remove_failed">This phone could not remove the key.</string>
+
+    <!-- Updating the app from the PC (UpdateActivity, Update) -->
+    <string name="update_title">Update Dispatch</string>
+    <string name="update_intro">Your PC can offer a newer build of this app. Nothing is downloaded until you say so, and Android asks you to confirm before anything is installed.</string>
+    <string name="update_title_looking">Asking your PC</string>
+    <string name="update_title_ready">An update is ready</string>
+    <string name="update_title_none">Up to date</string>
+    <string name="update_title_failed">The update did not go through</string>
+    <string name="update_title_unknown">Could not find out</string>
+    <string name="update_have">This phone has version %1$s.</string>
+    <string name="update_none">This phone has version %1$s, and your PC offers nothing newer.</string>
+    <string name="update_offer">Version %1$s is on offer. This phone has %2$s.\nSize: %3$s, downloaded from your PC over %4$s.</string>
+    <string name="update_your_pc">its paired address</string>
+    <string name="update_unpaired">This phone is not paired with a PC, so there is nowhere to get an update from.</string>
+    <string name="update_unreachable">Your PC could not be reached. This phone has version %1$s.</string>
+    <string name="update_old_pc">Your PC\'s manager does not hand out app updates yet. This phone has version %1$s.</string>
+    <string name="update_not_here">Updates are not handed out over the website route. Turn Tailscale on, or use your home Wi-Fi, and look again. This phone has version %1$s.</string>
+    <string name="update_offer_hint">The file is checked before it is installed: it must be the file your PC named, be this app, be newer, and be signed with the same key as the app you have now.</string>
+    <string name="update_confirm_hint">Android now asks whether to update the app. The first time, it may first ask you to allow Dispatch to install apps. The app closes while it is replaced; open it again afterwards. Your pairing is kept.</string>
+    <string name="update_looking">Asking your PC what it offers…</string>
+    <string name="update_downloading">Downloading… %1$d%%</string>
+    <string name="update_checking">Checking the file…</string>
+    <string name="update_confirming">Waiting for Android\'s installer…</string>
+    <string name="update_install">Download and install</string>
+    <string name="update_again">Try again</string>
+    <string name="update_look_again">Look again</string>
+    <string name="update_failed_download">The download from your PC did not finish. Nothing was installed.</string>
+    <string name="update_failed_pc">Your PC would not send the file (it answered %1$d). Nothing was installed.</string>
+    <string name="update_failed_installer">Android\'s installer would not take the file. Nothing was installed.</string>
+    <string name="update_failed_android">Android did not install it: %1$s</string>
+    <string name="update_bad_file">The file that arrived is not the one your PC named. It was deleted and nothing was installed.</string>
+    <string name="update_bad_app">The file is not the Dispatch app. It was deleted and nothing was installed.</string>
+    <string name="update_bad_older">The file is not newer than the app on this phone. It was deleted and nothing was installed.</string>
+    <string name="update_bad_signer">The file is signed with a different key from the app on this phone. It was deleted and nothing was installed.</string>
+    <string name="update_bad_unreadable">The file could not be read as an app. It was deleted and nothing was installed.</string>
+    <string name="channel_update">App updates</string>
+    <string name="channel_update_description">Your PC offers a newer build of this app</string>
+    <string name="update_alert_title">Dispatch %1$s is ready</string>
+    <string name="update_alert_title_plain">A Dispatch update is ready</string>
+    <string name="update_alert_text">Your PC offers a newer build of this app. Tap to look at it; nothing is installed until you confirm.</string>
 </resources>

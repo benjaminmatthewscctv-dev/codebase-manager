@@ -17,6 +17,7 @@ Standard library only.
 import base64
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -34,8 +35,8 @@ LIVE = ("waiting", "running")
 MAX_WAITING = 6
 MAX_COMMAND = 8000
 MAX_KEPT = 200
-INSTALL = r"D:\_migration\RUN-8-INSTALL-DISPATCH-ELEVATION.cmd"
-ENROL = r"D:\_migration\RUN-9-ENROL-FINGERPRINT-KEY.cmd"
+INSTALL = config.script_path("RUN-8-INSTALL-DISPATCH-ELEVATION.cmd")
+ENROL = config.script_path("RUN-9-ENROL-FINGERPRINT-KEY.cmd")
 
 
 def opt(cfg, key):
@@ -88,6 +89,9 @@ class Elevation:
         self.changed = threading.Condition(self.lock)
         self.requests = {}
         self.listeners = []         # fn(request, event): event is approved | done | failed | denied | expired
+        # Requests that are a grant, not a command (desktop.py): kind -> {"keys": fn() -> the enrolled keys, read
+        # from where only administrators can write, "what": its name}. Nothing of a grant goes to the helper.
+        self.kinds = {}
         self._ping = (0.0, None)
         for name in sorted(os.listdir(_dir() / "requests")) if (_dir() / "requests").is_dir() else []:
             r = _read(_dir() / "requests" / name)
@@ -160,13 +164,20 @@ class Elevation:
                 except Exception as e:
                     print(f"elevate: a listener failed on {event}: {e.__class__.__name__}: {e}")
 
-    def request(self, command, cwd="", reason="", task=None, actor="local", timeout=None):
-        """Ask for one command to be run with administrator rights. Nothing runs until the phone signs it."""
+    def request(self, command, cwd="", reason="", task=None, actor="local", timeout=None, kind=None):
+        """Ask for one command to be run with administrator rights. Nothing runs until the phone signs it.
+        kind: the request is a grant of that kind instead (self.kinds). Its `command` is the text the owner reads
+        and signs: one line that starts with "#", which would run nothing even if it reached the helper."""
         command = str(command or "").strip()
         if not command:
             raise Refused("there is no command to run")
         if len(command) > MAX_COMMAND or "\0" in command:
             raise Refused(f"the command is too long (the limit is {MAX_COMMAND} characters)")
+        if kind is not None:
+            if kind not in self.kinds:
+                raise Refused("that kind of approval is not known here")
+            if not command.startswith("# ") or re.search(r"[\r\n]", command):
+                raise Refused("a grant is described in one line that starts with '# '")
         ok, why = self.ready()
         if not ok:
             raise Refused("an admin command cannot be approved right now: " + why, 409)
@@ -185,7 +196,7 @@ class Elevation:
             # The phone shows what is in this text and signs this text: one string, byte for byte.
             signed = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             r = {**body, "signed": signed, "state": "waiting", "created": now, "updated": now, "result": None,
-                 "key": None, "approved_by": None, "error": None}
+                 "key": None, "approved_by": None, "error": None, "kind": kind}
             self.requests[rid] = r
             for old in sorted(self.requests.values(), key=lambda x: x["created"])[:-MAX_KEPT]:
                 if old["state"] not in LIVE:
@@ -217,7 +228,7 @@ class Elevation:
         with self.lock:
             rows = sorted(self.requests.values(), key=lambda x: -x["created"])[:30]
             return [{k: r.get(k) for k in ("id", "state", "command", "cwd", "reason", "task", "asked_by", "created",
-                                           "exp", "key", "approved_by", "error")}
+                                           "exp", "key", "approved_by", "error", "kind")}
                     | {"exit": (r.get("result") or {}).get("exit")} for r in rows]
 
     def approve(self, rid, signature, actor):
@@ -228,8 +239,13 @@ class Elevation:
                 raise Refused(f"this admin request is not waiting (it is {r['state']})", 409)
             if time.time() > r["exp"]:
                 raise Refused("this admin request has expired; ask again", 410)
-            # Checked here for a prompt answer; the helper checks again, and its check is the one that counts.
-            key = next((k for k in self.helper(fresh=True)["keys"]
+            grant = r.get("kind")
+            if grant is not None and grant not in self.kinds:
+                raise Refused("that kind of approval is not known here any more; ask again", 409)
+            # A command: checked here for a prompt answer; the helper checks again, and its check is the one that
+            # counts. A grant: this is the only check, so its keys come from where only administrators can write.
+            keys = self.kinds[grant]["keys"]() if grant is not None else self.helper(fresh=True)["keys"]
+            key = next((k for k in keys
                         if p256.verify(k["spki"], r["signed"].encode("utf-8"), str(signature or ""))), None)
             if not key:
                 audit.log("elevate.refused", r.get("task"), actor, request=rid,
@@ -238,6 +254,11 @@ class Elevation:
             r["state"] = "running"
         audit.log("elevate.approved", r.get("task"), actor, request=rid, key=key.get("code"), key_name=key.get("name"),
                   command=r["command"])
+        if grant is not None:       # nothing to run: the grant is the signature itself
+            audit.log("elevate.granted", r.get("task"), actor, request=rid, kind=grant, key=key.get("code"))
+            self._set(r, "done", "done", key=key.get("code"), approved_by=actor,
+                      result={"exit": 0, "output": "", "seconds": 0, "elevated": False, "granted": grant})
+            return dict(r)
         self._set(r, "running", "approved", key=key.get("code"), approved_by=actor)
         threading.Thread(target=self._run, args=(r, str(signature)), daemon=True, name="elevate-run").start()
         return dict(r)

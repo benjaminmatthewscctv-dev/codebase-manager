@@ -6,6 +6,8 @@
 - Edit, Write, NotebookEdit: allowed only inside the room. Anywhere else is refused.
 - PowerShell: never run as written. The command is rewritten to go through the launcher, which runs it sealed
   (sealed.py): it can read everything and write only inside the room.
+- WebSearch, WebFetch: while the internet is switched on this guard gives no answer, and the web hook
+  (webtools.py), which runs beside it, decides. Switched off, they are refused like anything else.
 - Anything else: refused.
 
 The agent's own permission settings refuse the same things, so the guard is the second of two locks: if it fails
@@ -21,6 +23,8 @@ import sys
 
 READ = ("Read", "Grep", "Glob")
 WRITE = ("Edit", "Write", "NotebookEdit")
+WEB = ("WebSearch", "WebFetch")     # with the internet switched on: this guard says nothing, the web hook decides
+PRACTICE_CLOSED = re.compile(r"^(practice_bank\.py|test_practice\.py|test_harness\.py)$", re.I)
 
 
 def _real(path):
@@ -48,17 +52,28 @@ def decide(call, g):
             p += "\\"
         return p if os.path.isabs(p) else os.path.join(cwd, p)
 
+    if name in WEB and g.get("web"):
+        return None, "left to the web hook", None
     if name in READ:
         secret = re.compile(g["secret"], re.I)
+        practising = bool(g.get("practice"))
         for key in ("file_path", "path"):
             v = inp.get(key)
             if isinstance(v, str) and v:
-                parts = [p for p in re.split(r"[\\/]+", full(v)) if p and not p.endswith(":")]
+                resolved = full(v)
+                parts = [p for p in re.split(r"[\\/]+", resolved) if p and not p.endswith(":")]
                 if any(secret.search(p) for p in parts):
                     return "deny", "Credential files stay closed: their contents are never read into a conversation.", None
+                if practising and (any(PRACTICE_CLOSED.search(p) for p in parts)
+                                   or re.search(r"[\\/]data[\\/]practice([\\/]|$)", resolved, re.I)):
+                    return "deny", "Practice bank and answer files stay closed during practice.", None
         v = inp.get("glob")
-        if isinstance(v, str) and v and any(secret.search(p) for p in re.split(r"[\\/]+", v) if p):
-            return "deny", "Credential files stay closed: their contents are never read into a conversation.", None
+        if isinstance(v, str) and v:
+            gparts = [p for p in re.split(r"[\\/]+", v) if p]
+            if any(secret.search(p) for p in gparts):
+                return "deny", "Credential files stay closed: their contents are never read into a conversation.", None
+            if practising and any(PRACTICE_CLOSED.search(p) for p in gparts):
+                return "deny", "Practice bank and answer files stay closed during practice.", None
         return "allow", "reading is allowed anywhere on this PC", None
     if name in WRITE:
         path = inp.get("file_path") or inp.get("notebook_path") or ""
@@ -81,9 +96,10 @@ def decide(call, g):
             return "deny", ("That command is too long to pass on. Write it to a .ps1 file in the workroom and run "
                             "the file."), None
         new = dict(inp)
+        net_flag = " --no-network" if (g.get("no_network") or not g.get("web", True)) else ""
         new["command"] = (f"& {_quote(g['python'])} {_quote(g['cbm'])} room exec --dir {_quote(g['room'])} "
                           f"--memory-mb {int(g['memory_mb'])} --processes {int(g['processes'])} "
-                          f"--timeout {int(g['timeout_s'])} --b64 {b64}")
+                          f"--timeout {int(g['timeout_s'])}{net_flag} --b64 {b64}")
         return "allow", "runs sealed inside the workroom", new
     return "deny", f"The tool {name} is not available in the workroom.", None
 
@@ -97,6 +113,8 @@ def main():
     except Exception as e:      # no decision: the CLI's own permissions then refuse what they would have refused
         print(f"workroom guard: {e.__class__.__name__}: {e}", file=sys.stderr)
         sys.exit(1)
+    if decision is None:        # not this guard's call: the web hook's yes or no stands, or the CLI refuses
+        return
     out = {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}
     if new is not None:
         out["updatedInput"] = new

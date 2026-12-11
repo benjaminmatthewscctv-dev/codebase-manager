@@ -5,16 +5,16 @@
   glob areas of the pages are always dark.
 -->
 <resources>
-    <!-- The one theme colour. Change it here and the icon, the glob, the bar, the buttons and the alerts follow. -->
-    <color name="accent">#FF9A1F</color>
+    <!-- Dispatch 4.0 Futuristic Obsidian & Electric Cyan Web3 DePIN Telemetry Palette -->
+    <color name="accent">#38BDF8</color>
 
-    <color name="bg">#040403</color>          <!-- the field the globs sit on -->
-    <color name="bar">#000000</color>         <!-- bottom bar, status bar, navigation bar -->
-    <color name="surface">#14100B</color>     <!-- menus and dialogs -->
-    <color name="field">#0D0A07</color>       <!-- the link field -->
-    <color name="border">#2B2218</color>
-    <color name="text">#F3ECE1</color>
-    <color name="muted">#A39887</color>
-    <color name="on_accent">#1A0F00</color>   <!-- text and icons on amber -->
-    <color name="danger">#FF7A66</color>      <!-- errors: a warm red that reads on black -->
+    <color name="bg">#050811</color>          <!-- deep obsidian telemetry canvas -->
+    <color name="bar">#080D19</color>         <!-- bottom bar, status bar, navigation bar -->
+    <color name="surface">#0E1629</color>     <!-- menus, assistant sheet, and dialogs -->
+    <color name="field">#060A14</color>       <!-- command & link fields -->
+    <color name="border">#1B2A47</color>
+    <color name="text">#EAF2FF</color>
+    <color name="muted">#8498B8</color>
+    <color name="on_accent">#03101D</color>   <!-- high-contrast text and icons on electric cyan accent -->
+    <color name="danger">#FB7185</color>      <!-- errors and critical alerts -->
 </resources>

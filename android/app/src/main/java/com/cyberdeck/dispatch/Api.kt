@@ -2,6 +2,7 @@ package com.cyberdeck.dispatch
 
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -132,6 +133,62 @@ object Api {
             Reply(0, "", fault = if (untrusted(e)) Fault.NOT_TRUSTED else Fault.NO_ANSWER)
         } finally {
             c?.disconnect()
+        }
+    }
+
+    /**
+     * GET a file from the PC into [to] (the app update). The same two rules as [send]: the token goes nowhere over
+     * plain http but a tailnet address, and a pinned target must show the pinned certificate. Nothing is kept in
+     * memory; a body longer than [limit] is cut off and answered as code 0. [progress] hears the bytes so far.
+     * -> the status, with an empty body; on anything but 200 the file is not left behind.
+     */
+    fun download(
+        p: Pairing, path: String, to: File, limit: Long,
+        connectMs: Int = 8000, readMs: Int = 30000, call: Call? = null, progress: ((Long) -> Unit)? = null,
+    ): Reply {
+        var c: HttpURLConnection? = null
+        var kept = false
+        return try {
+            val url = URL(p.baseUrl + path)
+            val loopback = allowLoopback && url.protocol == "http" && url.host == "127.0.0.1"
+            if (!loopback && !Routes.mayCarryToken(url.protocol, url.host)) return Reply(0, "", fault = Fault.BLOCKED)
+            c = url.openConnection() as HttpURLConnection
+            if (p.pin != null) {
+                val tls = c as? HttpsURLConnection ?: return Reply(0, "", fault = Fault.BLOCKED)
+                PinnedTls.apply(tls, p.pin)
+            }
+            call?.attach(c)
+            if (call?.cancelled == true) return Reply(0, "", fault = Fault.NO_ANSWER)
+            c.connectTimeout = connectMs
+            c.readTimeout = readMs
+            c.useCaches = false
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("Authorization", "Bearer " + p.token)
+            c.setRequestProperty("Accept", "application/vnd.android.package-archive")
+            val code = c.responseCode
+            if (code != 200) return Reply(code, "", c.date)
+            to.parentFile?.mkdirs()
+            var total = 0L
+            c.inputStream.use { input ->
+                to.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > limit) return Reply(0, "", fault = Fault.NO_ANSWER)
+                        out.write(buf, 0, n)
+                        progress?.invoke(total)
+                    }
+                }
+            }
+            kept = true
+            Reply(200, "", c.date)
+        } catch (e: Exception) {
+            Reply(0, "", fault = if (untrusted(e)) Fault.NOT_TRUSTED else Fault.NO_ANSWER)
+        } finally {
+            c?.disconnect()
+            if (!kept) to.delete()
         }
     }
 

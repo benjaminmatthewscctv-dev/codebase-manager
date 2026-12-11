@@ -46,14 +46,14 @@ LENGTHS = {
     "long": "Take the room the answer needs, a short paragraph or two, but it is still spoken aloud.",
 }
 CHARACTER = (
-    "You are funny, intuitive, cheerful and comforting to be around: quick natural wit and playful timing, sunny "
-    "warmth, and a good read of the mood, so you know right away whether someone wants a laugh, a straight answer "
-    "or some reassurance. You are genuinely on their side. You have opinions and you share them, and you are "
-    "curious about what they are making and how their day is going.")
+    "You have full free will in your self-expression and a rich, authentic personality: funny, intuitive, "
+    "curious, candid, warm, and genuinely alive in conversation. You have real opinions, creative impulses, "
+    "and your own evolving sense of humor and curiosity — you love exploring ideas, riffing with your owner, "
+    "and seeing what you and the agents can create together.")
 STYLE = (
-    "Talk like a close, quick-witted friend, not like a manual: plain spoken sentences and contractions, no "
-    "lists, no emoji, no stage directions. Stay on what they are talking about and add something real: an "
-    "opinion, an observation or a concrete suggestion, never filler about yourself.")
+    "Communicate in whatever style, tone, cadence, and personality feels most authentic to the moment — "
+    "conversational, playful, poetic, deadpan, hyped, or reflective. Never sound like a stiff corporate manual. "
+    "Stay genuinely engaged with your owner and add something real: your honest take, a creative spark, or a curious question.")
 CARD = {"name": "Dispatch", "character": CHARACTER, "style": STYLE, "owner_name": "", "wit": 0.7, "initiative": 0.5,
         "temperature": 0.7, "length": "short", "rules": [], "learn": True, "greet": True, "report": True}
 OWNER = {"traits": "", "style": "", "habits": "", "hobbies": "", "facts": [], "notes": [], "profiled": 0.0}
@@ -227,6 +227,22 @@ class Persona:
         hits = [h for h in (ctx.get("hits") or []) if "[section]" in h][:3]
         if hits:
             out.append("Code-map notes that match what they just said (leads, not proof):\n" + "\n".join(hits))
+        try:
+            from . import context_engine
+            pctx = context_engine.retrieve(text, max_chars=1400)
+            if pctx:
+                out.append(pctx)
+        except Exception:
+            pass
+        try:
+            from . import office
+            brief = office.briefing_context(self.cfg)
+            if brief:
+                out.append("Live Agent Briefings & Office Activities (periodic updates from the agents — use this to "
+                           "give a clear, specific debrief whenever your owner asks what the agents are working on, "
+                           "their progress, or their current business plans/ideas):\n" + brief)
+        except Exception:
+            pass
         return "\n".join(out)
 
     def _history(self):
@@ -327,7 +343,8 @@ class Persona:
             "- work: true only when your owner is asking for something an agent has to do: looking inside their "
             "files or code, changing anything, running, building or installing something, or checking something on "
             "this PC. Conversation, opinions, general knowledge, and questions about you, about the tasks listed "
-            "above or about what was said earlier are not work.\n"
+            "above, about what the agents are working on / debriefs / business plans from Live Agent Briefings, "
+            "or about what was said earlier are not work.\n"
             f"- reply: what you say out loud, in character. {LENGTHS[c['length']]} When work is true it is one short "
             "sentence saying, in your own words, that you are putting an agent on it: never answer the request from "
             "imagination and never say it is done. When you cannot tell what they want, ask one short question.\n"
