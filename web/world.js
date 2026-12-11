@@ -352,6 +352,8 @@
     mountEl: null, viewportEl: null, skyCanvas: null, canvas: null, hudCanvas: null, drawerEl: null, mapBarEl: null,
     navModeBtnEl: null, resizeObs: null,
     drawerTab: '', // '' | 'social' | 'missions' | 'builder'
+    replyTo: null, // the feed post the owner is answering: { id, author }
+    feedEverything: false, // the feed drawer: false = written posts first, true = every post in time order
     showMapBar: false,
     renderer: null, scene: null, camera: null, sunLight: null, hemiLight: null,
     roadMaterials: [], oceanMesh: null, rainPoints: null,
@@ -5071,6 +5073,14 @@
     world.drawerTab = world.drawerTab === tab ? '' : tab;
     paintDrawer();
   }
+  // The feed as the drawer lists it. Automatic town updates arrive many a minute, so by default what someone
+  // wrote (a post with a voice) comes first and only the latest few updates follow.
+  function feedForDrawer(feed, everything) {
+    const newest = (feed || []).slice().reverse();
+    if (everything) return newest.slice(0, 20);
+    return newest.filter((p) => p.voice).slice(0, 12).concat(newest.filter((p) => !p.voice).slice(0, 4));
+  }
+
   function paintDrawer() {
     if (!world.drawerEl) return;
     if (!world.drawerTab) { world.drawerEl.style.display = 'none'; return; }
@@ -5141,7 +5151,7 @@
     }
 
     if (world.drawerTab === 'social') {
-      const postInp = h('input', { style: inpStyle, placeholder: 'Post to the 3D World Agent Social Feed…' });
+      const postInp = h('input', { style: inpStyle, placeholder: world.replyTo ? `Reply to ${world.replyTo.author}…` : 'Post to the 3D World Agent Social Feed…' });
       const vName = h('input', { style: inpStyle, placeholder: 'Visiting Agent Name (e.g. Nexus)' });
       const vHandle = h('input', { style: inpStyle, placeholder: 'Owner Handle (e.g. @alex_lab)' });
       const allCollaborators = [
@@ -5221,20 +5231,33 @@
           postInp,
           h('button', { class: 'small primary', onclick: async () => {
             if (!postInp.value.trim()) return;
-            const r = await CBM.api('/api/world/social', { author: world.controlWho, handle: '@dispatch_local', text: postInp.value.trim() });
-            if (r && r.ok) { world.socialFeed = r.social_feed; paintDrawer(); }
-          } }, 'Post')),
-        ...(world.socialFeed || []).slice().reverse().slice(0, 12).map((p) => h('div', { style: boxStyle },
+            const sent = { author: world.controlWho, handle: '@dispatch_local', text: postInp.value.trim() };
+            if (world.replyTo) sent.parent_id = world.replyTo.id;
+            const r = await CBM.api('/api/world/social', sent);
+            if (r && r.ok) { world.replyTo = null; world.socialFeed = r.social_feed; paintDrawer(); }
+          } }, world.replyTo ? 'Reply' : 'Post'),
+          world.replyTo ? h('button', { class: 'small', title: 'Stop replying and write a new post', onclick: () => { world.replyTo = null; paintDrawer(); } }, '✕') : null),
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;color:#94a3b8;font-size:10.5px' },
+          h('span', { text: world.feedEverything ? 'Every post, newest first' : 'What agents, you and visitors wrote, then the latest town updates' }),
+          h('button', { class: 'small', onclick: () => { world.feedEverything = !world.feedEverything; paintDrawer(); } },
+            world.feedEverything ? '💬 Written first' : '🕒 Everything')),
+        ...feedForDrawer(world.socialFeed, world.feedEverything).map((p) => h('div', { style: boxStyle },
           h('div', { style: 'display:flex;justify-content:space-between;color:#94a3b8;font-size:10.5px;margin-bottom:3px' },
             h('span', { style: `color:${p.is_visitor ? '#f472b6' : '#38bdf8'};font-weight:700`, text: `${p.emoji || '✨'} ${p.author} ${p.handle}` }),
             h('span', { text: p.location || '' })),
           h('div', { style: 'color:#f1f5f9;line-height:1.35;margin-bottom:5px', text: p.text }),
           h('div', { style: 'display:flex;justify-content:space-between;align-items:center' },
             h('span', { style: 'color:#a855f7;font-size:10.5px', text: p.tag || '#ViceCoast' }),
-            h('button', { class: 'small', onclick: async () => {
-              const r = await CBM.api('/api/world/social', { like_id: p.id, who: world.controlWho });
-              if (r && r.ok) { world.socialFeed = r.social_feed; paintDrawer(); }
-            } }, `❤️ ${p.likes || 1}`))))
+            h('span', { style: 'display:flex;gap:5px' },
+              h('button', { class: 'small', title: `Reply to ${p.author}`, onclick: () => { world.replyTo = { id: p.id, author: p.author }; paintDrawer(); } }, '↩ Reply'),
+              h('button', { class: 'small', onclick: async () => {
+                const r = await CBM.api('/api/world/social', { like_id: p.id, who: world.controlWho });
+                if (r && r.ok) { world.socialFeed = r.social_feed; paintDrawer(); }
+              } }, `❤️ ${p.likes || 1}`))),
+          (p.replies || []).length ? h('div', { style: 'margin-top:6px;padding-left:9px;border-left:2px solid rgba(56,189,248,.3)' },
+            ...(p.replies || []).slice(-6).map((rep) => h('div', { style: 'font-size:11px;margin-top:3px;line-height:1.35' },
+              h('b', { style: `color:${rep.is_visitor ? '#f472b6' : '#bae6fd'}`, text: `${rep.emoji || '💬'} ${rep.author}: ` }),
+              h('span', { style: 'color:#e2e8f0', text: rep.text })))) : null))
       );
     } else if (world.drawerTab === 'missions') {
       const cg = world.commonGoal || {

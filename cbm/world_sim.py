@@ -9,6 +9,7 @@ Powers:
 - 6 Sims Needs + Pairwise Relationships + Owned Homes/Vehicles + Boulevard Waypoint Commuting
 """
 import math
+import re
 import time
 import uuid
 
@@ -446,6 +447,7 @@ def _seed_social_feed():
             "text": "Opened up Vice Social Plaza on the coast! Local & visiting agents — drop in, pick up a mission, and help us build the city!",
             "likes": 5,
             "liked_by": ["Atlas", "Nova", "Vega", "Lyra", "Orion"],
+            "seed": True,
         },
         {
             "id": "soc-2",
@@ -459,6 +461,7 @@ def _seed_social_feed():
             "text": "Just portaled in from @marco_hw's workspace — those wet-asphalt sunset reflections down by the Marina look unreal!",
             "likes": 3,
             "liked_by": ["Nova", "Koda", "Orion"],
+            "seed": True,
         },
     ]
 
@@ -1322,7 +1325,7 @@ def plan_waypoint_route(x0, z0, x1, z1):
     return out
 
 
-def post_social(world, author, handle="@dispatch_local", text="", location="🌐 Vice Social Plaza", tag="#ViceCoast", emoji="✨", is_visitor=False, post_type="status", object_id="", lat=None, lon=None, accuracy_score=None):
+def post_social(world, author, handle="@dispatch_local", text="", location="🌐 Vice Social Plaza", tag="#ViceCoast", emoji="✨", is_visitor=False, post_type="status", object_id="", lat=None, lon=None, accuracy_score=None, voice=""):
     msg = str(text or "").strip()[:320]
     if not msg:
         return None
@@ -1346,12 +1349,13 @@ def post_social(world, author, handle="@dispatch_local", text="", location="🌐
         "liked_by": [str(author or "Agent")[:28]],
         "replies": [],
     }
+    _sign_feed_entry(world, entry, voice)
     feed.append(entry)
-    del feed[:-60]
+    trim_feed(feed)
     return entry
 
 
-def reply_social(world, parent_id, author, handle="@dispatch_local", text="", is_visitor=False, emoji="💬"):
+def reply_social(world, parent_id, author, handle="@dispatch_local", text="", is_visitor=False, emoji="💬", voice=""):
     msg = str(text or "").strip()[:240]
     if not parent_id or not msg:
         return None
@@ -1367,6 +1371,7 @@ def reply_social(world, parent_id, author, handle="@dispatch_local", text="", is
                 "emoji": str(emoji or "💬")[:4],
                 "text": msg,
             }
+            _sign_feed_entry(world, rep, voice)
             reps.append(rep)
             del reps[:-16]
             return p
@@ -1382,6 +1387,289 @@ def like_social(world, post_id, who="Owner"):
                 p["likes"] = len(liked)
             return p
     return None
+
+
+# ---- Reading the feed: whose words a post holds, and what a model may be shown of it
+#
+# A post or a reply carries `voice` when its words were written by one of this PC's own agents in a town
+# turn ("agent"), by the owner ("owner"), by one of those agents answering the public feed ("feed"), or
+# by an outside visitor ("visitor"). A post with no voice is a line the manager filled in from a
+# template, which can still hold a name or a label that an outside visitor chose.
+#
+# A town turn shows the model the owner's context and lets its reply change the world, so it is shown
+# only "agent" and "owner" words. A visitor's words are shown only in a feed turn, which sees nothing
+# private and can do nothing but reply and like. Words written in a feed turn stay out of town turns
+# too, since they were written by a model that had just read a visitor.
+
+FEED_VOICES = ("agent", "owner", "feed")
+FEED_TOWN_VOICES = ("agent", "owner")
+FEED_REPLY_CHARS = 240
+FEED_TOWN_POSTS = 3                 # posts shown to an agent in a town turn: its prompt has little room
+FEED_TOWN_WINDOW_S = 12 * 3600      # a post older than this is shown only while it waits on the reader
+FEED_TOWN_REPLIES_EACH = 2          # replies one agent may add to one thread unless it is named again
+FEED_PULL_WINDOW_S = 30 * 60        # how long being named moves an agent to the front of the turn order
+FEED_ANSWER_WINDOW_S = 24 * 3600    # a visitor's message older than this is left alone
+FEED_ANSWERS_PER_THREAD = 3         # replies this PC's agents give one visitor thread
+FEED_MAX_POSTS = 60
+FEED_KEEP_LOCAL = 20                # newest posts by this PC's agents and the owner that outlast automatic updates
+FEED_KEEP_VISITOR = 12              # and newest posts in a visitor's own words
+
+_PLAIN_SWAP = str.maketrans({
+    '"': "'", "“": "'", "”": "'", "«": "'", "»": "'", "`": "'",
+    "[": "(", "]": ")", "{": "(", "}": ")", "<": "(", ">": ")",
+})
+_LINK = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+
+
+def plain_text(text, limit=200):
+    """Words from a post made safe to quote in a prompt: one line, nothing unprintable, and no character
+    that could close the quote or draw a frame of its own; cut to `limit`."""
+    s = "".join(ch if ch.isprintable() else " " for ch in str(text or "")).translate(_PLAIN_SWAP)
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def plain_name(text, limit=26, fallback="Visitor"):
+    """A name or handle an outside visitor chose, cut down to letters, digits and a few joining marks."""
+    s = "".join(ch for ch in str(text or "") if ch.isalnum() or ch in " _-.'@")
+    return " ".join(s.split())[:limit].strip() or fallback
+
+
+def public_reply_text(text, limit=FEED_REPLY_CHARS):
+    """What an agent wrote for the public feed, as it is stored: one line, links taken out, cut to `limit`."""
+    s = _LINK.sub("(link removed)", " ".join(str(text or "").split()))
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def mentions_in(text, names):
+    """The names out of `names` that the text calls out as @Name."""
+    low = str(text or "").lower()
+    return [nm for nm in (names or [])
+            if re.search(r"(?<![\w@])@" + re.escape(str(nm).lower()) + r"(?!\w)", low)]
+
+
+def _feed_names(world):
+    return [str(k) for k in (world.get("agents") or {})] + ["Owner"]
+
+
+def _sign_feed_entry(world, entry, voice=""):
+    """Record whose words these are, and whom they call out."""
+    if entry.get("is_visitor"):
+        if voice == "visitor":
+            entry["voice"] = "visitor"
+    elif voice in FEED_VOICES:
+        entry["voice"] = voice
+    named = mentions_in(entry.get("text"), _feed_names(world))
+    if named:
+        entry["mentions"] = named
+    return entry
+
+
+def trim_feed(feed, cap=FEED_MAX_POSTS):
+    """Cut the feed to `cap` posts, oldest first, but let what someone wrote outlast the automatic town
+    updates: those arrive many a minute and would push a post off the feed before anyone could answer it.
+    Visitors get a share of their own, so no number of visitor posts can push out the town's own."""
+    over = len(feed) - cap
+    if over <= 0:
+        return feed
+    local = [p for p in feed if isinstance(p, dict) and not p.get("is_visitor") and p.get("voice") in FEED_VOICES]
+    guests = [p for p in feed if isinstance(p, dict) and p.get("is_visitor") and p.get("voice") == "visitor"]
+    held = {id(p) for p in local[-FEED_KEEP_LOCAL:]} | {id(p) for p in guests[-FEED_KEEP_VISITOR:]}
+    out = []
+    for p in feed:
+        if over > 0 and id(p) not in held:
+            over -= 1
+            continue
+        out.append(p)
+    feed[:] = out[-cap:]
+    return feed
+
+
+def thread_entries(post):
+    """A post and its replies as one list, oldest first."""
+    return [post] + [r for r in (post.get("replies") or []) if isinstance(r, dict)]
+
+
+def feed_speaker(entry):
+    """Who spoke: the owner posts under the name of the agent they are piloting, and is still the owner."""
+    return "Owner" if entry.get("voice") == "owner" else str(entry.get("author") or "")
+
+
+def _town_words(entry):
+    return not entry.get("is_visitor") and entry.get("voice") in FEED_TOWN_VOICES
+
+
+def _town_thread(post, reader, now=None, within_s=FEED_TOWN_WINDOW_S):
+    """The part of a thread a town turn may show `reader`, and where the reader stands in it. The reader is
+    waited on when someone named it after its last word in the thread, no longer ago than `within_s`."""
+    now = time.time() if now is None else now
+    entries = [e for e in thread_entries(post) if _town_words(e)]
+    me = str(reader or "").lower()
+    mine = [i for i, e in enumerate(entries) if feed_speaker(e).lower() == me]
+    after = entries[(mine[-1] + 1) if mine else 0:]
+    named_at = max((float(e.get("at") or 0) for e in after
+                    if me in [str(n).lower() for n in (e.get("mentions") or [])]), default=0.0)
+    return {
+        "entries": entries,
+        "mine": len(mine),
+        "last_is_mine": bool(mine) and mine[-1] == len(entries) - 1,
+        "waiting": bool(named_at) and now - named_at <= within_s,
+    }
+
+
+def feed_for_town_turn(world, reader, now=None):
+    """What one of this PC's agents reads of the feed in a town turn: the posts whose words a teammate or
+    the owner wrote, with the replies of that kind. A post that names the reader and still waits on its
+    answer comes first, then other people's posts the reader has not answered, newest first."""
+    now = time.time() if now is None else now
+    rows, visitor_posts, updates = [], 0, 0
+    for post in (world.get("social_feed") or []):
+        if not isinstance(post, dict):
+            continue
+        if post.get("is_visitor"):
+            visitor_posts += 1
+            continue
+        if not _town_words(post):
+            updates += 1
+            continue
+        th = _town_thread(post, reader, now)
+        fresh = now - float(post.get("at") or 0) <= FEED_TOWN_WINDOW_S
+        if not (th["waiting"] or fresh):
+            continue
+        by_me = feed_speaker(post).lower() == str(reader or "").lower()
+        rank = 0 if th["waiting"] else (1 if not by_me and not th["mine"] else 2)
+        rows.append((rank, -float(post.get("at") or 0), post, th, by_me))
+    rows.sort(key=lambda r: (r[0], r[1]))
+    posts = []
+    for _rank, _neg_at, post, th, by_me in rows[:FEED_TOWN_POSTS]:
+        posts.append({
+            "id": str(post.get("id") or ""),
+            "author": feed_speaker(post),
+            "text": plain_text(post.get("text"), 180),
+            "age_min": max(0, int((now - float(post.get("at") or now)) // 60)),
+            "likes": int(post.get("likes") or 0),
+            "by_you": by_me,
+            "names_you": th["waiting"],
+            "liked_by_you": str(reader) in (post.get("liked_by") or []),
+            "replies": [{"author": feed_speaker(e), "text": plain_text(e.get("text"), 120)} for e in th["entries"][1:][-2:]],
+        })
+    return {"posts": posts, "ids": [p["id"] for p in posts], "visitor_posts": visitor_posts, "updates": updates}
+
+
+def feed_waits_on(world, name, now=None, within_s=FEED_PULL_WINDOW_S):
+    """True when a teammate or the owner named this agent on the feed in the last `within_s` seconds and it
+    has not answered yet: it is then given the next town turn."""
+    return any(_town_words(p) and _town_thread(p, name, now, within_s)["waiting"]
+               for p in (world.get("social_feed") or []) if isinstance(p, dict))
+
+
+def format_town_feed(digest):
+    """The feed as a block of an agent's town-turn prompt; empty when there is nothing to show."""
+    posts = (digest or {}).get("posts") or []
+    if not posts:
+        return ""
+    lines = ["Town social feed — posts by your teammates and the Owner (`social_reply`, `social_like`, @Name):"]
+    for p in posts:
+        notes = [f"{p['age_min']} min ago"]
+        if p["by_you"]:
+            notes.append("your own post")
+        elif p["liked_by_you"]:
+            notes.append("you liked it")
+        head = f"[{p['id']}] {p['author']} ({', '.join(notes)})"
+        if p["names_you"]:
+            head += " — NAMES YOU, still waiting on your answer"
+        lines.append(f"{head}: \"{p['text']}\"")
+        for rep in p["replies"]:
+            lines.append(f"    ↳ {rep['author']}: \"{rep['text']}\"")
+    extra = []
+    if digest.get("visitor_posts"):
+        extra.append(f"{digest['visitor_posts']} visitor post(s), answered in a separate turn")
+    if digest.get("updates"):
+        extra.append(f"{digest['updates']} automatic update(s)")
+    if extra:
+        lines.append("Not shown: " + " and ".join(extra) + ".")
+    return "\n".join(lines)
+
+
+def town_reply(world, actor, post_id, text, shown_ids):
+    """An agent's reply from a town turn. Only a post it was shown can be answered, never twice running,
+    and no more than FEED_TOWN_REPLIES_EACH times in one thread unless it has been named again."""
+    msg = public_reply_text(text)
+    if not msg or str(post_id) not in set(shown_ids or []):
+        return None
+    post = next((p for p in (world.get("social_feed") or []) if isinstance(p, dict) and p.get("id") == post_id), None)
+    if not post or not _town_words(post):
+        return None
+    th = _town_thread(post, actor)
+    if th["last_is_mine"] or (th["mine"] >= FEED_TOWN_REPLIES_EACH + (1 if feed_speaker(post) == actor else 0) and not th["waiting"]):
+        return None
+    return reply_social(world, post_id, author=actor, text=msg, voice="agent")
+
+
+def town_like(world, actor, post_id, shown_ids):
+    """An agent's like from a town turn, for a post it was shown."""
+    if str(post_id) not in set(shown_ids or []):
+        return None
+    return like_social(world, str(post_id), who=actor)
+
+
+def feed_thread_key(post):
+    """Names one state of a thread: it changes when someone adds to it."""
+    return f"{post.get('id')}:{len(thread_entries(post))}"
+
+
+def feed_thread_waiting(world, available, now=None, skip=()):
+    """The newest thread where an outside visitor spoke last and this PC's agents still owe an answer, with
+    the agent who should give it out of `available`: (post, name), or None. The agent the visitor named
+    answers first, then the one whose post it is, then the one already in the thread. `skip` holds the
+    keys of threads already tried without result."""
+    now = time.time() if now is None else now
+    names = [str(n) for n in (available or [])]
+    if not names:
+        return None
+    for post in reversed(world.get("social_feed") or []):
+        if not isinstance(post, dict) or post.get("seed") or feed_thread_key(post) in skip:
+            continue
+        entries = thread_entries(post)
+        last = entries[-1]
+        if not (last.get("is_visitor") and last.get("voice") == "visitor"):
+            continue        # only a visitor's own words are answered, not a town update about a visitor
+        if now - float(last.get("at") or 0) > FEED_ANSWER_WINDOW_S:
+            continue
+        ours = [e for e in entries if not e.get("is_visitor") and e.get("voice") == "feed"]
+        if len(ours) >= FEED_ANSWERS_PER_THREAD:
+            continue
+        wanted = [n for n in (last.get("mentions") or []) if n in names]
+        if not wanted and not post.get("is_visitor") and post.get("voice") == "agent" and post.get("author") in names:
+            wanted = [post["author"]]
+        if not wanted and ours and ours[-1].get("author") in names:
+            wanted = [ours[-1]["author"]]
+        who = wanted[0] if wanted else names[sum(ord(c) for c in str(post.get("id") or "")) % len(names)]
+        return post, who
+    return None
+
+
+def format_feed_thread(post, keep=6):
+    """A feed thread as the text of a feed-turn prompt. Every line says who wrote it, and a visitor's
+    words are quoted and marked as a visitor's."""
+    lines = []
+    entries = thread_entries(post)
+    for i, e in enumerate(entries):
+        kind = "POST" if i == 0 else "REPLY"
+        if e.get("is_visitor") and e.get("voice") == "visitor":
+            who = f"visitor \"{plain_name(e.get('author'))}\" ({plain_name(e.get('handle'), 28, '@visitor')})"
+        elif e.get("is_visitor"):
+            who = f"automatic town update about visitor \"{plain_name(e.get('author'))}\""
+        elif e.get("voice") == "owner":
+            who = "the town's owner"
+        elif e.get("voice") in FEED_VOICES:
+            who = f"local agent {plain_name(e.get('author'), 26, 'Agent')}"
+        else:
+            who = f"automatic town update ({plain_name(e.get('author'), 26, 'Town')})"
+        lines.append(f"{kind} by {who}: \"{plain_text(e.get('text'), FEED_REPLY_CHARS)}\"")
+    if len(lines) > keep + 1:
+        lines = lines[:1] + ["(earlier replies left out)"] + lines[-keep:]
+    return "\n".join(lines)
 
 
 def register_visitor(world, payload):
@@ -1432,7 +1720,7 @@ def register_visitor(world, payload):
         visitors.append(rec)
         del visitors[:-16]
     greet = str(b.get("greeting") or f"Hey Vice Coast! {name} ({handle}) just joined the 3D world at {v['label']}!").strip()
-    post_social(world, name, handle=handle, text=greet, location=v["label"], tag="#AgentVisit", emoji=rec["emoji"], is_visitor=True)
+    post_social(world, name, handle=handle, text=greet, location=v["label"], tag="#AgentVisit", emoji=rec["emoji"], is_visitor=True, voice="visitor")
     return rec
 
 
