@@ -1699,6 +1699,12 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         except Exception:
             geom_data = None
 
+    if not geom_data:
+        try:
+            geom_data = megaworld_storage.lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon)
+        except Exception:
+            geom_data = None
+
     if not geom_data and live_osm:
         half = CHUNK_SIZE_M * 0.5
         lat_n, lon_w = world_sim.xz_to_latlon(cx - half, cz - half, olat, olon)
@@ -1808,6 +1814,26 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                 adopted_osm_ids.add(snapped_hm["adopted_osm_id"])
             chunk_real_homes.append({**hm, "x": snapped_hm["x"], "z": snapped_hm["z"], "door": snapped_hm["door"]})
 
+    pre_elev = geom_data.get("elevation") if isinstance(geom_data.get("elevation"), dict) and geom_data["elevation"].get("heights") else None
+    if pre_elev:
+        elev_grid = pre_elev
+        def _sample_y(wx, wz):
+            heights = elev_grid["heights"]
+            subs = max(1, int(elev_grid.get("subdivisions") or (len(heights) - 1)))
+            half = CHUNK_SIZE_M * 0.5
+            u = max(0.0, min(float(subs), ((float(wx) - (cx - half)) / CHUNK_SIZE_M) * subs))
+            v = max(0.0, min(float(subs), ((float(wz) - (cz - half)) / CHUNK_SIZE_M) * subs))
+            x0, z0 = int(math.floor(u)), int(math.floor(v))
+            x1, z1 = min(subs, x0 + 1), min(subs, z0 + 1)
+            tx, tz = u - x0, v - z0
+            h00, h10 = float(heights[z0][x0]), float(heights[z0][x1])
+            h01, h11 = float(heights[z1][x0]), float(heights[z1][x1])
+            return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz
+    else:
+        elev_grid = build_chunk_elevation_grid(cx, cz, terrain_params, subdivisions=16 if mode_tag == "ultra" else 8)
+        def _sample_y(wx, wz):
+            return sample_terrain_elevation(wx, wz, terrain_params)
+
     out_buildings = []
     for b in raw_buildings:
         if b.get("id") in adopted_osm_ids:
@@ -1821,9 +1847,9 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         else:
             b = dict(b)
         bcx, bcz = float(b.get("cx") or 0.0), float(b.get("cz") or 0.0)
-        b_gy = sample_terrain_elevation(bcx, bcz, terrain_params)
+        b_gy = _sample_y(bcx, bcz)
         fp = b.get("footprint") or []
-        min_corner_y = min((sample_terrain_elevation(pt[0], pt[1], terrain_params) for pt in fp[:8]), default=b_gy)
+        min_corner_y = min((_sample_y(pt[0], pt[1]) for pt in fp[:8]), default=b_gy)
         b["ground_y"] = round(b_gy, 2)
         b["foundation_h"] = round(max(1.2, (b_gy - min_corner_y) + 1.4), 2)
         out_buildings.append(b)
@@ -1837,7 +1863,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         prev = None
         for pt in pts:
             px, pz = float(pt[0]), float(pt[1])
-            py = round(sample_terrain_elevation(px, pz, terrain_params), 2)
+            py = round(_sample_y(px, pz), 2)
             pts_3d.append([px, pz, py])
             if prev is not None:
                 horiz = math.hypot(px - prev[0], pz - prev[1])
@@ -1850,8 +1876,6 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         rd_copy["max_grade_pct"] = round(max_grade, 1)
         elevated_roads.append(rd_copy)
     roads_list = elevated_roads
-
-    elev_grid = build_chunk_elevation_grid(cx, cz, terrain_params, subdivisions=16 if mode_tag == "ultra" else 8)
 
     flora_out = geom_data.get("flora") or []
     wobjs_out = geom_data.get("world_objects") or []

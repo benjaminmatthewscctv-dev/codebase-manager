@@ -58,7 +58,10 @@ class SpaiceSyncTests(unittest.TestCase):
                     self.assertIn("colab.research.google.com/drive/drv-123", disp["colab_url"])
                     nb_json = json.loads((data_dir / "colab" / spaice_sync.COLAB_NOTEBOOK_NAME).read_text(encoding="utf-8"))
                     self.assertEqual(nb_json["metadata"]["accelerator"], "GPU")
-                    self.assertEqual(len(nb_json["cells"]), 4)
+                    self.assertEqual(len(nb_json["cells"]), 5)
+                    job_json = json.loads((data_dir / "colab" / spaice_sync.COLAB_JOB_MANIFEST_NAME).read_text(encoding="utf-8"))
+                    self.assertEqual(job_json["target_states"], ["alabama", "florida", "georgia"])
+                    self.assertGreaterEqual(len(job_json["major_cities"]), 20)
                     # Code bundle zip exists and contains cbm/earth_stream.py & cbm/world_sim.py for private-repo Colab fallback
                     bundle_zip = data_dir / "colab" / spaice_sync.COLAB_CODE_BUNDLE_NAME
                     self.assertTrue(bundle_zip.is_file())
@@ -72,6 +75,53 @@ class SpaiceSyncTests(unittest.TestCase):
                             src = "".join(cell.get("source") or [])
                             compile(src, f"colab_cell_{ci}.py", "exec")
                             self.assertNotIn("check=True", src)
+
+    def test_sqlite_world_pack_lookup_and_real_dem_preservation(self):
+        import sqlite3, zlib
+        from cbm import earth_stream
+        with tempfile.TemporaryDirectory() as td:
+            packs_dir = Path(td) / "world_packs"
+            packs_dir.mkdir(parents=True)
+            db_path = packs_dir / "alabama.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE chunks (cell_key TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, payload_zlib BLOB NOT NULL)")
+            heights = [[round(12.5 + r * 0.4 + c * 0.2, 2) for c in range(17)] for r in range(17)]
+            payload_obj = {
+                "source": "world_pack:alabama",
+                "biome_id": "southern_piedmont_texan",
+                "buildings": [{"id": "b1", "cx": 18.0, "cz": -14.0, "span_x": 12.0, "span_z": 10.0, "height_m": 9.5, "is_house": False, "zone": "business", "footprint": [[12.0, -19.0], [24.0, -19.0], [24.0, -9.0], [12.0, -9.0]]}],
+                "roads": [{"id": "r1", "highway": "primary", "width_m": 12.0, "points": [[-40.0, 0.0], [40.0, 0.0]]}],
+                "zones": [],
+                "world_objects": [{"kind": "traffic_signal", "x": 4.0, "z": 6.0, "label": "Red Mountain Signal"}],
+                "flora": [],
+                "guardrails": [],
+                "crosswalks": [],
+                "parked_cars": [],
+                "traffic_lanes": [],
+                "elevation": {"subdivisions": 16, "step_m": 20.0, "min_y_m": 12.5, "max_y_m": 22.1, "relief_span_m": 9.6, "base_asl_m": 195.0, "is_real_dem": True, "heights": heights},
+            }
+            conn.execute("INSERT INTO chunks VALUES (?, ?, ?, ?)", ("bham:0:0", 33.5186, -86.8104, zlib.compress(json.dumps(payload_obj).encode("utf-8"))))
+            conn.commit()
+            conn.close()
+
+            with mock.patch.object(megaworld_storage, "WORLD_PACKS_DIR", packs_dir), \
+                    mock.patch.object(earth_stream, "CHUNKS_DIR", Path(td) / "chunks"), \
+                    mock.patch.object(earth_stream, "TILES_DIR", Path(td) / "tiles"), \
+                    mock.patch.object(earth_stream, "ENRICH_FILE", Path(td) / "enrich.json"):
+                earth_stream._enrich_loaded = False
+                earth_stream._enrichments = {"chunks": {}, "queue": []}
+                w = {"geo_anchor": {"origin_lat": 33.5186, "origin_lon": -86.8104, "city": "Birmingham, AL", "sector_id": "us-al-bhm"}, "buildings": [], "city_props": []}
+                chk = earth_stream.stream_chunk(w, ix=0, iz=0, live_osm=False)
+                self.assertEqual(chk["source"], "world_pack:alabama")
+                self.assertTrue(chk["elevation"]["is_real_dem"])
+                self.assertEqual(chk["elevation"]["base_asl_m"], 195.0)
+                self.assertEqual(chk["elevation"]["heights"][0][0], 12.5)
+                self.assertGreater(chk["buildings"][0]["ground_y"], 12.0)
+                # Close pooled sqlite connection so TemporaryDirectory cleans up cleanly on Windows
+                with megaworld_storage._pack_lock:
+                    for c in list(megaworld_storage._pack_conns.values()):
+                        c.close()
+                    megaworld_storage._pack_conns.clear()
 
 
 if __name__ == "__main__":

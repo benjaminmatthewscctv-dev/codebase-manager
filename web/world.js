@@ -358,7 +358,7 @@
     trafficLights: [], beacons: [], colliders: [],
     dynamicGroup: null, propsGroup: null, decorGroup: null, missionGroup: null, visitorGroup: null,
     earthGroup: null, aerialGroup: null, horizonGroup: null, viceBackdropGroup: null, groundMesh: null,
-    earthMode: true, earthFlyActive: false, earthAlt: 82.0, loadedChunks: {}, loadedChunkDigests: {}, loadedAerials: {}, earthStreamKey: '',
+    earthMode: true, earthFlyActive: false, earthAlt: 82.0, loadedChunks: {}, loadedChunkDigests: {}, loadedAerials: {}, demChunks: {}, earthStreamKey: '',
     orthoOverlay: false,
     autoRegionalWeather: true,
     deliveryMode: (typeof location !== 'undefined' && (location.port === '8775' || (location.hostname && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' && !location.hostname.startsWith('192.168.') && !location.hostname.startsWith('10.')))) ? 'fast' : 'ultra',
@@ -801,12 +801,37 @@
     };
   }
 
+  function sampleDemHeight(wx, wz) {
+    const dems = world.demChunks;
+    if (!dems) return null;
+    for (const k in dems) {
+      const dm = dems[k];
+      if (!dm || !dm.heights || !dm.heights.length) continue;
+      const half = dm.size * 0.5;
+      if (wx < dm.cx - half || wx > dm.cx + half || wz < dm.cz - half || wz > dm.cz + half) continue;
+      const subs = dm.subs;
+      const u = Math.max(0, Math.min(subs, ((wx - (dm.cx - half)) / dm.size) * subs));
+      const v = Math.max(0, Math.min(subs, ((wz - (dm.cz - half)) / dm.size) * subs));
+      const x0 = Math.floor(u), z0 = Math.floor(v);
+      const x1 = Math.min(subs, x0 + 1), z1 = Math.min(subs, z0 + 1);
+      const tx = u - x0, tz = v - z0;
+      const r0 = dm.heights[z0], r1 = dm.heights[z1];
+      if (!r0 || !r1) continue;
+      const h00 = Number(r0[x0]) || 0, h10 = Number(r0[x1]) || 0;
+      const h01 = Number(r1[x0]) || 0, h11 = Number(r1[x1]) || 0;
+      return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+    }
+    return null;
+  }
+
   function getTerrainHeight(wx, wz) {
+    const x = Number(wx) || 0;
+    const z = Number(wz) || 0;
+    const demY = sampleDemHeight(x, z);
+    if (demY !== null) return demY;
     const tp = getEffectiveTerrainParams();
     const amp = Number(tp.amp) || 0;
     if (amp <= 0.01) return 0;
-    const x = Number(wx) || 0;
-    const z = Number(wz) || 0;
     const freq = Number(tp.hill_freq) || 0.0039;
     const u = (x + (Number(tp.seed_x) || 0)) * freq;
     const v = (z + (Number(tp.seed_z) || 0)) * freq;
@@ -855,6 +880,15 @@
     const size = Number(chunk.size_m) || 320;
     const cx = Number(chunk.center && chunk.center.x) || ((Number(chunk.ix) || 0) * size);
     const cz = Number(chunk.center && chunk.center.z) || ((Number(chunk.iz) || 0) * size);
+    if (chunk.elevation && Array.isArray(chunk.elevation.heights) && chunk.elevation.heights.length >= 2 &&
+        (chunk.elevation.is_real_dem || String(chunk.source || '').startsWith('world_pack:') || String(chunk.generated_by || '').startsWith('colab'))) {
+      if (!world.demChunks) world.demChunks = {};
+      world.demChunks[chunk.chunk_key] = {
+        cx, cz, size,
+        subs: chunk.elevation.heights.length - 1,
+        heights: chunk.elevation.heights,
+      };
+    }
     const geo = new THREE.PlaneGeometry(size, size, subs, subs);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -1682,6 +1716,7 @@
       world.earthGroup.remove(oldGrp);
     }
     delete world.loadedChunks[chunkKey];
+    if (world.demChunks) delete world.demChunks[chunkKey];
     world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
     world.chunkTraffic = (world.chunkTraffic || []).filter((t) => !String(t.id).startsWith(chunkKey + '_'));
@@ -2365,6 +2400,7 @@
     world.loadedChunks = {};
     world.loadedChunkDigests = {};
     world.loadedAerials = {};
+    world.demChunks = {};
     world.earthColliders = [];
     world.streamedRealHomes = [];
     world.streamedCars = [];

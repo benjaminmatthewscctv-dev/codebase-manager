@@ -25,10 +25,12 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import uuid
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import audit, config, sentinel_trust
@@ -51,6 +53,7 @@ HOMES_FILE = ASSETS_DIR / "homes" / "real_homes.json"
 ENRICH_VAULT_FILE = ASSETS_DIR / "chunks" / "chunk_enrichments.json"
 LOBBY_FILE = ASSETS_DIR / "lobbies" / "online_roam.json"
 BACKUPS_DIR = MEGAWORLD_ROOT / "backups"
+WORLD_PACKS_DIR = MEGAWORLD_ROOT / "world_packs"
 
 BACKUP_INTERVAL_S = 900.0   # Frequent automated backup every 15 minutes when changes occur
 MAX_ROLLING_BACKUPS = 48    # Keep 48 frequent rolling snapshots (+ daily checkpoints)
@@ -520,6 +523,128 @@ def list_real_homes(owner_handle="", near_lat=None, near_lon=None, radius_km=15.
                 out.append(h)
         items = out
     return items
+
+
+_pack_lock = threading.RLock()
+_pack_conns = {}
+
+
+def _get_pack_conn(db_path):
+    key = str(db_path)
+    with _pack_lock:
+        conn = _pack_conns.get(key)
+        if conn is None:
+            conn = sqlite3.connect(key, check_same_thread=False)
+            _pack_conns[key] = conn
+        return conn
+
+
+def _shift_chunk_geom(geom, dx, dz):
+    """Translate a world-pack chunk's local-meter geometry by `(dx, dz)` into the active `(origin_lat, origin_lon)` frame."""
+    if abs(dx) < 0.01 and abs(dz) < 0.01:
+        return geom
+    out = dict(geom)
+    bldgs = []
+    for b in (geom.get("buildings") or []):
+        nb = dict(b)
+        nb["cx"] = round(float(nb.get("cx") or 0.0) + dx, 2)
+        nb["cz"] = round(float(nb.get("cz") or 0.0) + dz, 2)
+        if nb.get("footprint"):
+            nb["footprint"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nb["footprint"]]
+        bldgs.append(nb)
+    out["buildings"] = bldgs
+
+    roads = []
+    for rd in (geom.get("roads") or []):
+        nrd = dict(rd)
+        if nrd.get("points"):
+            nrd["points"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nrd["points"]]
+        if nrd.get("pts_3d"):
+            nrd["pts_3d"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2), pt[2]] for pt in nrd["pts_3d"]]
+        roads.append(nrd)
+    out["roads"] = roads
+
+    zones = []
+    for zn in (geom.get("zones") or []):
+        nzn = dict(zn)
+        if nzn.get("points"):
+            nzn["points"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nzn["points"]]
+        zones.append(nzn)
+    out["zones"] = zones
+
+    for list_key in ("world_objects", "flora", "guardrails", "crosswalks", "parked_cars"):
+        shifted = []
+        for it in (geom.get(list_key) or []):
+            nit = dict(it)
+            nit["x"] = round(float(nit.get("x") or 0.0) + dx, 2)
+            nit["z"] = round(float(nit.get("z") or 0.0) + dz, 2)
+            shifted.append(nit)
+        out[list_key] = shifted
+
+    tlanes = []
+    for tl in (geom.get("traffic_lanes") or []):
+        ntl = dict(tl)
+        if ntl.get("points"):
+            ntl["points"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in ntl["points"]]
+        tlanes.append(ntl)
+    out["traffic_lanes"] = tlanes
+    return out
+
+
+def lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon, packs_dir=None):
+    """Look up a pre-built 1:1 320m chunk (real DEM + real OSM buildings/roads/signs/flora) from local SQLite packs on D:\\."""
+    pdir = Path(packs_dir) if packs_dir else WORLD_PACKS_DIR
+    if not pdir.is_dir():
+        return None
+    lat_pad, lon_pad = 0.0022, 0.0026
+    cos_lat = max(0.25, math.cos(math.radians(float(olat))))
+    for db_file in sorted(pdir.glob("*.sqlite")):
+        try:
+            conn = _get_pack_conn(db_file)
+            with _pack_lock:
+                cur = conn.execute(
+                    "SELECT lat, lon, payload_zlib FROM chunks "
+                    "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
+                    "ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC LIMIT 1",
+                    (clat - lat_pad, clat + lat_pad, clon - lon_pad, clon + lon_pad, clat, clat, clon, clon),
+                )
+                row = cur.fetchone()
+            if not row:
+                continue
+            cell_lat, cell_lon, blob = float(row[0]), float(row[1]), row[2]
+            geom = json.loads(zlib.decompress(blob).decode("utf-8"))
+            cell_x = (cell_lon - float(olon)) * 111412.0 * cos_lat
+            cell_z = -(cell_lat - float(olat)) * 111132.0
+            if abs(cell_x - float(cx)) > 260.0 or abs(cell_z - float(cz)) > 260.0:
+                continue
+            shifted = _shift_chunk_geom(geom, cell_x, cell_z)
+            shifted.setdefault("source", f"world_pack:{db_file.stem}")
+            return shifted
+        except Exception:
+            continue
+    return None
+
+
+def world_pack_summary(packs_dir=None):
+    pdir = Path(packs_dir) if packs_dir else WORLD_PACKS_DIR
+    if not pdir.is_dir():
+        return {"packs": [], "total_chunks": 0, "total_mb": 0.0}
+    packs = []
+    tot_chunks = 0
+    tot_bytes = 0
+    for db_file in sorted(pdir.glob("*.sqlite")):
+        sz = db_file.stat().st_size
+        tot_bytes += sz
+        cnt = 0
+        try:
+            conn = _get_pack_conn(db_file)
+            with _pack_lock:
+                cnt = int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+        except Exception:
+            cnt = 0
+        tot_chunks += cnt
+        packs.append({"name": db_file.name, "chunks": cnt, "size_mb": round(sz / (1024 * 1024), 2)})
+    return {"packs": packs, "total_chunks": tot_chunks, "total_mb": round(tot_bytes / (1024 * 1024), 2)}
 
 
 # ---------------------------------------------------------------- Custom 3D Mesh Asset Vault on D:\
