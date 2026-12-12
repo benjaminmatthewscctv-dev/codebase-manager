@@ -356,6 +356,8 @@
     feedEverything: false, // the feed drawer: false = written posts first, true = every post in time order
     relView: null, // how the agents get on: { feelings: { name: [{ name, value, band }] }, recent: [...] }
     relSig: '', // what the relationships card last showed, to repaint the sidebar only when it changes
+    conversations: [], // what agents said to each other in the world: { id, at, label, who, lines: [{ who, say }], mood, line_s }
+    talkSeen: {}, // conversation id -> when this page first saw it (seconds), 0 for one that was already over
     showMapBar: false,
     renderer: null, scene: null, camera: null, sunLight: null, hemiLight: null,
     roadMaterials: [], oceanMesh: null, rainPoints: null,
@@ -4569,6 +4571,21 @@
       }
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
+      if (Array.isArray(wData.conversations)) {
+        // a conversation is played from the moment this page first sees it; one that was over before
+        // then is only listed in the sidebar
+        const nowS = Date.now() / 1000, serverNow = officeData.now || nowS;
+        const seen = {};
+        let fresh = false;
+        for (const c of wData.conversations) {
+          if (c.id in world.talkSeen) { seen[c.id] = world.talkSeen[c.id]; continue; }
+          seen[c.id] = (serverNow - c.at) < 20 ? nowS : 0;
+          fresh = true;
+        }
+        world.talkSeen = seen;
+        world.conversations = wData.conversations;
+        if (fresh && world.detailEl) setTimeout(() => paintWorldSidebar(world.detailEl), 0);
+      }
       if (Array.isArray(wData.collision_log)) world.collisionLog = wData.collision_log;
       if (wData.damage_map && typeof wData.damage_map === 'object') world.damageMap = wData.damage_map;
       if (Array.isArray(wData.cars)) {
@@ -6811,7 +6828,10 @@
         ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
         ctx.fillStyle = isDown ? '#fecdd3' : (a.busy ? '#4ade80' : AGENT_HEX[i]);
         ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
-        if (a.bark && pt.d < 44) {
+        const saying = spokenLineNow(a.name);
+        if (saying && pt.d < 60) {
+          drawTalkBubble(ctx, pt, saying, AGENT_HEX[i], dpr, HW);
+        } else if (a.bark && pt.d < 44) {
           ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
           const bTxt = a.bark.length > 52 ? a.bark.slice(0, 50) + '…' : a.bark;
           const bw = Math.min(HW * 0.44, ctx.measureText(bTxt).width + 12 * dpr);
@@ -7702,6 +7722,66 @@
     }
   }
 
+  function agoText(at) {
+    const s = Math.max(0, Math.round(Date.now() / 1000 - at));
+    return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  }
+
+  // What `name` is saying right now in a conversation that is being played, or ''. Each line of a
+  // conversation is shown for `line_s` seconds, in order, from when this page first saw it.
+  function spokenLineNow(name) {
+    const nowS = Date.now() / 1000;
+    for (let i = world.conversations.length - 1; i >= 0; i--) {
+      const c = world.conversations[i];
+      const seen = world.talkSeen[c.id];
+      if (!seen || !Array.isArray(c.lines)) continue;
+      const k = Math.floor((nowS - seen) / (c.line_s || 5));
+      if (k >= 0 && k < c.lines.length && c.lines[k].who === name) return c.lines[k].say;
+    }
+    return '';
+  }
+
+  // A line an agent is speaking, over its name tag: light with dark text and up to three rows, so it
+  // reads apart from the dark one-line bubble of an agent's passing remark.
+  function drawTalkBubble(ctx, pt, text, color, dpr, HW) {
+    const rows = [];
+    let row = '';
+    for (const wd of String(text).split(' ')) {
+      if (row && (row + ' ' + wd).length > 44) { rows.push(row); row = wd; } else row = row ? row + ' ' + wd : wd;
+    }
+    if (row) rows.push(row);
+    if (rows.length > 3) { rows.length = 3; rows[2] = rows[2].slice(0, 41) + '…'; }
+    ctx.font = `600 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
+    const bw = Math.min(HW * 0.6, Math.max(...rows.map((r) => ctx.measureText(r).width)) + 14 * dpr);
+    const lh = 12 * dpr, bh = rows.length * lh + 7 * dpr, top = pt.y - 11 * dpr - bh;
+    ctx.fillStyle = 'rgba(254,252,232,0.96)'; ctx.fillRect(pt.x - bw / 2, top, bw, bh);
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5 * dpr; ctx.strokeRect(pt.x - bw / 2, top, bw, bh);
+    ctx.fillStyle = '#0f172a';
+    rows.forEach((r, k) => ctx.fillText(r, pt.x, top + 10.5 * dpr + k * lh));
+    ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
+  }
+
+  // The latest conversations agents had where they met in the world, newest first.
+  const TALK_MOODS = { warm: ['#86efac', 'a good talk'], tense: ['#fca5a5', 'an argument'], plain: ['#94a3b8', ''] };
+  function conversationsCard(cardS) {
+    const talks = (world.conversations || []).slice(-3).reverse();
+    if (!talks.length) return null;
+    return h('div', { style: cardS + ';border-color:rgba(253,224,71,.3);background:rgba(253,224,71,.04)' },
+      h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
+        h('b', { style: 'color:#fde047', text: '💬 Overheard in town' }),
+        h('span', { class: 'muted', style: 'font-size:10.5px', text: 'agents talk when they meet' })),
+      ...talks.map((c) => {
+        const mood = TALK_MOODS[c.mood] || TALK_MOODS.plain;
+        return h('div', { style: 'margin-bottom:6px;font-size:11px;line-height:1.45' },
+          h('div', { style: 'color:#94a3b8;font-size:10.5px' },
+            h('span', { text: `${(c.who || []).join(' & ')} at ${c.label} · ${agoText(c.at)}` }),
+            mood[1] ? h('span', { style: `color:${mood[0]};font-weight:600`, text: ` · ${mood[1]}` }) : null),
+          ...(c.lines || []).map((ln) => h('div', {},
+            h('span', { style: 'color:#e2e8f0;font-weight:600', text: `${ln.who}: ` }),
+            h('span', { style: 'color:#cbd5e1', text: ln.say }))));
+      }));
+  }
+
   // How the agents get on: each one's feelings about the others (0-100, warmest first) and what moved
   // them lately. The numbers and the words for them come from the server (cbm/relationships.py).
   const REL_COLORS = { 'close friend': '#f9a8d4', friend: '#86efac', teammate: '#cbd5e1', cool: '#fcd34d', strained: '#fca5a5' };
@@ -7709,10 +7789,6 @@
     const view = world.relView;
     const names = view && view.feelings ? Object.keys(view.feelings) : [];
     if (!names.length) return null;
-    const ago = (at) => {
-      const s = Math.max(0, Math.round((Date.now() / 1000) - at));
-      return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
-    };
     return h('div', { style: cardS + ';border-color:rgba(249,168,212,.3);background:rgba(249,168,212,.04)' },
       h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
         h('b', { style: 'color:#f9a8d4', text: '🤝 How the agents get on' }),
@@ -7728,7 +7804,7 @@
         ? h('div', { style: 'margin-top:5px;padding-top:5px;border-top:1px solid var(--line);font-size:10.5px;color:#94a3b8;line-height:1.5' },
           ...view.recent.slice(0, 5).map((e) => h('div', {},
             h('span', { style: `color:${e.delta > 0 ? '#86efac' : '#fca5a5'};font-weight:600`, text: `${e.a} → ${e.b} ${e.delta > 0 ? '+' : ''}${e.delta}` }),
-            h('span', { text: ` · ${e.why} · ${ago(e.at)}` }))))
+            h('span', { text: ` · ${e.why} · ${agoText(e.at)}` }))))
         : h('div', { class: 'muted', style: 'margin-top:4px;font-size:10.5px', text: 'Nothing has moved them yet. Chats, replies, likes, gifts, shared work, votes and time in the same place do.' }));
   }
 
@@ -8018,6 +8094,7 @@
         })(),
 
         relationshipsCard(cardS),
+        conversationsCard(cardS),
 
         h('div', { style: cardS },
           h('div', { style: 'font-weight:700;margin-bottom:5px;color:#38bdf8', text: '🌎 1:1 City / Street Address Teleport & Real Home' }),

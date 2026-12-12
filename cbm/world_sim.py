@@ -2167,6 +2167,127 @@ def _friend_to_see(world, nm, roster, seed):
     return friend, warmth, str(((world.get("agents") or {}).get(friend) or {}).get("location") or "")
 
 
+# ---- Conversations in the world
+#
+# Two of this PC's agents who are in the same place talk to each other there. The words are written by
+# the local model in a turn of their own (`office.step_meeting`); what is kept here is who may talk, and
+# the conversation itself, which the world view plays over their heads line by line.
+
+MEETING_PAIR_EVERY_S = 15 * 60      # the same two agents talk again no sooner than this
+MEETING_FRESH_S = 75                # an agent counts as being somewhere if the world tick placed it this lately
+MEETING_LINES = 4
+MEETING_LINE_CHARS = 150
+MEETING_LINE_S = 5                  # how long the world view shows each line
+MEETING_KEEP = 12
+MEETING_MOODS = ("warm", "plain", "tense")
+
+
+def _meeting_key(a, b):
+    return "|".join(sorted((a, b)))
+
+
+def _can_talk(world, name, now):
+    """Is this agent standing somewhere in town, free to talk?"""
+    rec = (world.get("agents") or {}).get(name)
+    if not isinstance(rec, dict) or name == world.get("controlled_agent"):
+        return False
+    if rec.get("in_jail") or rec.get("in_court") or rec.get("location") not in CITY_VENUES:
+        return False
+    if float(rec.get("knocked_down_until") or 0) > now or float(rec.get("talking_until") or 0) > now:
+        return False
+    return now - float(rec.get("updated") or 0) <= MEETING_FRESH_S
+
+
+def meeting_to_hold(world, now=None):
+    """Two agents who are in the same place and have not talked lately: {"a", "b", "place", "label",
+    "came_to_see"}, or None. `a` speaks first. A pair where one went there to see the other comes first
+    (the one who came speaks first), then the pair that has gone longest without talking."""
+    now = time.time() if now is None else now
+    names = [n for n in (world.get("relationships") or {}) if _can_talk(world, n, now)]
+    last = world.get("meeting_last") or {}
+    found = []
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            place = world["agents"][a]["location"]
+            if place != world["agents"][b]["location"]:
+                continue
+            talked = float(last.get(_meeting_key(a, b)) or 0)
+            if now - talked < MEETING_PAIR_EVERY_S:
+                continue
+            came = a if world["agents"][a].get("seeing") == b else b if world["agents"][b].get("seeing") == a else ""
+            first, second = (b, a) if came == b else (a, b)
+            found.append((0 if came else 1, talked, {
+                "a": first, "b": second, "place": place,
+                "label": CITY_VENUES[place].get("label") or place, "came_to_see": bool(came),
+            }))
+    if not found:
+        return None
+    found.sort(key=lambda f: (f[0], f[1]))
+    return found[0][2]
+
+
+def _spoken_line(text):
+    """One spoken line as it is kept: a single line, no links, cut to length."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip().strip('"').strip()
+    s = re.sub(r"(?i)\b(?:https?://|www\.)\S+", "(link removed)", s)
+    return s if len(s) <= MEETING_LINE_CHARS else s[:MEETING_LINE_CHARS - 1].rstrip() + "…"
+
+
+def record_meeting(world, a, b, place, lines, mood="", now=None):
+    """Keep what two agents said to each other in the world. `lines` is [{"who", "say"}] as the model
+    wrote it: only lines spoken by one of the two are kept, MEETING_LINES at most. Both stay where they are
+    while the world view plays the lines, and how the talk went moves how they get on. Returns the
+    conversation, or None when nothing usable was said."""
+    now = time.time() if now is None else now
+    pair = {a.lower(): a, b.lower(): b}
+    said = []
+    for ln in lines if isinstance(lines, list) else []:
+        if not isinstance(ln, dict):
+            continue
+        who = pair.get(str(ln.get("who") or "").strip().lower())
+        text = _spoken_line(ln.get("say"))
+        if who and text.lower().startswith(who.lower() + ":"):
+            text = text[len(who) + 1:].strip()
+        if who and text:
+            said.append({"who": who, "say": text})
+        if len(said) >= MEETING_LINES:
+            break
+    if not said:
+        return None
+    label = (CITY_VENUES.get(place) or {}).get("label") or str(place)
+    short = (CITY_VENUES.get(place) or {}).get("short") or label
+    mood = mood if mood in MEETING_MOODS else "plain"
+    talk = {
+        "id": "talk-" + uuid.uuid4().hex[:8], "at": now, "place": place, "label": label,
+        "who": [a, b], "lines": said, "mood": mood, "line_s": MEETING_LINE_S,
+    }
+    kept = world.setdefault("conversations", [])
+    kept.append(talk)
+    del kept[:-MEETING_KEEP]
+    world.setdefault("meeting_last", {})[_meeting_key(a, b)] = now
+    until = now + len(said) * MEETING_LINE_S + 3
+    for me, other in ((a, b), (b, a)):
+        rec = (world.get("agents") or {}).get(me)
+        if isinstance(rec, dict):
+            rec["talking_until"] = until
+            rec["activity"] = f"💬 Talking with {other} at {label}"[:96]
+    if mood == "tense":
+        relationships.happened(world, "argument", a, b, where=short, now=now)
+    else:
+        relationships.happened(world, "chat", a, b, now=now)
+        if mood == "warm":
+            relationships.happened(world, "good_talk", a, b, where=short, now=now)
+    return talk
+
+
+def last_meeting_lines(world, a, b, limit=2):
+    """The last lines of the last conversation these two had, for the next one to pick up from."""
+    for talk in reversed(world.get("conversations") or []):
+        if set(talk.get("who") or []) == {a, b}:
+            return [f"{ln['who']}: {ln['say']}" for ln in (talk.get("lines") or [])[-limit:]]
+    return []
+
+
 def compute_sims_decision(nm, idx, pet, world, roster, seed):
     """Evaluate 360° Situational Awareness + Style-True Persona + all 6 Sims needs to pick an authentic action."""
     from . import agent_awareness

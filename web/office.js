@@ -2483,6 +2483,7 @@
         m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
         m.kind === 'trophy' ? h('span', { class: 'tag', style: 'background:rgba(251,191,36,.2);color:#fbbf24', text: '🏆 trophy' }) : null,
         m.kind === 'mission' ? h('span', { class: 'tag', text: 'mission' }) : null,
+        m.kind === 'world' ? h('span', { class: 'tag', title: 'Said where they met in the 3D world', text: `3D world${m.place ? ' · ' + m.place : ''}` }) : null,
         m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
         m.vibe ? h('span', { class: 'tag', text: `✦ ${m.vibe}` }) : null,
         h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),

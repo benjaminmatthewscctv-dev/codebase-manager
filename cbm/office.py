@@ -2609,6 +2609,99 @@ def step_feed(app, force=False):
             _busy = False
 
 
+MEETING_TURN_INTERVAL_S = 60
+_last_meeting_run = 0.0
+
+_MEETING_SYSTEM = (
+    "You write what two AI agents say to each other when they meet in the 3D town they live in.\n"
+    "{a}'s voice: {voice_a}.\n"
+    "{b}'s voice: {voice_b}.\n"
+    "Rules:\n"
+    "- 3 or 4 lines in all, taking turns, {a} first. Each line is one or two short spoken sentences, under 25 words, "
+    "in that agent's own voice.\n"
+    "- They talk about where they are, what each is doing, the weather or the hour, and each other. "
+    "Nothing about the owner, and no private details.\n"
+    "- How they get on must show in how they speak to each other.\n"
+    "- No links, no code, no stage directions.\n"
+    "Reply with ONE JSON object and nothing else:\n"
+    '{{"lines": [{{"who": "{a}", "say": "<what {a} says>"}}, {{"who": "{b}", "say": "<what {b} answers>"}}, ...], '
+    '"mood": "warm" or "plain" or "tense"}}'
+)
+
+
+def step_meeting(app, force=False):
+    """Let two agents who are in the same place in the 3D world talk to each other there.
+
+    One call to the local model writes the whole short exchange. Its prompt holds the two agents' stock
+    voices, the place, what each is doing and how they get on: nothing about the owner or this PC. What
+    comes back can only become spoken lines, shown over the two in the world and kept in the chat."""
+    global _busy, _last_meeting_run
+    _load_lounge()
+    with _lock:
+        if _busy:
+            return {"ok": False, "reason": "busy"}
+        if not force and not (_lounge["enabled"] and _lounge.get("free_will", True)):
+            return {"ok": False, "reason": "disabled"}
+        if not force and time.time() - _last_meeting_run < MEETING_TURN_INTERVAL_S:
+            return {"ok": False, "reason": "too_soon"}
+        _busy = True
+    try:
+        d = dispatch.get(app.cfg)
+        active, _, _ = _live_tasks(d)
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            found = world_sim.meeting_to_hold(w)
+            if not found:
+                return {"ok": False, "reason": "nobody_together"}
+            a, b, place, label = found["a"], found["b"], found["place"], found["label"]
+            _last_meeting_run = time.time()
+            # a talk that gets no answer is not tried again at once
+            w.setdefault("meeting_last", {})[world_sim._meeting_key(a, b)] = time.time() - world_sim.MEETING_PAIR_EVERY_S + 180
+            doing = {n: world_sim.plain_text((w["agents"].get(n) or {}).get("decision_reason") or "passing the time", 90) for n in (a, b)}
+            facts = [
+                f"Place: {label}. Sky: {w.get('weather') or 'clear'}. Hour: about {int(float(w.get('city_hour') or 12)) % 24}:00.",
+                f"{a} is here ({doing[a]}). {b} is here ({doing[b]}).",
+                relationships.how_to_speak(w, a, b) + " " + relationships.how_to_speak(w, b, a),
+            ]
+            if found["came_to_see"]:
+                facts.append(f"{a} came here to see {b}.")
+            before = world_sim.last_meeting_lines(w, a, b)
+            if before:
+                facts.append("The last time they talked, it ended:\n" + "\n".join(before))
+        voice = lambda n: _DEFAULT_PERSONAS.get(n, {}).get("voice_style", "friendly and brief")  # noqa: E731
+        system = _MEETING_SYSTEM.format(a=a, b=b, voice_a=voice(a), voice_b=voice(b))
+        data = _call_lounge_llm(
+            app.cfg, system, "\n".join(facts) + f"\n\nWrite what {a} and {b} say to each other now.",
+            gpu_busy=bool(active), timeout=40, temperature=0.9)
+        if not isinstance(data, dict):
+            return {"ok": False, "reason": "no_reply", "agents": [a, b], "place": place}
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            talk = world_sim.record_meeting(w, a, b, place, data.get("lines"), mood=str(data.get("mood") or ""))
+            if talk:
+                slots = {r["name"]: r["slot"] for r in AGENT_ROSTER}
+                for ln in talk["lines"]:
+                    _lounge["messages"].append({
+                        "id": "msg-" + uuid.uuid4().hex[:8], "at": talk["at"], "from": ln["who"],
+                        "from_slot": slots.get(ln["who"]), "to": b if ln["who"] == a else a,
+                        "executor": "meeting", "kind": "world", "place": label, "text": ln["say"], "task_id": None,
+                    })
+                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+                _feed_social_need(a, gain=10)
+                _feed_social_need(b, gain=10)
+        if not talk:
+            return {"ok": False, "reason": "no_reply", "agents": [a, b], "place": place}
+        _save_lounge()
+        audit.log("office.meeting", actor=a, other=b, place=place, lines=len(talk["lines"]), mood=talk["mood"])
+        return {"ok": True, "agents": [a, b], "place": place, "talk": talk}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        with _lock:
+            _busy = False
+
+
 def _feed_social_need(name, gain=8):
     """Talking on the feed is company: it tops up the agent's social need. Call with the lock held."""
     p_rec = _lounge["pets"].get(name)
@@ -2904,9 +2997,12 @@ def autonomous_world_tick(app, force=False):
             nm = ag["name"]
             if nm in busy_names or nm == ctrl_name:
                 continue
+            rec = w["agents"].setdefault(nm, {})
+            if float(rec.get("talking_until") or 0) > now:       # in the middle of a conversation: stay
+                rec["updated"] = now
+                continue
             pet = _lounge["pets"].get(nm) or {}
             dec = world_sim.compute_sims_decision(nm, idx, pet, w, AGENT_ROSTER, seed)
-            rec = w["agents"].setdefault(nm, {})
             rec["location"] = dec["location"]
             rec["tx"] = dec["tx"]
             rec["tz"] = dec["tz"]
@@ -2918,6 +3014,7 @@ def autonomous_world_tick(app, force=False):
             rec["thought"] = dec["thought"]
             rec["bark"] = dec.get("bark", "")
             rec["persona_style"] = dec.get("persona_style", "")
+            rec["seeing"] = dec.get("social_partner") or ""
             rec["updated"] = now
 
             entry = {
@@ -3014,6 +3111,7 @@ def _lounge_loop(app):
                 step_lounge(app)
             if enabled:
                 step_feed(app)
+                step_meeting(app)
             if brief_elapsed >= BRIEFING_INTERVAL_S:
                 record_briefing(app, kind="periodic")
             _maybe_auto_judge_backlog(app)
