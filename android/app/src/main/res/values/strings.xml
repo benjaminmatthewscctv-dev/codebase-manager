@@ -164,6 +164,10 @@
     <string name="channel_answers">Answers</string>
     <string name="channel_answers_description">What the Dispatcher said about a task you sent from this phone, when it ends while the app is closed</string>
     <string name="answer_done_plain">Done. Tap to read the report.</string>
+    <string name="channel_office">Agents speaking to you</string>
+    <string name="channel_office_description">A line one of the office agents addressed to you, when it arrives while the app is closed</string>
+    <string name="office_line_title_plain">An agent</string>
+    <string name="office_chat_everyone">Everyone in the Office</string>
     <string name="answer_failed">That didn\'t work: %1$s</string>
     <string name="answer_failed_plain">the task failed</string>
     <string name="channel_approvals">Approvals needed</string>
@@ -216,6 +220,8 @@
     <string name="assist_office_sent">Sent to Office · waiting for agent reply…</string>
     <string name="assist_waiting_reply">Sent (%1$s) · waiting for reply…</string>
     <string name="assist_replied">Voice Persona replied</string>
+    <string name="assist_office_replied">Office replied</string>
+    <string name="assist_office_no_reply">No reply yet. The agents may be busy; their answer will be in the Office.</string>
     <string name="assist_sent">Sent to your PC (%1$s)</string>
     <string name="assist_not_paired">Pair with your PC in Dispatch first, or tap Offline AI.</string>
     <string name="assist_settings_missing">Open Android Settings → Apps → Default apps → Digital assistant app and choose Dispatch.</string>

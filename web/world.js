@@ -358,6 +358,9 @@
     relSig: '', // what the relationships card last showed, to repaint the sidebar only when it changes
     conversations: [], // what agents said to each other in the world: { id, at, label, who, lines: [{ who, say }], mood, line_s }
     talkSeen: {}, // conversation id -> when this page first saw it (seconds), 0 for one that was already over
+    ownerTalk: [], // what the Owner said to an agent they walked up to, and what it answered: { id, at, from, to, text, reply_to }
+    ownerTalkSeen: {}, // line id -> when this page first saw it (seconds), 0 for one that was already old
+    talkTo: '', talkText: '', talkBusy: false, talkPillAt: 0, // who the Owner is talking to in the Agents drawer
     showMapBar: false,
     renderer: null, scene: null, camera: null, sunLight: null, hemiLight: null,
     roadMaterials: [], oceanMesh: null, rainPoints: null,
@@ -4567,6 +4570,7 @@
           world.relSig = sig;
           world.relView = officeData.relationships_view;
           if (world.detailEl) setTimeout(() => paintWorldSidebar(world.detailEl), 0);
+          refreshAgentsDrawer();
         }
       }
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
@@ -4585,6 +4589,21 @@
         world.talkSeen = seen;
         world.conversations = wData.conversations;
         if (fresh && world.detailEl) setTimeout(() => paintWorldSidebar(world.detailEl), 0);
+        if (fresh) refreshAgentsDrawer();
+      }
+      if (Array.isArray(officeData.owner_talk)) {
+        // an answer is shown over the agent from the moment this page first sees it
+        const nowS = Date.now() / 1000, serverNow = officeData.now || nowS;
+        const seen = {};
+        let fresh = false;
+        for (const m of officeData.owner_talk) {
+          if (m.id in world.ownerTalkSeen) { seen[m.id] = world.ownerTalkSeen[m.id]; continue; }
+          seen[m.id] = (serverNow - m.at) < 40 ? nowS : 0;
+          fresh = true;
+        }
+        world.ownerTalkSeen = seen;
+        world.ownerTalk = officeData.owner_talk;
+        if (fresh) refreshAgentsDrawer();
       }
       if (Array.isArray(wData.collision_log)) world.collisionLog = wData.collision_log;
       if (wData.damage_map && typeof wData.damage_map === 'object') world.damageMap = wData.damage_map;
@@ -5116,6 +5135,28 @@
     world.drawerEl.style.display = 'flex';
     const boxStyle = 'padding:8px 10px;border-radius:9px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10);margin-bottom:7px;font-size:11.5px';
     const inpStyle = 'width:100%;padding:5px 8px;border-radius:7px;background:#090d14;color:#e6edf3;border:1px solid rgba(255,255,255,.18);font-size:11.5px;margin-bottom:5px';
+
+    if (world.drawerTab === 'agents') {
+      const near = agentNearMe();
+      world.talkBoxStyle = boxStyle;
+      world.talkInpEl = h('input', {
+        style: inpStyle + ';margin-bottom:0;flex:1;min-width:0', maxlength: 240,
+        placeholder: near ? `Say something to ${near.agent.name}…` : 'Walk up to an agent to talk…',
+        oninput: (e) => { world.talkText = e.target.value; },
+        onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') sayToAgent(); },
+      });
+      world.talkInpEl.value = world.talkText || '';
+      world.talkSendEl = h('button', { class: 'small primary', onclick: sayToAgent }, 'Say');
+      world.talkSendEl.disabled = !near || world.talkBusy;
+      world.talkBodyEl = h('div', {}, ...agentsDrawerBody(boxStyle).filter(Boolean));
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#7dd3fc;font-size:12.5px', text: '💬 Agents · talk to them, and how they get on' }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: 'display:flex;gap:6px;align-items:center;margin-bottom:7px' }, world.talkInpEl, world.talkSendEl),
+        world.talkBodyEl);
+      return;
+    }
 
     if (world.drawerTab === 'web3') {
       const w3 = world.web3Telemetry || {};
@@ -6814,6 +6855,7 @@
         }
         ctx.restore();
       }
+      if (performance.now() - world.talkPillAt > 350) { world.talkPillAt = performance.now(); updateTalkPill(); }
       // Local & Visiting Agent Nametags + Style-True Situational Speech Bubbles!
       ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
       world.agents.forEach((a, i) => {
@@ -7127,6 +7169,7 @@
         if (k === 'e') toggleCar();
         else if (k === 'v') cycleCamMode();
         else if (k === 'f') interactNearby();
+        else if (k === 't') { e.preventDefault(); openTalk(''); }
         else if (k === 'p') setNavMode();
         else if (k === 'c' || k === 'home') recenterCamera(true);
         else if (k === '=' || k === '+') zoomByFactor(0.80);
@@ -7182,6 +7225,7 @@
       h('button', { class: 'small', style: 'border-radius:999px;color:#c084fc;border-color:rgba(192,132,252,.5)', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6;border-color:rgba(244,114,182,.4)', onclick: () => toggleDrawer('social') }, `🌐 Online (${(world.onlineLobby && world.onlineLobby.online_count) || (world.visitors || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(251,191,36,.4)', onclick: () => toggleDrawer('missions') }, '🎯 Missions'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(125,211,252,.5)', title: 'Talk to an agent you walk up to; how the agents get on; what was overheard in town (T)', onclick: () => toggleDrawer('agents') }, '💬 Agents'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8;border-color:rgba(56,189,248,.4)', onclick: () => toggleDrawer('builder') }, '🛠️ Build'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: cycleWeather }, '🌤️'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: returnToOfficeDoor }, '🚪 Office'),
@@ -7218,6 +7262,14 @@
       style: 'position:absolute;top:8px;right:8px;bottom:78px;width:min(340px, calc(100% - 16px));display:none;flex-direction:column;overflow-y:auto;padding:11px;border-radius:14px;background:rgba(11,15,25,.93);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(10px);z-index:8;color:#e6edf3',
     });
     paintDrawer();
+
+    // "Talk to Nova": shown while an agent is within talking distance of the Owner's character
+    world.talkPillEl = h('button', {
+      class: 'small primary',
+      style: 'position:absolute;left:50%;transform:translateX(-50%);bottom:118px;display:none;border-radius:999px;padding:6px 13px;font-weight:700;z-index:7;box-shadow:0 2px 10px rgba(0,0,0,.5)',
+      title: 'Talk to this agent (T)',
+      onclick: () => openTalk(world.talkPillEl.dataset.agent || ''),
+    }, '💬 Talk');
 
     // Collapsible Quick Fast-Travel Map Pill Strip
     world.mapBarEl = h('div', {
@@ -7302,6 +7354,8 @@
       joyPad,
       h('div', { style: 'display:flex;gap:6px;align-items:center;pointer-events:auto' },
         actCircle('🗺️', 'rgba(255,255,255,.3)', () => { world.mapBarEl.style.display = world.mapBarEl.style.display === 'none' ? 'flex' : 'none'; }),
+        // on a phone the top bar's buttons are off the side of the screen: the agents panel has one here
+        actCircle('💬', '#7dd3fc', () => toggleDrawer('agents')),
         actCircle('⬆️', 'rgba(255,255,255,.3)', null, true),
         actCircle('🚗', '#f59e0b', toggleCar),
         actCircle('✨', '#38bdf8', interactNearby)));
@@ -7314,6 +7368,7 @@
       world.hudCanvas,
       world.decorBarEl,
       world.drawerEl,
+      world.talkPillEl,
       world.mapBarEl,
       navCluster,
       bottomHud,
@@ -7738,7 +7793,124 @@
       const k = Math.floor((nowS - seen) / (c.line_s || 5));
       if (k >= 0 && k < c.lines.length && c.lines[k].who === name) return c.lines[k].say;
     }
+    for (let i = world.ownerTalk.length - 1; i >= 0; i--) {
+      const m = world.ownerTalk[i];
+      const seen = world.ownerTalkSeen[m.id];
+      if (m.from === name && m.reply_to && seen && nowS - seen < OWNER_TALK_BUBBLE_S) return m.text;
+    }
     return '';
+  }
+
+  // ---- Walking up to an agent and talking to it -------------------------------------------------
+  // The Owner's character (or the agent they pilot) can speak to an agent standing within TALK_RANGE
+  // metres. The line goes to that agent alone, with the place they are standing in; its answer comes back
+  // through the world's state and is shown over the agent and in the Agents drawer.
+  const TALK_RANGE = 14;
+  const TALK_KEEP_RANGE = 45;   // agents stroll: one the Owner has started talking to stays in earshot this far
+  const OWNER_TALK_BUBBLE_S = 10;
+
+  function agentNearMe() {
+    let best = null, bd = TALK_RANGE;
+    for (const a of world.agents) {
+      if (a.name === world.controlWho) continue;
+      const d = Math.hypot(a.x - world.cam.x, a.z - world.cam.z);
+      if (d < bd) { bd = d; best = a; }
+    }
+    if (best) return { agent: best, dist: bd };
+    // nobody that close: the one the Owner was already talking to, if it has not gone far
+    const kept = world.talkTo && world.talkTo !== world.controlWho && world.agents.find((a) => a.name === world.talkTo);
+    const kd = kept ? Math.hypot(kept.x - world.cam.x, kept.z - world.cam.z) : Infinity;
+    return kd < TALK_KEEP_RANGE ? { agent: kept, dist: kd } : null;
+  }
+
+  // Where an agent is, in words, for the line that tells it the Owner walked up.
+  function placeOf(name) {
+    const sit = (world.awareness && world.awareness[name]) || {};
+    return (sit.inside_space && sit.inside_space.label) || sit.city_label || 'the street';
+  }
+
+  // The "Talk to Nova" pill: there while an agent is in range, gone when nobody is.
+  function updateTalkPill() {
+    if (!world.talkPillEl) return;
+    const near = world.wardrobe ? null : agentNearMe();
+    const show = !!near && near.dist < TALK_RANGE && world.drawerTab !== 'agents';
+    world.talkPillEl.style.display = show ? 'block' : 'none';
+    if (show) {
+      const label = `💬 Talk to ${near.agent.name}`;
+      if (world.talkPillEl.textContent !== label) world.talkPillEl.textContent = label;
+      world.talkPillEl.dataset.agent = near.agent.name;
+    }
+    // the drawer says who is in range; keep it true as people walk about
+    const nearName = near ? near.agent.name : '';
+    if (world.drawerTab === 'agents' && nearName !== world.talkNearShown) refreshAgentsDrawer();
+  }
+
+  function openTalk(name) {
+    const near = agentNearMe();
+    world.talkTo = name || (near ? near.agent.name : '');
+    if (world.drawerTab !== 'agents') { world.drawerTab = 'agents'; paintDrawer(); } else refreshAgentsDrawer(true);
+    if (world.talkInpEl && world.talkTo) setTimeout(() => world.talkInpEl && world.talkInpEl.focus(), 30);
+  }
+
+  async function sayToAgent() {
+    const near = agentNearMe();
+    const text = (world.talkText || '').trim();
+    if (!text || world.talkBusy) return;
+    if (!near) { CBM.toast('Walk up to an agent first'); return; }
+    const name = near.agent.name;
+    world.talkTo = name;
+    world.talkBusy = true;
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'talk', agent: name, text, place: placeOf(name) });
+      world.talkText = '';
+      if (world.talkInpEl) world.talkInpEl.value = '';
+      if (r && r.item) {
+        world.ownerTalk = world.ownerTalk.concat([r.item]);
+        world.ownerTalkSeen[r.item.id] = Date.now() / 1000;
+      }
+      CBM.toast(`${name} heard you`);
+    } catch (e) { CBM.toast(e.message || 'Could not say that'); }
+    world.talkBusy = false;
+    refreshAgentsDrawer(true);
+  }
+
+  // What the Agents drawer shows besides the box to type in: the talk with the Owner, how the agents get on,
+  // and what was overheard in town. Built apart from the box so that it can be renewed while the Owner types.
+  function agentsDrawerBody(boxStyle) {
+    const near = agentNearMe();
+    world.talkNearShown = near ? near.agent.name : '';
+    const lines = (world.ownerTalk || []).slice(-6);
+    return [
+      h('div', { style: 'font-size:11px;color:#94a3b8;margin:0 0 7px' },
+        near ? `${near.agent.emoji || ''} ${near.agent.name} is ${Math.max(1, Math.round(near.dist))} m away, at ${placeOf(near.agent.name)}.`
+          : 'Nobody is within talking distance. Walk up to an agent, or go to one:'),
+      near ? null : h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px' },
+        ...world.agents.filter((a) => a.name !== world.controlWho).map((a) => h('button', {
+          class: 'small', style: 'border-radius:999px',
+          title: `${Math.round(Math.hypot(a.x - world.cam.x, a.z - world.cam.z))} m away`,
+          onclick: () => { teleportTo(a.x + 1.6, a.z + 1.6, a.name); world.talkTo = a.name; refreshAgentsDrawer(true); },
+        }, `${a.emoji || ''} ${a.name} · ${Math.round(Math.hypot(a.x - world.cam.x, a.z - world.cam.z))} m`))),
+      lines.length ? h('div', { style: boxStyle + ';border-color:rgba(125,211,252,.35)' },
+        ...lines.map((m) => h('div', { style: 'font-size:11.5px;line-height:1.45;margin-bottom:3px' },
+          h('span', { style: `font-weight:700;color:${m.reply_to ? '#7dd3fc' : '#fbbf24'}`, text: m.reply_to ? `${m.from}: ` : `You → ${m.to}: ` }),
+          h('span', { style: 'color:#e2e8f0', text: m.text }))),
+        lines[lines.length - 1].reply_to ? null : h('div', { style: 'font-size:10.5px;color:#94a3b8;font-style:italic', text: `${lines[lines.length - 1].to} is thinking…` })) : null,
+      relationshipsCard(boxStyle),
+      conversationsCard(boxStyle),
+    ];
+  }
+
+  // Renew the Agents drawer. While the Owner is typing, only the part below the box is replaced.
+  function refreshAgentsDrawer(force) {
+    if (world.drawerTab !== 'agents' || !world.drawerEl) return;
+    if (world.talkBodyEl && world.talkBodyEl.isConnected && (!force || document.activeElement === world.talkInpEl)) {
+      world.talkBodyEl.replaceChildren(...agentsDrawerBody(world.talkBoxStyle).filter(Boolean));
+      const near = agentNearMe();
+      if (world.talkSendEl) world.talkSendEl.disabled = !near || world.talkBusy;
+      if (world.talkInpEl) world.talkInpEl.placeholder = near ? `Say something to ${near.agent.name}…` : 'Walk up to an agent to talk…';
+      return;
+    }
+    paintDrawer();
   }
 
   // A line an agent is speaking, over its name tag: light with dark text and up to three rows, so it

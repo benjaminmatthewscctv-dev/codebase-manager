@@ -661,11 +661,16 @@ class TheTrainingNote(unittest.TestCase):
                 texts = [m["text"] for m in office._lounge["messages"]]
                 self.assertEqual(len(texts), 2)
                 self.assertIn("second", texts[-1])
+                # talk that has moved on since does not keep the old note: notices stand apart from the talk,
+                # and one line saying training ran is enough
                 office._lounge["messages"].append({"from": "Atlas", "to": "Koda", "text": "Me."})
                 office._last_context_train = 0.0
                 office._maybe_train_context_downtime(_App)
-                self.assertEqual(len(office._lounge["messages"]), 4)
-                self.assertIn("third", office._lounge["messages"][-1]["text"])
+                texts = [m["text"] for m in office._lounge["messages"]]
+                self.assertEqual(len(texts), 3)
+                self.assertEqual(texts[:2], ["Who wants tacos?", "Me."])
+                self.assertIn("third", texts[-1])
+                self.assertTrue(office._lounge["messages"][-1]["notice"])
 
 
 if __name__ == "__main__":

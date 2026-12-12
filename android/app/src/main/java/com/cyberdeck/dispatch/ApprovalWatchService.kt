@@ -22,6 +22,9 @@ import java.util.concurrent.TimeUnit
  * ended while the app was not on screen (what the persona said about it). A notification only opens the app on that
  * task; approving or denying is done there, where the plan and the requested scope can be read first.
  *
+ * A line one of the office agents addressed to the owner (an answer to what the owner said, or an idea put to
+ * them) gets an alert too, while the app is not on screen. Tapping it opens the Office.
+ *
  * A Windows program an agent asks to use, when the PC's dispatcher leaves that to you, gets an alert that opens
  * Agents, Desk, where you answer.
  *
@@ -75,6 +78,11 @@ class ApprovalWatchService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CH_ADMIN, getString(R.string.channel_admin), NotificationManager.IMPORTANCE_HIGH).apply {
                 description = getString(R.string.channel_admin_description)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_OFFICE, getString(R.string.channel_office), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = getString(R.string.channel_office_description)
             }
         )
         Link.attach(this, routeListener)
@@ -143,6 +151,7 @@ class ApprovalWatchService : Service() {
                 val state = reply.json() ?: return status(getString(R.string.watch_unreachable))
                 review(state)
                 answers(pairing, state)
+                ownerLines(state)
                 updateReview(state)
                 DispatchOfficeWidget.refreshAll(this)
             }
@@ -368,6 +377,39 @@ class ApprovalWatchService : Service() {
         }
     }
 
+    /**
+     * Tell the user what an agent said to them since the last poll. Nothing is shown while the app is on screen
+     * (the Office page shows it there), nor on the watcher's first look, nor for a PC that does not list such lines.
+     */
+    private fun ownerLines(state: JSONObject) {
+        val lines = OfficeChat.toOwner(state) ?: return
+        val seen = PairStore.ownerLineSeen(this)
+        val (fresh, now) = OfficeChat.fresh(lines, seen)
+        if (seen == null || now > seen) PairStore.setOwnerLineSeen(this, now)
+        if (MainActivity.visible || fresh.isEmpty()) return
+        val nm = getSystemService(NotificationManager::class.java)
+        for (line in fresh.takeLast(MAX_OWNER_LINES)) nm.notify(line.id, ID_OFFICE, ownerLine(line))
+    }
+
+    private fun ownerLine(line: OfficeChat.Line): Notification {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .setAction(MainActivity.ACTION_OPEN_OFFICE)
+        val open = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, CH_OFFICE)
+            .setSmallIcon(R.drawable.ic_stat_glob)
+            .setColor(getColor(R.color.accent))
+            .setContentTitle(line.from.ifEmpty { getString(R.string.office_line_title_plain) })
+            .setContentText(line.text)
+            .setStyle(Notification.BigTextStyle().bigText(line.text))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setWhen((line.at * 1000).toLong())
+            .setShowWhen(true)
+            .build()
+    }
+
     private fun answer(ended: Persona.Ended, task: JSONObject): Notification {
         val name = PairStore.personaName(this) ?: getString(R.string.persona_default)
         val body = if (ended.failed) {
@@ -468,6 +510,9 @@ class ApprovalWatchService : Service() {
         private const val ID_UPDATE = 6
         private const val ID_ASK = 7
         private const val CH_UPDATE = "update"
+        private const val ID_OFFICE = 9             // 8 is the Toolbox alert (ID_ASK + 1)
+        private const val CH_OFFICE = "office"
+        private const val MAX_OWNER_LINES = 3       // per poll; the rest are in the Office
         private const val ADMIN_ALERT_MS = 6 * 60_000L
         private const val MAX_ANSWERS = 3      // per poll; anything more is in the app
         private const val ACTION_STOP = "com.cyberdeck.dispatch.STOP_WATCH"
@@ -479,7 +524,7 @@ class ApprovalWatchService : Service() {
         fun clearAnswers(ctx: Context) {
             try {
                 val nm = ctx.getSystemService(NotificationManager::class.java)
-                for (n in nm.activeNotifications) if (n.id == ID_ANSWER) nm.cancel(n.tag, n.id)
+                for (n in nm.activeNotifications) if (n.id == ID_ANSWER || n.id == ID_OFFICE) nm.cancel(n.tag, n.id)
             } catch (e: RuntimeException) {
                 // Nothing to clear, or Android would not say: either way there is nothing to do about it.
             }

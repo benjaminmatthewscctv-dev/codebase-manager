@@ -69,17 +69,7 @@ class App:
         self.mgr.on_update = self._job_update
         self.cache = {}
         self.lock = threading.Lock()
-        self.routes, self.ext = {}, {}
-        for name in EXTENSIONS:
-            try:
-                mod = importlib.import_module("cbm." + name)
-            except ImportError as e:
-                if e.name != "cbm." + name:
-                    print(f"extension {name} failed to load: {e}")
-                continue
-            self.ext[name] = mod
-            if hasattr(mod, "routes"):
-                self.routes.update(mod.routes(self))
+        self._load_extensions()
         # A GET route whose path ends in "/*" answers everything under it; the rest of the path is ctx["rest"].
         self.prefixes = [(path[:-1], h) for (method, path), h in self.routes.items()
                          if method == "GET" and path.endswith("/*")]
@@ -93,6 +83,27 @@ class App:
             ("POST", "/api/remote/revoke"): lambda app, p, ctx: (403, {"error": "local only"}) if ctx["remote"]
             else {"ok": remote.revoke(p.get("id", ""))},
         })
+
+    def _load_extensions(self):
+        """Import each module and take its routes. Two modules that claim one address are noted: the later one
+        would answer, and the earlier one's page would be handed its answer."""
+        self.routes, self.ext = {}, {}
+        self.route_clashes = []
+        self._module_files = None
+        for name in EXTENSIONS:
+            try:
+                mod = importlib.import_module("cbm." + name)
+            except ImportError as e:
+                if e.name != "cbm." + name:
+                    print(f"extension {name} failed to load: {e}")
+                continue
+            self.ext[name] = mod
+            if hasattr(mod, "routes"):
+                for key, handler in mod.routes(self).items():
+                    if key in self.routes:
+                        self.route_clashes.append((key, name))
+                        print(f"extension {name} claims {key[0]} {key[1]}, which another module already answers")
+                    self.routes[key] = handler
 
     def _pair(self, app, p, ctx):
         if ctx["remote"]:
@@ -146,7 +157,7 @@ class App:
                "claude": bool(agents.claude_path()), "model": self.cfg["agent_model"],
                "budget": self.cfg["agent_budget_usd"], "watch": self.cfg["watch_seconds"],
                "changes": index.recent_changes(20), "now": time.time(), "modules": sorted(self.ext),
-               "active": self.active()}
+               "module_files": self.module_files(), "active": self.active()}
         for name, mod in self.ext.items():
             if hasattr(mod, "state"):
                 try:
@@ -154,6 +165,16 @@ class App:
                 except Exception as e:
                     out[name] = {"error": f"{e.__class__.__name__}: {e}"}
         return out
+
+    def module_files(self):
+        """Which modules have a page script or a stylesheet: {name: ["js", "css"]}. Most modules are server-side
+        only, and the page asking for files they do not have costs a phone two wasted round trips each."""
+        if self._module_files is None:
+            self._module_files = {
+                name: kinds for name in sorted(self.ext)
+                if (kinds := [k for k in ("js", "css") if (config.WEB_DIR / f"{name}.{k}").is_file()])
+            }
+        return self._module_files
 
     def active(self):
         """Running work announced by any manager process on this PC (the CLI's `sync` included)."""

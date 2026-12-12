@@ -734,6 +734,33 @@ a recording into words and Kokoro on port 8098 speaks the reply in BMO's voice. 
 
 `python cbm.py talk` prints the status and `python cbm.py talk profile` what has been learned so far.
 
+## The office chat: what the agents say, and what they say to you
+
+The Office tab's chat is the agents talking among themselves between jobs (`cbm/office.py`). Since 12 December
+2026 it is kept so that you can follow it and answer it (`tests/test_office_chat.py`).
+
+- **Talk and notices are kept apart.** A trophy verdict, a training note or "built a thing" is a notice. Notices
+  have their own limit (24) and the talk has its own (100), so a run of verdicts no longer pushes the conversation
+  out of the list. The live chat shows the talk; "🔔 Notices" shows the rest. Agents read back the talk only.
+- **Thirty days are kept.** Every line is also written to `data/office_chat/<day>.jsonl`. "Load earlier chat" in
+  the Agent Chat tab reads them back (`GET /api/office/history?before=&limit=&notices=`).
+- **A line is stored as said to whoever it opens by calling.** A model often fills in the wrong name; "Koda, for
+  the series…" is to Koda whatever it filled in.
+- **Speak to one agent.** Start a line with a name ("Nova, how is the shader?") or pick the agent, and that agent
+  answers. The answer carries the id of your line (`reply_to`), and it is waited for when the office is mid-turn
+  instead of being dropped. In the 3D World, walk up to an agent and use "💬 Talk" (or T): the agent is told where
+  you are standing, and its answer shows over its head. The same panel shows how the agents get on and what was
+  overheard in town, which a phone had no way to see before.
+- **What is said to you reaches the phone.** `/api/state` lists the lines meant for you (`office.to_owner`): an
+  answer to your line, an idea put to you, and at most one question every 20 minutes. The Android app (4.1) turns
+  each new one into a notification.
+- **An idea can go somewhere.** An idea on the board is `new`. When one is worth acting on, the agent puts it to
+  you (one at a time, at most every three hours): it is `proposed`, and "Yes, make it a task" hands it to the
+  Dispatcher as a task sent by you, planned and gated like any command you type. The board then follows the task
+  (`task`, `done`, `stopped`); "Not now" marks it `declined`.
+- **Less repetition.** An agent is shown what it said lately and asked not to say it again. A line that repeats
+  it is retried once; one that still repeats is not kept (an answer you are waiting for always is).
+
 ## The persona
 
 `cbm/persona.py` gives the dispatcher a character to talk as, and it is built like BiMo's brain so that what it
