@@ -432,6 +432,9 @@
     raf: 0, lastTs: 0, keys: {},
     // Mobile Multi-Touch Analog Thumbstick + Simultaneous Pan / Pinch-Zoom / Tilt / Orbit
     joyTouchId: null, joyOrigin: { x: 0, y: 0 }, joyVec: { x: 0, y: 0 }, joyKnobEl: null,
+    touchUi: false,                   // a touch screen: a bigger stick and buttons (`sizeTouchUi`)
+    lookTrail: [], glide: null, lastTap: null,
+    sharp: null, sharpGapMs: 0,       // how sharp the town is drawn just now (`sharpnessNow`)
     lookTouchId: null, lookDrag: null,
     navMode: 'orbit', // 'orbit' | 'pan'
     zoomDist: 6.8,
@@ -1188,6 +1191,83 @@
     const sx = a[0] - b[0], sz = a[1] - b[1];
     if (Math.hypot(sx, sz) > most) return null;
     return [sx, sz];
+  }
+
+  // ---- A phone in the hand: the sums behind the thumbstick, the glide after a swipe and how sharp the town is
+  // drawn. Plain numbers (no page, no three.js), which is how they are tested.
+  const STICK_DEAD = 0.14;            // a thumb resting on the stick is not a step
+
+  function stickVector(dx, dy, reach) {
+    // how far the thumb is from where the stick stands (pixels) -> {x, y, kx, ky}: the push each way (-1..1) and
+    // where the knob is drawn. Nothing inside the dead middle; from its edge the push grows evenly to full at `reach`.
+    const d = Math.hypot(dx, dy), r = Math.max(1, reach);
+    if (d < 1e-6) return { x: 0, y: 0, kx: 0, ky: 0 };
+    const k = Math.min(1, d / r);
+    const push = k <= STICK_DEAD ? 0 : (k - STICK_DEAD) / (1 - STICK_DEAD);
+    return { x: (dx / d) * push, y: (dy / d) * push, kx: (dx / d) * k * r, ky: (dy / d) * k * r };
+  }
+
+  function stickHome(x, y, boxW, boxH, half) {
+    // -> where the stick stands for a thumb that came down at (x, y) of its corner of the view: under the thumb,
+    // and whole inside the corner (boxW by boxH), so no part of it is off the screen.
+    return [Math.max(half, Math.min(Math.max(half, boxW - half), x)), Math.max(half, Math.min(Math.max(half, boxH - half), y))];
+  }
+
+  const GLIDE_FROM_PX_S = 140;        // a finger lifted slower than this lets go without a glide
+  const GLIDE_MOST_PX_S = 2600;
+  function swipeSpeed(trail, now) {
+    // trail: where the finger was over its last moments, [{t (seconds), x, y}], oldest first -> [px/s, px/s] as it
+    // lifted, or null when it had come to rest (or hardly moved): then the view stays where it was left.
+    if (!trail || trail.length < 2) return null;
+    const last = trail[trail.length - 1];
+    if (now - last.t > 0.09) return null;
+    let first = last;
+    for (let i = trail.length - 2; i >= 0 && last.t - trail[i].t <= 0.12; i--) first = trail[i];
+    const span = last.t - first.t;
+    if (span < 0.02) return null;
+    let vx = (last.x - first.x) / span, vy = (last.y - first.y) / span;
+    const v = Math.hypot(vx, vy);
+    if (v < GLIDE_FROM_PX_S) return null;
+    if (v > GLIDE_MOST_PX_S) { vx *= GLIDE_MOST_PX_S / v; vy *= GLIDE_MOST_PX_S / v; }
+    return [vx, vy];
+  }
+  function glideStep(v, dt) {
+    // the glide a moment later: it loses five sixths of its speed every fifth of a second (so it carries on about
+    // a ninth of what the finger was doing in a second), and is over (null) once it is hardly moving.
+    const k = Math.exp(-Math.max(0, dt) * 9);
+    const vx = v[0] * k, vy = v[1] * k;
+    return Math.hypot(vx, vy) < 14 ? null : [vx, vy];
+  }
+
+  // How sharp the town is drawn: a share of the screen's own sharpness. A phone that cannot keep up at full
+  // sharpness draws fewer dots and keeps its frame rate; it goes back up when there is room, and waits longer
+  // each time going up turns out to be more than it can hold.
+  const SHARP_STEPS = [1, 0.85, 0.72, 0.6, 0.5];
+  const SHARP_SLOW_MS = 23.5;         // frames further apart than this (under about 42 a second): too slow
+  const SHARP_QUICK_MS = 18.5;        // frames closer than this (54 a second or more): room to spare
+  function sharpnessStep(state, gapMs, workMs, dt) {
+    // state: {step, slow, quick, wait, backoff, sinceUp} (or null to begin); gapMs: frame to frame, smoothed;
+    // workMs: what the page's own code spends on a frame. -> the state a moment later. A frame that is slow
+    // because the page's own code is (workMs most of gapMs) is not helped by drawing fewer dots, so it is let be.
+    const s = Object.assign({ step: 0, slow: 0, quick: 0, wait: 0, backoff: 40, sinceUp: 1e9 }, state || {});
+    s.wait = Math.max(0, s.wait - dt);
+    s.sinceUp += dt;
+    if (gapMs > SHARP_SLOW_MS && workMs < gapMs * 0.7) { s.slow += dt; s.quick = 0; }
+    else if (gapMs < SHARP_QUICK_MS) { s.quick += dt; s.slow = Math.max(0, s.slow - dt); }
+    else { s.quick = 0; s.slow = Math.max(0, s.slow - dt); }
+    if (s.slow > 2 && s.step < SHARP_STEPS.length - 1) {
+      s.step++; s.slow = 0; s.quick = 0;
+      if (s.sinceUp < 10) { s.wait = s.backoff; s.backoff = Math.min(600, s.backoff * 2); }   // it had just gone up, and could not hold it
+    } else if (s.quick > 6 && s.wait <= 0 && s.step > 0) {
+      s.step--; s.quick = 0; s.slow = 0; s.sinceUp = 0;
+    }
+    return s;
+  }
+  function sharpnessOf(step, screenRatio) {
+    // -> the dots drawn for each dot of the page: never more than twice, and never under one (or under the
+    // screen's own, where that is less), so a screen that is not a sharp one is left as it is.
+    const full = Math.min(Number(screenRatio) || 1, 2);
+    return Math.max(Math.min(full, 1), full * SHARP_STEPS[Math.max(0, Math.min(SHARP_STEPS.length - 1, step | 0))]);
   }
 
   // ---- The character: how they look (the wardrobe) and how they move. Plain numbers and lists (no three.js),
@@ -6448,6 +6528,82 @@
     world.fullscreen = on !== undefined ? !!on : !world.fullscreen;
     if (world.mountEl) world.mountEl.classList.toggle('of-fullscreen', world.fullscreen);
     try { if (window.CBMNative && window.CBMNative.setFullscreen) window.CBMNative.setFullscreen(world.fullscreen); } catch (e) {}
+    syncFullscreenUi();
+  }
+  function syncFullscreenUi() {
+    [world.fsBtnEl, world.fsTopBtnEl].forEach((b) => {
+      if (!b) return;
+      b.textContent = world.fullscreen ? '✕' : '⛶';
+      b.title = world.fullscreen ? 'Leave full screen' : 'Full screen';
+    });
+  }
+
+  // ---- On a touch screen: a stick that comes to the thumb, buttons a thumb can hit, a glide after a swipe, and
+  // a town drawn only as sharp as the phone can keep up with (the sums are under "A phone in the hand")
+  const SHARP_FIXED = (() => {
+    // ?sharp=0..4 holds the sharpness at one step (0 is full), for looking at what a step costs
+    const m = typeof location !== 'undefined' ? /[?&]sharp=([0-4])(&|$)/.exec(location.search || '') : null;
+    return m ? Number(m[1]) : null;
+  })();
+  function touchScreen() {
+    try { if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true; } catch (e) {}
+    return (navigator.maxTouchPoints || 0) > 0 && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  }
+  function sizeTouchUi() {
+    // The size of what is pressed, for a finger or for a mouse. A phone zooms with two fingers, so its zoom
+    // buttons make way for bigger ones.
+    const touch = !!world.touchUi;
+    const round = (el, px, font) => { if (el) { el.style.width = el.style.height = el.style.minHeight = `${px}px`; if (font) el.style.fontSize = `${font}px`; } };
+    (world.navBtnEls || []).forEach((b) => round(b, touch ? 42 : 32, touch ? 16 : 13));
+    (world.zoomBtnEls || []).forEach((b) => { b.style.display = touch ? 'none' : 'flex'; });
+    (world.actBtnEls || []).forEach((b) => round(b, touch ? 46 : 38, touch ? 15 : 11.5));
+    if (world.navClusterEl) world.navClusterEl.style.bottom = touch ? '62px' : '56px';
+    const ring = touch ? 84 : 70;
+    world.joyReach = touch ? 28 : 23;
+    round(world.joyPadEl, ring);
+    round(world.joyKnobEl, touch ? 38 : 28);
+    if (world.joyZoneEl) {
+      // the stick's corner of the view: on a phone a thumb put down anywhere in it brings the stick to it
+      world.joyZoneEl.style.width = touch ? '46%' : `${ring + 20}px`;
+      world.joyZoneEl.style.height = touch ? 'min(210px, 58%)' : `${ring + 16}px`;
+    }
+    restJoyPad();
+  }
+  function restJoyPad() {
+    // the stick, let go: back in its corner
+    if (!world.joyPadEl) return;
+    world.joyPadEl.style.left = '10px'; world.joyPadEl.style.bottom = '8px'; world.joyPadEl.style.top = 'auto';
+    world.joyPadEl.style.opacity = '1';
+    if (world.joyKnobEl) world.joyKnobEl.style.transform = 'translate(0px,0px)';
+  }
+  function sawTouch() {
+    // a finger on the view of a screen that did not say it was a touch screen: it is one
+    if (world.touchUi) return;
+    world.touchUi = true;
+    sizeTouchUi();
+  }
+  function sharpnessNow(screenRatio, away) {
+    // -> the dots to draw for each dot of the page, this frame. `away`: seconds since the frame before.
+    if (SHARP_FIXED !== null) return sharpnessOf(SHARP_FIXED, screenRatio);
+    // (a gap of half a second or more is a page that was not being looked at, not a slow phone)
+    if (away > 0 && away < 0.5 && !(typeof document !== 'undefined' && document.hidden)) {
+      world.sharpGapMs = world.sharpGapMs ? world.sharpGapMs * 0.95 + away * 1000 * 0.05 : away * 1000;
+      world.sharpSeenFor = (world.sharpSeenFor || 0) + away;
+      // (the first moments of a view are spent loading, and say nothing of what the phone can draw)
+      if (world.sharpSeenFor > 4) world.sharp = sharpnessStep(world.sharp, world.sharpGapMs, world.frameMs || 0, away);
+    }
+    return sharpnessOf(world.sharp ? world.sharp.step : 0, screenRatio);
+  }
+  function stepGlide(dt) {
+    // The view goes on a little after a swipe, as a thing pushed does: round the one being played, or along the
+    // ground when the finger was moving the map. A finger put down again stops it.
+    const g = world.glide;
+    if (!g) return;
+    if (world.wardrobe || world.canvasTouches.size || world.lookDrag) { world.glide = null; return; }
+    if (g.pan) panWorldByDrag(g.x, g.y, g.x + g.vx * dt, g.y + g.vy * dt);
+    else { world.cam.yaw -= g.vx * dt * 0.0062 * 0.6; world.lastOrbitAt = performance.now() / 1000; }   // (a turn carries on less than the ground does)
+    const next = glideStep([g.vx, g.vy], dt);
+    if (next) { g.vx = next[0]; g.vy = next[1]; } else world.glide = null;
   }
 
   // Slide-over Mobile-Friendly Glass Drawers: Social Metaverse | Missions & Rulesets | City Builder & Shaders
@@ -7949,6 +8105,7 @@
       world.cityInfo.keptTime = (world.cityInfo.keptTime || 0) + cityCatchUp(world.trafficNet, (world.chunkTraffic || []).filter((c) => c.lane && c.mesh), world.passers || [], away - dt, Math.random, townNow());
     }
     const nowSec = ts / 1000;
+    stepGlide(dt);
     stepWorld(dt, nowSec);
 
     const cv = world.canvas, hcv = world.hudCanvas, scv = world.skyCanvas;
@@ -7959,13 +8116,18 @@
     const H = Math.max(120, Math.round(rect.height || cv.clientHeight || 220));
     const renderer = world.renderer || initThreeScene(cv);
     if (!renderer) return;
-    const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+    // The town is drawn as sharp as the phone keeps up with (`sharpnessNow`); the words and the map over it
+    // stay as sharp as the screen.
+    const sharp = sharpnessNow(dpr, away);
+    const pw = Math.floor(W * sharp), ph = Math.floor(H * sharp);
     if (cv.width !== pw || cv.height !== ph) {
+      renderer.setPixelRatio(sharp);
       renderer.setSize(W, H, false);
       world.camera.aspect = W / H; world.camera.updateProjectionMatrix();
-      if (hcv) { hcv.width = pw; hcv.height = ph; }
-      if (scv) { scv.width = pw; scv.height = ph; }
     }
+    const hw = Math.round(W * dpr), hh = Math.round(H * dpr);
+    if (hcv && (hcv.width !== hw || hcv.height !== hh)) { hcv.width = hw; hcv.height = hh; }
+    if (scv && (scv.width !== hw || scv.height !== hh)) { scv.width = hw; scv.height = hh; }
 
     if (scv) {
       const sctx = scv.getContext('2d'), SW = scv.width, SH = scv.height;
@@ -8539,6 +8701,9 @@
         }
         if (!added) return;
         e.preventDefault();
+        sawTouch();
+        world.glide = null;
+        world.lookTrail = [];
         if (world.canvasTouches.size === 1) {
           world.pinchState = null;
           const only = Array.from(world.canvasTouches.values())[0];
@@ -8574,7 +8739,11 @@
             }
           }
           world.lookDrag = { x: only.x, y: only.y, pan: world.navMode === 'pan' };
+          const at = performance.now() / 1000;
+          world.lookTrail.push({ t: at, x: only.x, y: only.y });
+          while (world.lookTrail.length > 2 && at - world.lookTrail[0].t > 0.2) world.lookTrail.shift();
         } else if (world.canvasTouches.size >= 2) {
+          world.lookTrail = [];
           const pts = Array.from(world.canvasTouches.values());
           const p1 = pts[0], p2 = pts[1];
           const midX = (p1.x + p2.x) * 0.5, midY = (p1.y + p2.y) * 0.5;
@@ -8603,15 +8772,33 @@
           capturePinch();
         } else if (world.canvasTouches.size === 1) {
           world.pinchState = null;
+          world.lookTrail = [];
           const rem = Array.from(world.canvasTouches.values())[0];
           world.lookDrag = { x: rem.x, y: rem.y, pan: world.navMode === 'pan' };
         } else {
+          const wasPinch = !!world.pinchState, wasPan = !!(world.lookDrag && world.lookDrag.pan);
           world.pinchState = null;
           world.lookDrag = null;
-          // one finger put down and lifted where it was: the tag of the piece of furniture under it
           const from = world.tapFrom, up = e.changedTouches && e.changedTouches[0];
           world.tapFrom = null;
-          if (from && up && e.type === 'touchend' && Math.hypot(up.clientX - from.x, up.clientY - from.y) < 10) tapForPieceTag(up.clientX, up.clientY);
+          const now = performance.now() / 1000;
+          if (from && up && e.type === 'touchend' && Math.hypot(up.clientX - from.x, up.clientY - from.y) < 10) {
+            const was = world.lastTap;
+            if (was && now - was.t < 0.32 && Math.hypot(up.clientX - was.x, up.clientY - was.y) < 30) {
+              // two taps in one place: closer, to where the finger is
+              world.lastTap = null;
+              zoomAtPointer(0.6, up.clientX, up.clientY);
+            } else {
+              // one finger put down and lifted where it was: the tag of the piece of furniture under it
+              world.lastTap = { t: now, x: up.clientX, y: up.clientY };
+              tapForPieceTag(up.clientX, up.clientY);
+            }
+          } else if (up && e.type === 'touchend' && !wasPinch) {
+            // a finger lifted while it was still moving: the view glides on (`stepGlide`)
+            const v = swipeSpeed(world.lookTrail, now);
+            if (v) world.glide = { vx: v[0], vy: v[1], x: up.clientX, y: up.clientY, pan: wasPan };
+          }
+          world.lookTrail = [];
         }
       };
       world.canvas.addEventListener('touchend', endTouchLook);
@@ -8685,7 +8872,7 @@
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8;border-color:rgba(56,189,248,.4)', onclick: () => toggleDrawer('builder') }, '🛠️ Build'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: cycleWeather }, '🌤️'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: returnToOfficeDoor }, '🚪 Office'),
-      h('button', { class: 'small primary', style: 'margin-left:auto;border-radius:999px', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕' : '⛶'));
+      (world.fsTopBtnEl = h('button', { class: 'small primary', style: 'margin-left:auto;border-radius:999px', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕' : '⛶')));
 
     // Floating High-Detail Interior Decorator Strip (only when inside a walk-in building)
     const decorKind = h('select', { style: pillSel },
@@ -8748,75 +8935,105 @@
       h('button', { class: 'small', style: 'border-radius:999px;color:#f59e0b', onclick: () => { teleportTo(18, -112, '🔒 Sentinel Detention Jail'); world.mapBarEl.style.display = 'none'; } }, '🔒 Sentinel Jail'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8', onclick: () => { teleportTo(146, 115, '🛥️ Harbor Marina'); world.mapBarEl.style.display = 'none'; } }, '🛥️ Marina'));
 
-    // Compact Left-Thumb Multi-Touch Virtual Analog Thumbstick (proportioned for 50% screen height!)
+    // The thumbstick. Its ring stands in the bottom left corner; a thumb put down anywhere in that corner of the
+    // view brings the ring to it, so the thumb never has to find the middle of a small circle (`stickHome`,
+    // `stickVector`). A tap there that does not move is still a tap on what is under it.
     world.joyKnobEl = h('div', {
-      style: 'width:28px;height:28px;border-radius:50%;background:rgba(56,189,248,.86);border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45);transform:translate(0px,0px);pointer-events:none',
+      style: 'border-radius:50%;background:rgba(56,189,248,.86);border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45);transform:translate(0px,0px);pointer-events:none',
     });
-    const joyPad = h('div', {
-      style: 'width:70px;height:70px;border-radius:50%;background:rgba(13,17,23,.56);border:1.5px solid rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;touch-action:none;pointer-events:auto;backdrop-filter:blur(4px)',
+    world.joyPadEl = h('div', {
+      style: 'position:absolute;left:10px;bottom:8px;border-radius:50%;background:rgba(13,17,23,.56);border:1.5px solid rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;pointer-events:none;backdrop-filter:blur(4px)',
     }, world.joyKnobEl);
+    const joyZone = h('div', {
+      style: 'position:absolute;left:0;bottom:0;z-index:4;touch-action:none;pointer-events:auto',
+    }, world.joyPadEl);
+    world.joyZoneEl = joyZone;
 
     const updateJoy = (cx, cy) => {
-      const maxR = 23;
-      let dx = cx - world.joyOrigin.x, dy = cy - world.joyOrigin.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
-      world.joyVec.x = dx / maxR; world.joyVec.y = dy / maxR;
-      world.joyKnobEl.style.transform = `translate(${Math.round(dx)}px,${Math.round(dy)}px)`;
+      const v = stickVector(cx - world.joyOrigin.x, cy - world.joyOrigin.y, world.joyReach || 23);
+      world.joyVec.x = v.x; world.joyVec.y = v.y;
+      world.joyKnobEl.style.transform = `translate(${Math.round(v.kx)}px,${Math.round(v.ky)}px)`;
     };
     const resetJoy = () => {
       world.joyTouchId = null; world.joyVec.x = 0; world.joyVec.y = 0;
-      world.joyKnobEl.style.transform = 'translate(0px,0px)';
+      world.joyDown = null;
+      restJoyPad();
     };
-    joyPad.addEventListener('touchstart', (e) => {
+    joyZone.addEventListener('touchstart', (e) => {
       if (world.joyTouchId !== null || !e.changedTouches[0]) return;
       e.preventDefault(); e.stopPropagation();
-      const t = e.changedTouches[0], r = joyPad.getBoundingClientRect();
+      sawTouch();
+      const t = e.changedTouches[0], r = joyZone.getBoundingClientRect();
+      const half = (world.joyPadEl.offsetWidth || 84) / 2;
+      const [hx, hy] = stickHome(t.clientX - r.left, t.clientY - r.top, r.width, r.height, half);
       world.joyTouchId = t.identifier;
-      world.joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      world.joyOrigin = { x: r.left + hx, y: r.top + hy };
+      world.joyDown = { x: t.clientX, y: t.clientY, t: performance.now(), moved: 0 };
+      world.joyPadEl.style.left = `${Math.round(hx - half)}px`;
+      world.joyPadEl.style.top = `${Math.round(hy - half)}px`;
+      world.joyPadEl.style.bottom = 'auto';
       updateJoy(t.clientX, t.clientY);
     }, { passive: false });
-    joyPad.addEventListener('touchmove', (e) => {
+    joyZone.addEventListener('touchmove', (e) => {
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
-        if (t.identifier === world.joyTouchId) { e.preventDefault(); e.stopPropagation(); updateJoy(t.clientX, t.clientY); }
+        if (t.identifier !== world.joyTouchId) continue;
+        e.preventDefault(); e.stopPropagation();
+        if (world.joyDown) world.joyDown.moved = Math.max(world.joyDown.moved, Math.hypot(t.clientX - world.joyDown.x, t.clientY - world.joyDown.y));
+        updateJoy(t.clientX, t.clientY);
       }
     }, { passive: false });
-    joyPad.addEventListener('touchend', (e) => {
-      for (let i = 0; i < e.changedTouches.length; i++) { if (e.changedTouches[i].identifier === world.joyTouchId) resetJoy(); }
+    joyZone.addEventListener('touchend', (e) => {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier !== world.joyTouchId) continue;
+        const down = world.joyDown;
+        resetJoy();
+        if (down && down.moved < 10 && performance.now() - down.t < 300) tapForPieceTag(t.clientX, t.clientY);
+      }
     });
-    joyPad.addEventListener('touchcancel', resetJoy);
+    joyZone.addEventListener('touchcancel', resetJoy);
 
     // Floating Right-Edge 3D Camera Navigation Cluster (Pan/Orbit · Zoom +/- · Tilt · Recenter)
-    const navPillStyle = 'width:32px;height:32px;min-height:32px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(13,17,23,.82);color:#f8fafc;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 3px 10px rgba(0,0,0,.38)';
+    const navPillStyle = 'padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(13,17,23,.82);color:#f8fafc;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 3px 10px rgba(0,0,0,.38);touch-action:manipulation';
     world.navModeBtnEl = h('button', {
       style: navPillStyle,
       title: 'Toggle 1-finger drag between Orbit/Tilt and Ground Pan',
       onclick: () => { setNavMode(); paintWorldSidebar(world.detailEl); },
     }, world.navMode === 'pan' ? '✋' : '🔄');
+    // On a phone the 3D view has half the screen and the top bar's own full-screen button is off its side: this
+    // one is always in reach.
+    world.fsBtnEl = h('button', { style: navPillStyle + ';border-color:rgba(56,189,248,.6)', onclick: () => toggleFullscreen() }, '⛶');
+    const zoomIn = h('button', { style: navPillStyle, title: 'Zoom In (+)', onclick: () => { zoomByFactor(0.76); paintWorldSidebar(world.detailEl); } }, '＋');
+    const zoomOut = h('button', { style: navPillStyle, title: 'Zoom Out (-)', onclick: () => { zoomByFactor(1.32); paintWorldSidebar(world.detailEl); } }, '－');
+    const tiltBtn = h('button', { style: navPillStyle, title: 'Cycle Camera Tilt (Street / 45° Iso / 82° Top-Down)', onclick: () => { cycleTiltPreset(); paintWorldSidebar(world.detailEl); } }, '📐');
+    const homeBtn = h('button', { style: navPillStyle, title: 'Recenter Camera on Pilot', onclick: () => { recenterCamera(true); paintWorldSidebar(world.detailEl); } }, '🎯');
+    world.navBtnEls = [world.fsBtnEl, world.navModeBtnEl, zoomIn, zoomOut, tiltBtn, homeBtn];
+    world.zoomBtnEls = [zoomIn, zoomOut];
     const navCluster = h('div', {
       style: 'position:absolute;right:8px;bottom:56px;display:flex;flex-direction:column;gap:5px;z-index:5;pointer-events:auto',
-    },
-      world.navModeBtnEl,
-      h('button', { style: navPillStyle, title: 'Zoom In (+)', onclick: () => { zoomByFactor(0.76); paintWorldSidebar(world.detailEl); } }, '＋'),
-      h('button', { style: navPillStyle, title: 'Zoom Out (-)', onclick: () => { zoomByFactor(1.32); paintWorldSidebar(world.detailEl); } }, '－'),
-      h('button', { style: navPillStyle, title: 'Cycle Camera Tilt (Street / 45° Iso / 82° Top-Down)', onclick: () => { cycleTiltPreset(); paintWorldSidebar(world.detailEl); } }, '📐'),
-      h('button', { style: navPillStyle, title: 'Recenter Camera on Pilot', onclick: () => { recenterCamera(true); paintWorldSidebar(world.detailEl); } }, '🎯'));
+    }, ...world.navBtnEls);
+    world.navClusterEl = navCluster;
 
     // Ergonomic Right-Thumb Circular Mobile Game Action Cluster
-    const actCircle = (lbl, col, fn, holdSpace) => h('button', {
-      style: `width:38px;height:38px;min-height:38px;padding:0;border-radius:50%;border:1.5px solid ${col};background:rgba(13,17,23,.82);color:#fff;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 4px 10px rgba(0,0,0,.4)`,
-      onclick: holdSpace ? null : fn,
-      onmousedown: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
-      onmouseup: holdSpace ? () => { delete world.keys[' ']; } : null,
-      ontouchstart: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
-      ontouchend: holdSpace ? () => { delete world.keys[' ']; } : null,
-    }, lbl);
+    world.actBtnEls = [];
+    const actCircle = (lbl, col, fn, holdSpace) => {
+      const b = h('button', {
+        style: `padding:0;border-radius:50%;border:1.5px solid ${col};background:rgba(13,17,23,.82);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 4px 10px rgba(0,0,0,.4);touch-action:manipulation`,
+        onclick: holdSpace ? null : fn,
+        onmousedown: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
+        onmouseup: holdSpace ? () => { delete world.keys[' ']; } : null,
+        ontouchstart: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
+        ontouchend: holdSpace ? () => { delete world.keys[' ']; } : null,
+        ontouchcancel: holdSpace ? () => { delete world.keys[' ']; } : null,       // (a touch the phone took away is let go too)
+      }, lbl);
+      world.actBtnEls.push(b);
+      return b;
+    };
 
     const bottomHud = h('div', {
-      style: 'position:absolute;left:10px;right:10px;bottom:8px;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none;z-index:5',
+      style: 'position:absolute;left:10px;right:10px;bottom:8px;display:flex;align-items:flex-end;justify-content:flex-end;pointer-events:none;z-index:5',
     },
-      joyPad,
       h('div', { style: 'display:flex;gap:6px;align-items:center;pointer-events:auto' },
         actCircle('🗺️', 'rgba(255,255,255,.3)', () => { world.mapBarEl.style.display = world.mapBarEl.style.display === 'none' ? 'flex' : 'none'; }),
         // on a phone the top bar's buttons are off the side of the screen: the agents panel has one here
@@ -8826,7 +9043,7 @@
         actCircle('✨', '#38bdf8', interactNearby)));
 
     world.viewportEl = h('div', {
-      style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;overflow:hidden;background:#0b101b',
+      style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;overflow:hidden;background:#0b101b;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;overscroll-behavior:none',
     },
       world.skyCanvas,
       world.canvas,
@@ -8836,9 +9053,13 @@
       world.drawerEl,
       world.talkPillEl,
       world.mapBarEl,
+      joyZone,
       navCluster,
-      bottomHud,
-      world.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => toggleFullscreen(false) }, '✕ Exit Full') : null);
+      bottomHud);
+    world.touchUi = world.touchUi || touchScreen();
+    world.joyTouchId = null; world.joyVec.x = 0; world.joyVec.y = 0;
+    sizeTouchUi();
+    syncFullscreenUi();
 
     if (typeof ResizeObserver === 'function') {
       if (world.resizeObs) { try { world.resizeObs.disconnect(); } catch (e) {} }
@@ -9077,7 +9298,10 @@
       roadsInNetwork: world.trafficNet.lanes.length,
       roadKinds: world.trafficNet.lanes.reduce((n, l) => { n[l.hw] = (n[l.hw] || 0) + 1; return n; }, {}),
       // what one frame costs to draw (as the last one was drawn)
-      drawn: world.renderer ? { calls: world.renderer.info.render.calls, triangles: world.renderer.info.render.triangles, workMs: Math.round((world.frameMs || 0) * 10) / 10, frameEveryMs: Math.round((world.frameGapMs || 0) * 10) / 10 } : null,
+      drawn: world.renderer ? { calls: world.renderer.info.render.calls, triangles: world.renderer.info.render.triangles, workMs: Math.round((world.frameMs || 0) * 10) / 10, frameEveryMs: Math.round((world.frameGapMs || 0) * 10) / 10,
+        // the dots drawn for each dot of the page, and the step of sharpness that is (0 is full)
+        sharpness: Math.round(world.renderer.getPixelRatio() * 100) / 100, sharpStep: SHARP_FIXED !== null ? SHARP_FIXED : (world.sharp ? world.sharp.step : 0) } : null,
+      touch: { on: !!world.touchUi, stick: [Math.round(world.joyVec.x * 100) / 100, Math.round(world.joyVec.y * 100) / 100], gliding: !!world.glide, fullscreen: !!world.fullscreen },
       // what there is to draw, by where it comes from: the meshes that are switched on (each is a draw call when it
       // is in view; an instanced mesh is one however many it holds)
       meshes: (() => {
@@ -9621,7 +9845,7 @@
         h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px' },
           h('div', {},
             h('div', { style: 'font-weight:800;font-size:13.5px', text: '🌍 3D World Controls' }),
-            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt · 2-finger pinch zoom & pan · Thumbstick/WASD move · Shift sprint · Z walk · X crouch · Space jump · O wardrobe' })),
+            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt (a swipe glides on) · 2-finger pinch zoom & pan · double-tap closer · ⛶ full screen · Thumbstick/WASD move (held right over: sprint) · Shift sprint · Z walk · X crouch · Space jump · O wardrobe' })),
           h('button', { class: 'small', onclick: returnToOfficeDoor }, '🏢 Office')),
 
         h('div', { style: cardS },
