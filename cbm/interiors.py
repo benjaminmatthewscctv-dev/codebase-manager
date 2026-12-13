@@ -12,6 +12,7 @@ Design Rules:
      agents submit detailed design proposals (`propose_shared_design`), discuss & vote (`vote_shared_design`),
      and winning proposals auto-apply once quorum is reached!
 """
+import math
 import re
 import time
 import uuid
@@ -229,6 +230,609 @@ SHARED_SPACE_BASELINES = {
 }
 
 
+# ---- Where a piece of furniture may stand ---------------------------------------------------------------------
+# Furniture stands inside the room of a building and nowhere else, laid out the way a room is furnished. Every way
+# a piece gets into a room (a builder fitting a building out, an agent in its own home, a proposal the agents voted
+# for, the owner in the 3D world, a room seeded from a plan) goes through `fit_piece`, which keeps these rules; a
+# piece that cannot be stood anywhere by them is not placed at all.
+#  1. Inside the walls. The whole piece, turned as it is, stands on the clear floor: ROOM_INSET_M in from the
+#     outline of the building. A room that does not exist takes nothing.
+#  2. Square with the room. A piece is turned by quarter turns, so it lines up with the walls.
+#  3. Against a wall, facing in. A bookcase, a board, a sign, a rack, a tank, an arcade machine and a bed stand
+#     with their back to a wall and face into the room.
+#  4. At the edge. A lamp and a plant stand near a wall or in a corner, never out in the middle of the floor.
+#  5. The door stays clear. Nothing but a rug lies in the doorway or on the floor just inside it.
+#  6. Room to walk and to use things. Two pieces are WALK_M apart (pieces side by side along one wall, and a lamp
+#     or a plant beside something, may stand close); the floor in front of a piece that is used from its front
+#     (a desk, a bench, a shelf, a bar, a sofa...) is kept clear as far as its tag says, and is inside the room.
+#  7. Not crowded. Furniture covers at most FILL_MOST of the floor; a room has at most RUGS_MOST rugs, which do not
+#     overlap, and PIECES_MOST pieces.
+#  8. By its own tag. Every kind of piece carries a tag (PIECE_TAGS) that says what it is for, where it is usually
+#     put, and the rules of its own that it is stood by: how it stands (rules 3 and 4), how much floor is kept clear
+#     in front of it and all round it, and which kinds of room it belongs in. The rules above are read from the
+#     tags, so what a tag says and where the piece may stand cannot differ.
+# A layout written for a room (the plans below) is written with the door at the bottom: "back" is the wall facing
+# the door. It is turned to wherever the door of the building really is (`_from_door_frame`).
+RULES_VERSION = 2
+ROOM_INSET_M = 0.4          # the walls are 0.5 m thick, centred on the outline
+DOOR_WIDTH_M = 4.0
+DOOR_CLEAR_M = (4.6, 2.2)   # the floor kept clear inside the door: across, deep
+WALK_M = 0.6
+WALL_GAP_M = 0.06
+EDGE_M = 1.3
+RUG_BORDER_M = 0.3
+FILL_MOST = 0.42
+RUGS_MOST = 2               # (the tag of the rug says the same: its `most`)
+PIECES_MOST = 28
+DOOR_TURN = {"south": 0, "east": 90, "north": 180, "west": 270}
+
+# The kinds of room there are, as a tag names them.
+ROOM_USES = {"home": "a home", "work": "an office or workplace", "lab": "a lab or server room", "cafe": "a café",
+             "gym": "a gym", "social": "a lounge or plaza"}
+ROOM_USE_BY_VENUE = {"office": "work", "store": "work", "coffee_roastery": "cafe", "gym": "gym", "data_center": "lab",
+                     "robotics_lab": "lab", "social_plaza": "social", "pool": "social", "marina": "social",
+                     "emergency_services": "work", "sentinel_court": "work", "sentinel_jail": "work",
+                     "observatory": "lab"}
+
+# ---- The tag every piece carries ------------------------------------------------------------------------------
+# One tag for each kind of piece. It goes wherever the piece goes: it is in the catalogue an agent chooses from, it
+# is handed to an agent that picks the piece up (`pick_up`), it comes back with a piece that was placed, moved or
+# refused, and the 3D world shows it to anyone who points at the piece.
+#   what      what the piece is for
+#   where     where it is usually put
+#   stand     how it stands: "wall" (its back against a wall, facing into the room), "edge" (near a wall or in a
+#             corner), "floor" (it lies flat on the floor: a rug), "open" (free on the floor)
+#   front_m   metres of floor kept clear in front of it, where it is used from (0: none)
+#   around_m  metres of floor kept clear all round it (0: only the room to walk that every piece has)
+#   rooms     the kinds of room it belongs in (ROOM_USES); None when it suits any room
+#   most      how many of this kind one room takes
+#   suits     the kinds of room it is usual in: an agent proposes a piece for a shared room only where it suits
+PIECE_TAGS = {
+    "triple_monitor_rig": {
+        "what": "A desk with three screens and a chair. One person sits and works at it.",
+        "where": "In an office, a study or a quiet corner of a home, with its back edge to a wall or to another desk "
+                 "and the chair side open to the room.",
+        "stand": "open", "front_m": 0.9, "around_m": 0.0, "rooms": None, "most": 6, "suits": ("work", "lab", "home")},
+    "electronics_bench": {
+        "what": "A workbench with an oscilloscope and soldering gear, for building and repairing hardware.",
+        "where": "In a workshop, a lab or a maker's home, along a wall, away from sofas and beds.",
+        "stand": "open", "front_m": 0.9, "around_m": 0.0, "rooms": ("home", "work", "lab"), "most": 3, "suits": ("lab", "work", "home")},
+    "holo_drafting_table": {
+        "what": "A table that shows a 3D map. People stand round it to plan together.",
+        "where": "Out in the open floor of a studio, an office or a lab, where people can walk all the way round it.",
+        "stand": "open", "front_m": 0.0, "around_m": 0.8, "rooms": None, "most": 1, "suits": ("work", "lab", "social")},
+    "server_rack_blade": {
+        "what": "A tall cabinet of computers that runs all day and is opened from the front for servicing.",
+        "where": "In a server room, a lab or an office, in a row along a wall. Not where people eat or relax.",
+        "stand": "wall", "front_m": 1.0, "around_m": 0.0, "rooms": ("home", "work", "lab"), "most": 8, "suits": ("lab",)},
+    "sectional_sofa": {
+        "what": "A sofa that seats three or four people to talk, read or rest.",
+        "where": "In a living room or a lounge corner, facing the middle of the room, a table or a screen, with its "
+                 "back to a wall or to the rest of the room. Never with its seat against a wall.",
+        "stand": "open", "front_m": 0.9, "around_m": 0.0, "rooms": None, "most": 3, "suits": ("home", "social", "cafe", "work", "gym")},
+    "king_platform_bed": {
+        "what": "A bed for sleeping, with a nightstand on each side.",
+        "where": "In a home, with its headboard against a wall, in the quiet part of the room away from the door.",
+        "stand": "wall", "front_m": 0.6, "around_m": 0.0, "rooms": ("home",), "most": 1, "suits": ("home",)},
+    "espresso_bar": {
+        "what": "A counter with an espresso machine. Drinks are made on it and handed over the front.",
+        "where": "In a café, a kitchen corner or an office break area, along a wall or near the entrance, with room "
+                 "to queue in front.",
+        "stand": "open", "front_m": 1.0, "around_m": 0.0, "rooms": None, "most": 1, "suits": ("cafe", "work", "social", "home")},
+    "dj_synth_booth": {
+        "what": "A desk of synthesisers and turntables for playing music to the room.",
+        "where": "In a lounge, a plaza or a studio at home, at one end of the room, facing the people.",
+        "stand": "open", "front_m": 0.9, "around_m": 0.0, "rooms": ("home", "social", "cafe"), "most": 1, "suits": ("social", "home")},
+    "dining_conference_table": {
+        "what": "A table with four chairs, for eating or for meeting.",
+        "where": "In the middle of a dining area or a meeting space, with room to pull the chairs out all round.",
+        "stand": "open", "front_m": 0.0, "around_m": 0.8, "rooms": None, "most": 3, "suits": ("work", "cafe", "home")},
+    "bookshelf_curated": {
+        "what": "Shelves for books and trophies.",
+        "where": "Against a wall in a study, an office or a living room, where its front can be reached.",
+        "stand": "wall", "front_m": 0.8, "around_m": 0.0, "rooms": None, "most": 4, "suits": ("work", "home", "cafe")},
+    "arcade_cabinet": {
+        "what": "An arcade machine. One person stands at it and plays.",
+        "where": "Against a wall in a lounge or a games corner, with room to stand in front of the screen.",
+        "stand": "wall", "front_m": 0.9, "around_m": 0.0, "rooms": None, "most": 3, "suits": ("social", "home", "cafe")},
+    "gym_power_rack": {
+        "what": "A steel rack with a barbell, for squats and presses.",
+        "where": "In a gym or a home gym, on firm floor, with clear space in front for the lifter.",
+        "stand": "open", "front_m": 1.0, "around_m": 0.0, "rooms": ("home", "gym"), "most": 4, "suits": ("gym",)},
+    "aquarium_reef": {
+        "what": "A lit fish tank to look at.",
+        "where": "Against a wall where it can be seen from the seats, out of the way of the door.",
+        "stand": "wall", "front_m": 0.8, "around_m": 0.0, "rooms": None, "most": 1, "suits": ("social", "cafe", "home")},
+    "indoor_palm_planter": {
+        "what": "A large plant in a pot. It softens a corner and adds green.",
+        "where": "In a corner or beside a wall, next to a seat or a desk, never in a walkway.",
+        "stand": "edge", "front_m": 0.0, "around_m": 0.0, "rooms": None, "most": 4, "suits": ("home", "work", "lab", "cafe", "gym", "social")},
+    "floor_arc_lamp": {
+        "what": "A standing lamp that lights a seat or a desk.",
+        "where": "At the edge of the room beside a sofa, a bed or a desk, with its arc reaching over the seat.",
+        "stand": "edge", "front_m": 0.0, "around_m": 0.0, "rooms": None, "most": 4, "suits": ("home", "cafe", "work", "social")},
+    "neon_wall_art": {
+        "what": "A glowing sign: decoration, and a name for the room.",
+        "where": "On a wall where it is seen from the door, beside furniture rather than hidden behind it.",
+        "stand": "wall", "front_m": 0.0, "around_m": 0.0, "rooms": None, "most": 2, "suits": ("social", "cafe", "home", "gym")},
+    "persian_rug": {
+        "what": "A rug that marks out a seating or dining area and softens the floor.",
+        "where": "On the open floor under a table or in front of a sofa, with a border of bare floor between it and "
+                 "the walls.",
+        "stand": "floor", "front_m": 0.0, "around_m": 0.0, "rooms": None, "most": 2, "suits": ("home", "work", "cafe", "social")},
+    "whiteboard_wall": {
+        "what": "A board for writing plans and sketches.",
+        "where": "On a wall near a meeting table or desks, with room to stand in front of it and write.",
+        "stand": "wall", "front_m": 1.0, "around_m": 0.0, "rooms": None, "most": 2, "suits": ("work", "lab")},
+}
+PLAIN_TAG = {"what": "A piece of furniture.", "where": "On the floor of a room, out of the way of the door.",
+             "stand": "open", "front_m": 0.0, "around_m": 0.0, "rooms": None, "most": 6,
+             "suits": tuple(ROOM_USES)}
+
+
+def _tag(kind):
+    """The tag of a kind of piece as it is written above (a quick pick such as "sofa" has the tag of the piece it
+    stands for); a piece that is not in the catalogue has the plain one."""
+    cat = INTERIOR_CATALOG.get(str(kind or ""))
+    return PIECE_TAGS.get(cat["kind"] if cat else str(kind or "")) or PLAIN_TAG
+
+
+def _kind_of(it):
+    """The kind of a piece as the catalogue names it ("sofa" and "sectional_sofa" are one kind)."""
+    cat = INTERIOR_CATALOG.get(str(it.get("mesh_kind") or it.get("kind") or ""))
+    return cat["kind"] if cat else str(it.get("kind") or "")
+
+
+WALL_KINDS = tuple(k for k, t in PIECE_TAGS.items() if t["stand"] == "wall")
+EDGE_KINDS = tuple(k for k, t in PIECE_TAGS.items() if t["stand"] == "edge")
+FLOOR_KINDS = tuple(k for k, t in PIECE_TAGS.items() if t["stand"] == "floor")
+FRONT_KINDS = tuple(k for k, t in PIECE_TAGS.items() if t["front_m"] > 0)
+
+
+def _metres(m):
+    return ("%.1f" % float(m)).rstrip("0").rstrip(".") + " m"
+
+
+def tag_rules(kind):
+    """The rules a kind of piece is stood by, in words -> [str]. They are written from the same fields of its tag
+    that `why_not` checks."""
+    t = _tag(kind)
+    if t["stand"] == "floor":
+        return [f"Lies flat on the floor, wholly inside the walls, with at least {_metres(RUG_BORDER_M)} of bare "
+                "floor between it and every wall.",
+                "Other pieces may stand on it.",
+                f"Rugs do not overlap, and a room takes {t['most']} at most."]
+    out = []
+    if t["stand"] == "wall":
+        out.append("Stands with its back against a wall, facing into the room. Pieces along the same wall may "
+                   "stand side by side.")
+    elif t["stand"] == "edge":
+        out.append(f"Stands at the edge of the room, within {_metres(EDGE_M)} of a wall or in a corner. It may "
+                   "stand close beside another piece.")
+    else:
+        out.append("Stands free on the floor, square with the walls.")
+    if t["front_m"]:
+        out.append(f"Keep {_metres(t['front_m'])} of floor clear in front of it, inside the room: nothing stands "
+                   "there and it does not face straight into a wall.")
+    if t["around_m"]:
+        out.append(f"Keep {_metres(t['around_m'])} of floor clear all round it, from the walls and from other pieces.")
+    if t["rooms"]:
+        out.append("Belongs in " + _room_words(t["rooms"]) + " and in no other kind of room.")
+    out.append("One to a room." if t["most"] == 1 else f"A room takes {t['most']} of these at most.")
+    out.append(f"Stays wholly inside the walls and clear of the doorway, {_metres(WALK_M)} from other pieces so "
+               "there is room to walk.")
+    return out
+
+
+def _room_words(uses):
+    words = [ROOM_USES.get(u, u) for u in uses]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " or " + words[-1]
+
+
+def piece_tag(kind):
+    """The tag of a kind of piece, as it is shown and handed out -> {"kind", "label", "emoji", "size_m", "what",
+    "where", "rules": [str], "stand", "front_m", "around_m", "rooms", "most", "suits"}."""
+    cat = INTERIOR_CATALOG.get(str(kind or "")) or {}
+    t = _tag(kind)
+    return {"kind": cat.get("kind") or str(kind or ""), "label": cat.get("label") or "Piece of furniture",
+            "emoji": cat.get("emoji") or "🪑",
+            "size_m": [cat.get("w") or 0, cat.get("d") or 0, cat.get("h") or 0],
+            "what": t["what"], "where": t["where"], "rules": tag_rules(kind),
+            "stand": t["stand"], "front_m": t["front_m"], "around_m": t["around_m"],
+            "rooms": list(t["rooms"]) if t["rooms"] else [], "most": t["most"], "suits": list(t["suits"])}
+
+
+def piece_tags():
+    """The tag of every kind of piece there is -> {kind: tag}."""
+    return {k: piece_tag(k) for k in PIECE_TAGS if k in INTERIOR_CATALOG}
+
+
+def with_tag(piece):
+    """A copy of a piece of a room with its tag on it: what an agent holds when it has picked the piece up."""
+    return {**piece, "tag": piece_tag(piece.get("mesh_kind") or piece.get("kind"))}
+
+
+# every entry of the catalogue carries its tag, so whoever chooses a piece from it reads the tag first
+for _k, _cat in INTERIOR_CATALOG.items():
+    _cat["tag"] = piece_tag(_k)
+
+RULES_TEXT = (
+    "Furniture goes inside a building only. Every kind of piece carries a tag (`interior_catalog[kind].tag`) that "
+    "says what it is for, where it is usually put and the rules it is stood by: read it before you place the "
+    "piece. For every piece: it stands wholly inside the walls, square with the room; the doorway and the floor "
+    "just inside it stay clear; pieces are 0.6 m apart so there is room to walk; furniture covers at most 42% of "
+    "the floor. A piece that breaks a rule is moved to the nearest place that keeps them, or refused if there is "
+    "none; the answer says why and gives the tag again."
+)
+
+
+def room_use(sid, owner="", zone="", kind=""):
+    """What kind of room a building holds (a key of ROOM_USES): a tag may say which kinds its piece belongs in."""
+    if owner or str(zone or "") == "residential":
+        return "home"
+    if sid in ROOM_USE_BY_VENUE:
+        return ROOM_USE_BY_VENUE[sid]
+    return {"compute": "lab", "cafe": "cafe"}.get(FIT_OUT_BY_KIND.get(str(kind or ""), ""), "work")
+
+
+def room_of(meta):
+    """The clear floor of a building -> {"hx", "hz": half its size, "door": the side the door is on, "use": the
+    kind of room it is ("" when that is not known)}. The middle of the room is (0, 0); x runs east and z south, as
+    in the world."""
+    return {"hx": max(0.5, float(meta.get("w") or 13.0) * 0.5 - ROOM_INSET_M),
+            "hz": max(0.5, float(meta.get("d") or 11.0) * 0.5 - ROOM_INSET_M),
+            "door": meta.get("door") if meta.get("door") in DOOR_TURN else "south",
+            "use": meta.get("use") if meta.get("use") in ROOM_USES else ""}
+
+
+def _from_door_frame(dx, dz, rot_deg, door):
+    """A place written with the door at the bottom (south) -> the same place in a room whose door is on `door`."""
+    turn = DOOR_TURN.get(door, 0)
+    if turn == 90:
+        dx, dz = dz, -dx
+    elif turn == 180:
+        dx, dz = -dx, -dz
+    elif turn == 270:
+        dx, dz = -dz, dx
+    return dx, dz, (float(rot_deg or 0.0) + turn) % 360.0
+
+
+def _square(rot_deg):
+    return (int(round(float(rot_deg or 0.0) / 90.0)) * 90) % 360
+
+
+def _body(it):
+    """The floor a piece covers -> (x0, x1, z0, z1), turned as it is."""
+    r = math.radians(float(it.get("rot_deg") or 0.0))
+    c, sn = abs(math.cos(r)), abs(math.sin(r))
+    w, d = float(it.get("w") or 1.0), float(it.get("d") or 1.0)
+    hx, hz = (c * w + sn * d) * 0.5, (sn * w + c * d) * 0.5
+    x, z = float(it.get("dx") or 0.0), float(it.get("dz") or 0.0)
+    return (x - hx, x + hx, z - hz, z + hz)
+
+
+def _facing(rot_deg):
+    """Which way a piece faces: not turned it faces south (+z); a quarter turn on, east (+x)."""
+    r = math.radians(_square(rot_deg))
+    return (int(round(math.sin(r))), int(round(math.cos(r))))
+
+
+def _front_of(it):
+    """The floor kept clear in front of a piece, as its tag says (`front_m`) -> (x0, x1, z0, z1), or None."""
+    reach = float(_tag(it.get("kind"))["front_m"] or 0.0)
+    if reach <= 0:
+        return None
+    x0, x1, z0, z1 = _body(it)
+    fx, fz = _facing(it.get("rot_deg"))
+    if fx > 0:
+        return (x1, x1 + reach, z0, z1)
+    if fx < 0:
+        return (x0 - reach, x0, z0, z1)
+    if fz > 0:
+        return (x0, x1, z1, z1 + reach)
+    return (x0, x1, z0 - reach, z0)
+
+
+def _apart(a, b):
+    """How far apart two rectangles are (0 or less when they touch or overlap)."""
+    return max(a[0] - b[1], b[0] - a[1], a[2] - b[3], b[2] - a[3])
+
+
+def _door_floor(room):
+    """The floor kept clear inside the door -> (x0, x1, z0, z1)."""
+    across, deep = DOOR_CLEAR_M[0] * 0.5, DOOR_CLEAR_M[1]
+    hx, hz = room["hx"], room["hz"]
+    door = room["door"]
+    if door == "north":
+        return (-across, across, -hz - 1.0, -hz + deep)
+    if door == "east":
+        return (hx - deep, hx + 1.0, -across, across)
+    if door == "west":
+        return (-hx - 1.0, -hx + deep, -across, across)
+    return (-across, across, hz - deep, hz + 1.0)
+
+
+def why_not(room, it, others):
+    """Why a piece may not stand where it is, in a few words; "" when it may. `others` are the pieces already in the
+    room (each with "kind", "dx", "dz", "w", "d", "rot_deg"). What is asked of the piece is read from its tag."""
+    kind = it.get("kind")
+    tag = _tag(kind)
+    body = _body(it)
+    hx, hz = room["hx"], room["hz"]
+    if body[0] < -hx - 1e-6 or body[1] > hx + 1e-6 or body[2] < -hz - 1e-6 or body[3] > hz + 1e-6:
+        return "outside the walls"
+    if tag["rooms"] and room.get("use") and room["use"] not in tag["rooms"]:
+        return "it belongs in " + _room_words(tag["rooms"]) + ", not in " + ROOM_USES[room["use"]]
+    to_wall = min(body[0] + hx, hx - body[1], body[2] + hz, hz - body[3])
+    rug = tag["stand"] == "floor"
+    if not rug and len(others) >= PIECES_MOST:
+        return "the room is full"
+    same = sum(1 for o in others if _kind_of(o) == _kind_of(it))
+    if same >= tag["most"]:
+        return "the room has its rugs" if rug else f"the room already has {same} of these, the most it takes"
+    if rug:
+        if to_wall < RUG_BORDER_M - 1e-6:
+            return "too near a wall"
+        rugs = [o for o in others if _tag(o.get("kind"))["stand"] == "floor"]
+        return "on another rug" if any(_apart(body, _body(o)) < 0.0 for o in rugs) else ""
+    edge, wall = tag["stand"] == "edge", tag["stand"] == "wall"
+    if not edge and abs(float(it.get("rot_deg") or 0.0) - _square(it.get("rot_deg"))) > 0.01:
+        return "not square with the room"
+    if wall:
+        fx, fz = _facing(it.get("rot_deg"))
+        behind = (body[0] + hx) if fx > 0 else (hx - body[1]) if fx < 0 else (body[2] + hz) if fz > 0 else (hz - body[3])
+        if behind > WALL_GAP_M + 0.1:
+            return "not against a wall"
+    if edge and to_wall > EDGE_M:
+        return "out in the middle of the floor"
+    around = float(tag["around_m"] or 0.0)
+    if around and to_wall < around - 1e-6:
+        return "too near a wall"
+    if _apart(body, _door_floor(room)) < 0.0:
+        return "in the doorway"
+    front = _front_of(it)
+    if front and (front[0] < -hx - 1e-6 or front[1] > hx + 1e-6 or front[2] < -hz - 1e-6 or front[3] > hz + 1e-6):
+        return "facing a wall"
+    covered = (body[1] - body[0]) * (body[3] - body[2])
+    for o in others:
+        otag = _tag(o.get("kind"))
+        if otag["stand"] == "floor":
+            continue
+        ob = _body(o)
+        covered += (ob[1] - ob[0]) * (ob[3] - ob[2])
+        side_by_side = wall and otag["stand"] == "wall" and _facing(it.get("rot_deg")) == _facing(o.get("rot_deg"))
+        gap = 0.1 if (edge or otag["stand"] == "edge" or side_by_side) else WALK_M
+        gap = max(gap, around, float(otag["around_m"] or 0.0))
+        if _apart(body, ob) < gap - 1e-6:
+            return "too close to " + str(o.get("label") or o.get("kind") or "another piece")
+        of = _front_of(o)
+        if (front and _apart(front, ob) < -1e-6) or (of and _apart(of, body) < -1e-6):
+            return "in the way of " + str(o.get("label") or o.get("kind") or "another piece")
+    if covered > FILL_MOST * (2 * hx) * (2 * hz):
+        return "the room is full"
+    return ""
+
+
+def _spots(room, cat, dx, dz, rot_deg):
+    """The places a piece is tried in, nearest what was asked for first -> [(dx, dz, rot_deg)]."""
+    kind = cat["kind"]
+    hx, hz = room["hx"], room["hz"]
+    w, d = float(cat["w"]), float(cat["d"])
+    asked = _square(rot_deg)
+    out = []
+    if kind in WALL_KINDS:
+        # along each wall, back to it: (the wall, the turn that faces in)
+        for turn in (0, 90, 180, 270):
+            along = (hx if turn in (0, 180) else hz) - w * 0.5
+            if along < 0:
+                continue
+            back = (hz if turn in (0, 180) else hx) - d * 0.5 - WALL_GAP_M
+            n = int(along * 2 / 0.25) + 1
+            for i in range(n + 1):
+                t = -along + (along * 2) * (i / n if n else 0.5)
+                x, z = {0: (t, -back), 180: (t, back), 90: (-back, t), 270: (back, t)}[turn]
+                out.append((math.hypot(x - dx, z - dz) + (0.0 if turn == asked else 2.0), x, z, float(turn)))
+        out.sort()
+        return [(x, z, r) for _k, x, z, r in out]
+    # a piece with a front is tried facing each way, the way that was asked for first
+    quarters = (0, 90, 180, 270) if _tag(kind)["front_m"] else (0, 90)
+    turns = [float(rot_deg or 0.0)] if kind in EDGE_KINDS else [float((asked + q) % 360) for q in quarters]
+    for ti, turn in enumerate(turns):
+        r = math.radians(turn)
+        c, sn = abs(math.cos(r)), abs(math.sin(r))
+        fx, fz = hx - (c * w + sn * d) * 0.5, hz - (sn * w + c * d) * 0.5
+        if fx < 0 or fz < 0:
+            continue
+        ax, az = max(-fx, min(fx, dx)), max(-fz, min(fz, dz))
+        out.append((0.0 + ti * 3.0, ax, az, turn))
+        nx, nz = int(fx * 2 / 0.3) + 1, int(fz * 2 / 0.3) + 1
+        for i in range(nx + 1):
+            for k in range(nz + 1):
+                x, z = -fx + fx * 2 * i / nx, -fz + fz * 2 * k / nz
+                out.append((math.hypot(x - ax, z - az) + 0.01 + ti * 3.0, x, z, turn))
+    out.sort()
+    return [(x, z, r) for _k, x, z, r in out]
+
+
+def fit_piece(meta, kind, dx=0.0, dz=0.0, rot_deg=0.0, others=(), size=None):
+    """Where a piece of `kind` stands in the room of a building, as near (dx, dz) from its middle as the rules
+    above allow -> ({"dx", "dz", "rot_deg"}, "") or (None, why not). `others` are the pieces already there; `size`
+    is (w, d) for a piece that is not in the catalogue."""
+    if not meta:
+        return None, "there is no such building"
+    cat = INTERIOR_CATALOG.get(str(kind or ""))
+    if not cat:
+        if not size:
+            return None, "not a piece of furniture"
+        cat = {"kind": str(kind), "w": float(size[0]), "d": float(size[1])}
+    room = room_of(meta)
+    others = list(others)
+    why = "it does not fit in the room"
+    hx, hz = room["hx"], room["hz"]
+    for i, (x, z, r) in enumerate(_spots(room, cat, float(dx or 0.0), float(dz or 0.0), rot_deg)):
+        # a place is kept to the centimetre, and it is the place as kept that is checked: rounded towards the middle
+        # of the room, so that rounding never puts a piece a hair through a wall
+        x = math.floor(abs(x) * 100.0 + 1e-6) / 100.0 * (1 if x >= 0 else -1) if abs(x) > hx * 0.5 else round(x, 2)
+        z = math.floor(abs(z) * 100.0 + 1e-6) / 100.0 * (1 if z >= 0 else -1) if abs(z) > hz * 0.5 else round(z, 2)
+        r = round(r % 360.0, 1)
+        reason = why_not(room, {"kind": cat["kind"], "dx": x, "dz": z, "w": cat["w"], "d": cat["d"], "rot_deg": r}, others)
+        if not reason:
+            return {"dx": x, "dz": z, "rot_deg": r}, ""
+        if i == 0:
+            why = reason
+        if reason in ("the room is full", "the room has its rugs") or reason.startswith(("it belongs in ", "the room already has ")):
+            return None, reason
+    return None, why
+
+
+def place_piece(meta, items, kind, dx=0.0, dz=0.0, rot_deg=0.0, color="", label="", placed_by="System", door_frame=False):
+    """A new piece for the room whose pieces are `items`, stood by the rules -> (the record, "") or (None, why not).
+    The record is not added to `items`. With `door_frame`, (dx, dz, rot_deg) are written with the door at the
+    bottom (the plans) and are turned to where the door is."""
+    if not meta:
+        return None, "there is no such building"
+    if door_frame:
+        dx, dz, rot_deg = _from_door_frame(float(dx or 0.0), float(dz or 0.0), rot_deg, room_of(meta)["door"])
+    spot, why = fit_piece(meta, kind, dx, dz, rot_deg, others=[it for it in (items or []) if isinstance(it, dict)])
+    if not spot:
+        return None, why
+    rec = _build_item_record(meta, kind, spot["dx"], spot["dz"], spot["rot_deg"], color, label, placed_by)
+    return rec, ""
+
+
+def pick_up(world, kind="", piece_id="", space_id="", dx=None, dz=None, rot_deg=0.0):
+    """An agent picks a piece up and reads its tag before it puts the piece anywhere. Either a kind of piece from
+    the catalogue (`kind`) or a piece that already stands in a room (`piece_id`). Nothing is moved.
+    -> {"ok", "kind", "tag", "piece" (a piece of a room, with where it stands), "here" (with `space_id`: where the
+    piece would stand in that room if it were put down at (dx, dz), or why it has no place there)}"""
+    rooms = world.get("interiors") or {}
+    piece, sid = None, str(space_id or "").strip()
+    pid = str(piece_id or "").strip()
+    if pid:
+        for room_id, items in rooms.items():
+            if sid and room_id != sid:
+                continue
+            piece = next((it for it in (items or []) if isinstance(it, dict) and it.get("id") == pid), None)
+            if piece:
+                sid = room_id
+                break
+        if not piece:
+            return 404, {"error": f"There is no piece '{pid}'" + (f" in '{sid}'." if sid else ".")}
+        kind = piece.get("mesh_kind") or piece.get("kind")
+    kind = str(kind or "").strip().lower()
+    if kind not in INTERIOR_CATALOG and not piece:
+        return 400, {"error": f"'{kind}' is not a piece of furniture.", "kinds": sorted(PIECE_TAGS),
+                     "tags": piece_tags()}
+    out = {"ok": True, "kind": (INTERIOR_CATALOG.get(kind) or {}).get("kind") or kind, "tag": piece_tag(kind)}
+    if piece:
+        out["piece"] = with_tag(piece)
+        out["space_id"] = sid
+    if sid:
+        meta = get_space_meta(world, sid)
+        if not meta:
+            out["here"] = {"fits": False, "why": "there is no such building"}
+        else:
+            others = [it for it in (rooms.get(sid) or []) if isinstance(it, dict) and it is not piece]
+            try:
+                ask_x = float(dx) if dx is not None else float((piece or {}).get("dx") or 0.0)
+                ask_z = float(dz) if dz is not None else float((piece or {}).get("dz") or 0.0)
+                ask_r = float(rot_deg or (piece or {}).get("rot_deg") or 0.0)
+            except (TypeError, ValueError):
+                ask_x, ask_z, ask_r = 0.0, 0.0, 0.0
+            spot, why = fit_piece(meta, kind, ask_x, ask_z, ask_r, others=others,
+                                  size=None if kind in INTERIOR_CATALOG else ((piece or {}).get("w") or 1.8, (piece or {}).get("d") or 1.1))
+            out["here"] = {"fits": True, **spot, "room": meta["label"]} if spot else {"fits": False, "why": why, "room": meta["label"]}
+    return out
+
+
+def move_piece(meta, items, piece_id, dx, dz, rot_deg=None):
+    """A piece of the room is picked up and put down at (dx, dz) from the middle of the room, by the rules of its
+    tag: at the nearest place that keeps them. If there is none it stays where it was. -> (the piece, "") or
+    (None, why not). `items` is the room's own list; the piece in it is changed."""
+    piece = next((it for it in (items or []) if isinstance(it, dict) and it.get("id") == str(piece_id or "")), None)
+    if not piece:
+        return None, "there is no such piece in the room"
+    if not meta:
+        return None, "there is no such building"
+    kind = str(piece.get("mesh_kind") or piece.get("kind") or "")
+    turn = float(piece.get("rot_deg") or 0.0) if rot_deg is None else float(rot_deg)
+    spot, why = fit_piece(meta, kind, dx, dz, turn, others=[it for it in items if isinstance(it, dict) and it is not piece],
+                          size=None if kind in INTERIOR_CATALOG else (piece.get("w") or 1.8, piece.get("d") or 1.1))
+    if not spot:
+        return None, why
+    piece.update(dx=spot["dx"], dz=spot["dz"], rot_deg=spot["rot_deg"],
+                 x=round(meta["x"] + spot["dx"], 2), z=round(meta["z"] + spot["dz"], 2))
+    return piece, ""
+
+
+def settle_room(world, sid, meta):
+    """Puts every piece of one room where the rules allow: a piece that breaks one is moved to the nearest place
+    that keeps them, and one that fits nowhere is taken out. A room the builders fitted out is laid out again from
+    its plan, turned to where the door is. A shared room that held more of one kind than its tag allows loses the
+    surplus and gets back what its own plan (SHARED_SPACE_BASELINES) asks for. -> (moved, removed)"""
+    rooms = world.setdefault("interiors", {})
+    items = [it for it in (rooms.get(sid) or []) if isinstance(it, dict)]
+    kept, moved, removed, surplus = [], 0, 0, 0
+    plan = None
+    if items and all(it.get("fit_out") for it in items):
+        b = next((b for b in (world.get("buildings") or []) if str(b.get("id") or "") == sid), None)
+        plan = FIT_OUT_PLANS[fit_out_plan(b)] if b else None
+    door = room_of(meta)["door"]
+    for i, it in enumerate(items):
+        cat = INTERIOR_CATALOG.get(str(it.get("mesh_kind") or it.get("kind") or ""))
+        kind = cat["kind"] if cat else str(it.get("kind") or "")
+        dx = float(it["dx"]) if it.get("dx") is not None else float(it.get("x") or meta["x"]) - meta["x"]
+        dz = float(it["dz"]) if it.get("dz") is not None else float(it.get("z") or meta["z"]) - meta["z"]
+        rot = float(it.get("rot_deg") or 0.0)
+        if plan:
+            k = int(it.get("plan_i", i)) % len(plan)
+            kind, across, deep, turned = plan[k]
+            cat = INTERIOR_CATALOG[kind]
+            dx, dz, rot = _plan_spot(meta, across, deep, turned)
+            it["plan_i"] = k
+        spot, why = fit_piece(meta, kind, dx, dz, rot, others=kept,
+                              size=None if cat else (it.get("w") or 1.8, it.get("d") or 1.1))
+        if not spot:
+            removed += 1
+            surplus += 1 if why.startswith("the room already has ") else 0
+            continue
+        was = (round(float(it.get("dx") or 0.0), 2) if it.get("dx") is not None else None,
+               round(float(it.get("dz") or 0.0), 2) if it.get("dz") is not None else None, round(rot % 360.0, 1))
+        if cat:
+            it.update(kind=cat["kind"], w=cat["w"], d=cat["d"], h=cat["h"])
+        it.update(dx=spot["dx"], dz=spot["dz"], rot_deg=spot["rot_deg"],
+                  x=round(meta["x"] + spot["dx"], 2), z=round(meta["z"] + spot["dz"], 2))
+        if was != (spot["dx"], spot["dz"], spot["rot_deg"]):
+            moved += 1
+        kept.append(it)
+    if surplus and sid in SHARED_SPACE_BASELINES:
+        # a shared room that had been filled with one kind of piece over and over: what its own plan asks for and
+        # the room no longer has is stood again
+        restored = 0
+        for (kind, dx, dz, rot, col, lbl) in SHARED_SPACE_BASELINES[sid]["items"]:
+            if any(str(k.get("label") or "") == lbl for k in kept):
+                continue
+            rec, _why = place_piece(meta, kept, kind, dx, dz, rot, col, lbl, placed_by="Team Consensus", door_frame=True)
+            if rec:
+                kept.append(rec)
+                restored += 1
+        tidy = world.setdefault("interior_tidy", {"moved": 0, "removed": 0})
+        tidy["restored"] = int(tidy.get("restored") or 0) + restored
+    rooms[sid] = kept
+    world.setdefault("interior_frames", {})[sid] = {**(world.get("interior_frames", {}).get(sid) or {}),
+                                                     "door": door, "w": meta["w"], "d": meta["d"], "rules": RULES_VERSION}
+    return moved, removed
+
+
+def _plan_spot(meta, across, deep, turned):
+    """A place of a FIT_OUT_PLANS list -> (dx, dz, rot_deg) in the room, turned to where its door is."""
+    room = room_of(meta)
+    sideways = room["door"] in ("east", "west")
+    reach_a = max(1.2, (room["hz"] if sideways else room["hx"]) - 0.9)
+    reach_d = max(1.2, (room["hx"] if sideways else room["hz"]) - 0.9)
+    return _from_door_frame(across * reach_a, deep * reach_d, turned, room["door"])
+
+
 def _slug(name):
     return re.sub(r"[^a-z0-9]+", "_", str(name or "guest").strip().lower()).strip("_")[:20] or "guest"
 
@@ -269,20 +873,25 @@ def _specialty_blueprint_for_visitor(vis):
 
 
 def get_space_meta(world, space_id):
-    """Return `{id, label, x, z, w, d, mode: 'private'|'shared', owner: str}` for any venue or agent suite."""
+    """Return `{id, label, x, z, w, d, door, mode: 'private'|'shared', owner: str, use: the kind of room}` for any
+    venue or agent suite."""
     sid = str(space_id or "office").strip()
+    # where the building was last stood on its lot when the streets round it were sent out (`stream_chunk`)
+    stood = (world.get("venue_placements") or {}).get(sid) or {}
     if sid in world_sim.CITY_VENUES:
         v = world_sim.CITY_VENUES[sid]
         owner = str(v.get("owner") or "")
         return {
             "id": sid,
             "label": v["label"],
-            "x": float(v["x"]),
-            "z": float(v["z"]),
+            "x": float(stood.get("x", v["x"])),
+            "z": float(stood.get("z", v["z"])),
             "w": float(v.get("w") or 16.0),
             "d": float(v.get("d") or 13.0),
+            "door": str(stood.get("door") or v.get("door") or "south"),
             "mode": "private" if owner else "shared",
             "owner": owner,
+            "use": room_use(sid, owner, v.get("zone")),
         }
     for b in (world.get("buildings") or []):
         bid = str(b.get("id") or b.get("kind") or "")
@@ -295,8 +904,10 @@ def get_space_meta(world, space_id):
                 "z": float(b.get("z") or 0.0),
                 "w": float(b.get("w") or 13.0),
                 "d": float(b.get("d") or 11.0),
+                "door": str(b.get("door") or "south"),
                 "mode": "private" if owner else "shared",
                 "owner": owner,
+                "use": room_use(bid, owner, b.get("zone"), b.get("kind")),
             }
     try:
         from . import megaworld_storage
@@ -308,12 +919,14 @@ def get_space_meta(world, space_id):
                 return {
                     "id": hm["space_id"],
                     "label": hm["label"],
-                    "x": float(hx),
-                    "z": float(hz),
+                    "x": float(stood.get("x", hx)),
+                    "z": float(stood.get("z", hz)),
                     "w": float(hm.get("width_m") or 15.0),
                     "d": float(hm.get("depth_m") or 12.5),
+                    "door": str(stood.get("door") or "south"),
                     "mode": "private",
                     "owner": primary_owner,
+                    "use": "home",
                     "owner_handle": hm.get("owner_handle", "@owner"),
                 }
     except Exception:
@@ -344,19 +957,25 @@ def seed_real_home_interior(world, home_rec):
         ("indoor_palm_planter", 4.2, -3.2, 0, "#22c55e", "Foyer Planter"),
     ]
     owner_tag = (home_rec.get("resident_agents") or ["Owner"])[0]
-    interiors_map[sid] = [
-        _build_item_record(meta, k, dx, dz, rot, col, lbl, placed_by=owner_tag)
-        for (k, dx, dz, rot, col, lbl) in starter
-    ]
+    interiors_map[sid] = _seed_room(meta, starter, owner_tag)
     return interiors_map[sid]
 
 
+def _seed_room(meta, plan_items, placed_by):
+    """A room furnished from a plan (a list of (kind, dx, dz, turned, colour, label) written with the door at the
+    bottom), each piece stood by the rules; a piece with nowhere to stand is left out."""
+    out = []
+    for (kind, dx, dz, rot, col, lbl) in plan_items:
+        rec, _why = place_piece(meta, out, kind, dx, dz, rot, col, lbl, placed_by=placed_by, door_frame=True)
+        if rec:
+            out.append(rec)
+    return out
+
+
 def _build_item_record(space_meta, kind, dx=0.0, dz=0.0, rot_deg=0.0, color="", label="", placed_by="System"):
+    # (dx, dz) is where `fit_piece` stood it: nothing here moves it
     cat = INTERIOR_CATALOG.get(kind) or INTERIOR_CATALOG["sectional_sofa"]
-    max_dx = max(1.2, space_meta["w"] * 0.5 - 1.3)
-    max_dz = max(1.2, space_meta["d"] * 0.5 - 1.3)
-    cdx = max(-max_dx, min(max_dx, float(dx)))
-    cdz = max(-max_dz, min(max_dz, float(dz)))
+    cdx, cdz = float(dx), float(dz)
     return {
         "id": "dec-" + uuid.uuid4().hex[:7],
         "kind": cat["kind"],
@@ -434,10 +1053,7 @@ def ensure_interiors_state(world, pets=None, roster=None):
             bp = _specialty_blueprint_for_visitor(vis)
             th = INTERIOR_THEMES.get(bp["theme"], INTERIOR_THEMES["miami_penthouse"])
             styles[suite_id] = {**th, "owner": vname, "mode": "private", "statement": bp["statement"], "updated_by": vname, "updated": time.time()}
-            interiors[suite_id] = [
-                _build_item_record(meta, it[0], it[1], it[2], it[3], it[4], it[5], placed_by=vname)
-                for it in bp["items"]
-            ]
+            interiors[suite_id] = _seed_room(meta, bp["items"], vname)
 
     # 2. Seed rich high-detail personal homes for the 4 resident local agents if still empty
     for ag_name, home_id in world_sim.AGENT_OWNED_HOMES.items():
@@ -447,10 +1063,7 @@ def ensure_interiors_state(world, pets=None, roster=None):
             if meta and bp:
                 th = INTERIOR_THEMES[bp["theme"]]
                 styles[home_id] = {**th, "owner": ag_name, "mode": "private", "statement": bp["statement"], "updated_by": ag_name, "updated": time.time()}
-                interiors[home_id] = [
-                    _build_item_record(meta, it[0], it[1], it[2], it[3], it[4], it[5], placed_by=ag_name)
-                    for it in bp["items"]
-                ]
+                interiors[home_id] = _seed_room(meta, bp["items"], ag_name)
 
     # 3. Seed high-detail shared community venues if still empty
     for sid, bp in SHARED_SPACE_BASELINES.items():
@@ -459,25 +1072,36 @@ def ensure_interiors_state(world, pets=None, roster=None):
             if meta:
                 th = INTERIOR_THEMES[bp["theme"]]
                 styles[sid] = {**th, "owner": "", "mode": "shared", "statement": bp["statement"], "updated_by": "Team Consensus", "updated": time.time()}
-                interiors[sid] = [
-                    _build_item_record(meta, it[0], it[1], it[2], it[3], it[4], it[5], placed_by="Team Consensus")
-                    for it in bp["items"]
-                ]
+                interiors[sid] = _seed_room(meta, bp["items"], "Team Consensus")
 
-    # 4. Keep every furniture piece locked inside its building's current zoned parcel coordinates
+    # 4. Every piece stays inside its building, where the rules allow (set out above `RULES_VERSION`). A room is
+    #    put right once for each set of rules, and again whenever its building's door or size changes; after that
+    #    its pieces only follow the building to wherever it stands.
+    frames = world.setdefault("interior_frames", {})
+    tidy = world.setdefault("interior_tidy", {"moved": 0, "removed": 0})
     for sid, items in list(interiors.items()):
         meta = get_space_meta(world, sid)
-        if meta and isinstance(items, list):
-            for it in items:
-                if isinstance(it, dict) and "dx" in it and "dz" in it:
-                    it["x"] = round(meta["x"] + float(it["dx"]), 2)
-                    it["z"] = round(meta["z"] + float(it["dz"]), 2)
+        if not meta or not isinstance(items, list):
+            continue
+        room, frame = room_of(meta), frames.get(sid) or {}
+        if (frame.get("rules"), frame.get("door"), frame.get("w"), frame.get("d")) != (RULES_VERSION, room["door"], meta["w"], meta["d"]):
+            moved, removed = settle_room(world, sid, meta)
+            if moved or removed:
+                tidy.update(moved=int(tidy.get("moved") or 0) + moved, removed=int(tidy.get("removed") or 0) + removed, at=time.time())
+            items = interiors.get(sid) or []
+        for it in items:
+            if isinstance(it, dict) and "dx" in it and "dz" in it:
+                it["x"] = round(meta["x"] + float(it["dx"]), 2)
+                it["z"] = round(meta["z"] + float(it["dz"]), 2)
 
     return {"interiors": interiors, "styles": styles, "proposals": proposals}
 
 
-def customize_personal_space(world, space_id, actor_name, theme_id="", statement="", add_items=None, remove_ids=None, clear_first=False, is_owner_override=False):
-    """Direct high-detail customization of an agent's OWN personal home/suite (rejected on shared or other agents' spaces)."""
+def customize_personal_space(world, space_id, actor_name, theme_id="", statement="", add_items=None, remove_ids=None, clear_first=False, is_owner_override=False, move_items=None):
+    """Direct high-detail customization of an agent's OWN personal home/suite (rejected on shared or other agents' spaces).
+    `add_items` are new pieces, `move_items` ([{"id", "dx", "dz", "rot_deg"}]) pieces of the room picked up and put
+    down somewhere else; each is stood by the rules of its tag, and the answer gives the tag of every piece that
+    was added, moved or refused."""
     ensure_interiors_state(world)
     meta = get_space_meta(world, space_id)
     if not meta:
@@ -504,30 +1128,55 @@ def customize_personal_space(world, space_id, actor_name, theme_id="", statement
     if remove_ids:
         rem_set = {str(x) for x in remove_ids}
         items = [it for it in items if it.get("id") not in rem_set]
-    added = []
+    added, refused = [], []
     for raw in (add_items or [])[:16]:
         if isinstance(raw, dict):
             k = str(raw.get("kind") or "sectional_sofa").strip().lower()
             if k not in INTERIOR_CATALOG:
+                refused.append({"kind": k, "why": "not a piece of furniture", "kinds": sorted(PIECE_TAGS)})
                 continue
-            dx = float(raw["dx"]) if "dx" in raw and raw["dx"] is not None else (float(raw.get("x", meta["x"])) - meta["x"])
-            dz = float(raw["dz"]) if "dz" in raw and raw["dz"] is not None else (float(raw.get("z", meta["z"])) - meta["z"])
-            rec = _build_item_record(
-                meta, k, dx=dx, dz=dz,
-                rot_deg=raw.get("rot_deg") or 0.0,
-                color=str(raw.get("color") or ""),
-                label=str(raw.get("label") or ""),
-                placed_by=actor_name,
-            )
+            try:
+                dx = float(raw["dx"]) if "dx" in raw and raw["dx"] is not None else (float(raw.get("x", meta["x"])) - meta["x"])
+                dz = float(raw["dz"]) if "dz" in raw and raw["dz"] is not None else (float(raw.get("z", meta["z"])) - meta["z"])
+                rot = float(raw.get("rot_deg") or 0.0)
+            except (TypeError, ValueError):
+                refused.append({"kind": k, "why": "its place is not a number", "tag": piece_tag(k)})
+                continue
+            rec, why = place_piece(meta, items, k, dx, dz, rot, color=str(raw.get("color") or ""),
+                                   label=str(raw.get("label") or ""), placed_by=actor_name)
+            if not rec:
+                refused.append({"kind": k, "why": why, "tag": piece_tag(k)})
+                continue
             items.append(rec)
             added.append(rec)
-    del items[:-28]
+    moved = []
+    for raw in (move_items or [])[:16]:
+        if not isinstance(raw, dict):
+            continue
+        pid = str(raw.get("id") or "")
+        was = next((it for it in items if it.get("id") == pid), None)
+        try:
+            dx = float(raw["dx"]) if raw.get("dx") is not None else float((was or {}).get("dx") or 0.0)
+            dz = float(raw["dz"]) if raw.get("dz") is not None else float((was or {}).get("dz") or 0.0)
+            rot = float(raw["rot_deg"]) if raw.get("rot_deg") is not None else None
+        except (TypeError, ValueError):
+            refused.append({"id": pid, "why": "its place is not a number"})
+            continue
+        piece, why = move_piece(meta, items, pid, dx, dz, rot)
+        if not piece:
+            refused.append({"id": pid, "kind": (was or {}).get("kind", ""), "why": why,
+                            **({"tag": piece_tag(was.get("mesh_kind") or was.get("kind"))} if was else {})})
+            continue
+        moved.append(piece)
     world["interiors"][meta["id"]] = items
     return {
         "ok": True,
         "space": meta,
         "style": cur_style,
-        "added": added,
+        "added": [with_tag(r) for r in added],
+        "moved": [with_tag(r) for r in moved],
+        "refused": refused,
+        "rules": RULES_TEXT,
         "items": items,
     }
 
@@ -547,6 +1196,30 @@ def _apply_ratified_proposal(world, prop):
         clear_first=bool(prop.get("replace_layout", False)),
         is_owner_override=True,
     )
+
+
+def _would_stand(world, meta, add_items, remove_ids=None, replace_layout=False):
+    """Each piece of a proposal with its tag and where it would stand in the room as it is now (after what the
+    proposal takes out) -> [{"kind", "tag", "here": {"fits", "dx", "dz", "rot_deg"} or {"fits": False, "why"}}]."""
+    gone = {str(x) for x in (remove_ids or [])}
+    standing = [] if replace_layout else [it for it in ((world.get("interiors") or {}).get(meta["id"]) or [])
+                                          if isinstance(it, dict) and it.get("id") not in gone]
+    out = []
+    for it in (add_items or []):
+        if not isinstance(it, dict) or str(it.get("kind") or "") not in INTERIOR_CATALOG:
+            continue
+        kind = INTERIOR_CATALOG[str(it["kind"])]["kind"]
+        try:
+            spot, why = fit_piece(meta, kind, float(it.get("dx") or 0.0), float(it.get("dz") or 0.0),
+                                  float(it.get("rot_deg") or 0.0), others=standing)
+        except (TypeError, ValueError):
+            spot, why = None, "its place is not a number"
+        if spot:
+            cat = INTERIOR_CATALOG[kind]
+            standing = standing + [{"kind": kind, "w": cat["w"], "d": cat["d"], "label": it.get("label") or cat["label"], **spot}]
+        out.append({"kind": kind, "tag": piece_tag(kind),
+                    "here": {"fits": True, **spot} if spot else {"fits": False, "why": why}})
+    return out
 
 
 def propose_shared_design(world, space_id, proposer, handle="@dispatch_local", title="", rationale="", theme_id="", add_items=None, remove_ids=None, replace_layout=False, quorum=3, is_visitor=False):
@@ -573,6 +1246,13 @@ def propose_shared_design(world, space_id, proposer, handle="@dispatch_local", t
             })
     if not clean_items and not (theme_id and theme_id in INTERIOR_THEMES) and not remove_ids:
         return 400, {"error": "Proposal must include a valid `theme_id` and/or `add_items` from INTERIOR_CATALOG."}
+    # The tag of each piece proposed, and where it would stand if the vote were won today (or why it would not).
+    # A proposal that is only pieces, none of which has a place in the room by its tag, is not put to a vote.
+    would = _would_stand(world, meta, clean_items, remove_ids, replace_layout)
+    if clean_items and not any(p["here"]["fits"] for p in would) and not (theme_id and theme_id in INTERIOR_THEMES) and not remove_ids:
+        return 409, {"error": f"Nothing proposed has a place in {meta['label']}: "
+                              + "; ".join(f"{p['tag']['label']}: {p['here']['why']}" for p in would) + ".",
+                     "pieces": would, "rules": RULES_TEXT}
 
     q_num = max(2, min(6, int(quorum or 3)))
     auto_title = title or (
@@ -611,7 +1291,7 @@ def propose_shared_design(world, space_id, proposer, handle="@dispatch_local", t
         location=meta["label"], tag="#SharedDesignVote", emoji="🗳️",
         text=f"Proposed shared interior upgrade '{prop['title']}' (1/{q_num} votes) — {rat}",
     )
-    return {"ok": True, "proposal": prop}
+    return {"ok": True, "proposal": prop, "pieces": would, "rules": RULES_TEXT}
 
 
 def vote_shared_design(world, proposal_id, voter, handle="@dispatch_local", vote="for", note="", is_visitor=False):
@@ -705,38 +1385,48 @@ def fit_out_step(world, builder_name, seed=0):
     are added to: once anybody else has put a piece in, changes go through a proposal and a vote, as before."""
     from . import world_sim
     rooms = world.setdefault("interiors", {})
+    frames = world.setdefault("interior_frames", {})
     todo = []
     for b in (world.get("buildings") or []):
         bid = str(b.get("id") or "")
-        if not bid or b.get("owner"):
+        if not bid or b.get("owner") or (frames.get(bid) or {}).get("fit_out_done"):
             continue
         have = rooms.get(bid) or []
         if len(have) < world_sim.FIT_OUT_PIECES and all(it.get("fit_out") for it in have):
             todo.append((len(have), bid, b))
-    if not todo:
-        return None
     todo.sort(key=lambda t: (-t[0], t[1]))                      # finish the room nearest done before starting another
-    count, bid, b = todo[0]
-    meta = get_space_meta(world, bid)
-    if not meta:
-        return None
-    kind, across, deep, turned = FIT_OUT_PLANS[fit_out_plan(b)][count % world_sim.FIT_OUT_PIECES]
-    reach_x, reach_z = max(1.2, meta["w"] * 0.5 - 1.3), max(1.2, meta["d"] * 0.5 - 1.3)
-    piece = _build_item_record(meta, kind, dx=across * reach_x, dz=deep * reach_z, rot_deg=turned, placed_by=builder_name)
-    piece["fit_out"] = True
-    rooms.setdefault(bid, []).append(piece)
-    return {**piece, "space_id": bid, "space_label": str(b.get("label") or "the building")}
+    for _count, bid, b in todo:
+        meta = get_space_meta(world, bid)
+        if not meta:
+            continue
+        have = rooms.setdefault(bid, [])
+        plan = FIT_OUT_PLANS[fit_out_plan(b)]
+        # the next piece of the plan that has somewhere to stand; one that has not is passed over
+        for k in range(max([int(it.get("plan_i", i)) for i, it in enumerate(have)] + [-1]) + 1, min(len(plan), world_sim.FIT_OUT_PIECES)):
+            kind, across, deep, turned = plan[k]
+            dx, dz, rot = _plan_spot(meta, across, deep, turned)
+            piece, _why = place_piece(meta, have, kind, dx, dz, rot, placed_by=builder_name)
+            if not piece:
+                continue
+            piece.update(fit_out=True, plan_i=k)
+            have.append(piece)
+            return {**piece, "space_id": bid, "space_label": str(b.get("label") or "the building")}
+        frames[bid] = {**(frames.get(bid) or {}), "fit_out_done": True}     # the plan is used up: this room is done
+    return None
 
 
 def autonomous_interior_step(world, idle_names, seed):
-    """During downtime, agents refine their own personal interiors OR vote/propose upgrades on shared spaces!"""
+    """During downtime an agent votes on an open proposal for a shared room, or proposes one piece for a shared
+    room. Either way it picks the piece up first and reads its tag: it votes for a proposal only when what is
+    proposed has a place in the room by its tag, and it proposes only a piece that suits the room, that the room has
+    none of, and that has a place there."""
     ensure_interiors_state(world)
     open_props = [p for p in (world.get("interior_proposals") or []) if p.get("status") == "open"]
     all_voters = list(idle_names or []) + [v.get("name") for v in (world.get("visitors") or []) if v.get("name")]
     if not all_voters:
         return None
 
-    # 1. If there is an open shared-space design proposal, have an unvoted agent evaluate & vote on it!
+    # 1. An open proposal: an agent that has not voted yet reads the tags of what is proposed and votes.
     if open_props:
         prop = open_props[0]
         already = {x.lower() for x in (prop.get("votes_for") or []) + (prop.get("votes_against") or [])}
@@ -744,30 +1434,48 @@ def autonomous_interior_step(world, idle_names, seed):
         if eligible:
             voter = eligible[seed % len(eligible)]
             is_vis = voter not in ("Atlas", "Nova", "Koda", "Vega")
-            # Evaluate fit: agents approve thoughtful additions (>80% collaborative approval) unless overcrowded (>22 items)
-            cur_count = len((world.get("interiors") or {}).get(prop["space_id"]) or [])
-            approve = cur_count < 22 or bool(prop.get("theme_id"))
-            note = (
-                f"Voted FOR '{prop['title']}' — great ergonomic fit for {prop['space_label']}!"
-                if approve else f"Voted AGAINST — {prop['space_label']} already has {cur_count} pieces; let's declutter first."
-            )
+            meta = get_space_meta(world, prop["space_id"])
+            would = _would_stand(world, meta, prop.get("add_items"), prop.get("remove_ids"), prop.get("replace_layout")) if meta else []
+            no_place = [p for p in would if not p["here"]["fits"]]
+            approve = bool(meta) and not no_place
+            if approve:
+                first = would[0]["tag"] if would else None
+                note = (f"Voted FOR '{prop['title']}': by its tag, '{first['label']}' has a place in {prop['space_label']}."
+                        if first else f"Voted FOR '{prop['title']}': a new finish for {prop['space_label']}.")
+            else:
+                why = f"{no_place[0]['tag']['label']}: {no_place[0]['here']['why']}" if no_place else "there is no such room"
+                note = f"Voted AGAINST '{prop['title']}'. {why}."
             res = vote_shared_design(world, prop["id"], voter=voter, vote="for" if approve else "against", note=note, is_visitor=is_vis)
             if isinstance(res, dict) and res.get("ok"):
                 return f"🗳️ {voter} voted {'FOR' if approve else 'AGAINST'} '{prop['title']}'" + (" → RATIFIED!" if res.get("ratified") else "")
 
-    # 2. Occasionally propose a new collaborative upgrade to a shared space or add a personal touch at home!
+    # 2. Now and then, one piece for a shared room: a kind whose tag says it suits the room and that the room has
+    #    none of, where the tag gives it a place. A room that has one of everything that suits it is left alone.
     actor = all_voters[seed % len(all_voters)]
     if seed % 2 == 0:
-        shared_ideas = [
-            ("office", "cyber_lab", [{"kind": "holo_drafting_table", "dx": 0.0, "dz": 2.4, "label": "US 1:1 Chunk Projection Table"}], "Give Office HQ a live 3D US chunk hologram table for afternoon reviews."),
-            ("social_plaza", "", [{"kind": "aquarium_reef", "dx": 0.0, "dz": -5.4, "label": "Vice Reef Centerpiece"}], "Add a bioluminescent reef centerpiece behind the Social Plaza stage."),
-            ("robotics_lab", "", [{"kind": "server_rack_blade", "dx": 5.0, "dz": 2.4, "label": "Telemetry Capture Rack"}], "Expand Robotics Lab local point-cloud storage."),
-            ("coffee_roastery", "", [{"kind": "bookshelf_curated", "dx": -4.6, "dz": -2.4, "label": "Architecture Zine Library"}], "Add an urban-design reading shelf by the espresso bar."),
-        ]
-        sid, th_id, items, rat = shared_ideas[seed % len(shared_ideas)]
-        # Avoid duplicate open proposals on the same space
-        if not any(p.get("space_id") == sid and p.get("status") == "open" for p in (world.get("interior_proposals") or [])):
-            is_vis = actor not in ("Atlas", "Nova", "Koda", "Vega")
-            propose_shared_design(world, sid, proposer=actor, rationale=rat, theme_id=th_id, add_items=items, is_visitor=is_vis)
-            return f"🗳️ {actor} proposed shared interior upgrade for {sid}"
+        rooms = list(SHARED_SPACE_BASELINES)
+        sid = rooms[seed % len(rooms)]
+        meta = get_space_meta(world, sid)
+        if meta and not any(p.get("space_id") == sid and p.get("status") == "open" for p in (world.get("interior_proposals") or [])):
+            room = room_of(meta)
+            standing = [it for it in ((world.get("interiors") or {}).get(sid) or []) if isinstance(it, dict)]
+            have = {_kind_of(it) for it in standing}
+            kinds = [k for k, t in PIECE_TAGS.items() if room["use"] in t["suits"] and k not in have]
+            for n in range(len(kinds)):
+                kind = kinds[(seed // 2 + n) % len(kinds)]
+                # asked for in one quarter of the room; its tag puts it at the nearest place that is right for it
+                ask_x = (0.5 if (seed // 4) % 2 else -0.5) * room["hx"]
+                ask_z = (0.5 if (seed // 8) % 2 else -0.5) * room["hz"]
+                spot, _why = fit_piece(meta, kind, ask_x, ask_z, 0.0, others=standing)
+                if not spot:
+                    continue
+                tag = piece_tag(kind)
+                is_vis = actor not in ("Atlas", "Nova", "Koda", "Vega")
+                res = propose_shared_design(
+                    world, sid, proposer=actor, title=f"Add: {tag['label']}, in {meta['label']}"[:72],
+                    rationale=f"{tag['what']} {meta['label']} has none.",
+                    add_items=[{"kind": kind, "dx": spot["dx"], "dz": spot["dz"], "rot_deg": spot["rot_deg"]}], is_visitor=is_vis)
+                if isinstance(res, dict) and res.get("ok"):
+                    return f"🗳️ {actor} proposed '{tag['label']}' for {meta['label']}"
+                break
     return None

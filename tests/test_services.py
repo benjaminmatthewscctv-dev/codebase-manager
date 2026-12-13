@@ -465,6 +465,7 @@ class Holding(_Case):
         self.assertTrue(wait_for(lambda: t.get("service")))
         self.assertEqual(t["state"], "planning")                # a local model asked for by name: held before the plan
         self.assertEqual(self.d._summary(t)["service"], {"key": "ollama", "name": "Ollama", "can_restart": True})
+        self.assertTrue(wait_for(lambda: t["status"].startswith("Waiting:")), t["status"])     # said after the button
         self.assertIn("Waiting: Ollama is not answering", t["status"])
         self.assertEqual(self.d._view(t)["service"]["key"], "ollama")      # the task's own page gets the button too
         self.assertEqual(self.ran, [])
@@ -507,7 +508,7 @@ class Holding(_Case):
         old, services.HOLD_S = services.HOLD_S, 9
         self.addCleanup(setattr, services, "HOLD_S", old)
         t = self.send()
-        self.assertTrue(wait_for(lambda: t["state"] == "failed"))
+        self.assertTrue(wait_for(lambda: t["state"] == "failed" and t["status"].startswith("Failed")), t["status"])
         self.assertIn("Ollama is not running, so this job could not start", t["error"])
         self.assertTrue(t["status"].startswith("Failed: Ollama is not running"))
         self.assertEqual(t["service"]["key"], "ollama")

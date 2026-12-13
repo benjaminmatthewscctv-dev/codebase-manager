@@ -107,6 +107,7 @@ ASSET_CATALOG = {
     "utility_pole": {"kind": "utility_pole", "label": "Distribution Utility Pole & Transformer", "emoji": "⚡", "color": "#94a3b8", "category": "street"},
     "mailbox_usps": {"kind": "mailbox_usps", "label": "USPS Blue Collection Box", "emoji": "📫", "color": "#2563eb", "category": "street"},
     "street_bench": {"kind": "street_bench", "label": "Sidewalk Slat Park Bench", "emoji": "🪑", "color": "#b45309", "category": "street"},
+    "park_gazebo": {"kind": "park_gazebo", "label": "Timber Park Pavilion", "emoji": "⛲", "color": "#a16207", "category": "civic"},
     "solar_streetlight": {"kind": "solar_streetlight", "label": "LED Cobra-Head Streetlight", "emoji": "💡", "color": "#fde68a", "category": "street"},
     "highway_gantry": {"kind": "highway_gantry", "label": "Interstate Overhead Sign Gantry", "emoji": "🛣️", "color": "#10b981", "category": "street"},
 }
@@ -708,33 +709,140 @@ def builder_capacity(limits=None, usable=None, busy=0):
 KERB_ROADS = ("secondary", "tertiary", "unclassified", "residential", "living_street", "service")
 
 
-def street_spot(world, seed, t, edge_m, taken, clear_m, size_m=0.0):
+def _chunks_about(world, x, z, reach_m=14.0):
+    """The chunk a point is in, then any other chunk within `reach_m` of it (a road just over the line counts)."""
+    from . import earth_stream
+    size = earth_stream.CHUNK_SIZE_M
+    ix, iz = int(round(x / size)), int(round(z / size))
+    out = []
+    for dx, dz in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+        cx, cz = (ix + dx) * size, (iz + dz) * size
+        if (dx or dz) and (abs(x - cx) > size / 2.0 + reach_m or abs(z - cz) > size / 2.0 + reach_m):
+            continue
+        try:
+            out.append(earth_stream.stream_chunk(world, ix=ix + dx, iz=iz + dz, live_osm=False))
+        except Exception:
+            if not (dx or dz):
+                return []
+    return out
+
+
+def _footprint(x, z, ax, az, wide, deep):
+    """Points over a thing `wide` along (ax, az) and `deep` across it, no more than 1.5 m apart, its middle first."""
+    n, m = max(1, int(math.ceil(wide / 1.5))), max(1, int(math.ceil(deep / 1.5)))
+    out = [(x, z)]
+    for i in range(n + 1):
+        a = -wide / 2.0 + wide * i / n
+        for j in range(m + 1):
+            b = -deep / 2.0 + deep * j / m
+            out.append((x + ax * a - az * b, z + az * a + ax * b))
+    return out
+
+
+def _on_a_carriageway(pts, roads, pad_m=0.05):
+    """Whether any of the points is on a road (within `pad_m` of its edge)."""
+    for rd in (roads or []):
+        line = rd.get("points") or []
+        half = float(rd.get("width_m") or 9.0) * 0.5 + pad_m
+        for i in range(len(line) - 1):
+            x0, z0, x1, z1 = float(line[i][0]), float(line[i][1]), float(line[i + 1][0]), float(line[i + 1][1])
+            dx, dz = x1 - x0, z1 - z0
+            seg = dx * dx + dz * dz
+            if seg < 1e-6:
+                continue
+            for px, pz in pts:
+                f = max(0.0, min(1.0, ((px - x0) * dx + (pz - z0) * dz) / seg))
+                if math.hypot(px - (x0 + dx * f), pz - (z0 + dz * f)) < half:
+                    return True
+    return False
+
+
+def _building_boxes(world, chunks, but=None):
+    """(x, z, width, depth) of every building a thing could stand in: the map's, the builders', and those stood as props."""
+    out = [(float(b.get("cx") or 0.0), float(b.get("cz") or 0.0), float(b.get("span_x") or 0.0), float(b.get("span_z") or 0.0))
+           for chk in chunks for b in (chk.get("buildings") or [])]
+    out += [(float(b.get("x") or 0.0), float(b.get("z") or 0.0), float(b.get("w") or 13.0), float(b.get("d") or 11.0))
+            for b in (world.get("buildings") or [])]
+    out += [(float(p.get("x") or 0.0), float(p.get("z") or 0.0), float(p.get("width_m") or 15.0), float(p.get("depth_m") or 13.0))
+            for p in (world.get("city_props") or []) if p.get("kind") == "osm_building" and p is not but]
+    return out
+
+
+def _near_street(chk, roads, x, z, t):
+    """The `t`th place to try beside the streets nearest a point -> (road, stretch, metres along it, flipped), or None.
+    The three nearest stretches are tried in turn, each on the point's own side first and then on the other, and
+    along each from where the point is level with outwards."""
+    rows = []
+    for rd in roads:
+        pts = rd["points"]
+        for si in range(len(pts) - 1):
+            (x0, z0), (x1, z1) = pts[si][:2], pts[si + 1][:2]
+            seg = math.hypot(x1 - x0, z1 - z0)
+            if seg < 30.0:
+                continue
+            f = max(0.0, min(seg, ((x - x0) * (x1 - x0) + (z - z0) * (z1 - z0)) / seg))
+            px, pz = x0 + (x1 - x0) * f / seg, z0 + (z1 - z0) * f / seg
+            right = ((x - px) * -(z1 - z0) + (z - pz) * (x1 - x0)) >= 0.0
+            rows.append((math.hypot(x - px, z - pz), id(rd), si, rd, f, right, seg))
+    rows.sort(key=lambda r: r[:3])
+    steps = (0.0, 6.0, -6.0, 12.0, -12.0, 20.0, -20.0, 30.0)
+    side, rank, step = (t // (3 * len(steps))) % 2, (t // len(steps)) % 3, steps[t % len(steps)]
+    if rank >= len(rows):
+        return None
+    _, _, si, rd, f, right, seg = rows[rank]
+    flipped = right == bool(side)                              # the point's own side first: flipped when it is on the left
+    along = max(12.0, min(seg - 12.0, f + step))
+    return rd, si, (seg - along) if flipped else along, flipped
+
+
+def street_spot(world, seed, t, edge_m, taken, clear_m, size_m=0.0, deep_m=None, roads_ok=None, near=None):
     """A clear place beside a street near the anchor -> {"x", "z", "ux", "uz", "road"}, or None for this try `t`.
 
     The place is to the right of the way the road runs, `edge_m` from the edge of its carriageway: negative is on
     the carriageway by the kerb (where a car stands), positive is on the pavement. The rules every builder keeps:
     clear of the junctions at either end of the stretch, never in water, at least `clear_m` from each of `taken`
     (points) and from the cars already parked there, and, on the pavement, a thing `size_m` across stands on no
-    other road and in no building."""
+    other road and in no building.
+
+    With `deep_m` the thing is `size_m` along the street and `deep_m` across it, and it is its whole footprint that
+    stands on no road, in no building and clear of the lamps, hydrants and trees of the street. `roads_ok` is the
+    kinds of street (the quieter ones unless it is given). With `near` (x, z) the place is the nearest there is to
+    that point, on its own side of the street first, and not a place picked by `seed`."""
     from . import earth_stream
     n = len(taken)
-    ix, iz = int(earth_stream._spot_hash(seed, t, n) * 3) - 1, int(earth_stream._spot_hash(seed + 1, t, n) * 3) - 1
+    kinds = roads_ok or KERB_ROADS
+    if near:
+        size = earth_stream.CHUNK_SIZE_M
+        ix, iz = int(round(float(near[0]) / size)), int(round(float(near[1]) / size))
+    else:
+        ix, iz = int(earth_stream._spot_hash(seed, t, n) * 3) - 1, int(earth_stream._spot_hash(seed + 1, t, n) * 3) - 1
     try:
         chk = earth_stream.stream_chunk(world, ix=ix, iz=iz, live_osm=False)
     except Exception:
         return None
     roads = [r for r in (chk.get("roads") or []) if len(r.get("points") or []) >= 2
-             and str(r.get("highway") or "residential").replace("_link", "") in KERB_ROADS]
+             and str(r.get("highway") or "residential").replace("_link", "") in kinds]
     if not roads:
         return None
-    rd = roads[int(earth_stream._spot_hash(seed + 2, t, len(roads)) * len(roads)) % len(roads)]
-    pts = rd["points"]
-    si = int(earth_stream._spot_hash(seed + 3, t, len(pts)) * (len(pts) - 1)) % (len(pts) - 1)
+    flipped = False
+    if near:
+        pick = _near_street(chk, roads, float(near[0]), float(near[1]), t)
+        if not pick:
+            return None
+        rd, si, along, flipped = pick
+        pts = rd["points"]
+    else:
+        rd = roads[int(earth_stream._spot_hash(seed + 2, t, len(roads)) * len(roads)) % len(roads)]
+        pts = rd["points"]
+        si = int(earth_stream._spot_hash(seed + 3, t, len(pts)) * (len(pts) - 1)) % (len(pts) - 1)
     (x0, z0), (x1, z1) = pts[si][:2], pts[si + 1][:2]
+    if flipped:
+        x0, z0, x1, z1 = x1, z1, x0, z0
     seg = math.hypot(x1 - x0, z1 - z0)
     if seg < 30.0:
         return None                                             # too near a junction at either end
-    along = 12.0 + earth_stream._spot_hash(seed + 4, t, si) * (seg - 24.0)
+    if not near:
+        along = 12.0 + earth_stream._spot_hash(seed + 4, t, si) * (seg - 24.0)
     ux, uz = (x1 - x0) / seg, (z1 - z0) / seg
     off = max(1.6, float(rd.get("width_m") or 7.8) * 0.5 + edge_m)
     x, z = x0 + ux * along - uz * off, z0 + uz * along + ux * off           # the right of (ux, uz) is (-uz, ux)
@@ -749,7 +857,19 @@ def street_spot(world, seed, t, edge_m, taken, clear_m, size_m=0.0):
     near = [(float(c.get("x") or 0.0), float(c.get("z") or 0.0)) for c in (chk.get("parked_cars") or [])] + list(taken)
     if any(math.hypot(px - x, pz - z) < clear_m for px, pz in near):
         return None
-    if edge_m > 0:
+    if deep_m is not None:
+        about = _chunks_about(world, x, z)
+        shape = _footprint(x, z, ux, uz, size_m, deep_m)
+        if edge_m > 0 and _on_a_carriageway(shape, [r for c in about for r in (c.get("roads") or [])]):
+            return None
+        if any(abs(px - bx) <= bw / 2.0 + 0.4 and abs(pz - bz) <= bd / 2.0 + 0.4
+               for bx, bz, bw, bd in _building_boxes(world, about) for px, pz in shape):
+            return None
+        fixed = [(float(o.get("x") or 0.0), float(o.get("z") or 0.0), 1.2) for o in (chk.get("world_objects") or [])]
+        fixed += [(float(o.get("x") or 0.0), float(o.get("z") or 0.0), 0.9) for o in (chk.get("flora") or [])]
+        if any(math.hypot(px - ox, pz - oz) < gap for ox, oz, gap in fixed for px, pz in shape):
+            return None
+    elif edge_m > 0:
         reach = size_m / 2.0 + 0.6
         boxes = [(float(b.get("cx") or 0.0), float(b.get("cz") or 0.0), float(b.get("span_x") or 0.0), float(b.get("span_z") or 0.0))
                  for b in (chk.get("buildings") or [])]
@@ -825,6 +945,213 @@ def stand_new_items(world, seed=0, most=6):
         if stand_item(world, item, seed=seed * 17 + len(stood)):
             stood.append(item)
     return stood
+
+
+# ---- Where a street thing stands
+# Nothing the town is given stands on a carriageway. Each kind of thing has a rule: `gap`, the metres between the
+# edge of the carriageway and the nearest part of it (the pavement is 1.8 m wide, so less than that is at the
+# kerb and more is behind the pavement); its footprint as it is drawn, `wide` (its own left to right) by `deep`
+# (front to back); the way it is turned -- "street": its front to the road, "arm": its arm out over the road,
+# "along": its length along the road; `apart`, how far it keeps from another of its kind; and `most`, how many
+# of it the builders make (0: as many as they like). `kerb` things stand on the carriageway by the kerb, as a
+# parked car does.
+PAVED_ROADS = ("primary",) + KERB_ROADS
+PROP_RULES = {
+    "fire_hydrant":      {"gap": 0.25, "wide": 0.5, "deep": 0.5, "turn": "street", "apart": 40.0, "most": 24},
+    "solar_streetlight": {"gap": 0.3, "wide": 0.4, "deep": 0.4, "turn": "arm", "apart": 22.0, "most": 36},
+    "crosswalk_signal":  {"gap": 0.3, "wide": 0.4, "deep": 0.4, "turn": "arm", "apart": 45.0, "most": 14},
+    "utility_pole":      {"gap": 0.4, "wide": 0.5, "deep": 0.5, "turn": "arm", "apart": 30.0, "most": 16},
+    "mailbox_usps":      {"gap": 0.5, "wide": 0.6, "deep": 0.6, "turn": "street", "apart": 60.0, "most": 10},
+    "street_bench":      {"gap": 1.9, "wide": 1.9, "deep": 0.6, "turn": "street", "apart": 12.0, "most": 36},
+    "bus_shelter":       {"gap": 1.9, "wide": 3.8, "deep": 1.8, "turn": "street", "apart": 70.0, "most": 12},
+    "charging_station":  {"gap": 2.0, "wide": 5.6, "deep": 3.6, "turn": "street", "apart": 50.0, "most": 12},
+    "holo_billboard":    {"gap": 3.0, "wide": 7.6, "deep": 0.9, "turn": "street", "apart": 60.0, "most": 10},
+    "neon_arch":         {"gap": 3.0, "wide": 10.6, "deep": 0.9, "turn": "street", "apart": 100.0, "most": 6},
+    "park_gazebo":       {"gap": 4.0, "wide": 4.6, "deep": 4.6, "turn": "street", "apart": 80.0, "most": 8},
+    "street_stage":      {"gap": 3.0, "wide": 9.5, "deep": 6.0, "turn": "street", "apart": 120.0, "most": 3},
+    "palm_grove":        {"gap": 2.5, "wide": 6.0, "deep": 6.0, "turn": "street", "apart": 40.0, "most": 0},
+    "sculpture":         {"gap": 2.5, "wide": 3.6, "deep": 3.6, "turn": "street", "apart": 60.0, "most": 0},
+    "helipad":           {"gap": 4.0, "wide": 11.6, "deep": 11.6, "turn": "street", "apart": 150.0, "most": 2},
+    "basketball_court":  {"gap": 4.0, "wide": 11.0, "deep": 16.0, "turn": "street", "apart": 150.0, "most": 2},
+    "food_truck":        {"kerb": True, "wide": 2.8, "deep": 5.8, "turn": "along", "apart": 60.0, "most": 6},
+}
+PROPS_LEFT_ALONE = ("highway_gantry", "yacht")      # one spans a road and the other floats: neither is a street thing
+PROP_STAND_TRIES = 3                                # a builder's thing no place is found for this often is taken away
+
+# What the builders put up when they have nothing else to do, a kind and the name they give it.
+BUILDER_PROPS = [
+    ("solar_streetlight", "Hillside Solar LED Cobra Light"),
+    ("bus_shelter", "Glass Smart-Transit Shelter"),
+    ("charging_station", "350kW Fast EV Supercharger"),
+    ("park_gazebo", "Scenic Overlook Timber Pavilion"),
+    ("crosswalk_signal", "MUTCD Smart Pedestrian Signal"),
+    ("osm_building", "Mixed-Use Terrace Retail & Lofts"),
+    ("street_bench", "Scenic Ridge Sidewalk Bench"),
+    ("neon_arch", "District Gateway Light Arch"),
+    ("fire_hydrant", "High-Pressure Municipal Hydrant"),
+    ("holo_billboard", "Live DePIN & Telemetry Display"),
+]
+BUILDER_PROP_LABELS = {label: kind for kind, label in BUILDER_PROPS}
+BUILDER_BUILDINGS_MOST = 15
+
+
+def prop_rule(prop):
+    """The rule a prop stands by (see PROP_RULES). A kind with no rule of its own stands behind the pavement, as
+    big as the prop says it is."""
+    rule = PROP_RULES.get(str(prop.get("kind") or ""))
+    if rule:
+        return rule
+    return {"gap": 2.2, "wide": max(0.4, float(prop.get("width_m") or 3.0)), "deep": max(0.4, float(prop.get("depth_m") or 3.0)),
+            "turn": "street", "apart": 0.0, "most": 0}
+
+
+def _prop_axes(prop):
+    """The way a prop's own left-to-right runs on the ground, from the way it is turned."""
+    turn = math.radians(float(prop.get("heading_deg") or 0.0))
+    return math.cos(turn), -math.sin(turn)
+
+
+def prop_misplaced(world, prop):
+    """Why a prop cannot stay where it is -> "road", "building", "water", or "" when it can (or when it is of a
+    kind that is left alone, or nothing is known of the ground there)."""
+    kind = str(prop.get("kind") or "")
+    if kind in PROPS_LEFT_ALONE or kind == "custom_item_pack" and str(prop.get("item_kind") or "") in ("vehicle", "two_wheeler"):
+        return ""
+    rule = prop_rule(prop)
+    if rule.get("kerb"):
+        return ""
+    from . import earth_stream
+    x, z = float(prop.get("x") or 0.0), float(prop.get("z") or 0.0)
+    about = _chunks_about(world, x, z)
+    if not about:
+        return ""
+    ax, az = _prop_axes(prop)
+    wide, deep = rule["wide"], rule["deep"]
+    if kind in ("osm_building", "custom_item_pack"):
+        wide, deep = float(prop.get("width_m") or wide), float(prop.get("depth_m") or deep)
+    shape = _footprint(x, z, ax, az, wide, deep)
+    if _on_a_carriageway(shape, [r for c in about for r in (c.get("roads") or [])]):
+        return "road"
+    if kind != "osm_building" and any(abs(px - bx) <= bw / 2.0 and abs(pz - bz) <= bd / 2.0
+                                      for bx, bz, bw, bd in _building_boxes(world, about, but=prop) for px, pz in shape):
+        return "building"                                       # (a building that is a prop is often the map's own, drawn again)
+    chk = about[0]
+    made_up = str(chk.get("source") or "").startswith("us_") and not (chk.get("elevation") or {}).get("is_real_dem")
+    wet = earth_stream.water_test(chk.get("zones"), chk.get("waterways"), chk.get("terrain_params") if made_up else None)
+    return "water" if wet and wet(x, z) else ""
+
+
+def _move_prop(world, prop, x, z, heading_deg, road=""):
+    geo = world.get("geo_anchor") or default_geo_anchor()
+    lat, lon = xz_to_latlon(x, z, geo.get("origin_lat", 25.7743), geo.get("origin_lon", -80.1937))
+    prop.update(x=round(x, 2), z=round(z, 2), lat=lat, lon=lon, heading_deg=round(heading_deg % 360.0, 1), stood=True, road=road)
+    prop.pop("stand_tries", None)
+
+
+def settle_prop(world, prop, seed=0, tries=48, near=None):
+    """Stand a prop by the rule of its kind -> True when a place was found: beside a street near the anchor, or,
+    with `near` (x, z), the nearest such place to that point. A building is moved to a lot instead."""
+    kind = str(prop.get("kind") or "")
+    if kind in PROPS_LEFT_ALONE:
+        return True
+    if kind == "custom_item_pack":
+        return stand_item(world, prop, seed=seed)
+    here = (float(prop.get("x") or 0.0), float(prop.get("z") or 0.0))
+    if kind == "osm_building":
+        from . import earth_stream
+        wx, wz = near or here
+        wide, deep = float(prop.get("width_m") or 15.0), float(prop.get("depth_m") or 13.0)
+        about = _chunks_about(world, wx, wz)
+        if not about:
+            return False
+        roads = [r for c in about for r in (c.get("roads") or [])]
+        taken = [{"x": bx, "z": bz, "w": bw, "d": bd} for bx, bz, bw, bd in _building_boxes(world, about, but=prop)]
+        try:
+            lot = earth_stream.snap_building_to_zoned_lot(wx, wz, wide, deep, zone_pref="", roads=roads,
+                                                           osm_buildings=[], occupied_boxes=taken, max_search_m=135.0)
+        except Exception:
+            return False
+        if earth_stream.box_intersects_roads(lot["x"], lot["z"], wide, deep, roads, setback_m=0.3) \
+                or earth_stream._boxes_overlap(lot["x"], lot["z"], wide, deep, taken, pad_m=0.5):
+            return False
+        _move_prop(world, prop, lot["x"], lot["z"], 0.0)
+        return True
+    rule = prop_rule(prop)
+    along, across = (rule["deep"], rule["wide"]) if rule["turn"] == "along" else (rule["wide"], rule["deep"])
+    taken = [pt for pt in _standing_points(world) if pt != here]
+    same = [(float(p.get("x") or 0.0), float(p.get("z") or 0.0)) for p in (world.get("city_props") or [])
+            if p is not prop and p.get("kind") == kind and p.get("stood") is True]
+    edge = -(across / 2.0 + 0.25) if rule.get("kerb") else rule["gap"] + across / 2.0
+    clear = along / 2.0 + (4.0 if rule.get("kerb") else 1.0)
+    for t in range(tries):
+        spot = street_spot(world, seed, t, edge, taken, clear, size_m=along, deep_m=across, roads_ok=PAVED_ROADS, near=near)
+        if not spot or any(math.hypot(spot["x"] - sx, spot["z"] - sz) < rule["apart"] for sx, sz in same):
+            continue
+        ux, uz = spot["ux"], spot["uz"]
+        turn = math.atan2(uz, -ux) if rule["turn"] == "street" else math.atan2(ux, uz)
+        _move_prop(world, prop, spot["x"], spot["z"], math.degrees(turn), spot["road"])
+        return True
+    return False
+
+
+def tidy_city_props(world, seed=0, most=24):
+    """Put right what stands wrongly, `most` things a call -> a line for each thing done.
+
+    What the builders put up before they kept the rules stands in a ring round the anchor, wherever that fell: each
+    is stood by its rule at the nearest street place (and what they called a pavilion, which came out as an arch,
+    becomes one). Anything else is moved only when it stands on a road, in a building or in water. A builder's
+    thing no place is found for goes, and so do the oldest of a kind there are too many of."""
+    props = world.setdefault("city_props", [])
+    notes, gone = [], set()
+    for i, prop in enumerate(list(props)):
+        if len(notes) >= most:
+            break
+        if not isinstance(prop, dict):
+            continue
+        kind, label = str(prop.get("kind") or ""), str(prop.get("label") or "")
+        theirs = label in BUILDER_PROP_LABELS
+        if theirs and BUILDER_PROP_LABELS[label] != kind and BUILDER_PROP_LABELS[label] in ASSET_CATALOG:
+            meta = ASSET_CATALOG[BUILDER_PROP_LABELS[label]]
+            prop.update(kind=meta["kind"], emoji=meta["emoji"], color=meta["color"], category=meta.get("category", "street"))
+            prop.pop("stood", None)
+            kind = meta["kind"]
+        if kind in PROPS_LEFT_ALONE or kind == "custom_item_pack" and prop.get("stood") is not True:
+            continue                                            # (an item from a pack is stood by `stand_new_items`)
+        why = prop_misplaced(world, prop)
+        if not why and (prop.get("stood") is True or not theirs):
+            continue
+        here = (float(prop.get("x") or 0.0), float(prop.get("z") or 0.0))
+        if settle_prop(world, prop, seed=seed * 13 + i, near=here):
+            notes.append(f"🧹 {label or kind} moved off the {why}" if why else f"🧹 {label or kind} stood at the street")
+        elif not why:
+            prop["stood"] = True                                # it is in nobody's way where it is: it stays
+        elif theirs:
+            prop["stand_tries"] = int(prop.get("stand_tries") or 0) + 1
+            if prop["stand_tries"] >= PROP_STAND_TRIES:
+                gone.add(id(prop))
+                notes.append(f"🧹 {label or kind} taken away: no clear place for it")
+    for kind, rule in PROP_RULES.items():
+        theirs = [p for p in props if isinstance(p, dict) and p.get("kind") == kind
+                  and str(p.get("label") or "") in BUILDER_PROP_LABELS and id(p) not in gone]
+        if rule["most"] and len(theirs) > rule["most"]:
+            extra = theirs[:len(theirs) - rule["most"]]
+            gone.update(id(p) for p in extra)
+            notes.append(f"🧹 {len(extra)} of {len(theirs)} {ASSET_CATALOG[kind]['label']}s taken away: {rule['most']} is enough")
+    if gone:
+        props[:] = [p for p in props if id(p) not in gone]
+    return notes
+
+
+def builder_prop_pick(world, turn):
+    """The kind of thing a builder puts up on its `turn` -> (kind, label), or None when the town has enough of all
+    of them. A kind the town is full of is passed over for the next."""
+    props = world.get("city_props") or []
+    for k in range(len(BUILDER_PROPS)):
+        kind, label = BUILDER_PROPS[(int(turn) + k) % len(BUILDER_PROPS)]
+        most = BUILDER_BUILDINGS_MOST if kind == "osm_building" else int(prop_rule({"kind": kind})["most"])
+        if not most or sum(1 for p in props if p.get("kind") == kind) < most:
+            return kind, label
+    return None
 
 
 def ensure_builder_squad(world):
@@ -981,22 +1308,13 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
         actions_log.append(f"📦 {str(item.get('label') or 'An item').capitalize()} from the item pack now stands "
                            + ("at the kerb" if item.get("item_kind") in ("vehicle", "two_wheeler") else "on the pavement")
                            + (f" of {item['road']}" if item.get("road") and not str(item["road"]).startswith("rd-") else ""))
+    tidied = tidy_city_props(world, seed=sd)                        # and what stands on a road is moved off it
+    if tidied:                                                      # one line for the lot: the first, and how many more
+        actions_log.append(f"🧹 Street tidy: {tidied[0][2:]}" + (f", and {len(tidied) - 1} more put right" if len(tidied) > 1 else ""))
+    stats["street_tidy"] = {"last": len(tidied), "total": int((stats.get("street_tidy") or {}).get("total") or 0) + len(tidied)}
     stats["wave_jobs"] = len(chosen)
     stats["capacity"] = world.get("builder_capacity")
     stats["vehicles_placed"] = len(world.get("placed_vehicles") or [])
-
-    prop_cycle = [
-        ("solar_streetlight", "Hillside Solar LED Cobra Light"),
-        ("bus_shelter", "Glass Smart-Transit Shelter"),
-        ("charging_station", "350kW Fast EV Supercharger"),
-        ("park_gazebo", "Scenic Overlook Timber Pavilion"),
-        ("crosswalk_signal", "MUTCD Smart Pedestrian Signal"),
-        ("osm_building", "Mixed-Use Terrace Retail & Lofts"),
-        ("street_bench", "Scenic Ridge Sidewalk Bench"),
-        ("neon_arch", "District Gateway Light Arch"),
-        ("fire_hydrant", "High-Pressure Municipal Hydrant"),
-        ("holo_billboard", "Live DePIN & Telemetry Display"),
-    ]
 
     for step_i, wk in enumerate(chosen):
         w_name = wk["name"]
@@ -1025,9 +1343,10 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
             try:
                 from . import earth_stream
                 q_list = [q for q in earth_stream.list_chunk_queue() if q.get("status") != "detailed"]
-                if q_list:
+                pick = builder_prop_pick(world, sd + step_i)
+                if q_list and pick:
                     q_pick = q_list[0]
-                    pk, pl = prop_cycle[(sd + step_i) % len(prop_cycle)]
+                    pk, pl = pick
                     qx = float(q_pick.get("ix", 0)) * 320.0 + ((sd + step_i * 19) % 90) - 45.0
                     qz = float(q_pick.get("iz", 0)) * 320.0 + ((sd + step_i * 29) % 90) - 45.0
                     earth_stream.enrich_chunk(
@@ -1079,9 +1398,10 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
                     site_x, site_z = car["x"], car["z"]
                     act_text = f"🚗 {w_name} stood a {car['label']} at the kerb"
 
-        if not act_text:
-            # Default physical 3D world construction: place road-cleared streetscape, greenery, lighting, or EV infra!
-            pk, pl = prop_cycle[(sd + step_i) % len(prop_cycle)]
+        pick = None if act_text else builder_prop_pick(world, sd + step_i)
+        if pick:
+            # Default physical 3D world construction: a street thing, stood by the rule of its kind (PROP_RULES)
+            pk, pl = pick
             ang = ((sd * 0.61) + step_i * 1.15) % (math.pi * 2.0)
             rad = 34.0 + ((sd + step_i * 17) % 7) * 24.0
             px = round(math.cos(ang) * rad, 1)
@@ -1091,11 +1411,16 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
                 width_m=14.0 if pk == "osm_building" else None,
                 depth_m=12.0 if pk == "osm_building" else None,
                 height_m=18.0 + ((sd + step_i) % 4) * 5.5 if pk == "osm_building" else None,
-                owner_handle="@dispatch_corps" if c_rec else "@dispatch_local",
+                owner_handle="@dispatch_corps" if c_rec else "@dispatch_local", settle="street", seed=sd * 7 + step_i,
             )
-            site_x, site_z = prop["x"], prop["z"]
-            act_text = f"{prop['emoji']} {w_name} built '{prop['label']}' at ({int(prop['x'])}, {int(prop['z'])})"
-            credit_common_goal_progress(world, w_name, "@dispatch_corps" if c_rec else "@dispatch_local", 16, act_text, effort="medium", track="coding")
+            if prop:
+                site_x, site_z = prop["x"], prop["z"]
+                act_text = f"{prop['emoji']} {w_name} built '{prop['label']}' at ({int(prop['x'])}, {int(prop['z'])})"
+                credit_common_goal_progress(world, w_name, "@dispatch_corps" if c_rec else "@dispatch_local", 16, act_text, effort="medium", track="coding")
+            else:
+                act_text = f"🔎 {w_name} found no clear place for a {pl} and left the street as it is"
+        elif not act_text:
+            act_text = f"🔎 {w_name} walked the streets: the town has all the street furniture it needs"
 
         if c_rec is not None:
             c_rec["tx"], c_rec["tz"] = round(site_x, 1), round(site_z, 1)
@@ -1759,7 +2084,12 @@ def spawn_city_prop(
     world, kind="neon_arch", x=None, z=None, built_by="Atlas", label="",
     width_m=None, depth_m=None, height_m=None, heading_deg=0.0,
     color="", real_world_ref="", osm_tags=None, accuracy_score=None, owner_handle="@dispatch_local",
+    settle="clear", seed=None,
 ):
+    """Add a prop to the town -> its record. `settle` says what is done about where it was asked for: "clear" (it
+    is moved, to the nearest proper place, only when it would stand on a road, in a building or in water),
+    "street" (it is always stood by the rule of its kind at the nearest street place, and None is returned when
+    there is none: the builders), or "" (it stands exactly where it was asked for)."""
     k = str(kind or "neon_arch").strip().lower()
     meta = ASSET_CATALOG.get(k) or ASSET_CATALOG["neon_arch"]
     props = world.setdefault("city_props", [])
@@ -1799,6 +2129,13 @@ def spawn_city_prop(
         "verified_by": [],
         "at": time.time(),
     }
+    if settle and (settle == "street" or prop_misplaced(world, rec)):
+        try:
+            found = settle_prop(world, rec, seed=len(props) if seed is None else int(seed), near=(fx, fz))
+        except Exception:
+            found = False
+        if not found and settle == "street":
+            return None
     props.append(rec)
     keep_newest_props(props, 220)
     world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100

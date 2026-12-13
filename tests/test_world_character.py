@@ -23,7 +23,9 @@ NODE = shutil.which("node")
 RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const a = src.indexOf('  function textHash(str) {');
+// the rules of the roads, the traffic, the people on foot and the town are files of their own, loaded before the viewer
+['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
+const a = src.indexOf('  // ---- The rules of the town');
 const b = src.indexOf('  // ---- Land and street objects read from the map');
 if (a < 0 || b < a) throw new Error('the tested functions were not found in world.js');
 const api = new Function(src.slice(a, b) + `; return { LOOK_OPTIONS, LOOK_LABELS, LOOK_COLOURS, LOOK_DEFAULT, LOOK_PRESETS, cleanLook, lookFromSeed,

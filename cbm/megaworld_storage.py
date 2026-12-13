@@ -586,6 +586,10 @@ def _shift_chunk_geom(geom, dx, dz):
         out["waterways"] = [{**ww, "points": [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in (ww.get("points") or [])]}
                             for ww in geom["waterways"]]
 
+    if isinstance(geom.get("dressing"), dict):
+        from . import dressing as street_dress
+        out["dressing"] = street_dress.shifted(geom["dressing"], dx, dz)
+
     for list_key in ("world_objects", "flora", "guardrails", "crosswalks", "parked_cars"):
         shifted = []
         for it in (geom.get(list_key) or []):

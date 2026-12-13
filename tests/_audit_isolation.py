@@ -3,8 +3,9 @@
 `cbm/audit.py` appends to `data/dispatch/audit.jsonl`, the hash-chained record of what was asked, approved and done
 on this PC. Code under test logs to it like any other code, so before this module every run of the suite left its
 made-up sign-ups, strikes and approvals in the real record, where nothing can take them out again without breaking
-the chain. Importing this module (every test module does, before it imports `cbm`) points the log at a folder that
-exists only for the run. A test that wants its own log still patches `audit.path` as before.
+the chain. Importing this module (every test module does, before it imports `cbm`) points the log, and the lock
+taken to write it, at a folder that exists only for the run. A test that wants its own log still patches
+`audit.path` as before.
 
 The office and its world are kept out of reach the same way. `cbm/office.py` holds the agents' levels, trophies,
 ideas, chat and the town they built in one file (`data/office_lounge.json`) and mirrors the town to the world
@@ -28,7 +29,7 @@ _DIR = Path(tempfile.mkdtemp(prefix="cbm-test-audit-"))
 # the world vault takes its place from this when `cbm.megaworld_storage` is first imported: set it before that
 os.environ["TERRATWIN_STORAGE_ROOT"] = str(_DIR / "megaworld")
 
-from cbm import audit, config  # noqa: E402
+from cbm import audit, config, index  # noqa: E402
 
 LIVE_DATA = config.DATA
 LIVE_LOG = audit.path()
@@ -48,9 +49,21 @@ def _anchor():
     return _base() / "audit.head"
 
 
+class _Lock(index.file_lock):
+    """The lock that goes with the log: the run's own for as long as the log is. Taken in the real data folder it
+    was the one the running manager takes for every line it writes, so a run and the manager made each other wait,
+    and on Windows two processes at one lock file now and then failed (PermissionError) or left it behind."""
+
+    def __init__(self, name, *a, **kw):
+        super().__init__(name, *a, **kw)
+        if name == "audit" and config.DATA == LIVE_DATA:
+            self.path = _DIR / ".audit.lock"
+
+
 audit.path = _path
 audit._anchor = _anchor
 audit._cache.update(path=None, size=-1, seq=0, hash=audit.GENESIS)
+index.file_lock = _Lock
 atexit.register(shutil.rmtree, str(_DIR), True)
 
 

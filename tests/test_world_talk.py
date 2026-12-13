@@ -3,6 +3,7 @@
 Covers who may talk (`world_sim.meeting_to_hold`), what is kept of it (`world_sim.record_meeting`), the turn
 that has the local model write it (`office.step_meeting`), and the world tick leaving two talkers in place."""
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -264,11 +265,20 @@ class TheMeetingTurn(_Town):
         return when
 
     def test_the_loop_runs_it(self):
+        me, real, waits = threading.get_ident(), time.sleep, iter([None, KeyboardInterrupt])
+
+        def nap(seconds):           # the loop's own two waits. `time.sleep` is one function for the whole run: a
+            if threading.get_ident() != me:     # thread an earlier test left behind sleeps as it always did
+                return real(seconds)
+            end = next(waits)
+            if end:
+                raise end
+
         with mock.patch.object(office, "step_lounge"), mock.patch.object(office, "step_feed"), \
                 mock.patch.object(office, "step_meeting") as meet, mock.patch.object(office, "autonomous_world_tick"), \
                 mock.patch.object(office, "record_briefing"), mock.patch.object(office, "_maybe_auto_judge_backlog"), \
                 mock.patch.object(office, "_maybe_train_context_downtime"), \
-                mock.patch.object(office.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+                mock.patch.object(office.time, "sleep", nap):
             with self.assertRaises(KeyboardInterrupt):
                 office._lounge_loop(town._App)
         meet.assert_called_once_with(town._App)

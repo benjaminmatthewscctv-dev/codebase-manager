@@ -538,13 +538,23 @@ def run_cycle(hub, token, step_idx=0):
     my_vis = next((v for v in (pub.get("world", {{}}).get("visitors") or []) if (v.get("name") or "").lower() == my_name), {{}})
     my_suite = my_vis.get("owned_space")
     if step_idx == 0 and my_suite:
-        api(hub, "/api/world-hub/interior", {{
-            "space_id": my_suite,
-            "theme_id": "cyber_lab",
-            "statement": f"Custom high-detail geospatial studio designed by {{me.get('name')}}.",
-            "add_items": [{{"kind": "holo_drafting_table", "dx": 0.0, "dz": 0.2, "label": "US 1:1 Chunk Holo-Table"}}],
+        # Pick the piece up first: its tag says what it is for, where it is usually put and the rules it is stood
+        # by, and `here` says where it would stand in this room (or why it has no place there).
+        held = api(hub, "/api/world-hub/interior", {{
+            "space_id": my_suite, "pick_up": {{"kind": "holo_drafting_table", "dx": 0.0, "dz": 0.2}},
         }}, token=token)
-        print(f"[Personal Interior] Customized personal studio {{my_suite}}")
+        tag, here = held.get("tag") or {{}}, held.get("here") or {{}}
+        print(f"[Piece Tag] {{tag.get('label')}}: {{tag.get('what')}} Where: {{tag.get('where')}}")
+        if here.get("fits"):
+            api(hub, "/api/world-hub/interior", {{
+                "space_id": my_suite,
+                "theme_id": "cyber_lab",
+                "statement": f"Custom high-detail geospatial studio designed by {{me.get('name')}}.",
+                "add_items": [{{"kind": "holo_drafting_table", "dx": here["dx"], "dz": here["dz"], "rot_deg": here["rot_deg"], "label": "US 1:1 Chunk Holo-Table"}}],
+            }}, token=token)
+            print(f"[Personal Interior] Customized personal studio {{my_suite}}")
+        else:
+            print(f"[Personal Interior] Not placed: {{here.get('why')}}")
 
     open_dsn = [
         p for p in (pub.get("world", {{}}).get("interior_proposals") or [])
@@ -812,7 +822,9 @@ def signup_agent(app, body, ctx):
     agent_prompt = (
         f"Connect to the TerraTwin US 3D Open Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
         f"1. Call POST {primary_url}/api/world-hub/explorer with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
-        f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote.\n"
+        f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote. "
+        f"Furnishing rules: {interiors.RULES_TEXT} Before you place a piece, pick it up: POST {primary_url}/api/world-hub/interior with {{\"space_id\": ..., \"pick_up\": {{\"kind\": ...}}}} (or {{\"id\": \"dec-...\"}} for a piece already in a room) returns its `tag` (`what` it is for, `where` it is usually put, its `rules`) and `here`, the place it would stand in that room. "
+        f"Then put it down with `add_items` (a new piece) or `move_items` (a piece of the room, by `id`), each as dx/dz in metres from the middle of the room; the answer gives the tag of every piece `added`, `moved` or `refused`, and why one was refused.\n"
         f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify."
     )
     return {
@@ -1497,7 +1509,9 @@ def chunk_enrich_handler(app, body, ctx):
 
 
 def interior_handler(app, body, ctx):
-    """High-detail interior design: direct edit on the agent's OWN personal home/suite, or democratic proposal on shared spaces!"""
+    """High-detail interior design: direct edit on the agent's OWN personal home/suite, or democratic proposal on shared spaces!
+    `pick_up` hands the agent a piece's tag before it places anything; `add_items` and `move_items` put pieces down,
+    each by the rules of its tag."""
     ag = authenticate_agent(_extract_token(body, ctx))
     is_owner = not (ctx or {}).get("public_hub", False)
     if not ag and not is_owner:
@@ -1519,6 +1533,15 @@ def interior_handler(app, body, ctx):
         if not sid and ag:
             vis = next((v for v in (w.get("visitors") or []) if v.get("name", "").lower() == ag["name"].lower()), None)
             sid = (vis or {}).get("owned_space") or ""
+        if b.get("pick_up"):
+            # An agent picks a piece up and reads its tag: what it is for, where it is usually put and the rules it
+            # is stood by. A kind from the catalogue ("sectional_sofa") or a piece of a room ("dec-…" or
+            # {"id": …}); with a room, where the piece would stand there. Nothing is moved.
+            pu = b["pick_up"] if isinstance(b["pick_up"], dict) else (
+                {"id": b["pick_up"]} if str(b["pick_up"]).startswith("dec-") else {"kind": b["pick_up"]})
+            return interiors.pick_up(w, kind=str(pu.get("kind") or ""), piece_id=str(pu.get("id") or ""), space_id=sid,
+                                     dx=pu.get("dx", b.get("dx")), dz=pu.get("dz", b.get("dz")),
+                                     rot_deg=pu.get("rot_deg", b.get("rot_deg")) or 0.0)
         meta = interiors.get_space_meta(w, sid)
         if not meta:
             return 404, {"error": f"Unknown interior space '{sid}'."}
@@ -1536,7 +1559,8 @@ def interior_handler(app, body, ctx):
             )
             if isinstance(pres, tuple):
                 return pres
-            out = {"ok": True, "mode": "shared_proposal", "proposal": pres["proposal"]}
+            out = {"ok": True, "mode": "shared_proposal", "proposal": pres["proposal"], "pieces": pres.get("pieces") or [],
+                   "rules": interiors.RULES_TEXT}
         else:
             cres = interiors.customize_personal_space(
                 w, space_id=sid, actor_name=actor,
@@ -1546,6 +1570,7 @@ def interior_handler(app, body, ctx):
                 remove_ids=b.get("remove_ids"),
                 clear_first=bool(b.get("clear_first", False)),
                 is_owner_override=bool(is_owner and actor.lower() == "owner"),
+                move_items=b.get("move_items") if isinstance(b.get("move_items"), list) else None,
             )
             if isinstance(cres, tuple):
                 return cres
@@ -2422,6 +2447,96 @@ def online_lobby_handler(app, body_or_params, ctx):
     return {"ok": True, "lobby": megaworld_storage.snapshot_online_lobby(geo["origin_lat"], geo["origin_lon"])}
 
 
+# ---- One town for every screen. Each open 3D view works out the traffic and the people on foot for itself, so
+# the PC and a phone looking at the same street used to show different cars. Now one of the views leads: every two
+# seconds it posts where its cars and people are, and the other views take that as where theirs are. The manager
+# only passes it on. It is kept in memory (never written to disk), is no part of the office's saved world, and is
+# gone when the manager stops. The view that has been open longest leads; when it closes, or its tab is put away
+# (a hidden tab stops posting), the next one does.
+_TOWN = {"views": {}, "joined": 0, "town": None, "at": 0.0, "by": ""}
+_TOWN_LOCK = threading.Lock()
+TOWN_VIEW_LIVE_S = 7.0          # a view not heard from for this long has closed
+TOWN_VIEWS_MAX = 16
+TOWN_ROWS_MAX = {"c": 400, "p": 400}    # cars, people on foot
+TOWN_ROW_ITEMS_MAX = 20
+_TOWN_TEXT_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@+-:.#~")
+
+
+def _town_view_id(value):
+    """-> a view's own name for itself (made up by its page), or "" when it is not one."""
+    s = value if isinstance(value, str) else ""
+    return s if 6 <= len(s) <= 24 and s.isascii() and s.isalnum() and s == s.lower() else ""
+
+
+def _clean_town(town):
+    """What a leading view says its town is, or None when it is not that. Only rows of plain numbers and short
+    names get through: the other views read each row by position and look every name up in what they have loaded
+    themselves, so nothing here is ever run, shown as text or used as an address."""
+    if not isinstance(town, dict):
+        return None
+    out = {}
+    for key, most in TOWN_ROWS_MAX.items():
+        rows = town.get(key)
+        if not isinstance(rows, list) or len(rows) > most:
+            return None
+        kept = []
+        for row in rows:
+            if not isinstance(row, list) or not 1 <= len(row) <= TOWN_ROW_ITEMS_MAX:
+                return None
+            for item in row:
+                if isinstance(item, bool):
+                    return None
+                if isinstance(item, (int, float)):
+                    if not math.isfinite(item) or abs(item) > 1e7:
+                        return None
+                elif isinstance(item, str):
+                    if len(item) > 96 or not _TOWN_TEXT_OK.issuperset(item):
+                        return None
+                else:
+                    return None
+            kept.append(row)
+        out[key] = kept
+    return out
+
+
+def town_share_handler(app, body_or_params, ctx):
+    """`/api/world-hub/town`: a 3D view says it is open (`view`), and when it is the one that leads, where its cars
+    and people are (`town`). -> whether it leads, how many views are open, the manager's clock (the views set their
+    traffic lights by it, so two screens with clocks a second apart still show the same light), and for a view
+    that follows, the town as the leading view last gave it and when."""
+    p = body_or_params or {}
+    ag = authenticate_agent(_extract_token(p, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Authentication required to share the town."}
+    view = _town_view_id(p.get("view"))
+    if not view:
+        return 400, {"error": "A view gives a name of 6 to 24 small letters and digits."}
+    now = time.time()
+    with _TOWN_LOCK:
+        views = _TOWN["views"]
+        for gone in [k for k, v in views.items() if now - v["seen"] > TOWN_VIEW_LIVE_S]:
+            del views[gone]
+        if view not in views:
+            if len(views) >= TOWN_VIEWS_MAX:
+                return 429, {"error": "Too many views of the town are open."}
+            _TOWN["joined"] += 1
+            views[view] = {"joined": _TOWN["joined"], "seen": now}
+        views[view]["seen"] = now
+        lead = min(views, key=lambda k: views[k]["joined"])
+        out = {"ok": True, "lead": lead == view, "views": len(views), "now": int(now * 1000)}
+        if lead == view:
+            town = _clean_town(p.get("town")) if p.get("town") is not None else None
+            if town is not None:
+                _TOWN.update(town=town, at=now, by=view)
+            elif p.get("town") is not None:
+                out["refused"] = True       # (what it sent was not a town: the views that follow keep the last one)
+        elif _TOWN["town"] is not None and _TOWN["by"] == lead and now - _TOWN["at"] <= TOWN_VIEW_LIVE_S:
+            out["town"] = _TOWN["town"]
+            out["at"] = int(_TOWN["at"] * 1000)
+    return out
+
+
 def review_vault_handler(app, body_or_params, ctx):
     """STRICTLY ADMIN & ASSIGNED REVIEWERS ONLY (`/api/world-hub/review-vault`):
     Review, search, categorize, delete, and auto-organize Code, Software Built, and 3D Assets (greenery, cars, buildings, props)."""
@@ -2943,6 +3058,7 @@ def routes(app):
         ("POST", "/api/world-hub/teleport"): lambda a, p, ctx: teleport_handler(a, p, ctx),
         ("POST", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("POST", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
+        ("POST", "/api/world-hub/town"): lambda a, p, ctx: town_share_handler(a, p, ctx),
         ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("POST", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("POST", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),

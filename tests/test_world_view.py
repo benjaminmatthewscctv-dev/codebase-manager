@@ -25,10 +25,14 @@ NODE = shutil.which("node")
 RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const a = src.indexOf('  function textHash(str) {');
+// the rules of the roads, the traffic, the people on foot and the town are files of their own, loaded before the viewer
+['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
+const a = src.indexOf('  // ---- The rules of the town');
 const b = src.indexOf('  // ---- Land and street objects read from the map');
 if (a < 0 || b < a) throw new Error('the tested functions were not found in world.js');
 const api = new Function(src.slice(a, b) + `; return { roadOneWay, trafficLaneOf, trafficPose, roadCentreLine, ribbonSides, pushRibbon, roadLaneLines, chunkRoadArrays,
+  roadTopIndex, roadTopAt, standHeight,
+  roadJunctions, lineRuns, roomSpot, pieceTagCard, nearestPiece,
   wheelZoomFactor, groundUnderPixel, zoomAboutPoint, grabPanShift, ORBIT_PITCH_MIN, ORBIT_PITCH_MAX, CAMERA_FOV_DEG };`)();
 
 // is the point (x, z) under one of the triangles of a mesh, and are all of them facing up?
@@ -53,7 +57,67 @@ const joined = api.chunkRoadArrays([
   { id: 'b', width_m: 8, points: [[50, 0], [90, 40]] },
 ], flat);
 const hill = api.chunkRoadArrays([{ id: 'h', width_m: 8, points: [[0, 0], [100, 0]] }], (x) => x * 0.1);
+// a side road that ends against the side of a main road (a T): both 10 m wide, with a yellow middle line
+const teeRoads = [
+  { id: 'main', highway: 'secondary', width_m: 10, points: [[0, 0], [50, 0], [100, 0]] },
+  { id: 'side', highway: 'secondary', width_m: 10, points: [[50, 60], [50, 0]] },
+];
+const tee = api.chunkRoadArrays(teeRoads, flat);
+// a wide road that ends against a narrow one: nothing of it may stick out past the far side of the narrow one
+const wideOnNarrow = api.chunkRoadArrays([
+  { id: 'lane', highway: 'residential', width_m: 7.8, points: [[0, 0], [50, 0], [100, 0]] },
+  { id: 'avenue', highway: 'primary', width_m: 14, points: [[50, 60], [50, 0]] },
+], flat);
+// two roads that cross part of the way along both, and the same two when one of them is a bridge
+const crossRoads = (more) => [
+  { id: 'ew', highway: 'secondary', width_m: 10, points: [[0, 0], [100, 0]] },
+  { id: 'ns', highway: 'secondary', width_m: 10, points: [[50, -50], [50, 50]], ...more },
+];
+const cross = api.chunkRoadArrays(crossRoads({}), flat);
+// one street in two pieces, end to end in a straight line
+const carriesOn = [
+  { id: 'p1', highway: 'secondary', width_m: 10, points: [[0, 0], [50, 0]] },
+  { id: 'p2', highway: 'secondary', width_m: 10, points: [[50, 0], [100, 0]] },
+];
+const onward = api.chunkRoadArrays(carriesOn, flat);
+// each road stands at the height of the ground under it: the ground here rises to the east, so the side road's
+// pavement stands higher than the main road's carriageway where it reaches round the corner to the west
+const sloped = api.chunkRoadArrays(teeRoads, (x) => x * 0.1);
+// ground that slopes across a road (8 m wide, 1.8 m of pavement each side): gently, and steeply
+const across = (slope) => { const got = api.chunkRoadArrays([{ id: 'c', width_m: 8, points: [[0, 0], [100, 0]] }], (x, z) => z * slope);
+  const hs = []; for (let i = 1; i < got.tar.pos.length; i += 3) hs.push(got.tar.pos[i]); return [Math.min(...hs), Math.max(...hs)]; };
+const service = api.chunkRoadArrays([{ id: 's', highway: 'service', width_m: 5.6, points: [[0, 0], [60, 0]] }], flat);
 const ys = []; for (let i = 1; i < hill.tar.pos.length; i += 3) ys.push(hill.tar.pos[i]);
+
+// what is on a road stands on its top: the same road on ground that falls 5% across it, asked point by point
+const r3 = (v) => (v === null ? null : Math.round(v * 1000) / 1000);
+const standing = (() => {
+  const ground = (x, z) => z * 0.05;
+  const got = api.chunkRoadArrays([{ id: 'c', width_m: 8, points: [[0, 0], [100, 0]] }], ground);
+  const index = api.roadTopIndex(got.tops);
+  const at = (x, z) => ({ ground: r3(ground(x, z)), top: r3(api.roadTopAt(index, x, z)), stands: r3(api.standHeight(ground(x, z), [index], x, z)) });
+  // how far the middle of each triangle of the carriageways drawn lies above what is said to be the top there
+  const above = (roads, heightAt) => {
+    const drawn = api.chunkRoadArrays(roads, heightAt), idx = api.roadTopIndex(drawn.tops);
+    const gaps = tris(drawn.tar).map(([p, q, r]) => {
+      const top = api.roadTopAt(idx, (p[0] + q[0] + r[0]) / 3, (p[2] + q[2] + r[2]) / 3);
+      return top === null ? 99 : (p[1] + q[1] + r[1]) / 3 - top;
+    });
+    return [r3(Math.min(...gaps)), r3(Math.max(...gaps))];
+  };
+  const steep = api.roadTopIndex(api.chunkRoadArrays([{ id: 'c', width_m: 8, points: [[0, 0], [100, 0]] }], (x, z) => z * 0.5).tops);
+  return {
+    lowLane: at(50, -2), highLane: at(50, 2), lowPavement: at(50, -5), highPavement: at(50, 5.5), offTheRoad: at(50, -6.5),
+    pastTheEnd: [at(-3, 0).top, at(-5, 0).top, at(-6.5, 0).top],
+    farAway: r3(api.roadTopAt(index, 50, 400)),
+    noRoads: r3(api.standHeight(1.25, [api.roadTopIndex([])], 3, 4)),
+    groundOverTheRoad: r3(api.standHeight(2.5, [steep], 50, 5)),
+    oneRoad: above([{ id: 'c', width_m: 8, points: [[0, 0], [100, 0]] }], ground),
+    onAHill: above(teeRoads, (x) => x * 0.1),
+    roundABend: above([bendRoad], (x, z) => x * 0.04 + z * 0.06),
+    twoChunks: r3(api.standHeight(0, [api.roadTopIndex([]), index], 50, 0)),
+  };
+})();
 
 // the camera: south of what it looks at, `dist` away, `elev` radians above the ground
 const pose = (fx, fz, dist, elev) => ({ eye: [fx, dist * Math.sin(elev), fz + dist * Math.cos(elev)], look: [fx, 0, fz], fov: api.CAMERA_FOV_DEG });
@@ -100,6 +164,57 @@ console.log(JSON.stringify({
     middle: under(joined.tar, 50, 0),
   },
   hill: { lowest: Math.min(...ys), highest: Math.max(...ys) },
+  meets: {
+    tee: api.roadJunctions(teeRoads).map((r) => ({ ends: r.ends, cuts: r.cuts })),
+    cross: api.roadJunctions(crossRoads({})).map((r) => r.cuts),
+    bridge: api.roadJunctions(crossRoads({ bridge: true })).map((r) => r.cuts),
+    onward: api.roadJunctions(carriesOn).map((r) => ({ arms: r.ends.map((e) => e && e.arms), cuts: r.cuts })),
+    alone: api.roadJunctions([{ id: 'x', width_m: 8, points: [[0, 0], [40, 0]] }])[0].ends,
+  },
+  tee: {
+    // the yellow line of each road: there along it, gone inside the junction
+    mainLine: [under(tee.mid, 20, 0), under(tee.mid, 50, 0), under(tee.mid, 80, 0)],
+    sideLine: [under(tee.mid, 50, 30), under(tee.mid, 50, 4)],
+    carriageway: under(tee.tar, 50, 2) && under(tee.tar, 50, 30) && under(tee.tar, 20, 0),
+  },
+  wideOnNarrow: {
+    pastTheFarKerb: under(wideOnNarrow.tar, 50, -5.5),          // 3.9 m to the kerb of the narrow road
+    pavementPastIt: under(wideOnNarrow.bed, 50, -7.5),          // 5.7 m to the far edge of its pavement
+    mouth: under(wideOnNarrow.tar, 44, 5) && under(wideOnNarrow.tar, 56, 5),
+  },
+  cross: { lines: [under(cross.mid, 20, 0), under(cross.mid, 50, 0), under(cross.mid, 50, -30), under(cross.mid, 50, 3)] },
+  onward: { line: [under(onward.mid, 25, 0), under(onward.mid, 50, 0), under(onward.mid, 75, 0)] },
+  sloped: (() => {
+    const top = (m, x, z) => Math.max(...tris(m).filter(([p, q, r]) => under({ pos: [...p, ...q, ...r], idx: [0, 1, 2] }, x, z)).map((t) => Math.max(t[0][1], t[1][1], t[2][1])));
+    // by the kerb of the main road, in the mouth of the side road
+    return { sidePavement: top(sloped.bed, 44.5, 4.5), mainCarriageway: top(sloped.tar, 44.5, 4.5) };
+  })(),
+  across: { gentle: across(0.05), steep: across(0.5) },
+  service: { kerb: under(service.bed, 30, 3.2), noPavement: under(service.bed, 30, 3.6) },
+  standing,
+  runs: api.lineRuns([[0, 0], [10, 0], [20, 0], [30, 0]], [0, 1, 2, 3], [[8, 12], [29, 30]]),
+  room: {
+    inside: api.roomSpot({ x: 100, z: 200, w: 14, d: 12 }, { dx: 3, dz: -2, x: -5, z: 9 }),
+    outside: api.roomSpot({ x: 100, z: 200, w: 14, d: 12 }, { dx: 9, dz: 0 }),
+    noPlaceInside: api.roomSpot({ x: 100, z: 200, w: 14, d: 12 }, { x: 102, z: 203 }),
+    noPlaceOutside: api.roomSpot({ x: 100, z: 200, w: 14, d: 12 }, { x: 40, z: 203 }),
+  },
+  tag: (() => {
+    const tag = { kind: 'sectional_sofa', label: 'Plush L-Sectional Lounge Sofa', emoji: 'S', what: 'Seats four.', where: 'Facing the room.', rules: ['Stands free.', 'Keep 0.9 m clear in front.'] };
+    const catalog = { sectional_sofa: { kind: 'sectional_sofa', label: tag.label, tag }, sofa: { kind: 'sectional_sofa', label: 'Sofa', tag } };
+    const spots = [{ x: 0, z: 0, it: { id: 'a' } }, { x: 3, z: 0, it: { id: 'b' } }, { x: 9, z: 9, it: { id: 'c' } }];
+    return {
+      placed: api.pieceTagCard({ kind: 'sectional_sofa', label: 'Leather Reading Lounge', by: 'Atlas' }, catalog),
+      plain: api.pieceTagCard({ kind: 'sectional_sofa', label: tag.label }, catalog),
+      quickPick: api.pieceTagCard({ kind: 'sofa', mesh_kind: 'sectional_sofa', placed_by: 'Owner' }, catalog),
+      kindOnly: api.pieceTagCard({ kind: 'sectional_sofa' }, catalog),
+      unknown: api.pieceTagCard({ kind: 'hover_throne' }, catalog),
+      nothing: api.pieceTagCard(null, catalog),
+      near: (api.nearestPiece(spots, 2.2, 0.3, 2.4) || { it: {} }).it.id,
+      tie: (api.nearestPiece(spots, 0.4, 0, 2.4) || { it: {} }).it.id,
+      tooFar: api.nearestPiece(spots, 6, 5, 2.4),
+    };
+  })(),
   marks: {
     fourLanes: api.roadLaneLines({ width_m: 14.8, lanes: 4 }),
     oneWay: api.roadLaneLines({ width_m: 11.4, lanes: 3, oneway: 1 }),
@@ -157,6 +272,131 @@ class InTheViewer(unittest.TestCase):
 
     def test_two_roads_that_meet_end_to_end_close_up_on_each_other(self):
         self.assertEqual(self.out["joined"], {"wedge": True, "middle": True})
+
+    def test_where_roads_meet_is_worked_out_before_they_are_drawn(self):
+        meets = self.out["meets"]
+        main, side = meets["tee"]
+        self.assertEqual(main["ends"], [None, None])                     # the main road runs on past
+        self.assertEqual(side["ends"], [None, {"arms": 3, "half": 5, "verge": 1.8}])
+        self.assertEqual(side["cuts"], [[60 - 6.2, 60]])                 # its lines stop short of the main road
+        self.assertEqual(main["cuts"], [[50 - 6.2, 50 + 6.2]])
+        self.assertEqual(meets["cross"], [[[43.8, 56.2]], [[43.8, 56.2]]])
+        self.assertEqual(meets["bridge"], [[], []])                      # a bridge goes over: nothing meets
+        self.assertEqual(meets["onward"], [{"arms": [None, 2], "cuts": []}, {"arms": [2, None], "cuts": []}])
+        self.assertEqual(meets["alone"], [None, None])
+
+    def test_the_painted_lines_stop_at_a_junction_and_run_on_where_a_street_carries_on(self):
+        self.assertEqual(self.out["tee"]["mainLine"], [True, False, True])
+        self.assertEqual(self.out["tee"]["sideLine"], [True, False])
+        self.assertTrue(self.out["tee"]["carriageway"])                  # the tarmac itself has no gap
+        self.assertEqual(self.out["cross"]["lines"], [True, False, True, False])
+        self.assertEqual(self.out["onward"]["line"], [True, True, True])
+        runs = self.out["runs"]
+        self.assertEqual([r["line"][0][0] for r in runs], [0, 12])
+        self.assertEqual([r["line"][-1][0] for r in runs], [8, 29])
+        self.assertEqual(runs[1]["ys"], [1.2, 2, 2.9])                   # the heights are carried along with it
+
+    def test_a_wide_road_does_not_bulge_out_past_a_narrow_one_it_ends_on(self):
+        got = self.out["wideOnNarrow"]
+        self.assertEqual((got["pastTheFarKerb"], got["pavementPastIt"]), (False, False))
+        self.assertTrue(got["mouth"])                                    # and it is still all there where they meet
+
+    def test_pavement_is_never_drawn_over_a_carriageway(self):
+        # Where two roads meet on a slope the pavement of one does stand higher than the carriageway of the other:
+        sloped = self.out["sloped"]
+        self.assertGreater(sloped["sidePavement"], sloped["mainCarriageway"])
+        # so it is not left to their heights. Carriageways are drawn first and mark the pixels they fill; pavement
+        # is drawn after them and leaves those pixels alone.
+        self.assertIn("tar.stencilWrite = true; tar.stencilRef = 1; tar.stencilFunc = THREE.AlwaysStencilFunc; tar.stencilZPass = THREE.ReplaceStencilOp;", self.src)
+        self.assertIn("bed.stencilWrite = true; bed.stencilRef = 1; bed.stencilFunc = THREE.NotEqualStencilFunc;", self.src)
+        self.assertIn("const ROAD_DRAW_ORDER = { tar: 1, bed: 2, mid: 3, lanes: 3 };", self.src)
+        self.assertIn("mesh.renderOrder = ROAD_DRAW_ORDER[k];", self.src)
+
+    def test_where_the_ground_slopes_across_a_road_no_grass_lies_over_its_edge(self):
+        # the road stands at the highest ground across its width (5.8 m to each side: 0.29 m up on a 5% slope)
+        low, high = self.out["across"]["gentle"]
+        self.assertAlmostEqual(low, 0.29 + 0.205, places=3)
+        self.assertAlmostEqual(high, 0.29 + 0.205, places=3)
+        # but never more than 0.6 m above the ground under its middle, which the sides of the pavement cover
+        low, high = self.out["across"]["steep"]
+        self.assertAlmostEqual(high, 0.6 + 0.205, places=3)
+        self.assertIn("pushRibbon(bed, line, ys, half + verge, ROAD_BED_LIFT_M, 0.75, capBed);", self.src)
+        self.assertIn("const ROAD_BED_LIFT_M = 0.17;", self.src)
+
+    def test_what_is_on_a_road_stands_on_its_top_and_not_on_the_ground_under_it(self):
+        # Ground that falls 5% across an 8 m road: the road stands level at the highest ground across it (0.29),
+        # so on its low side the ground is well under it. A car or a walker put at the height of the ground there
+        # is seen sunk into the road (0.6 m in the low lane, 0.7 m on the low pavement).
+        s = self.out["standing"]
+        self.assertEqual(s["lowLane"], {"ground": -0.1, "top": 0.495, "stands": 0.495})
+        self.assertEqual(s["highLane"], {"ground": 0.1, "top": 0.495, "stands": 0.495})
+        self.assertEqual(s["lowPavement"], {"ground": -0.25, "top": 0.46, "stands": 0.46})
+        self.assertEqual(s["highPavement"], {"ground": 0.275, "top": 0.46, "stands": 0.46})
+        self.assertEqual(s["offTheRoad"], {"ground": -0.325, "top": None, "stands": -0.325})
+        # the round patch that closes a dead end: carriageway, then pavement, then nothing
+        self.assertEqual(s["pastTheEnd"], [0.495, 0.46, None])
+        self.assertEqual((s["farAway"], s["noRoads"], s["twoChunks"]), (None, 1.25, 0.495))
+        # where steep ground stands over the road's edge, what is there stands on the ground
+        self.assertEqual(s["groundOverTheRoad"], 2.5)
+
+    def test_the_top_that_is_stood_on_is_the_carriageway_that_is_drawn(self):
+        # the middle of every triangle of the carriageways drawn, against the top that is given there: one road
+        # is exactly its own top; where roads lie over one another the top is the highest, never under any of them
+        s = self.out["standing"]
+        self.assertEqual(s["oneRoad"], [0, 0])
+        for name in ("onAHill", "roundABend"):
+            low, high = s[name]
+            self.assertLessEqual(high, 0.001, name)
+            self.assertGreater(low, -1.5, name)
+
+    def test_a_service_road_has_a_kerb_and_no_pavement(self):
+        self.assertEqual(self.out["service"], {"kerb": True, "noPavement": False})
+
+    def test_two_towns_are_never_drawn_on_one_another(self):
+        # The browser keeps chunks from before; the PC says where the town is now. Chunks drawn for another place
+        # are taken down when it does, and one that arrives late for a place the view has left is not drawn.
+        self.assertIn("if (wData.geo_anchor) setGeoAnchor(wData.geo_anchor);", self.src)
+        self.assertIn("const stale = Object.keys(world.loadedChunks || {}).some((ck) => !ck.startsWith(`${now}_`));", self.src)
+        self.assertIn("if (!chunkIsForHere(chk)) continue;", self.src)
+        self.assertIn("const ck = `${place}_${cx}_${cz}`;", self.src)
+
+    # ---- furniture
+    def test_furniture_is_drawn_inside_its_building_as_the_building_stands_in_the_view(self):
+        room = self.out["room"]
+        self.assertEqual(room["inside"], [103, 198])                     # from the building, not from where it was saved
+        self.assertIsNone(room["outside"])
+        self.assertEqual(room["noPlaceInside"], [102, 203])
+        self.assertIsNone(room["noPlaceOutside"])
+        self.assertIn("const room = interiorSpaceDrawn(sid);", self.src)
+        self.assertIn("if (!world.earthFlyActive) {\n      const v = VENUES.find((x) => x.id === sid);", self.src)
+        self.assertNotIn("items.forEach((it) => world.decorGroup.add(buildDetailedInteriorMesh(it)));", self.src)
+
+    def test_the_tag_a_piece_carries_is_shown_to_whoever_looks_at_it(self):
+        tag = self.out["tag"]
+        placed = tag["placed"]
+        self.assertEqual(placed["title"], "S Plush L-Sectional Lounge Sofa")
+        self.assertEqual(placed["name"], "Leather Reading Lounge")              # this piece's own name
+        self.assertEqual((placed["what"], placed["where"]), ("Seats four.", "Facing the room."))
+        self.assertEqual(placed["rules"], ["Stands free.", "Keep 0.9 m clear in front."])
+        self.assertEqual(placed["by"], "Atlas")
+        self.assertEqual(tag["plain"]["name"], "")                              # not named: only what it is
+        self.assertEqual(tag["quickPick"]["what"], "Seats four.")               # found by the piece it stands for
+        self.assertEqual(tag["quickPick"]["by"], "Owner")
+        self.assertEqual(tag["kindOnly"]["rules"], placed["rules"])             # a kind chosen, before it is placed
+        self.assertIsNone(tag["unknown"])
+        self.assertIsNone(tag["nothing"])
+        self.assertEqual((tag["near"], tag["tie"]), ("b", "a"))                 # the piece that was walked up to
+        self.assertIsNone(tag["tooFar"])
+        # it is shown for a piece that is tapped, for one that is walked up to, and for a kind chosen in the strip;
+        # what an agent wrote on a piece is put on the page as text, never as markup
+        self.assertIn("mesh.userData.piece = it;", self.src)
+        self.assertIn("tapForPieceTag(e.clientX, e.clientY);", self.src)
+        self.assertIn("tapForPieceTag(up.clientX, up.clientY);", self.src)
+        self.assertIn("decorKind.addEventListener('change', () => showPieceTag({ kind: decorKind.value }, true));", self.src)
+        self.assertIn("nearestPiece((world.decorSpots || []).filter((s) => s.sid === world.insideBuilding.id), cam.x, cam.z, 2.4)", self.src)
+        a = self.src.index("  function showPieceTag(it, pinned) {")
+        body = self.src[a:self.src.index("  function pieceAtPointer(", a)]
+        self.assertNotIn("innerHTML", body)
 
     def test_a_road_lies_on_the_ground_it_is_given(self):
         hill = self.out["hill"]                              # the ground rises 10 m along it

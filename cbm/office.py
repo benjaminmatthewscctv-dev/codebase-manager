@@ -1429,6 +1429,12 @@ def _load_lounge():
                             base_w["damage_map"] = raw["world"]["damage_map"]
                         if isinstance(raw["world"].get("building_upgrades"), dict):
                             base_w["building_upgrades"] = raw["world"]["building_upgrades"]
+                        # Where each building stands on its lot, and which rooms have been put right by the rules
+                        # for furnishing (`interiors.RULES_VERSION`): without these every room is gone through
+                        # again at each start, and a room the builders finished is opened again.
+                        for kept in ("venue_placements", "interior_frames", "interior_tidy"):
+                            if isinstance(raw["world"].get(kept), dict):
+                                base_w[kept] = raw["world"][kept]
                         if isinstance(raw["world"].get("geo_anchor"), dict) and raw["world"]["geo_anchor"].get("origin_lat"):
                             base_w["geo_anchor"] = raw["world"]["geo_anchor"]
                         if isinstance(raw["world"].get("parcel_claims"), dict):
@@ -4207,6 +4213,8 @@ def lounge_action(app, body, ctx):
             w = _lounge.setdefault("world", _default_world())
             int_mod.ensure_interiors_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
             meta = int_mod.get_space_meta(w, bldg_id)
+            if not meta:
+                return 404, {"error": f"There is no building '{bldg_id}' to furnish: furniture goes inside a building only."}
             ints = w.setdefault("interiors", {})
             items = ints.setdefault(bldg_id, [])
             if meta and meta["mode"] == "shared" and b.get("propose_if_shared") and not b.get("owner_override"):
@@ -4237,32 +4245,29 @@ def lounge_action(app, body, ctx):
                 return {"ok": True, "removed": len(ints[bldg_id]) < before, "building_id": bldg_id, "world": _lounge["world"]}
             raw_kind = re.sub(r"[^a-z0-9_]+", "_", str(b.get("kind") or "sofa").strip().lower()).strip("_") or "sofa"
             cat = int_mod.INTERIOR_CATALOG.get(raw_kind)
-            em = (cat["emoji"] if cat else "✨")
-            lbl = (cat["label"] if cat else raw_kind.replace("_", " ").title())
-            col = (cat["color"] if cat else "#38bdf8")
-            rec = {
-                "id": "dec-" + uuid.uuid4().hex[:8],
-                "kind": raw_kind if raw_kind in ("sofa", "desk", "plant", "tv", "lamp", "arcade", "bed", "rug") and not b.get("high_detail") else (cat["kind"] if cat else raw_kind),
-                "mesh_kind": cat["kind"] if cat else raw_kind,
-                "label": _short(b.get("label") or lbl, 44),
-                "emoji": _short(b.get("emoji") or em, 4),
-                "x": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("x") or 0.0))), 2),
-                "z": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("z") or 0.0))), 2),
-                "w": cat["w"] if cat else 1.8,
-                "d": cat["d"] if cat else 1.1,
-                "h": cat["h"] if cat else 1.0,
-                "rot_deg": round(float(b.get("rot_deg") or 0.0) % 360.0, 1),
-                "color": _safe_color(b.get("color"), col),
-                "placed_by": decorator,
-                "at": time.time(),
-            }
+            if not cat:
+                return 400, {"error": f"'{raw_kind}' is not a piece of furniture.", "kinds": sorted(int_mod.INTERIOR_CATALOG)}
+            # It goes where it was asked for if the rules for furnishing a room allow (`interiors.fit_piece`), else
+            # to the nearest place that does; if there is none, it is not placed.
+            try:
+                ask_dx, ask_dz = float(b.get("x", meta["x"])) - meta["x"], float(b.get("z", meta["z"])) - meta["z"]
+                ask_rot = float(b.get("rot_deg") or 0.0)
+            except (TypeError, ValueError):
+                return 400, {"error": "x, z and rot_deg must be numbers"}
+            rec, why = int_mod.place_piece(meta, items, raw_kind, ask_dx, ask_dz, ask_rot, placed_by=decorator)
+            if not rec:
+                return 409, {"error": f"{cat['label']} was not placed in {meta['label']}: {why}.", "why": why,
+                             "tag": int_mod.piece_tag(raw_kind), "rules": int_mod.RULES_TEXT}
+            rec.update(mesh_kind=cat["kind"], label=_short(b.get("label") or cat["label"], 44),
+                       emoji=_short(b.get("emoji") or cat["emoji"], 4), color=_safe_color(b.get("color"), cat["color"]),
+                       placed_by=decorator)
             items.append(rec)
-            del items[:-28]
         if decorator in _lounge["pets"]:
             _record_trip_stop(decorator, bldg_id, f"Decorated {bldg_id} with {rec['emoji']} {rec['label']}")
             _boost_pet(decorator, happiness=8, spark=8, xp=12)
         _save_lounge()
-        return {"ok": True, "item": rec, "building_id": bldg_id, "world": _lounge["world"]}
+        return {"ok": True, "item": rec, "tag": int_mod.piece_tag(rec.get("mesh_kind") or rec.get("kind")),
+                "building_id": bldg_id, "world": _lounge["world"]}
     if action == "world_interior_propose":
         from . import interiors as int_mod
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()

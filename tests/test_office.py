@@ -9,7 +9,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
-from cbm import office  # noqa: E402
+from cbm import interiors, office  # noqa: E402
 
 
 class _FakeDispatch:
@@ -823,22 +823,35 @@ class OfficeSnapshot(unittest.TestCase):
                 self.assertTrue(car["ok"])
                 self.assertEqual(office._lounge["pets"]["Koda"]["career"]["title"], "Police Officer")
 
-                # 6. Agents can enter & decorate any building interior (and remove decor cleanly)
-                dec = office.lounge_action(
+                # 6. Agents can furnish a building's interior (and remove a piece cleanly); furniture goes inside a
+                #    building that exists, and nowhere else
+                rooms = office._lounge["world"]["interiors"]
+                nowhere = office.lounge_action(
                     _App,
                     {"action": "world_decorate", "agent": "Atlas", "building_id": "home_north", "kind": "sofa", "x": -33.5, "z": -7.5},
                     {"actor": "local"},
                 )
+                self.assertEqual(nowhere[0], 404)
+                self.assertNotIn("home_north", rooms)
+                had = len(rooms["home_atlas"])
+                dec = office.lounge_action(
+                    _App,
+                    {"action": "world_decorate", "agent": "Atlas", "building_id": "home_atlas", "kind": "sofa", "x": -33.5, "z": -7.5},
+                    {"actor": "local"},
+                )
                 self.assertTrue(dec["ok"])
-                self.assertEqual(dec["item"]["kind"], "sofa")
-                self.assertEqual(len(office._lounge["world"]["interiors"]["home_north"]), 1)
+                self.assertEqual(dec["item"]["kind"], "sectional_sofa")
+                home = interiors.get_space_meta(office._lounge["world"], "home_atlas")
+                self.assertLess(abs(dec["item"]["x"] - home["x"]), home["w"] / 2)       # asked for out in the street: stood indoors
+                self.assertLess(abs(dec["item"]["z"] - home["z"]), home["d"] / 2)
+                self.assertEqual(len(rooms["home_atlas"]), had + 1)
                 rm = office.lounge_action(
                     _App,
-                    {"action": "world_decorate", "building_id": "home_north", "remove_id": dec["item"]["id"]},
+                    {"action": "world_decorate", "building_id": "home_atlas", "remove_id": dec["item"]["id"]},
                     {"actor": "local"},
                 )
                 self.assertTrue(rm["ok"] and rm["removed"])
-                self.assertEqual(len(office._lounge["world"]["interiors"]["home_north"]), 0)
+                self.assertEqual(len(office._lounge["world"]["interiors"]["home_atlas"]), had)
 
                 # 7. Autonomous Sims free-roam decision tick moves idle agents based on needs/career & logs decisions
                 office._lounge["pets"]["Vega"]["energy"] = 35

@@ -761,6 +761,187 @@ The Office tab's chat is the agents talking among themselves between jobs (`cbm/
 - **Less repetition.** An agent is shown what it said lately and asked not to say it again. A line that repeats
   it is retried once; one that still repeats is not kept (an answer you are waiting for always is).
 
+## The 3D world: roads, and furniture inside buildings
+
+**Roads.** Every road of a class is one width, wherever it is and whatever its map tags say, so a street does not
+step in and out along its length (`earth_stream.ROAD_SECTION_M`):
+
+| Class | Two-way | One-way |
+|---|---|---|
+| motorway, trunk, primary | 14.0 m | 10.8 m |
+| secondary, tertiary | 10.5 m | 7.6 m |
+| residential, unclassified, living street | 7.8 m | 5.0 m |
+| service | 5.6 m | 4.2 m |
+
+A road is marked with the lanes the map gives it, but never more than fit. Chunks kept from before are put right
+each time they are sent out (`with_uniform_roads`): the cars parked at the kerb move to the new kerb.
+
+Where roads meet is worked out before they are drawn (`roadJunctions` in `web/world.js`):
+
+- Pavement is never drawn over a carriageway, whichever road it belongs to and however the ground slopes.
+- A road that ends on another is closed with a patch no wider than the narrower of the two, so nothing bulges out
+  past either road. A road that ends on nothing is rounded off.
+- Painted lines stop short of a junction of three or more arms. Where one street carries on as another, they run
+  on unbroken.
+- A service road has a kerb and no pavement.
+- A road stands on the highest ground across its width (at most 0.6 m above the ground under its middle), so
+  where the ground slopes across a road no grass lies over its edge.
+- What is on a road stands on the road's top, not on the ground under it. Because a road stands above the ground
+  wherever the ground slopes across it (1.8 m in places in the town by the office), a car or a walker put at the
+  height of the ground there is seen sunk into the road. Cars, walkers, whoever you are playing, agents, visitors,
+  the camera, and the lamps, hydrants, signs and painted crossings of a street all ask `getStandHeight`, which
+  gives the top of the carriageway or the pavement that is drawn there (`roadTopIndex`, `roadTopAt`) and the
+  ground everywhere else. `CBMWorld.getWorldStats().standing` says how far the road is over the ground under
+  what is out, and how far anything is from the top it should stand on (0 when all is well).
+- One place is drawn at a time. Chunks the browser kept for another place are taken down as soon as the PC says
+  where the town is, so the roads of two towns are never drawn on one another.
+
+**A town that keeps going.** The streets run by the clock, not by how long the 3D view has been open. The rules
+are plain numbers and lists in four files of their own, loaded before the viewer (`web/world.js`) and run by the
+tests in Node: `web/world-roads.js` (lanes, junctions, the edge of the town, signals, bus stops),
+`web/world-traffic.js` (cars), `web/world-people.js` (people on foot) and `web/world-town.js` (the hour, the
+weather, sound, and sharing the town between screens). `tests/test_live_city.py`, `tests/test_viewer_traffic.py`
+and `tests/test_town_traffic.py` hold them:
+
+- Opening the view is not a starting line. Cars and people on foot are first seen already on their way, each
+  somewhere it could have got to by then, and no two openings find them in the same places.
+- Time nobody was looking (another tab, the screen off) is made up when the view comes back, up to 90 seconds'
+  worth; after longer than that the town is simply somewhere else in its day.
+- The hour is the town's own, by the sun where the town is. It says how many are out: a morning and an evening
+  rush for cars, a lunch-time and evening peak on foot, few of either at night. Cars and people set out and turn
+  in where the view cannot see them.
+- A driver sees people. A car stops short of anybody on the road in front of it (whoever you are playing, an
+  agent, a visitor, a passer-by) and waits. For somebody walking it waits as long as it takes; for somebody who
+  only stands there it waits twelve seconds and then edges past at a crawl. A car that is standing or crawling
+  knocks nobody down.
+- A car has made up its mind before it gets to a junction. For a turn it indicates on that side, slows down,
+  gives way to a car already on the road it is joining, and looks for anybody crossing that road.
+- Cars show what they are doing: brake lights when they slow or stand, an indicator while they turn, head lamps
+  and a pool of light on the road at dusk, in the dark and in the rain.
+- People walk the pavements: they keep off the carriageway, go round corners onto the next street, stop for a
+  moment now and then, wait at the kerb while a car is coming, cross when it is clear, and do not walk into a
+  car that is in their way. A person is drawn within 150 m of the view.
+- A car the view's eye is inside of is not drawn (the view from behind somebody who stands by a street is often
+  over its near lane).
+- A few flocks of birds wheel over the town by day; they roost in the dark and in the rain.
+
+**Day and night.** The town's own hour sets the light: where the sun or the moon stands, the colour of the sky, how
+bright the scene is, the stars. Street lamps and the windows of buildings are lit from dusk to dawn and under a
+dark sky. `CBMWorld.showTownAtHour(21)` shows the town at an hour of your choosing (`null` goes back to the clock).
+
+**Signals and crossings.** Where a main road meets another road at a junction of three arms or more there are
+traffic signals: 15 s green, 3 s amber, 2 s with every way red, by the clock, so every screen shows the same light.
+A car stops at the line on red, and on amber when it still can. People on foot wait at a signalled kerb for the
+traffic they would cross to be held.
+
+**The edge of the town, and turns.** Only part of the town is loaded. At the edge of it a car on a two-way road
+drives on out of sight and one drives in a little later (a street that ends inside the town is a dead end, and a
+car turns round in it). A turn is one curve from the old lane to the new, at an even pace.
+
+**More kinds of traffic.** Buses run on the main roads and call at stops (a shelter the map gives, or one made up
+on a long stretch): they pull in, stand with their doors open, indicate and pull out. Vans stop at the kerb for a
+delivery with their hazard lights going. Some cars park at the kerb when their hour is over and pull out again.
+A car behind something standing at the kerb goes round it when the lane beside is free and nothing is coming.
+Now and then a police car is on a call: its lights flash, it goes faster, and the others pull over to let it by.
+
+**Where the things of the street stand.** Nothing the town is given stands on a carriageway. Each kind of thing
+the builders, a person or a chunk worker puts up has a rule (`world_sim.PROP_RULES`): a hydrant, a lamp, a signal
+and a postbox stand at the kerb with room to walk behind them, the lamp's and the signal's arm out over the road;
+a bench, a bus shelter and a charger stand at the back of the pavement facing the street; a billboard, an arch and
+a pavilion stand further back. Each keeps a distance from the next of its kind, and the builders make only so
+many of each (six arches, not thirty). A thing asked for on a road, in a building or in water goes to the nearest
+proper place (`spawn_city_prop`, `settle_prop`); a gantry, which spans a road, is left alone. Every wave the
+builders also put right what stands wrongly (`tidy_city_props`): what they left on a ring round the anchor before
+there were rules is stood at the nearest street place, and what no place is found for after three tries goes.
+The viewer turns every prop the way it was stood and makes it solid over what is drawn, not over a 1.6 m square.
+`getWorldStats().meshes` counts what there is to draw by where it comes from.
+
+**Drawing less.** A frame costs most in how many separate things it draws. A building the builders put up was some forty boxes, a street prop three to twelve, a piece of furniture about seven, each drawn by itself. Now each is merged into at most three shapes that keep their colours corner by corner (`bakeGroup` in `web/world.js`): what is plainly lit, what glows, what is glass. A textured part (a wooden floor) and a lamp that flashes stay as they were. The street props of one 160 m square of town share those three shapes, and a prop that has not changed is not built again when another is added. A room's furniture is drawn only when the eye or whoever is played is within 28 m of its walls; a tap on a piece still shows its tag. Measured in one view of the live town (9 cells, a desktop browser): 11,624 meshes became 5,277; at street level 1,707 draw calls became 1,007 and a frame's work 44 ms became 22 ms; looking down from 150 m, 3,469 became 1,563 and 61 ms became 36 ms. `?apart=1` in the address draws everything piece by piece as before, to compare; `CBMWorld.getWorldStats()` gives `drawn`, `meshes`, `roomsDrawn` and `propsDrawn`. The map's own town and the traffic were what was left, and are merged too. The buildings of each quarter of a map cell are one set of shapes: the plain parts as above, the pictured fronts that share a picture as one mesh that keeps its picture (`mergeTextured`), the outlines as one set of lines (`mergeEdges`). Every car of a kind is drawn from the same few shapes (`drawCarsTogether`): a car is still its own group, moved, hidden, lit and dented as before, but its parts are copied each frame into one instanced mesh a part, and a car out of view or far off is left out. The town went from 4,188 meshes to about 530 and the traffic from about 300 to a few; the same views now take 340 to 360 draw calls at street level and 570 to 590 from 150 m (about 9 to 14 ms of work a frame). `tests/test_drawing_less.py` runs the merging in Node with the page's three.js.
+
+**Dressing the streets.** With drawing that cheap there is room for the small things that make a street look lived in, and they are made where the map is made (`cbm/dressing.py`). The Colab world-pack builder (`cbm/world_pack.py`, pack version 6) gives every 320 m cell its dressing as it builds the cell; the manager makes it by the same function for a chunk that has none, so a pack built before this still gets it, as does the made-up grid. A cell gets up to 360 things on the ground and 140 on its roofs: a street-name sign and bollards at a corner, bins, planters, benches, young trees in tubs, bicycle racks and paper boxes along the kerb, a meter where cars are parked, tables with a parasol and a board before a shop that has the room, a letter box at each house, wheelie bins, benches and tables in a park, covers and drains in the road, and vents, air conditioning, hatches, dishes and solar panels on the flat roofs. The rules: nothing stands on a carriageway (a cover or a drain lies flat in its own road and not in a junction); a kerb thing stands on the pavement, at its own distance from the kerb, turned to the street; nothing is in a building, in water, on a crossing, or within about a metre of a lamp, a tree, a hydrant or another thing; nothing lines a motorway, a bridge or a service road; a roof thing is inside the outline of a flat roof; and when a cell has too many, the least important (drains, covers) go first. What stands up and is seen is most of it: along a road a drain comes every 48 m and a cover every 96 m, about a sixth of a cell's things together (in the first mix they were more than a third). As a chunk is sent the list is checked again against the roads and buildings it is sent with (`settle_dressing`), and a roof thing is given the height of its roof. It travels as `dressing: {v, kinds, at: [[kind, x, z, turn]], roof: [[kind, x, z, turn, y]]}`, 4 to 9 KB a cell before compression, and takes about 10 ms a cell to make. The viewer draws it as one shape for each quarter of a cell and one for that quarter's roofs (`dressMesh` in `web/world.js`), made when the eye or whoever is played first comes within 130 m (420 m for the roofs) and given back at twice that; a thing where a builder has since put a building or a prop is left out. In the live town that is 2,725 things over nine cells, about 1,000 of them drawn, for about 20 more draw calls and 28,000 triangles than without (`?dressing=0` leaves it out, to compare; `getWorldStats().dressing` counts it). A pack built at version 5 keeps working; build it again to have its dressing made in Colab and not by the manager. `tests/test_dressing.py` holds the rules.
+
+**People with somewhere to go.** A person passing a shop or another door may go in and come out a while later,
+sit on a bench, or wait at a bus stop, get on the bus that calls there and get off at a stop further on. Some walk
+in pairs.
+
+**Weather.** In the rain cars go a fifth slower and leave more room, fewer people are out and those who are hurry,
+nobody sits on a bench, and most put up an umbrella.
+
+**Sound.** Engines and tyres of the cars near the view, footfalls, birds by day, rain, a siren, and one blast of
+the horn from a car kept waiting five seconds. All of it is made in the browser (there are no sound files). A
+browser lets a page make sound only after it has been clicked or tapped, so it starts at the first touch. The
+🔊 button under 3D World Controls switches it off; the choice is kept in that browser.
+
+**One town for every screen.** Each open 3D view works the town out for itself, and where a car turns or how long
+a bus stands are dice, so two screens used to show two towns. Now the view that has been open longest leads: every
+two seconds it tells the manager where its cars and people are (`POST /api/world-hub/town`), and the other views
+put theirs there and work out the time in between by the same rules. The manager only passes it on, from memory,
+and takes only rows of numbers and names. What a view hears is up to two seconds old, so it holds it against where
+its own car was at that moment, not where it is now, and makes up the difference smoothly. In the tests a
+following view has 94% of the cars and 84% of the people within 4 m of where the leading view has them at the
+moment it has gone longest without hearing; left alone, 4%. A car the leading view has and a following
+view has lost (a chunk that went and came back takes the cars on it) is named to it, eight at a time, and made
+again the car it was. A frame that comes late (a slow phone, a tab at the back) is made up to the moment, so a
+screen that draws slowly does not fall behind one that draws fast. A view agrees only about roads it has loaded, and
+somebody in the middle of a crossing is left to finish it. A new manager must be running for this (the route is
+in `cbm/world_hub.py`).
+
+**What it costs to draw.** A car was about 25 separate pieces, each drawn by itself every frame. It is now 8: one
+shape for all its paint, one each for glass, dark parts and bright metal, the lamps and the indicators, made once
+for each kind of vehicle. With nine squares of town loaded and about 95 cars, the view went from about 3,100 draws
+a frame to about 2,200. `CBMWorld.getWorldStats().drawn` gives the count and the time a frame takes.
+
+`CBMWorld.getWorldStats().city` says what is going on in numbers (the hour, how many are out, waiting, braking,
+indicating, crossing, at a red light, on a curve, away from the town, at bus stops, inside, sitting, on a bus,
+what the sound is made of, whether this view leads or follows, and how much time was made up).
+
+**Furniture.** Furniture stands inside a building and nowhere else. Every way a piece gets into a room goes through
+one check (`interiors.fit_piece`): a builder fitting a building out, an agent in its own home, a proposal the agents
+voted for, and you placing a piece in the world. The rules:
+
+1. The whole piece stands inside the walls. A building that does not exist takes nothing.
+2. A piece is square with the room (quarter turns).
+3. A bookcase, a board, a sign, a rack, a tank, an arcade machine and a bed stand with their back to a wall, facing in.
+4. A lamp and a plant stand at the edge of the room, not out in the middle of the floor.
+5. The doorway and the floor just inside it stay clear (a rug may lie there).
+6. There is 0.6 m to walk between pieces. The floor in front of a piece that is used from its front (a desk, a
+   bench, a shelf, a bar, a sofa) is kept clear as far as its tag says, and the piece never faces straight into a wall.
+7. Furniture covers at most 42% of the floor; a room has at most two rugs and 28 pieces.
+8. Each piece is stood by its own tag (below).
+
+**The tag on every piece.** Every kind of piece carries a tag (`interiors.PIECE_TAGS`). It says three things: what
+the piece is for, where it is usually put, and the rules of its own that it is stood by. The rules are read from the
+tag, so what a tag says and where the piece may stand cannot differ. A tag sets:
+
+- how the piece stands: back against a wall, at the edge of the room, flat on the floor (a rug, with 0.3 m of bare
+  floor to every wall), or free on the floor;
+- how much floor is kept clear in front of it (0.6 to 1 m) and all round it (0.8 m round a table);
+- which kinds of room it belongs in (a bed only in a home, a server rack not in a café or a gym), and where it is usual;
+- how many of it one room takes (one hologram table, one bed, eight racks...).
+
+Where the tag is seen:
+
+- **Agents.** The catalogue an agent chooses from has the tag on every entry. An agent picks a piece up before it
+  places it: `POST /api/world-hub/interior` with `{"space_id": ..., "pick_up": {"kind": ...}}`, or `{"id": "dec-..."}`
+  for a piece already in a room, answers with the tag and with `here`, the place the piece would stand in that room
+  or why it has none. `add_items` puts a new piece down and `move_items` moves one; the answer gives the tag of every
+  piece added, moved or refused. A proposal for a shared room none of whose pieces has a place is not put to a vote.
+- **The agents of this PC.** They propose a piece for a shared room only where its tag says it suits, where the room
+  has none of it, and where the tag gives it a place; they vote for a proposal only when what it adds has a place. A
+  shared room that had been filled with one kind over and over loses the surplus and gets its own furniture back.
+- **Anyone looking at the world.** Tap or click a piece, or walk up to one inside a building, and its tag is shown in
+  a card. Choosing a kind in the furnishing strip (or its 🏷️ button) shows the tag before the piece is placed.
+
+A piece that breaks a rule is moved to the nearest place that keeps them. If there is none it is not placed, and the
+answer says why. A layout written for a room is written with the door at the bottom and is turned to wherever the
+door of the building really is, so the "back wall" is always the one facing the door.
+
+Rooms furnished before these rules are put right once, and again whenever the door or the size of their building
+changes. The 3D view draws a piece from its place in the room, in the building as it stands in the view; a room whose
+building is not in the view is not drawn, so nothing is left standing in a street. A piece is drawn on the floor
+space the catalogue gives it (`tests/test_furniture_drawn.py` draws every kind with the viewer's own code and
+measures it); the chair of a desk and the chairs of a table stand in the space kept clear for whoever uses them.
+
 ## The persona
 
 `cbm/persona.py` gives the dispatcher a character to talk as, and it is built like BiMo's brain so that what it
@@ -964,7 +1145,8 @@ started); revoking the device in Dispatcher → Settings ends it.
 - `cbm/persona.py`: the dispatcher's character, its memory of you, reply ratings and the pack for BiMo.
 - `cbm/studio.py`: studio proxy. `cbm/server.py`: web server; feature modules plug in (see its docstring).
 - `web/`: `app.js` (shell and map), `glob.js` (the globs), one script and stylesheet per tab, and `talk.js`
-  (microphone capture and speech playback for the dispatcher).
+  (microphone capture and speech playback for the dispatcher). The 3D world is `world.js` (the viewer) with its rules in
+  `world-roads.js`, `world-traffic.js`, `world-people.js` and `world-town.js`, loaded before it.
 - `config.json`: roots, containers (folders whose children are projects), ignored projects, remote access.
 - `data/`: generated index, notes, dispatcher tasks, audit log, `talk/` (voice recordings, what was
   learned, bundles) and `persona/` (the character, what it knows about you, the conversation log, packs).

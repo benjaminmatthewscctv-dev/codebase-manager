@@ -1340,7 +1340,18 @@ def _building_architecture_details(biome, bzone, height_m, is_house, seed_val):
 #  * land is one of LAND_KINDS: an outline the viewer colours. A wood is planted and a car park gets cars,
 #    by the manager, in the same way for both.
 ROAD_LANE_M = 3.4
-ROAD_CLASS_WIDTH_M = {"motorway": 14.0, "trunk": 14.0, "primary": 14.0, "secondary": 10.5, "tertiary": 10.5}
+# One cross-section for each class of road: metres of carriageway (two-way, one-way). Every road of a class is this
+# wide wherever it is and whatever its `lanes` and `width` tags say, so that a street does not step in and out from
+# one stretch to the next and two chunks never draw the same street at two widths.
+ROAD_SECTION_M = {
+    "motorway": (14.0, 10.8), "trunk": (14.0, 10.8), "primary": (14.0, 10.8),
+    "secondary": (10.5, 7.6), "tertiary": (10.5, 7.6),
+    "unclassified": (7.8, 5.0), "residential": (7.8, 5.0), "living_street": (7.8, 5.0),
+    "service": (5.6, 4.2),
+}
+ROAD_SECTION_OTHER_M = (7.8, 5.0)
+ROAD_MARKED_LANE_M = 3.0    # no lane is marked narrower than this: a road has at most width / this many lanes
+ROAD_CLASS_WIDTH_M = {kind: two_way for kind, (two_way, _one) in ROAD_SECTION_M.items()}
 LIVE_ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                      "living_street", "service")
 # what one chunk may hold (the pack builder keeps the same numbers for one cell: `world_pack.DEFAULT_LIMITS`)
@@ -1377,12 +1388,106 @@ WOOD_TREE_STEP_M = 15.0     # a wood is planted about this far apart
 LOT_STALL_M = (2.7, 5.4)    # a stall of a car park: across, along
 
 
+def road_section_m(highway, oneway=0):
+    """How wide the carriageway of a road of this class is, in metres (see ROAD_SECTION_M)."""
+    base = str(highway or "residential")
+    base = base[:-5] if base.endswith("_link") else base
+    two_way, one_way = ROAD_SECTION_M.get(base, ROAD_SECTION_OTHER_M)
+    return one_way if oneway else two_way
+
+
+def road_lanes_that_fit(lanes, width_m):
+    """The lanes a road is marked with: what the map says, but never more than fit across it."""
+    return max(1, min(int(lanes), int(float(width_m) // ROAD_MARKED_LANE_M)))
+
+
+def _road_oneway(rd):
+    """1 or -1 for a one-way road (a motorway carriageway with nothing said is one-way), else 0."""
+    said = rd.get("oneway")
+    if said is None:
+        return 1 if str(rd.get("highway") or "").replace("_link", "") == "motorway" else 0
+    try:
+        return 1 if int(said) > 0 else (-1 if int(said) < 0 else 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _near_road(x, z, roads, reach_m):
+    """The road nearest a point -> (index, metres to the right of its middle, (px, pz) on its middle, (nx, nz)
+    pointing to the right of the way it runs), or None when no road is within `reach_m` of its edge."""
+    best = None
+    for i, rd in enumerate(roads):
+        pts = rd.get("points") or []
+        half = float(rd.get("width_m") or 9.0) * 0.5
+        for k in range(len(pts) - 1):
+            x0, z0 = pts[k]
+            x1, z1 = pts[k + 1]
+            dx, dz = x1 - x0, z1 - z0
+            seg = dx * dx + dz * dz
+            if seg < 1e-6:
+                continue
+            t = max(0.0, min(1.0, ((x - x0) * dx + (z - z0) * dz) / seg))
+            px, pz = x0 + dx * t, z0 + dz * t
+            dist = math.hypot(x - px, z - pz)
+            if dist > half + reach_m or (best and dist >= best[0]):
+                continue
+            ln = math.sqrt(seg)
+            nx, nz = -dz / ln, dx / ln
+            best = (dist, i, (x - px) * nx + (z - pz) * nz, (px, pz), (nx, nz))
+    return best[1:] if best else None
+
+
+def with_uniform_roads(geom):
+    """A chunk's data with every road at the width of its class (`road_section_m`) and marked with no more lanes
+    than fit. Data kept from before the widths were made uniform is put right here, each time it is served: the
+    cars parked at the kerb move to the new kerb and a crossing is as wide as its road now is. Nothing is changed
+    in place; data that is already uniform comes back as it is."""
+    if not isinstance(geom, dict):
+        return geom
+    was = geom.get("roads") or []
+    roads, changed = [], False
+    for rd in was:
+        width = road_section_m(rd.get("highway"), _road_oneway(rd))
+        new = rd
+        try:
+            lanes = int(rd.get("lanes") or 0)
+        except (TypeError, ValueError):
+            lanes = 0
+        fit = road_lanes_that_fit(lanes, width) if lanes else 0
+        if abs(float(rd.get("width_m") or 0.0) - width) > 0.01 or fit != lanes:
+            new = {**rd, "width_m": width}
+            if lanes:
+                new["lanes"] = fit
+            changed = True
+        roads.append(new)
+    if not changed:
+        return geom
+    out = {**geom, "roads": roads}
+    cars = []
+    for car in (geom.get("parked_cars") or []):
+        hit = _near_road(float(car.get("x") or 0.0), float(car.get("z") or 0.0), was, 0.6) if str(car.get("id") or "").startswith("pcar-") else None
+        if hit:
+            i, side, (px, pz), (nx, nz) = hit
+            off = max(1.6, float(roads[i]["width_m"]) * 0.5 - 1.15) * (1.0 if side >= 0 else -1.0)
+            car = {**car, "x": round(px + nx * off, 2), "z": round(pz + nz * off, 2)}
+        cars.append(car)
+    if cars:
+        out["parked_cars"] = cars
+    walks = []
+    for cw in (geom.get("crosswalks") or []):
+        hit = _near_road(float(cw.get("x") or 0.0), float(cw.get("z") or 0.0), was, 0.6)
+        walks.append({**cw, "width_m": round(float(roads[hit[0]]["width_m"]) * 0.92, 2)} if hit else cw)
+    if walks:
+        out["crosswalks"] = walks
+    return out
+
+
 def road_details(tags, highway):
-    """What a road keeps from its tags: {"width_m"} and, only where the map says so, "lanes", "oneway" (1 the way
-    its points run, -1 against them), "maxspeed_mps", "bridge", "tunnel"."""
+    """What a road keeps from its tags: {"width_m"} (the width of its class: `road_section_m`) and, only where the
+    map says so, "lanes" (no more than fit), "oneway" (1 the way its points run, -1 against them), "maxspeed_mps",
+    "bridge", "tunnel"."""
     tags = tags or {}
     base = highway[:-5] if str(highway).endswith("_link") else str(highway)
-    out = {"width_m": ROAD_CLASS_WIDTH_M.get(base, 7.8)}
     try:
         lanes = int(float(str(tags.get("lanes") or "").split(";")[0]))
     except ValueError:
@@ -1391,15 +1496,9 @@ def road_details(tags, highway):
     oneway = 1 if one in ("yes", "true", "1") else (-1 if one in ("-1", "reverse") else 0)
     if not oneway and one != "no" and (base == "motorway" or tags.get("junction") in ("roundabout", "circular")):
         oneway = 1                                              # a motorway carriageway and a roundabout run one way
+    out = {"width_m": road_section_m(base, oneway)}
     if 1 <= lanes <= 10:
-        out["lanes"] = lanes
-        out["width_m"] = round(max(4.2 if oneway else 5.6, lanes * ROAD_LANE_M + 1.2), 1)
-    try:
-        width = float(str(tags.get("width") or "").split()[0])
-        if 3.0 <= width <= 45.0:
-            out["width_m"] = round(width, 1)
-    except (ValueError, IndexError):
-        pass
+        out["lanes"] = road_lanes_that_fit(lanes, out["width_m"])
     if oneway:
         out["oneway"] = oneway
     limit = str(tags.get("maxspeed") or "").lower().strip()
@@ -1921,7 +2020,7 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
             "id": f"prd-ns-{int(ax)}_{int(cz)}",
             "name": ("Shenandoah Ave" if ai == 0 else "Coral Way") if in_res else ("Brickell Ave" if ai == 0 else "Biscayne Blvd"),
             "highway": "residential" if in_res else "primary",
-            "width_m": 8.4 if in_res else 11.5,
+            "width_m": road_section_m("residential" if in_res else "primary"),
             "points": [[ax, round(cz - 160.0, 1)], [ax, round(cz + 160.0, 1)]],
         })
     st_names_biz = ("NE 2nd St", "Financial Plaza St", "Brickell Promenade", "Bayfront Dr")
@@ -1931,7 +2030,7 @@ def _procedural_us_3d_chunk(cx, cz, origin_lat, origin_lon):
             "id": f"prd-ew-{int(cx)}_{int(sz)}",
             "name": st_names_res[si % 4] if is_res_sector else st_names_biz[si % 4],
             "highway": "residential" if is_res_sector else ("secondary" if si in (1, 2) else "tertiary"),
-            "width_m": 7.8 if is_res_sector else 9.8,
+            "width_m": road_section_m("residential" if is_res_sector else "secondary"),
             "points": [[round(cx - 160.0, 1), sz], [round(cx + 160.0, 1), sz]],
         })
 
@@ -2168,6 +2267,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                 b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), float(b.get("height_m") or 12), bool(b.get("is_house")), bi_idx)
     if pack_ground and geom_data is not pack_cell:
         geom_data = {**geom_data, "elevation": pack_ground}
+    geom_data = with_uniform_roads(geom_data)                   # every road the width of its class, whatever was kept
 
     with _lock:
         enr = _enrichments["chunks"].get(chunk_key) or {}
@@ -2214,6 +2314,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                 if snapped.get("adopted_osm_id"):
                     adopted_osm_ids.add(snapped["adopted_osm_id"])
                 venue_placements[vid] = snapped
+                # kept, so that what is inside the building (its furniture) is worked out for where it stands
+                world.setdefault("venue_placements", {})[vid] = {"x": snapped["x"], "z": snapped["z"], "door": snapped.get("door") or vmeta.get("door") or "south"}
 
     for cb in (world.get("buildings") or []):
         bx, bz = float(cb.get("x") or 0.0), float(cb.get("z") or 0.0)
@@ -2245,6 +2347,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
             if snapped_hm.get("adopted_osm_id"):
                 adopted_osm_ids.add(snapped_hm["adopted_osm_id"])
             chunk_real_homes.append({**hm, "x": snapped_hm["x"], "z": snapped_hm["z"], "door": snapped_hm["door"]})
+            if hm.get("space_id"):
+                world.setdefault("venue_placements", {})[str(hm["space_id"])] = {"x": snapped_hm["x"], "z": snapped_hm["z"], "door": snapped_hm["door"]}
 
     pre_elev = geom_data.get("elevation") if isinstance(geom_data.get("elevation"), dict) and geom_data["elevation"].get("heights") else None
     if pre_elev:
@@ -2335,6 +2439,20 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     if made_up_water:
         out_buildings = [b for b in out_buildings if not _box_in_made_up_water(b, made_up_water)]
 
+    # The dressing of its streets (`cbm/dressing.py`): what a pack brought, or made here for a chunk that has none.
+    from . import dressing as street_dress
+    half_m = CHUNK_SIZE_M / 2.0
+    dress = geom_data.get("dressing")
+    if not (isinstance(dress, dict) and dress.get("v") == street_dress.DRESSING_VERSION) and mode_tag != "fast":
+        dress = street_dress.street_dressing(
+            roads_list, out_buildings, zones=zones_out, waterways=waterways_out, world_objects=list(wobjs_out) + list(extra_props),
+            flora=flora_out, parked_cars=parked_out, crosswalks=geom_data.get("crosswalks") or [],
+            seed=abs(ix_i * 31 + iz_i * 17), box=(cx - half_m, cz - half_m, cx + half_m, cz + half_m), wet=wet)
+    dress = street_dress.settle_dressing(
+        dress if mode_tag != "fast" else None, roads_list, out_buildings, wet=wet,
+        taken_boxes=[(float(o.get("x") or 0.0), float(o.get("z") or 0.0), float(o.get("w") or 12.0) * 0.5, float(o.get("d") or 10.0) * 0.5)
+                     for o in occupied_lots])
+
     tiles = aerial_tiles_for_box(cx, cz, olat, olon, span_m=CHUNK_SIZE_M, zoom=AERIAL_ZOOM)
     payload = {
         "ok": True,
@@ -2360,6 +2478,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "guardrails": geom_data.get("guardrails") or [],
         "crosswalks": geom_data.get("crosswalks") or [],
         "parked_cars": parked_out,
+        "dressing": dress,
         "traffic_lanes": geom_data.get("traffic_lanes") or [],
         "real_homes": chunk_real_homes,
         "venue_placements": venue_placements,
@@ -2512,7 +2631,10 @@ def enrich_chunk(world, chunk_key, agent_name, handle, building_overrides=None, 
                         built_by=agent_name, label=str(obj.get("label") or ""),
                         width_m=obj.get("width_m"), depth_m=obj.get("depth_m"), height_m=obj.get("height_m"),
                         owner_handle=handle, real_world_ref=f"chunk:{ck}",
+                        settle="street" if obj["kind"] in world_sim.PROP_RULES else "clear",
                     )
+                    if not prop:                                # no clear place by a street for it
+                        continue
                     rec["street_objects"].append(prop)
                     added_objs += 1
             del rec["street_objects"][:-60]

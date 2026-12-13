@@ -8,7 +8,9 @@
 - An agent that says again what it has said is told so once, and a line that still repeats is not kept.
 - An idea can be put to the Owner, who says yes (it becomes a Dispatcher task) or no.
 """
+import contextlib
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -28,6 +30,23 @@ PHONE = {"actor": "device:phone", "route": "tailscale", "remote": True}
 def _line(who="Koda", to="Office", text="Who wants tacos?", **extra):
     return {"id": "msg-" + str(time.time_ns()), "at": time.time(), "from": who, "to": to,
             "executor": "lounge", "kind": "lounge", "text": text, "task_id": None, **extra}
+
+
+@contextlib.contextmanager
+def _no_waiting():
+    """The waits of the thread that is under test are skipped, and listed. `time.sleep` is one function for the
+    whole run, so putting a stand-in there puts it under every other thread too: one that an earlier test left
+    looking at something now and then would spin on it, and be counted. Those sleep as they always did."""
+    me, real, naps = threading.get_ident(), time.sleep, []
+
+    def nap(seconds):
+        if threading.get_ident() == me:
+            naps.append(seconds)
+        else:
+            real(seconds)
+
+    with mock.patch.object(office.time, "sleep", nap):
+        yield naps
 
 
 class _Office(unittest.TestCase):
@@ -232,17 +251,17 @@ class TheOwnerSpeaksToOneAgent(_Office):
             calls.append(kw)
             return {"ok": False, "reason": "busy"} if len(calls) < 3 else real(app, **kw)
 
-        with mock.patch.object(office, "step_lounge", step), mock.patch.object(office.time, "sleep") as nap:
+        with mock.patch.object(office, "step_lounge", step), _no_waiting() as naps:
             out = office._answer_owner(_App, row)
         self.assertTrue(out["ok"])
         self.assertEqual(len(calls), 3)
-        self.assertEqual(nap.call_count, 2)
+        self.assertEqual(naps.count(office.OWNER_REPLY_WAIT_S), 2)     # its waits for the turn, not one for a file
         self.assertEqual(out["message"]["reply_to"], row["id"])
 
     def test_a_model_that_says_nothing_is_asked_once_more_and_then_left(self):
         row = office._owner_says(_App, PHONE, "Hello?", reply=False)
         self.llm = lambda *a, **kw: None
-        with mock.patch.object(office.time, "sleep"):
+        with _no_waiting():
             out = office._answer_owner(_App, row)
         self.assertEqual(out["reason"], "no_reply")
         self.assertEqual(len(self.seen), 2)

@@ -98,14 +98,23 @@ class file_lock:
 
     def __enter__(self):
         config.DATA.mkdir(parents=True, exist_ok=True)
-        deadline = time.time() + self.timeout
+        deadline, denied = time.time() + self.timeout, 0
         while True:
             try:
                 fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 os.write(fd, str(os.getpid()).encode())
                 os.close(fd)
                 return self
+            except PermissionError:
+                # Windows, for a moment after the holder deleted the lock file while another process still had it
+                # open (to read who holds it): the name cannot be made again until that one lets go. A folder that
+                # really cannot be written to says the same and goes on saying it.
+                denied += 1
+                if denied > 50:
+                    raise
+                time.sleep(0.02)
             except FileExistsError:
+                denied = 0
                 try:
                     # The holder was killed (its PID is gone), or the lock is simply too old.
                     if not _pid_alive(self.path.read_text().strip())                             or time.time() - self.path.stat().st_mtime > self.stale:
@@ -118,10 +127,14 @@ class file_lock:
                 time.sleep(0.1)
 
     def __exit__(self, *exc):
-        try:
-            self.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for _ in range(20):     # on Windows a process that waits for the lock can briefly hold the file open: a
+            try:                # lock left behind then would hold everyone, its owner too, until it is `stale`
+                self.path.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                time.sleep(0.02)
+            except OSError:
+                return
 
 
 def _child_dirs(path, extra):
