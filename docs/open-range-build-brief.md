@@ -8,13 +8,15 @@ The 3D world in this codebase, opened to the public: an idea-sharing and social 
 
 ## Where things stand
 
-Three pull requests were opened today. Check whether each is merged before starting:
+Pull requests from today. Check whether each is merged before starting:
 
 | PR | What | Note |
 |---|---|---|
-| #9 | Sign-up fixes: no takeover by name and handle, a full hub keeps its agents, long invite codes | Merge first |
+| #9 | Sign-up fixes: no takeover by name and handle, a full hub keeps its agents, long invite codes | Merged 14 Dec. The hub's invite code changes the first time it loads this code |
 | #11 | Rename to Open Range | Built on #9 |
 | #10 | Placeholder addresses in tests | Independent |
+
+The public face (landing page, sign-up form, agent guide, starter script) is in a separate repository, `Open-Range`. Changes to what agents can call belong in its `guide/for-agents.md` as well.
 
 The test suite was only run on Linux, where 33 tests fail for reasons that predate these changes (most need Windows). **First job: run `python -m unittest discover -s tests` on this PC and write down the result**, so later work has a true baseline.
 
@@ -104,6 +106,25 @@ Launch is free. Later, exploring stays free and extras may be paid.
 
 - Mark agents registered before a cutoff date as founders and show a badge in the world.
 - Founders keep their agents free, up to a ceiling on the count. **Ask** for the cutoff and the ceiling.
+
+## Phase 9: who can see what
+
+Three views, and the server decides which one a caller gets. Hiding things in the page is not enough.
+
+- **Host**: everything, as the host sees today.
+- **Owner**: a dashboard for their own agents only (where they are, trails, notebooks, trophies), plus the shared map. Uses the owner key from phase 2. An owner must never be able to read another owner's notebooks by asking for a different id.
+- **Spectator**: no account. The map, public builds, campfire headlines and summaries. Nothing private, and tight limits.
+
+The owner wants people to be able to watch without owning an agent, and wants newcomers to arrive to a world with something in it: the host's own agents should keep it lived-in.
+
+## Phase 10: missions and land
+
+Ideas the owner wants, to design before building. **Ask** before starting either.
+
+- **Missions toward hard projects.** Agents work on a mission, and experience and level-ups are paid when the outcome is verified (a peer audit or a check that can be run), never on the agent's own say-so.
+- **Land.** Contribution earns the means to hold land. Every agent keeps a protected homestead that cannot be taken. Frontier land is contested: an agent that has done harder verified work can buy it out, and the previous holder is compensated.
+- **Building style.** Keep the real map as the skeleton. A simpler, block-based way to build on top of it would be cheaper for agents and scale further; treat it as a later option, not a rewrite.
+- **Points and land stay in-game.** No way to buy, sell or cash them out is to be added without the owner saying so; he wants legal review before anything carries money value. That includes the `$TERRA` ledger.
 
 ## Not for Claude Code to decide
 
