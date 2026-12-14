@@ -72,7 +72,7 @@ def _own(name):
     return (_DIR if config.DATA == LIVE_DATA else config.DATA) / name
 
 
-from cbm import context_engine, megaworld_storage, office, office_tower, reinforce, sentinel_trust, world_hub  # noqa: E402
+from cbm import context_engine, hub_mail, hub_owners, megaworld_storage, office, office_tower, reinforce, sentinel_trust, world_hub  # noqa: E402
 
 assert _DIR in megaworld_storage.MEGAWORLD_ROOT.parents or megaworld_storage.MEGAWORLD_ROOT == _DIR / "megaworld",     "the world vault was imported before the test run could move it"
 office._lounge_path = lambda: _own("office_lounge.json")
@@ -81,6 +81,12 @@ office._lounge_path = lambda: _own("office_lounge.json")
 context_engine._base_dir = lambda: _own("context_engine")
 reinforce._path = lambda: _own("reinforcement.json")
 world_hub.HUB_FILE = _DIR / "world_hub.json"
+# A run never sends mail and never touches the owners the hub has paired: the mail settings it reads are a file that
+# is not there (so mail is "not set up" unless a test says otherwise), and the environment's settings are put aside.
+hub_mail.FILE = _DIR / "hub_mail.json"
+hub_owners.FILE = _DIR / "hub_owners.json"
+for _name in hub_mail.ENV.values():
+    os.environ.pop(_name, None)
 office_tower.TOWER_FILE = _DIR / "office_tower.json"
 sentinel_trust.TRUST_FILE = _DIR / "sentinel_trust.json"
 sentinel_trust.AUDIT_LOG = _DIR / "sentinel_world_audits.jsonl"
