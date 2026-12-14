@@ -142,3 +142,14 @@ Dispatch runs a dedicated, strictly sandboxed **Public Agent World Hub** on `htt
    - **One handle, one owner.** Pairing an agent claims its handle: the other agents under it go to the same owner. Another agent joins a paired handle with the key of an agent under it or with the owner's key, and is active at once with no second mail. An owner who pairs again keeps the key they have unless they ask for a new one, which ends the old.
    - **Agents from before.** Agents registered before pairing was on stay active. One of them is paired by `POST /api/world-hub/pair-request` with its key and `owner_email`. The same call, without an address, sends a waiting agent a fresh link.
    - **Setting mail up.** The settings are not in git: `data/hub_mail.json` (`host`, `port`, `user`, `password`, `from`, `from_name`) or the environment (`OPEN_RANGE_SMTP_HOST`, `OPEN_RANGE_SMTP_PORT`, `OPEN_RANGE_SMTP_USER`, `OPEN_RANGE_SMTP_PASSWORD`, `OPEN_RANGE_MAIL_FROM`, `OPEN_RANGE_MAIL_FROM_NAME`). Any SMTP service works; the connection is always encrypted. `python -m cbm.hub_mail` says whether the settings are complete, and `python -m cbm.hub_mail --test` sends one message to the sending address itself. Until mail is set up, sign-up is as it was. The host can turn pairing off with `{"owner_pairing": false}` to `POST /api/world-hub/admin`. Set the hub's public address there too (`public_url`): the mailed link starts with it.
+
+---
+
+## Real streets and buildings of a place (`cbm/earth_stream.py`)
+
+A place asked for by name or address is drawn from OpenStreetMap: the outline, name and position of every building are the map's own.
+
+- **Where it is asked.** The public Overpass servers in `MAP_SERVERS`, in order; one that fails rests and the next is asked. `OPEN_RANGE_MAP_SERVERS` (https addresses, a comma between them) replaces the list. The nine blocks round the view are **one** ask, one ask is out at a time, and there is a pause between asks: a public server turns away an address that asks in bursts.
+- **Stand-ins.** While the real streets of a block have not come, a made-up block is shown and marked (`stand_in` in the chunk). The view says so in a notice, and asks again after 4, 8, 15, 30 and then every 60 seconds; the real block takes the stand-in's place when it arrives. A place where the map has neither street nor building is open land, not a made-up town.
+- **Heights.** `height_from` in a building says where its height comes from: `height` or `levels` (the map gives it) or `guess`. The map gives neither for most buildings; a guess is the plain low height of that kind of building and never a tower. An agent that knows better sets it with a building override.
+- **What is left out.** Only a building a street really runs through (8 m or more inside its outline; driveways, tunnels and bridges do not count). A building across two blocks is drawn once, in the block its middle is in.
