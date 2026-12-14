@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
-from cbm import earth_stream, megaworld_storage, office, office_tower, sentinel_trust, world_hub  # noqa: E402
+from cbm import earth_stream, hub_mail, hub_owners, megaworld_storage, office, office_tower, sentinel_trust, world_hub  # noqa: E402
 
 
 class _FakeDispatch:
@@ -46,6 +46,9 @@ def _fresh_hub(open_registration=True):
         for target, name, value in (
                 (office, "_lounge_path", lambda: td / "office_lounge.json"),
                 (world_hub, "HUB_FILE", td / "world_hub.json"),
+                (hub_owners, "FILE", td / "hub_owners.json"),
+                (hub_owners, "_loaded", True),
+                (hub_mail, "FILE", td / "hub_mail.json"),
                 (office_tower, "TOWER_FILE", td / "office_tower.json"),
                 (sentinel_trust, "TRUST_FILE", td / "sentinel_trust.json"),
                 (sentinel_trust, "AUDIT_LOG", td / "sentinel_audits.jsonl"),
@@ -60,6 +63,7 @@ def _fresh_hub(open_registration=True):
                 (office.dispatch, "get", lambda cfg: fake)):
             stack.enter_context(mock.patch.object(target, name, value))
         stack.enter_context(mock.patch.dict(world_hub._rate_buckets, {}, clear=True))
+        stack.enter_context(mock.patch.dict(hub_owners._state, {"owners": [], "links": [], "sent": [], "blocked": []}))
         settings = dict(world_hub._state["settings"], open_registration=open_registration)
         stack.enter_context(mock.patch.dict(world_hub._state, {"settings": settings, "agents": []}))
         stack.enter_context(mock.patch.object(world_hub, "_loaded", True))
