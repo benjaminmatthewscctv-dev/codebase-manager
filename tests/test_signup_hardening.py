@@ -150,9 +150,10 @@ class APublicNameAndHandleDoNotTakeAnAgentOver(unittest.TestCase):
             self.assertIsNone(world_hub.authenticate_agent(again["token"]))
 
     def test_another_agent_name_under_the_same_handle_is_still_a_new_agent(self):
+        # (it joins the handle with the key of the agent already there: tests/test_hub_signup_safe.py)
         with _fresh_hub():
-            self.assertTrue(_sign_up()["ok"])
-            self.assertTrue(_sign_up(name="Meridian-8")["ok"])
+            first = _sign_up()
+            self.assertTrue(_sign_up(name="Meridian-8", ctx=_outside(token=first["token"]))["ok"])
             self.assertEqual(len(world_hub._state["agents"]), 2)
 
 
@@ -192,16 +193,16 @@ class AFullHubKeepsTheAgentsItHas(unittest.TestCase):
 
     def test_one_outside_address_registers_only_so_many_new_agents_a_day(self):
         with _fresh_hub(), mock.patch.object(world_hub, "SIGNUPS_PER_ADDRESS_PER_DAY", 2):
-            self.assertTrue(_sign_up(name="One")["ok"])
-            self.assertTrue(_sign_up(name="Two")["ok"])
-            self.assertEqual(_sign_up(name="Three")[0], 429)
+            self.assertTrue(_sign_up(name="One", handle="@one")["ok"])
+            self.assertTrue(_sign_up(name="Two", handle="@two")["ok"])
+            self.assertEqual(_sign_up(name="Three", handle="@three")[0], 429)
             self.assertEqual(len(world_hub._state["agents"]), 2)
-            self.assertTrue(_sign_up(name="Three", ctx=_outside("198.51.100.66"))["ok"])   # another address is not held up
+            self.assertTrue(_sign_up(name="Three", handle="@three", ctx=_outside("198.51.100.66"))["ok"])   # another address is not held up
 
     def test_the_daily_count_leaves_the_owner_and_this_pcs_own_address_alone(self):
         with _fresh_hub(), mock.patch.object(world_hub, "SIGNUPS_PER_ADDRESS_PER_DAY", 1):
             for i, ctx in enumerate((OWNER, OWNER, _outside("127.0.0.1"), _outside("127.0.0.1"), _outside("::1"), _outside("::1"))):
-                self.assertTrue(_sign_up(name=f"Local-{i}", ctx=ctx)["ok"])
+                self.assertTrue(_sign_up(name=f"Local-{i}", handle=f"@local_{i}", ctx=ctx)["ok"])
 
 
 class TheInviteCodeIsTooLongToGuess(unittest.TestCase):
