@@ -2367,6 +2367,18 @@
     return { kinds: d.kinds.map(String), quarters, grp, things: quarters.reduce((n, q) => n + q.ground.length + q.roof.length, 0) };
   }
 
+  function builtLots() {
+    // where the builders have put something up: [[x, z, half width, half depth]]. Nothing of a street's dressing
+    // is drawn inside a building of theirs or right by a thing of theirs.
+    return (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
+      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
+      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
+  }
+
+  function inAnyBox(boxes, x, z) {
+    return boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
+  }
+
   function showDressingNear() {
     const points = [];
     if (world.cam) points.push([world.cam.x, world.cam.z]);
@@ -5930,18 +5942,6 @@
   function showPieceTag(it) {
     // the tag of a kind of furniture chosen in the furnishing strip, before a piece of it is placed
     showObjectTag(it ? { kind: it.mesh_kind || it.kind, it } : null);
-  }
-
-  function builtLots() {
-    // where the builders have put something up: [[x, z, half width, half depth]]. Nothing of a street's dressing
-    // is drawn inside a building of theirs or right by a thing of theirs.
-    return (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
-      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
-      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
-  }
-
-  function inAnyBox(boxes, x, z) {
-    return boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
   }
 
   function infoSpotsHere() {
