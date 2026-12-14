@@ -91,6 +91,10 @@ def is_set_up():
     return not problem()
 
 
+class SignInDropped(smtplib.SMTPException):
+    """The server closed the connection when the sign-in was sent, instead of answering it."""
+
+
 def _connect(s):
     """A signed-in, encrypted connection. Refuses a server that offers no encryption."""
     tls = ssl.create_default_context()
@@ -110,6 +114,11 @@ def _connect(s):
     try:
         if s["user"]:
             conn.login(s["user"], s["password"])
+    except smtplib.SMTPServerDisconnected:
+        # Gmail does this, where another server would answer 535, when the password is not one it takes from a
+        # program: the account's own password instead of an app password, for one.
+        conn.close()
+        raise SignInDropped() from None
     except Exception:
         conn.close()
         raise
@@ -155,6 +164,9 @@ def send(to, subject, text, s=None):
         return True, ""
     except smtplib.SMTPAuthenticationError:
         return False, "the mail server refused the sign-in"
+    except SignInDropped:
+        return False, ("the mail server closed the connection at the sign-in: it does not take this password from a "
+                       "program (Gmail needs an app password, not the account's own)")
     except smtplib.SMTPRecipientsRefused:
         return False, "the mail server would not take that address"
     except smtplib.SMTPResponseException as e:

@@ -174,6 +174,7 @@ class TheSender(unittest.TestCase):
     def test_a_failure_is_an_answer_not_an_error_and_never_names_the_password(self):
         cases = ((dict(login_error=smtplib.SMTPAuthenticationError(535, b"bad app-pass-1234")), "refused the sign-in"),
                  (dict(login_error=OSError("timed out")), "could not be sent"),
+                 (dict(login_error=smtplib.SMTPServerDisconnected("Connection unexpectedly closed")), "closed the connection at the sign-in"),
                  (dict(login_error=smtplib.SMTPResponseException(451, b"try later")), "answered 451"),
                  (dict(refused={"pat@example.com": (550, b"no")}), "would not take that address"))
         for attrs, said in cases:
