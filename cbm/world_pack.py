@@ -578,12 +578,14 @@ def _finish_building(raw):
     of a live chunk. Its `arch` is added by `assemble_pack`, once the cell's buildings are settled."""
     from . import earth_stream
     tags, way_id = raw.get("tags") or {}, int(raw.get("n") or 0)
-    height = earth_stream._parse_osm_height(tags, way_id)
-    wall, roof, roof_shape, is_house = earth_stream._facade_and_roof(tags, height, way_id)
+    area = earth_stream.ring_area_m2(raw.get("footprint") or []) or None
+    height, height_from = earth_stream.building_height(tags, way_id, area)
+    wall, roof, roof_shape, is_house = earth_stream._facade_and_roof(tags, height, way_id, area)
     number, street = tags.get("addr:housenumber", "")[:16], tags.get("addr:street", "")[:40]
     return {"id": f"osm-{way_id}", "name": (tags.get("name") or f"{number} {street}".strip())[:48],
             "house_number": number, "street": street, "cx": raw["cx"], "cz": raw["cz"],
-            "span_x": raw["span_x"], "span_z": raw["span_z"], "height_m": height, "wall_color": wall,
+            "span_x": raw["span_x"], "span_z": raw["span_z"], "height_m": height, "height_from": height_from,
+            "wall_color": wall,
             "roof_color": roof, "roof_shape": roof_shape, "is_house": is_house,
             # A cell has no "west side of town": where the tags do not say, a building is business.
             "zone": earth_stream.classify_landuse_zone(0.0, 0.0, tags=tags, is_house=is_house, height_m=height),
@@ -631,11 +633,10 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
         buildings = [_finish_building(json.loads(b)) for b in raw_blds[:lim["buildings"]]]
         zones = [json.loads(b) for b in raw_zones[:lim["zones"]]]
         waterways = [json.loads(b) for b in raw_water[:lim["waterways"]]]
-        # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building left standing
-        # in a road, the street life the manager adds, no lamp or tree inside a building.
+        # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building a street runs
+        # through, the street life the manager adds, no lamp or tree inside a building.
         if roads and buildings:
-            buildings = [b for b in buildings if not earth_stream.box_intersects_roads(
-                b["cx"], b["cz"], b["span_x"] * 0.82, b["span_z"] * 0.82, roads, setback_m=0.35)]
+            buildings = [b for b in buildings if not earth_stream.road_runs_through(b, roads)]
         for n, b in enumerate(buildings):
             b["arch"] = earth_stream._building_architecture_details(biome, b["zone"], b["height_m"], b["is_house"],
                                                                     n + len(b["id"]))
