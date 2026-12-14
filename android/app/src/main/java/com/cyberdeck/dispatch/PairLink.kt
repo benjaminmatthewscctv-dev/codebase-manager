@@ -78,7 +78,7 @@ object PairLink {
     private val QUAD_PART = Regex("""0|[1-9][0-9]{0,2}""")
 
     /**
-     * The four numbers of an IPv4 address written the plain way ("192.168.1.32"), or null for anything else. A part
+     * The four numbers of an IPv4 address written the plain way ("192.168.1.30"), or null for anything else. A part
      * with a sign or a leading zero is refused: some resolvers read "0100" as octal, so what was checked here and
      * what would be connected to could differ.
      */

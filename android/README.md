@@ -227,7 +227,7 @@ one that works, and it switches by itself when the phone's network changes.
   in use (`Link.kt`). When it changes while the page is up, the page is loaded again from the new address at the
   same place (the same tab and task), with a short message saying which route it is now. Text you were typing into
   the page is not kept across that.
-- **Where you see it.** **More** has a line such as "Route: Home Wi-Fi (192.168.1.32:8768)". The watcher's ongoing
+- **Where you see it.** **More** has a line such as "Route: Home Wi-Fi (192.168.1.30:8768)". The watcher's ongoing
   notification names the route in the small line beside the app's name. When no route works, the offline screen
   lists what was tried and how each ended: no answer; something answered but could not show that it is your PC; it
   did not accept this phone; not tried because the phone is not on Wi-Fi. With the offline screen up, the app

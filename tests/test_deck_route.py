@@ -88,7 +88,7 @@ def new_dispatcher(deck=None):
 
 
 class Wants(unittest.TestCase):
-    CFG = {"deck": {"url": "http://100.100.233.56:8145", "token": "t"}}
+    CFG = {"deck": {"url": "http://100.100.200.56:8145", "token": "t"}}
 
     def test_requests_for_the_deck(self):
         for text in ("I need the cyberdeck to browse the internet for ways to enhance the map",
@@ -149,7 +149,7 @@ class HandOver(unittest.TestCase):
 
         class Far(self.srv.RequestHandlerClass):                 # the PC is never "this Pi": the token must carry it
             def _ok(self_):
-                self_.client_address = ("100.101.188.108", 1)
+                self_.client_address = ("100.101.200.10", 1)
                 return super()._ok()
         self.srv.RequestHandlerClass = Far
         self.d = new_dispatcher({"url": self.url, "token": "deck-token"})
