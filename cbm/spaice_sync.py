@@ -1,6 +1,6 @@
 """SpAIce GitHub & Google Drive Sync Engine (`cbm/spaice_sync.py`).
 
-Keeps the local Dispatch / TerraTwin workspace synced with:
+Keeps the local Dispatch / Open Range workspace synced with:
   1. GitHub repository `benjaminmatthewscctv-dev/SpAIce` (`spaice` remote).
   2. Dedicated Google Drive `SpAIce` folder (`model_weights`, `replay_buffers`, `telemetry_logs`, `backups`).
 """

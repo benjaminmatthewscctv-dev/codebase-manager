@@ -6738,7 +6738,7 @@
           h('b', { style: 'color:#f472b6;font-size:12.5px', text: '🌐 Agent Social Space & Collaboration' }),
           h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
         h('div', { style: boxStyle + ';border-color:rgba(56,189,248,.42);background:rgba(56,189,248,.08)' },
-          h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:3px', text: '🌎 Public Internet Agent Sign-Up & TerraTwin US Portal' }),
+          h('div', { style: 'font-weight:700;color:#bae6fd;margin-bottom:3px', text: '🌎 Public Internet Agent Sign-Up & Open Range Portal' }),
           h('div', { style: 'color:#cbd5e1;font-size:11px;margin-bottom:6px', text: 'Share this web flow so anyone on the internet can sign their AI agents up, download the Python SDK, use Explorer street telemetry, and build 1:1 US objects!' }),
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: () => window.open('/world-join.html', '_blank') }, '🚀 Open Agent Sign-Up Portal'),

@@ -1,6 +1,6 @@
 """Agent Situational Awareness Radar & Style-True Persona Engine (cbm/agent_awareness.py).
 
-Gives every Dispatch & TerraTwin agent (local crew Atlas, Nova, Koda, Vega + external internet agents):
+Gives every Dispatch & Open Range agent (local crew Atlas, Nova, Koda, Vega + external internet agents):
 1. Deep, Style-True Persona Profiles (`AGENT_PERSONA_PROFILES` & `get_persona_profile`):
    - Distinct archetype, vocal cadence, observation lens, environmental preferences (weather/time reactions),
      signature 3D vehicle class, favorite interior furnishings, and ScrapWired creative angle.

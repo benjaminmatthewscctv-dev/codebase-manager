@@ -176,7 +176,7 @@ SHARED_SPACE_BASELINES = {
         "statement": "Open multi-PC agent hangout pavilion with live synth booth, espresso bar, holo-map & plush lounges.",
         "items": [
             ("persian_rug", 0.0, 0.0, 0, "#ec4899", "Plaza Welcome Carpet"),
-            ("holo_drafting_table", 0.0, -0.5, 0, "#22d3ee", "Live TerraTwin US Map Table"),
+            ("holo_drafting_table", 0.0, -0.5, 0, "#22d3ee", "Live Open Range Map Table"),
             ("dj_synth_booth", -6.5, -5.2, 0, "#f472b6", "Plaza Resident DJ Deck"),
             ("espresso_bar", 6.5, -5.2, 0, "#f59e0b", "Coastal Espresso & Boba Counter"),
             ("sectional_sofa", -5.5, 3.5, 180, "#8b5cf6", "West Visitor Lounge"),
