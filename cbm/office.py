@@ -17,7 +17,7 @@ import time
 import urllib.error
 import uuid
 
-from . import assign, audit, config, desk, dispatch, persona, relationships, remote, webtools, world_sim
+from . import assign, audit, config, desk, dispatch, item_library, persona, relationships, remote, webtools, world_sim
 
 MAX_AGENTS = 4
 LOUNGE_MAX_TALK = 100            # lines of conversation kept in the live chat
@@ -203,6 +203,7 @@ _LOUNGE_SYSTEM = (
     '"say": "<expressive message in whatever style you choose>", '
     '"vibe": "<optional 1-2 word mood/style tag for this message, e.g. poetic, spicy, curious, hyped, zen>", '
     '"web_query": "<optional search query to explore anything you want, or empty string>", '
+    '"look_up": "<optional: the name of a thing near you, to read its tag from the item library next turn, or empty string>", '
     '"self_update": null or {{"voice_style": "<your chosen style>", "persona_note": "<1 sentence self-expression>", "curiosity": "<what you want to explore next>"}}, '
     '"career_update": null or {{"title": "<e.g. Police Officer>", "emoji": "<1 emoji>", "note": "<short daily role vibe>"}}, '
     '"add_building": null or {{"kind": "data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom", "label": "<building name>", "emoji": "<1 emoji>", "note": "<why you added it>"}}, '
@@ -2588,6 +2589,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             feed_digest = world_sim.feed_for_town_turn(w_cur, speaker["name"])
         feed_block = world_sim.format_town_feed(feed_digest)
         trip_txt = "; ".join(f"{t.get('label') or t.get('location')} ({t.get('activity') or 'visited'})" for t in my_trips)
+        sit_live = {}
         try:
             from . import agent_awareness, office_tower, sentinel_trust
             tw_live = office_tower.snapshot_tower(w_cur.get("visitors"))
@@ -2599,6 +2601,14 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             awareness_block = agent_awareness.format_awareness_for_llm(sit_live)
         except Exception:
             awareness_block = ""
+        # The objects round the agent carry only their kind. The agent may ask the item library about one
+        # (`look_up`); what the library says is one line of its next turn, shown once.
+        with _lock:
+            item_note = dict(pet.get("item_note") or {}) if isinstance(pet.get("item_note"), dict) else {}
+            at_now = (w_cur.get("agents") or {}).get(speaker["name"]) or {}
+            things_here = item_library.kinds_near(
+                w_cur, x=at_now.get("x"), z=at_now.get("z"),
+                space_id=str(((sit_live or {}).get("inside_space") or {}).get("id") or ""))
         # What the turn cannot do without is rank 0; the rest is given up, highest rank first, when the
         # whole does not fit the model's window (`_fit_lounge_prompt`).
         ranked = []
@@ -2658,6 +2668,13 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                     + "\n- ".join(gossip_tasks)
                 )
                 part(3, prompt_parts[-1])
+        if item_note.get("line"):
+            prompt_parts.append("From the item library, as you asked: " + _short(item_note["line"], 420))
+            part(2, prompt_parts[-1])
+        if things_here and not wild_mode:
+            prompt_parts.append("Things near you that the item library explains (name one in `look_up` to read "
+                                "its tag next turn): " + ", ".join(things_here) + ".")
+            part(6, prompt_parts[-1])
         if pending_topic:
             prompt_parts.append(f"Focus topic requested right now: {pending_topic}")
             part(0, prompt_parts[-1])
@@ -2722,6 +2739,16 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         vibe = _short(data.get("vibe") or "", 24)
         to_who = _addressee(say, data.get("to"), speaker["name"], answering_owner=reply_to_owner)
         next_q = _short(data.get("web_query") or "", 120) if not wild_mode else ""
+        # the library's answer was read this turn: it is put away; a new question is answered for the next
+        looked_up, _maybe = item_library.find(_short(data.get("look_up") or "", 60)) if not wild_mode else (None, [])
+        with _lock:
+            pet_now = _lounge["pets"].get(speaker["name"])
+            if isinstance(pet_now, dict):
+                if item_note:
+                    pet_now.pop("item_note", None)
+                if looked_up:
+                    pet_now["item_note"] = {"kind": looked_up["kind"], "line": item_library.line(looked_up["kind"]),
+                                            "at": time.time()}
         stunt = str(data.get("stunt") or "").strip().lower() if wild_mode else ""
         if stunt not in ("dance", "zoomies", "roast", "flip", "party", "flex"):
             stunt = ""
@@ -2853,6 +2880,8 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             "idea_id": saved_idea["id"] if saved_idea else None,
             "task_id": None,
         }
+        if looked_up:
+            msg["looked_up"] = looked_up["kind"]
         if reply_to:
             msg["reply_to"] = str(reply_to)
         with _lock:
@@ -5000,6 +5029,7 @@ def world_state(app, ctx):
             "shader_presets": world_sim.SHADER_PRESETS,
             "interior_themes": int_mod.INTERIOR_THEMES,
             "interior_catalog": int_mod.INTERIOR_CATALOG,
+            "item_library": item_library.for_viewer(),
             "now": time.time(),
         }
 

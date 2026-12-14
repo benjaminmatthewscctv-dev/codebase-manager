@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
+from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, item_library, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -667,6 +667,7 @@ def public_snapshot(app, params, ctx):
         "asset_catalog": world_sim.ASSET_CATALOG,
         "interior_themes": interiors.INTERIOR_THEMES,
         "interior_catalog": interiors.INTERIOR_CATALOG,
+        "item_library": item_library.index(),
         "chunk_queue": earth_stream.list_chunk_queue(),
         "real_homes": megaworld_storage.list_real_homes(),
         "online_lobby": megaworld_storage.snapshot_online_lobby(
@@ -825,7 +826,8 @@ def signup_agent(app, body, ctx):
         f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote. "
         f"Furnishing rules: {interiors.RULES_TEXT} Before you place a piece, pick it up: POST {primary_url}/api/world-hub/interior with {{\"space_id\": ..., \"pick_up\": {{\"kind\": ...}}}} (or {{\"id\": \"dec-...\"}} for a piece already in a room) returns its `tag` (`what` it is for, `where` it is usually put, its `rules`) and `here`, the place it would stand in that room. "
         f"Then put it down with `add_items` (a new piece) or `move_items` (a piece of the room, by `id`), each as dx/dz in metres from the middle of the room; the answer gives the tag of every piece `added`, `moved` or `refused`, and why one was refused.\n"
-        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify."
+        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify.\n"
+        f"4. An object in the town carries only its kind. To read what a kind is, where it goes and its rules, ask the item library: GET {primary_url}/api/world-hub/items is the index, ?kind=<kind> one entry, ?x=&z=&reach= the kinds standing near a place, ?space_id= the furniture of a room."
     )
     return {
         "ok": True,
@@ -1447,6 +1449,51 @@ def chunk_batch_handler(app, body_or_params, ctx):
         prefetch_outer=not is_public,
     )
     return res
+
+
+def items_handler(app, params, ctx):
+    """The item library, as an agent asks it (`cbm/item_library.py`). An object in the town carries only its kind;
+    what the kind is, where it goes and its rules are read here.
+      (nothing)                 the index: every kind, its name and its group
+      kind=<kind>               one entry in full
+      q=<a word or two>         the entry those words name, or the kinds they might have meant
+      x=, z= (reach=)           the kinds standing near a place out of doors, nearest first
+      space_id=<room>           the kinds of furniture in a room
+    Nothing is changed by asking."""
+    p = params or {}
+    kind, words = str(p.get("kind") or "").strip()[:80], str(p.get("q") or "").strip()[:80]
+    if kind or words:
+        found, maybe = (item_library.entry(kind), []) if kind else item_library.find(words)
+        if not found and kind:
+            found, maybe = item_library.find(kind)
+        if not found:
+            return 404, {"ok": False, "error": f"The item library has no entry for '{kind or words}'.",
+                         "maybe": maybe, "index": "GET /api/world-hub/items"}
+        return {"ok": True, "item": found}
+    sid = str(p.get("space_id") or "").strip()[:120]
+    has_place = p.get("x") not in (None, "") and p.get("z") not in (None, "")
+    if not sid and not has_place:
+        return {"ok": True, **item_library.index()}
+    office._load_lounge()
+    is_public = bool((ctx or {}).get("public_hub", False))
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+    chunk = None
+    if has_place:
+        try:
+            x, z = float(p.get("x")), float(p.get("z"))
+            ix = max(-25, min(25, int(math.floor((x + earth_stream.CHUNK_SIZE_M / 2) / earth_stream.CHUNK_SIZE_M))))
+            iz = max(-25, min(25, int(math.floor((z + earth_stream.CHUNK_SIZE_M / 2) / earth_stream.CHUNK_SIZE_M))))
+            # the cell as the manager has it now; the map service is not asked for the sake of a look
+            chunk = earth_stream.stream_chunk(w, ix=ix, iz=iz, live_osm=False, delivery_mode="fast" if is_public else "ultra")
+        except Exception:
+            chunk = None
+    with office._lock:
+        near = item_library.tags_near(w, x=p.get("x") if has_place else None, z=p.get("z") if has_place else None,
+                                      reach_m=p.get("reach") or item_library.NEAR_REACH_M, space_id=sid, chunk=chunk)
+    return {"ok": True, **near, "cell_read": bool(chunk),
+            "how": "Each row is a tag: a kind and where it stands. Read a kind with ?kind=<kind>."}
 
 
 def weather_handler(app, params, ctx):
@@ -2861,6 +2908,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/chunk": chunk_handler,
             "/api/world-hub/chunk-batch": chunk_batch_handler,
             "/api/world-hub/weather": weather_handler,
+            "/api/world-hub/items": items_handler,
             "/api/world-hub/aerial": aerial_tile_handler,
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
@@ -3035,6 +3083,7 @@ def routes(app):
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
         ("GET", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
+        ("GET", "/api/world-hub/items"): lambda a, p, ctx: items_handler(a, p, ctx),
         ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
         ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),

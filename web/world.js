@@ -449,6 +449,7 @@
     explorerBlueprints: [], lastExplorerScan: null,
     decisions: [], relationships: {}, buildings: [], cityProps: [], missions: [], visitors: [], socialFeed: [], rulesets: {},
     interiors: {}, interiorStyles: {}, interiorProposals: [], interiorThemes: {}, interiorCatalog: {},
+    itemLibrary: null, infoSpots: [], infoBtnEls: [], infoShown: 0, tagCardKey: '',
     graphics: { quality: 'ultra', shader_preset: 'vice_sunset', road_wetness: 0.45, neon_boost: 1.45, exposure: 1.14, build_score: 132 },
     agents: AGENT_NAMES.map((name, i) => ({
       name, slot: i + 1, color: AGENT_HEX[i],
@@ -1111,8 +1112,8 @@
 
   // ---- The tag a piece of furniture carries
   // Every kind of piece has a tag in the catalogue the manager sends (`cbm/interiors.py`, PIECE_TAGS): what the
-  // piece is for, where it is usually put, and the rules it is stood by. The world shows it for any piece that is
-  // pointed at or walked up to, and for a kind chosen in the furnishing strip before it is placed.
+  // piece is for, where it is usually put, and the rules it is stood by. The world shows it when the (i) button
+  // of a piece is pressed ("The tag of an object"), and for a kind chosen in the furnishing strip.
   function pieceTagCard(it, catalog) {
     // -> what to show for a piece (or for a bare kind: {kind}): {title, name, what, where, rules, by}; null when
     // the catalogue has no tag for it
@@ -1128,14 +1129,70 @@
     };
   }
 
-  function nearestPiece(spots, x, z, reach) {
-    // -> the piece standing nearest (x, z) and within `reach` metres of it, or null. `spots` are {x, z, it}.
-    let best = null, bestD = reach;
+  // ---- The tag of an object: hidden until it is asked for
+  // An object in the town carries only its kind. What the kind is, where it goes and its rules are in the item
+  // library the manager sends once (`cbm/item_library.py`, `for_viewer`): kind -> [name, emoji, how tall, what,
+  // where, group, rules]. Nothing of it is shown while the town is walked. Whoever is played has to come within
+  // INFO_NEAR_M of an object for its (i) button to appear on it, and the tag is shown only when that is pressed.
+  const INFO_NEAR_M = 3;
+  const INFO_AWAY_M = 6;          // an open tag is put down when they have walked this far from its object
+  const INFO_MOST = 3;            // the (i) buttons shown at once: the nearest objects
+  const INFO_BUTTON_UP_M = 1.7;   // a button is no higher than this above the ground, however tall its object
+
+  function libraryKind(kind, library) {
+    // -> the kind the library files an object under ('' when it has none): the kind itself or another name for it
+    const items = (library && library.items) || {}, k = String(kind || '');
+    if (!k) return '';
+    if (items[k]) return k;
+    const other = ((library && library.alias) || {})[k];
+    return other && items[other] ? other : '';
+  }
+
+  function objectCard(spot, library, catalog) {
+    // -> what the tag of an object says: {title, name, what, where, rules, by, kind}; null when neither the
+    // catalogue of the rooms nor the library knows it. spot: {kind, it?: the piece of a room, label?, by?}
+    if (!spot) return null;
+    const it = spot.it || { kind: spot.kind, label: spot.label, by: spot.by };
+    const kind = libraryKind(it.mesh_kind || it.kind || spot.kind, library);
+    const piece = pieceTagCard(it, catalog);
+    if (piece) return { ...piece, kind: kind || String(it.kind || '') };
+    if (!kind) return null;
+    const row = library.items[kind];
+    const own = spot.label && spot.label !== row[0] ? String(spot.label) : '';
+    return {
+      title: `${row[1] || ''} ${row[0] || kind}`.trim(), name: own, what: String(row[3] || ''), where: String(row[4] || ''),
+      rules: Array.isArray(row[6]) ? row[6].map(String) : [], by: String(spot.by || ''), kind,
+    };
+  }
+
+  function infoSpotsNear(spots, x, z, reach, most) {
+    // -> the objects whose (i) button shows: those within `reach` metres of (x, z), nearest first, `most` at the
+    // most, each with how far it is (`far`). Two of a kind standing on one spot are one button.
+    const near = [];
     (spots || []).forEach((s) => {
-      const d = Math.hypot(s.x - x, s.z - z);
-      if (d <= bestD) { best = s; bestD = d; }
+      const far = Math.hypot(s.x - x, s.z - z);
+      if (far <= reach) near.push({ ...s, far });
     });
-    return best;
+    near.sort((a, b) => a.far - b.far || String(a.kind).localeCompare(String(b.kind)));
+    const out = [];
+    near.forEach((s) => {
+      if (out.length < most && !out.some((o) => o.kind === s.kind && Math.hypot(o.x - s.x, o.z - s.z) < 0.5)) out.push(s);
+    });
+    return out;
+  }
+
+  function infoSpotKey(s) {
+    // one object, told from the next: its kind and where it stands
+    return s ? `${s.kind}@${Math.round(s.x * 10)},${Math.round(s.z * 10)}` : '';
+  }
+
+  function infoButtonSpot(ndcX, ndcY, ndcZ, wide, high, half) {
+    // where on the view a button goes for a point the camera has projected (-1..1 across and up, and its depth)
+    // -> [left, top] in pixels; null when the point is behind the eye or the button would not be wholly in view
+    if (!(ndcZ > -1 && ndcZ < 1)) return null;
+    const px = (ndcX * 0.5 + 0.5) * wide, py = (-ndcY * 0.5 + 0.5) * high;
+    if (px < half || py < half || px > wide - half || py > high - half) return null;
+    return [px, py];
   }
 
   // ---- Looking round the world: the sums behind zoom, pan and tilt
@@ -1843,7 +1900,6 @@
       world.bakeMats = {
         lit: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56, metalness: 0.2 }),
         glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
-        // (under half opaque: a tap goes through glass to the piece behind it, see `pieceAtPointer`)
         glass: new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.45, roughness: 0.12, metalness: 0.7, depthWrite: false }),
       };
     }
@@ -2317,10 +2373,8 @@
     if (world.camera) points.push([world.camera.position.x, world.camera.position.z]);
     // what the builders have put up since: nothing of the dressing is drawn inside a building of theirs or
     // right by a thing of theirs
-    const lots = (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
-      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
-      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
-    const inAny = (boxes, x, z) => boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
+    const lots = builtLots();
+    const inAny = inAnyBox;
     let made = 0;
     const count = { things: 0, drawn: 0, quarters: 0, shapes: 0 };
     Object.values(world.loadedChunks || {}).forEach((grp) => {
@@ -4900,6 +4954,9 @@
     }
     addStreetObjects(grp, chunk);
     grp.userData.dress = dressOfChunk(chunk, grp);              // the dressing of its streets: drawn when it is near
+    // its street objects as tags, [kind, x, z]: what an (i) button is put on (a tree is not an object to read)
+    grp.userData.tagged = (chunk.world_objects || []).filter((o) => o && o.kind && o.kind !== 'tree' && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.z)))
+      .map((o) => [String(o.kind), Number(o.x), Number(o.z)]);
     if (grp.userData.dress) grp.userData.dress.notDrawn = notDrawn;
     (chunk.world_objects || []).forEach((wo) => {
       // a signal the map gives: the junction it stands at has signals (`trafficSignalAt` draws and keeps them)
@@ -5780,7 +5837,7 @@
           const at = room ? interiorPieceSpot(room, it) : null;
           if (!at) { hidden++; return; }
           const mesh = bakeGroup(buildDetailedInteriorMesh({ ...it, x: at[0], z: at[1] }));
-          mesh.userData.piece = it;                       // its tag is read from this when it is pointed at
+          mesh.userData.piece = it;                       // (the piece a mesh is, for whoever looks into the scene)
           roomGroup(sid, room).add(mesh);
           spots.push({ x: at[0], z: at[1], it, sid });
           shown++;
@@ -5840,53 +5897,133 @@
     return b ? { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, h: b.h } : null;
   }
 
-  function showPieceTag(it, pinned) {
-    // Shows the tag of a piece (or of a bare kind, {kind}) in the card at the corner of the view; null hides it.
-    // A card that was asked for (a tap, a kind chosen) stays until it is closed; one shown by walking up to a
-    // piece goes when the piece is left behind.
+  function showObjectTag(spot) {
+    // Shows the tag of an object in the card at the corner of the view; null puts the card down. A tag is shown
+    // only when it is asked for: by the (i) button of an object that has been walked up to, or by the tag
+    // button of the furnishing strip (a bare kind, before a piece of it is placed). It stays until it is closed,
+    // its button is pressed again, or its object is left behind (`lookForInfo`).
     const el = world.tagCardEl;
     if (!el) return;
-    const card = it ? pieceTagCard(it, world.interiorCatalog) : null;
+    const card = spot ? objectCard(spot, world.itemLibrary, world.interiorCatalog) : null;
     if (!card) {
-      el.style.display = 'none'; world.tagCardFor = null; world.tagCardPinned = false;
+      el.style.display = 'none'; world.tagCardFor = null; world.tagCardKey = '';
       return;
     }
-    world.tagCardFor = it; world.tagCardPinned = !!pinned;
+    const placed = Number.isFinite(spot.x) && Number.isFinite(spot.z);
+    world.tagCardFor = { kind: card.kind, x: placed ? spot.x : null, z: placed ? spot.z : null };
+    world.tagCardKey = placed ? infoSpotKey(spot) : '';
     const line = (head, body) => h('div', { style: 'margin-top:5px' },
       h('span', { style: 'font-weight:700;color:#7dd3fc', text: head }), h('span', { text: ' ' + body }));
     el.replaceChildren(...[
       h('div', { style: 'display:flex;align-items:flex-start;gap:8px' },
-        h('div', { style: 'flex:1 1 auto;font-weight:800;font-size:13px', text: '🏷️ ' + card.title }),
-        h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => showPieceTag(null) }, '✕')),
+        h('div', { style: 'flex:1 1 auto;font-weight:800;font-size:13px', text: card.title }),
+        h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => showObjectTag(null) }, '✕')),
       card.name ? h('div', { style: 'color:#fbbf24;font-size:11px', text: '“' + card.name + '”' + (card.by ? ' · placed by ' + card.by : '') }) : null,
-      line('What it is for:', card.what),
-      line('Where it goes:', card.where),
+      card.what ? line('What it is:', card.what) : null,
+      card.where ? line('Where it goes:', card.where) : null,
       card.rules.length ? h('div', { style: 'margin-top:5px;font-weight:700;color:#7dd3fc', text: 'Its rules:' }) : null,
       card.rules.length ? h('ul', { style: 'margin:2px 0 0 16px;padding:0' }, ...card.rules.map((r) => h('li', { text: r }))) : null,
     ].filter(Boolean));
     el.style.display = 'block';
   }
 
-  function pieceAtPointer(clientX, clientY) {
-    // -> the piece of furniture that is seen at a point of the view (nothing nearer is in front of it), or null
-    if (!world.camera || !world.canvas || !world.decorGroup) return null;
-    const box = world.canvas.getBoundingClientRect();
-    if (!box.width || !box.height) return null;
-    const ray = world.tagRay || (world.tagRay = new THREE.Raycaster());
-    ray.setFromCamera({ x: ((clientX - box.left) / box.width) * 2 - 1, y: -((clientY - box.top) / box.height) * 2 + 1 }, world.camera);
-    const seen = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
-    const pieceOf = (o) => { for (let p = o; p; p = p.parent) if (p.userData && p.userData.piece) return p.userData.piece; return null; };
-    const groups = [world.decorGroup, world.dynamicGroup, world.propsGroup, world.earthGroup].filter(Boolean);
-    const hits = ray.intersectObjects(groups, true).filter((ht) => ht.object.isMesh && seen(ht.object)
-      && (pieceOf(ht.object) || !(ht.object.material && ht.object.material.transparent && ht.object.material.opacity < 0.5)));
-    return hits.length ? pieceOf(hits[0].object) : null;
+  function showPieceTag(it) {
+    // the tag of a kind of furniture chosen in the furnishing strip, before a piece of it is placed
+    showObjectTag(it ? { kind: it.mesh_kind || it.kind, it } : null);
   }
 
-  function tapForPieceTag(clientX, clientY) {
-    // A tap or a click that was not a drag: the tag of the piece under it, if there is one
-    let it = null;
-    try { it = pieceAtPointer(clientX, clientY); } catch (e) { it = null; }     // looking never breaks moving about
-    if (it) showPieceTag(it, true);
+  function builtLots() {
+    // where the builders have put something up: [[x, z, half width, half depth]]. Nothing of a street's dressing
+    // is drawn inside a building of theirs or right by a thing of theirs.
+    return (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
+      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
+      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
+  }
+
+  function inAnyBox(boxes, x, z) {
+    return boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
+  }
+
+  function infoSpotsHere() {
+    // Every object within reach of whoever is played that the library has an entry for:
+    // [{kind, x, z, top, it?, label?, by?}]. None while they drive, while the view is the map from above, or
+    // while they dress: an object is read by walking up to it.
+    const lib = world.itemLibrary;
+    if (!lib || !lib.items || !world.cam || world.inCarId || world.camMode === 'explorer' || world.wardrobe) return [];
+    const px = world.cam.x, pz = world.cam.z, reach = INFO_NEAR_M, out = [];
+    const take = (kind, x, z, more) => {
+      const k = libraryKind(kind, lib);
+      if (!k || !Number.isFinite(x) || !Number.isFinite(z) || Math.hypot(x - px, z - pz) > reach) return;
+      out.push({ kind: k, x, z, top: Math.min(Number(lib.items[k][2]) || 1, INFO_BUTTON_UP_M) + 0.3, ...(more || {}) });
+    };
+    if (world.insideBuilding) {
+      (world.decorSpots || []).forEach((s) => { if (s.sid === world.insideBuilding.id) take(s.it.mesh_kind || s.it.kind, s.x, s.z, { it: s.it }); });
+      return out;
+    }
+    (world.cityProps || []).forEach((p) => { if (p.kind !== 'osm_building') take(p.kind, Number(p.x), Number(p.z), { label: p.label, by: p.built_by || p.by || '' }); });
+    let lots = null;
+    Object.values(world.loadedChunks || {}).forEach((grp) => {
+      const u = (grp && grp.userData) || {};
+      (u.tagged || []).forEach((o) => take(o[0], o[1], o[2]));
+      if (!u.dress) return;
+      u.dress.quarters.forEach((q) => {
+        if (px < q.box[0] - reach || pz < q.box[1] - reach || px > q.box[2] + reach || pz > q.box[3] + reach) return;
+        q.ground.forEach((it) => {
+          const kind = u.dress.kinds[it[0]], x = Number(it[1]), z = Number(it[2]);
+          if (!(Math.hypot(x - px, z - pz) <= reach)) return;
+          lots = lots || builtLots();
+          if (!DRESS_FLAT[kind] && inAnyBox(lots, x, z)) return;        // (not drawn: a builder's thing stands there)
+          take(kind, x, z);
+        });
+      });
+    });
+    return out;
+  }
+
+  function lookForInfo() {
+    // (a few times a second) which objects are near enough to show their (i) button. An open tag whose object
+    // has been left behind is put down.
+    const cam = world.cam;
+    world.infoSpots = cam ? infoSpotsNear(infoSpotsHere(), cam.x, cam.z, INFO_NEAR_M, INFO_MOST) : [];
+    const open = world.tagCardFor;
+    if (open && open.x !== null && cam && Math.hypot(open.x - cam.x, open.z - cam.z) > INFO_AWAY_M) showObjectTag(null);
+  }
+
+  function placeInfoButtons() {
+    // (every frame) each (i) button on its object, where the camera sees it now
+    const els = world.infoBtnEls || [];
+    if (!els.length || !world.camera || !world.viewportEl) return;
+    const spots = world.infoSpots || [];
+    const wide = world.viewportEl.clientWidth, high = world.viewportEl.clientHeight;
+    const v = world.infoVec || (world.infoVec = new THREE.Vector3());
+    let shown = 0;
+    els.forEach((el, i) => {
+      const s = spots[i];
+      let at = null;
+      if (s) {
+        v.set(s.x, getStandHeight(s.x, s.z) + s.top, s.z).project(world.camera);
+        at = infoButtonSpot(v.x, v.y, v.z, wide, high, (world.touchUi ? 36 : 28) / 2 + 2);
+      }
+      if (!at) {
+        if (el.style.display !== 'none') el.style.display = 'none';
+        return;
+      }
+      shown++;
+      const open = !!world.tagCardKey && world.tagCardKey === infoSpotKey(s);
+      el.style.display = 'flex';
+      el.style.transform = `translate(${Math.round(at[0])}px, ${Math.round(at[1])}px) translate(-50%, -50%)`;
+      el.style.background = open ? '#0ea5e9' : 'rgba(13,17,23,.86)';
+      el.setAttribute('aria-pressed', open ? 'true' : 'false');
+    });
+    world.infoShown = shown;
+  }
+
+  function pressInfo(i) {
+    // the (i) button of an object: its tag. Pressed again, the tag is put down.
+    const s = (world.infoSpots || [])[i];
+    if (!s) return;
+    if (world.tagCardKey && world.tagCardKey === infoSpotKey(s)) showObjectTag(null);
+    else showObjectTag(s);
   }
 
   function interiorPieceSpot(room, it) {
@@ -5959,6 +6096,7 @@
       if (Array.isArray(wData.interior_proposals)) world.interiorProposals = wData.interior_proposals;
       if (officeData.interior_themes) world.interiorThemes = officeData.interior_themes;
       if (officeData.interior_catalog) world.interiorCatalog = officeData.interior_catalog;
+      if (officeData.item_library && officeData.item_library.items) world.itemLibrary = officeData.item_library;
       if (Array.isArray(officeData.real_homes)) world.realHomes = officeData.real_homes;
       if (officeData.online_lobby) world.onlineLobby = officeData.online_lobby;
       if (officeData.megaworld_storage) world.storageInfo = officeData.megaworld_storage;
@@ -6557,6 +6695,7 @@
     (world.navBtnEls || []).forEach((b) => round(b, touch ? 42 : 32, touch ? 16 : 13));
     (world.zoomBtnEls || []).forEach((b) => { b.style.display = touch ? 'none' : 'flex'; });
     (world.actBtnEls || []).forEach((b) => round(b, touch ? 46 : 38, touch ? 15 : 11.5));
+    (world.infoBtnEls || []).forEach((b) => round(b, touch ? 36 : 28, touch ? 20 : 17));
     if (world.navClusterEl) world.navClusterEl.style.bottom = touch ? '62px' : '56px';
     const ring = touch ? 84 : 70;
     world.joyReach = touch ? 28 : 23;
@@ -7848,16 +7987,12 @@
     const prevId = world.insideBuilding ? world.insideBuilding.id : '';
     world.insideBuilding = detectInsideBuilding(cam.x, cam.z);
     const curId = world.insideBuilding ? world.insideBuilding.id : '';
-    // Walking up to a piece inside a building shows its tag; walking away puts the card down again (a card that
-    // was asked for by a tap stays until it is closed).
+    // Walking up to an object shows nothing but its (i) button; its tag is shown when that is pressed
+    // (`lookForInfo`, `pressInfo`).
     world.roomsLookAt = (world.roomsLookAt || 0) + dt;
     if (world.roomsLookAt > 0.25) { world.roomsLookAt = 0; showRoomsNear(); showDressingNear(); }
     world.tagLookAt = (world.tagLookAt || 0) + dt;
-    if (world.tagLookAt > 0.3 && !world.tagCardPinned) {
-      world.tagLookAt = 0;
-      const near = world.insideBuilding ? nearestPiece((world.decorSpots || []).filter((s) => s.sid === world.insideBuilding.id), cam.x, cam.z, 2.4) : null;
-      if ((near ? near.it.id : null) !== ((world.tagCardFor && world.tagCardFor.id) || null)) showPieceTag(near ? near.it : null, false);
-    }
+    if (world.tagLookAt > 0.25) { world.tagLookAt = 0; lookForInfo(); }
     if (curId !== prevId && world.decorBarEl) {
       world.decorBarEl.style.display = world.insideBuilding ? 'flex' : 'none';
       if (world.insideBuilding && world.decorLabelEl) {
@@ -8081,8 +8216,9 @@
     });
 
     world.pollTimer += dt;
-    if (world.pollTimer >= 2.4) {
-      world.pollTimer = 0;
+    // (the item library comes with the town's state: until it is here, the state is asked for at once)
+    if (world.pollTimer >= 2.4 || (!world.itemLibrary && !world.libraryAsked)) {
+      world.pollTimer = 0; world.libraryAsked = true;
       CBM.api('/api/world/state').then((r) => { if (r && r.ok) syncFromOfficeData(r); }).catch(() => {});
     }
   }
@@ -8372,6 +8508,7 @@
 
     drawCarsTogether();
     renderer.render(world.scene, world.camera);
+    placeInfoButtons();
     if (renderer.info && renderer.info.render) {
       world.renderStats.drawCalls = renderer.info.render.calls || 0;
       world.renderStats.triangles = renderer.info.render.triangles || 0;
@@ -8643,12 +8780,7 @@
         world.tapFrom = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
         world.canvas.style.cursor = isPan ? 'move' : 'grabbing';
       });
-      world.canvas.addEventListener('mouseup', (e) => {
-        // a click that did not drag the view: the tag of the piece of furniture under it
-        const from = world.tapFrom;
-        world.tapFrom = null;
-        if (from && e.button === 0 && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 5) tapForPieceTag(e.clientX, e.clientY);
-      });
+      world.canvas.addEventListener('mouseup', () => { world.tapFrom = null; });
       window.addEventListener('mousemove', (e) => {
         if (!world.lookDrag) return;
         if (e.buttons === 0) {                                  // the button was let go somewhere this page did not see
@@ -8789,9 +8921,8 @@
               world.lastTap = null;
               zoomAtPointer(0.6, up.clientX, up.clientY);
             } else {
-              // one finger put down and lifted where it was: the tag of the piece of furniture under it
+              // one finger put down and lifted where it was: remembered, in case a second tap follows
               world.lastTap = { t: now, x: up.clientX, y: up.clientY };
-              tapForPieceTag(up.clientX, up.clientY);
             }
           } else if (up && e.type === 'touchend' && !wasPinch) {
             // a finger lifted while it was still moving: the view glides on (`stepGlide`)
@@ -8892,22 +9023,32 @@
       h('option', { value: 'indoor_palm_planter', text: '🪴 Palm Planter' }),
       h('option', { value: 'floor_arc_lamp', text: '💡 Brass Arc Lamp' }),
       h('option', { value: 'persian_rug', text: '🧶 Geometric Rug' }));
-    decorKind.addEventListener('change', () => showPieceTag({ kind: decorKind.value }, true));
+    // (choosing another kind changes a tag that is open; it does not open one)
+    decorKind.addEventListener('change', () => { if (world.tagCardFor) showPieceTag({ kind: decorKind.value }); });
     world.decorLabelEl = h('span', { style: 'font-size:11px;font-weight:700;color:#38bdf8' }, '🛋️ Decor:');
     world.decorBarEl = h('div', {
       style: `position:absolute;top:8px;left:50%;transform:translateX(-50%);display:${world.insideBuilding ? 'flex' : 'none'};align-items:center;gap:5px;padding:5px 9px;border-radius:999px;background:rgba(13,17,23,.90);border:1px solid rgba(56,189,248,.45);z-index:6`,
     },
       world.decorLabelEl, decorKind,
-      h('button', { class: 'small', style: 'border-radius:999px', title: 'What this piece is for, where it goes and its rules', onclick: () => showPieceTag({ kind: decorKind.value }, true) }, '🏷️'),
+      h('button', { class: 'small', style: 'border-radius:999px', title: 'What this piece is for, where it goes and its rules', onclick: () => showPieceTag({ kind: decorKind.value }) }, '🏷️'),
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => placeInteriorDecor(decorKind.value) }, '+'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: undoInteriorDecor }, '↩'));
 
-    // The tag of a piece of furniture: shown for a piece that is tapped or walked up to, and for a kind chosen
-    // in the strip above (`showPieceTag`)
+    // The tag of an object: shown when its (i) button is pressed, and for a kind of furniture when the tag button
+    // of the strip above is (`showObjectTag`)
     world.tagCardEl = h('div', {
       style: 'position:absolute;left:10px;bottom:158px;width:min(300px, calc(100% - 20px));max-height:42%;overflow-y:auto;display:none;padding:9px 11px;border-radius:12px;background:rgba(13,17,23,.93);border:1px solid rgba(125,211,252,.5);z-index:7;color:#e6edf3;font-size:11.5px;line-height:1.35',
     });
-    world.tagCardFor = null; world.tagCardPinned = false;
+    world.tagCardFor = null; world.tagCardKey = '';
+    // The (i) buttons: one on each of the nearest objects whoever is played has walked right up to (`lookForInfo`
+    // chooses them, `placeInfoButtons` keeps each on its object). The layer itself takes no touches.
+    world.infoBtnEls = [0, 1, 2].slice(0, INFO_MOST).map((i) => h('button', {
+      type: 'button', title: 'What is this?', 'aria-label': 'What is this?',
+      style: 'position:absolute;left:0;top:0;display:none;align-items:center;justify-content:center;padding:0;border-radius:50%;border:1.5px solid #7dd3fc;background:rgba(13,17,23,.86);color:#e0f2fe;font:italic 700 17px Georgia,serif;line-height:1;cursor:pointer;pointer-events:auto;touch-action:manipulation;box-shadow:0 1px 6px rgba(0,0,0,.5)',
+      onclick: (e) => { e.stopPropagation(); pressInfo(i); },
+    }, 'i'));
+    world.infoLayerEl = h('div', { style: 'position:absolute;inset:0;z-index:5;overflow:hidden;pointer-events:none' }, ...world.infoBtnEls);
+    world.infoSpots = [];
 
     // Slide-Over Glass Drawer Container
     world.drawerEl = h('div', {
@@ -8987,9 +9128,7 @@
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier !== world.joyTouchId) continue;
-        const down = world.joyDown;
         resetJoy();
-        if (down && down.moved < 10 && performance.now() - down.t < 300) tapForPieceTag(t.clientX, t.clientY);
       }
     });
     joyZone.addEventListener('touchcancel', resetJoy);
@@ -9048,6 +9187,7 @@
       world.skyCanvas,
       world.canvas,
       world.hudCanvas,
+      world.infoLayerEl,
       world.decorBarEl,
       world.tagCardEl,
       world.drawerEl,
@@ -9339,7 +9479,9 @@
         const near = (world.decorSpots || []).reduce((best, s) => { const far = Math.hypot(s.x - ex, s.z - ez); return !best || far < best.far ? { far, s } : best; }, null);
         return near ? { kind: near.s.it.kind, far: Math.round(near.far * 10) / 10, east: Math.round((near.s.x - ex) * 10) / 10, south: Math.round((near.s.z - ez) * 10) / 10 } : null;
       })(),
-      tagShown: world.tagCardFor ? { kind: world.tagCardFor.kind || null, pinned: !!world.tagCardPinned } : null,
+      tagShown: world.tagCardFor ? { kind: world.tagCardFor.kind || null, placed: world.tagCardFor.x !== null } : null,
+      // (the objects near enough to be asked about, and how many of their (i) buttons are in view)
+      info: { library: world.itemLibrary ? Object.keys(world.itemLibrary.items || {}).length : 0, near: (world.infoSpots || []).map((s) => ({ kind: s.kind, far: Math.round(s.far * 10) / 10 })), buttons: world.infoShown || 0 },
       player: (() => {
         const w = world.walker || newWalker(world.cam.yaw), fig = figureOf(world.controlWho);
         const r = (v) => Math.round(v * 100) / 100;
@@ -9845,7 +9987,7 @@
         h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px' },
           h('div', {},
             h('div', { style: 'font-weight:800;font-size:13.5px', text: '🌍 3D World Controls' }),
-            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt (a swipe glides on) · 2-finger pinch zoom & pan · double-tap closer · ⛶ full screen · Thumbstick/WASD move (held right over: sprint) · Shift sprint · Z walk · X crouch · Space jump · O wardrobe' })),
+            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt (a swipe glides on) · 2-finger pinch zoom & pan · double-tap closer · ⛶ full screen · Thumbstick/WASD move (held right over: sprint) · Shift sprint · Z walk · X crouch · Space jump · O wardrobe · walk right up to an object and press its (i) to read what it is' })),
           h('button', { class: 'small', onclick: returnToOfficeDoor }, '🏢 Office')),
 
         h('div', { style: cardS },
