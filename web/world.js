@@ -344,7 +344,35 @@
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(1, 1); tex.anisotropy = 4;
+    tex.userData = { lit: facadeLitTex(ft) };
     archFacadeTexCache[key] = tex;
+    return tex;
+  }
+
+  const facadeLitTexCache = {};
+  function facadeLitTex(ft) {
+    // The same windows as `getArchFacadeTex` draws for a kind of front, white where a window is one that has a
+    // light on and black everywhere else: what the building glows with in the dark (three windows in five are
+    // ever lit; how brightly follows the hour, see `cityLook`).
+    if (facadeLitTexCache[ft]) return facadeLitTexCache[ft];
+    const cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 256;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 256, 256);
+    const pane = (x, y, wide, high) => {
+      const roll = textHash(`${ft}:${x}:${y}`);
+      if (roll > 0.6) return;
+      ctx.fillStyle = roll < 0.12 ? '#9fd8ff' : roll < 0.3 ? '#fff4d6' : '#ffd98a';      // a screen, a white lamp, a warm one
+      ctx.fillRect(x, y, wide, high);
+    };
+    if (ft === 'curtain_glass') { for (let y = 0; y < 256; y += 32) for (let x = 4; x < 252; x += 28) pane(x, y + 8, 23, 22); }
+    else if (ft === 'masonry_pilaster') { for (let y = 8; y < 248; y += 40) for (let x = 10; x < 246; x += 38) pane(x, y + 2, 22, 26); }
+    else { for (let y = 10; y < 246; y += 36) for (let x = 10; x < 244; x += 32) pane(x, y + 8, 26, 16); }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 1);
+    facadeLitTexCache[ft] = tex;
     return tex;
   }
 
@@ -356,6 +384,11 @@
     feedEverything: false, // the feed drawer: false = written posts first, true = every post in time order
     relView: null, // how the agents get on: { feelings: { name: [{ name, value, band }] }, recent: [...] }
     relSig: '', // what the relationships card last showed, to repaint the sidebar only when it changes
+    conversations: [], // what agents said to each other in the world: { id, at, label, who, lines: [{ who, say }], mood, line_s }
+    talkSeen: {}, // conversation id -> when this page first saw it (seconds), 0 for one that was already over
+    ownerTalk: [], // what the Owner said to an agent they walked up to, and what it answered: { id, at, from, to, text, reply_to }
+    ownerTalkSeen: {}, // line id -> when this page first saw it (seconds), 0 for one that was already old
+    talkTo: '', talkText: '', talkBusy: false, talkPillAt: 0, // who the Owner is talking to in the Agents drawer
     showMapBar: false,
     renderer: null, scene: null, camera: null, sunLight: null, hemiLight: null,
     roadMaterials: [], oceanMesh: null, rainPoints: null,
@@ -379,7 +412,7 @@
     impactGroup: null, impactPool: [], impactBanner: null,
     camShake: 0, impactFlash: 0, playerKnockTimer: 0, playerKnockVx: 0, playerKnockVz: 0,
     collisionLog: [], damageMap: {}, lastCollisionSyncMs: 0,
-    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], trafficNet: { lanes: [], cells: null }, trafficGroup: null, streetObjectCounts: {}, landCounts: {}, awareness: {},
+    realHomes: [], streamedRealHomes: [], streamedCars: [], chunkTraffic: [], passers: [], cityInfo: {}, trafficNet: { lanes: [], cells: null }, trafficGroup: null, streetObjectCounts: {}, landCounts: {}, awareness: {},
     sentinelCourt: { venue: {}, waiting_docket: [], recent_verdicts: [], stats: {} },
     sentinelJail: { venue: {}, active_detainees: [], recent_rehabilitated: [], prompts: [], stats: {} },
     featureSwitches: { switches: [], pending_requests: [], counts: {} },
@@ -399,6 +432,9 @@
     raf: 0, lastTs: 0, keys: {},
     // Mobile Multi-Touch Analog Thumbstick + Simultaneous Pan / Pinch-Zoom / Tilt / Orbit
     joyTouchId: null, joyOrigin: { x: 0, y: 0 }, joyVec: { x: 0, y: 0 }, joyKnobEl: null,
+    touchUi: false,                   // a touch screen: a bigger stick and buttons (`sizeTouchUi`)
+    lookTrail: [], glide: null, lastTap: null,
+    sharp: null, sharpGapMs: 0,       // how sharp the town is drawn just now (`sharpnessNow`)
     lookTouchId: null, lookDrag: null,
     navMode: 'orbit', // 'orbit' | 'pan'
     zoomDist: 6.8,
@@ -651,317 +687,166 @@
   //  * a chunk's cars start spread along its roads, facing either way, at places worked out from each road's own
   //    name: none sets off from the first point of its road, and the same chunk starts the same way every time;
   //  * a car slows for the one in front of it and keeps its distance, and at a crossing it lets the car that
-  //    is already crossing ahead of it go by.
-  function textHash(str) {
-    let h = 2166136261;
-    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
-    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
-    return (h >>> 0) / 4294967296;
-  }
-  const TRAFFIC_PAINTS = ['#e2e8f0', '#1e293b', '#b91c1c', '#1d4ed8', '#f59e0b', '#15803d', '#64748b', '#f8fafc', '#7c3aed', '#0f766e'];
-  const TRAFFIC_CLASSES = ['electric_sedan', 'offroad_suv', 'pickup_truck', 'gt_coupe', 'cargo_van', 'electric_sedan', 'offroad_suv'];
-  const TRAFFIC_MAX = 160;            // moving cars in the whole loaded world
-  const TRAFFIC_PER_CHUNK = 12;       // moving cars one chunk starts with
-  // the roads cars drive on: [speed in m/s, metres of road to a car]
-  const TRAFFIC_ROADS = {
-    motorway: [16.0, 100], trunk: [14.5, 100], primary: [12.5, 110], secondary: [10.5, 150], tertiary: [9.5, 150],
-    unclassified: [8.5, 220], residential: [7.5, 220], living_street: [4.5, 420], service: [4.5, 420],
-  };
-  const TRAFFIC_JOIN_M = 3.5;         // road points this close are one junction
+  //    is already crossing ahead of it go by;
+  //  * it has made up its mind which way it goes before it gets to a junction: for a turn it indicates, slows
+  //    down, and looks for anybody crossing the street it is turning into;
+  //  * it stops for anybody on the road in front of it and waits for them (see "A town that keeps going").
+  // ---- The rules of the town: its roads (world-roads.js), its traffic (world-traffic.js), its people on foot
+  // (world-people.js) and the town as a whole, its hour, weather, sound and how screens share it (world-town.js).
+  // Those files are loaded before this one and put what they define in CBMRules; the viewer takes it from there.
+  const {
+    textHash, mixHex, clipLineToBox, measureLane, roadOneWay, trafficLaneOf, laneAddPoints, lanesMeet,
+    trafficAddLane, trafficCells, trafficExits, trafficSquares, trafficEndIsEdge, trafficEntries, signalPhase,
+    trafficSignalAt, signalFor, laneStops, laneAddStop, townFittings, TRAFFIC_ROADS, TRAFFIC_JOIN_M, TRAFFIC_PATH_M,
+    TRAFFIC_BUS_LONG_M, SIGNAL_GREEN_S, SIGNAL_AMBER_S, SIGNAL_CLEAR_S, SIGNAL_HALF_S, SIGNAL_ROADS, PASSER_ROADS,
+    trafficPose, trafficPlanAhead, trafficEnter, trafficAway, trafficStep, trafficArcStart, trafficArcPose,
+    trafficRooms, trafficRoomAhead, trafficRoomForPeople, trafficOnCall, trafficSirens, trafficKerbShift,
+    trafficMayStopHere, trafficDrive, planChunkTraffic, trafficCarNamed, trafficRunOn, startChunkTraffic, TRAFFIC_PAINTS,
+    TRAFFIC_CLASSES, TRAFFIC_MAX, TRAFFIC_PER_CHUNK, TRAFFIC_TURN_MPS, TRAFFIC_CRAWL_MPS, TRAFFIC_CALL_EVERY_S,
+    TRAFFIC_CALL_FOR_S, passerEdge, passerPose, passerWays, passerSpans, passersToMind, passerMayCross, laneAddPlace,
+    lanePlaces, passerVisit, passerLight, passerStep, sitPose, planChunkPassers, startChunkPassers, PASSER_MAX,
+    PASSER_PER_CHUNK, PASSER_PLACE_REACH_M, PASSER_GOES, cityHourAt, cityShare, cityWet, cityShares, cityLightsOn,
+    cityDaylight, cityLook, cityRollCall, townSoundMix, townSnapshot, townApply, townRemember,
+    cityCatchUp, CITY_CARS_BY_HOUR,
+    CITY_FEET_BY_HOUR, CITY_CATCH_UP_S, CITY_SKY, r1, r2,
+  } = globalThis.CBMRules;
 
-  function clipLineToBox(pts, x0, z0, x1, z1) {
-    // -> the longest part of a line that lies inside a box, its ends cut on the box's edge
-    const runs = [];
-    let run = null;
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const ax = pts[i][0], az = pts[i][1], dx = pts[i + 1][0] - ax, dz = pts[i + 1][1] - az;
-      let t0 = 0, t1 = 1, inside = true;
-      const edges = [[-dx, ax - x0], [dx, x1 - ax], [-dz, az - z0], [dz, z1 - az]];
-      for (let e = 0; e < 4 && inside; e++) {
-        const p = edges[e][0], q = edges[e][1];
-        if (p === 0) { if (q < 0) inside = false; continue; }
-        const r = q / p;
-        if (p < 0) { if (r > t1) inside = false; else if (r > t0) t0 = r; }
-        else if (r < t0) inside = false; else if (r < t1) t1 = r;
-      }
-      if (!inside || t1 - t0 <= 1e-9) { run = null; continue; }
-      if (!run || t0 > 0) { run = [[ax + dx * t0, az + dz * t0]]; runs.push(run); }
-      run.push([ax + dx * t1, az + dz * t1]);
-      if (t1 < 1) run = null;
-    }
-    const len = (r) => r.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - r[i - 1][0], p[1] - r[i - 1][1]) : 0), 0);
-    return runs.reduce((best, r) => (len(r) > len(best) ? r : best), []);
-  }
+  // ---- Roads as they are drawn: one unbroken ribbon a road, its bends mitred, so that a road has no notch at a
+  // bend. What happens where roads meet is worked out first (`roadJunctions`):
+  //  * a road that ends on nothing is rounded off; an end joined to another road is closed with a patch no wider
+  //    than the narrower of the two, so nothing bulges out past either road;
+  //  * where three or more arms meet, the painted lines of every road stop short of the junction; where one road
+  //    simply carries on as another, they run on unbroken;
+  //  * pavement is never drawn over a carriageway, whichever road it belongs to and however the ground lies
+  //    (`roadMaterialsFor` sees to that when the roads are drawn).
+  // These work on plain numbers (no three.js), which is how they are tested.
+  const ROAD_VERGE_M = 1.8;           // the pavement each side of a street
+  const ROAD_KERB_M = 0.5;            // the kerb each side of a service road, which has no pavement
+  const ROAD_JOIN_M = 1.6;            // a road that ends this near the middle line of another is joined to it
+  const ROAD_LINE_GAP_M = 1.2;        // painted lines stop this far short of the carriageway they meet
 
-  function measureLane(lane) {
-    const pts = lane.pts, cum = [0];
-    let x0 = pts[0][0], x1 = x0, z0 = pts[0][1], z1 = z0;
-    for (let i = 1; i < pts.length; i++) {
-      cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-      x0 = Math.min(x0, pts[i][0]); x1 = Math.max(x1, pts[i][0]); z0 = Math.min(z0, pts[i][1]); z1 = Math.max(z1, pts[i][1]);
-    }
-    lane.cum = cum; lane.total = cum[cum.length - 1]; lane.box = [x0, z0, x1, z1]; lane.exits = null;
-    return lane;
+  function roadVerge(rd) {
+    return String((rd && rd.highway) || '').replace(/_link$/, '') === 'service' ? ROAD_KERB_M : ROAD_VERGE_M;
   }
 
-  function roadOneWay(road) {
-    // -> 1: one way, the way the road's points run; -1: one way, against them; 0: both ways. A motorway
-    // carriageway runs one way even where the chunk does not say so (chunks from before that was kept).
-    const said = Number(road.oneway);
-    if (said === 1 || said === -1) return said;
-    if (road.oneway === undefined || road.oneway === null) return /^motorway(_link)?$/.test(String(road.highway || '')) ? 1 : 0;
-    return 0;
-  }
-
-  function trafficLaneOf(chunk, road) {
-    // -> the lane cars drive along for one road of a chunk, or null when cars do not drive on it
-    const hw = String(road.highway || 'residential').replace(/_link$/, '');
-    const kind = TRAFFIC_ROADS[hw];
-    if (!kind) return null;
-    let pts = (road.points || [])
-      .filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
-      .map((p) => [Number(p[0]), Number(p[1])]);
-    if (!String(chunk.source || '').startsWith('world_pack:')) {
-      // A road fetched live runs on past the chunk, where the next chunk has it too: each keeps the part inside
-      // its own square. (A pack's roads are already cut to its cells, piece joined to piece.)
-      const size = Number(chunk.size_m) || 320, half = size / 2;
-      const cx = chunk.center ? Number(chunk.center.x) : (Number(chunk.ix) || 0) * size;
-      const cz = chunk.center ? Number(chunk.center.z) : (Number(chunk.iz) || 0) * size;
-      pts = clipLineToBox(pts, cx - half, cz - half, cx + half, cz + half);
-    }
-    const kept = [];
-    pts.forEach((p) => { if (!kept.length || Math.hypot(p[0] - kept[kept.length - 1][0], p[1] - kept[kept.length - 1][1]) > 0.05) kept.push(p); });
-    if (kept.length < 2) return null;
-    // A one-way road (1: the way its points run, -1: against them) has all its lanes going that way. Where the
-    // map gives the lanes they are used; otherwise the width says how many there are.
-    const oneway = roadOneWay(road);
-    const width = Math.max(oneway ? 4.2 : 5.5, Number(road.width_m) || 9.0);
-    const tagged = Math.max(0, Math.min(10, Math.floor(Number(road.lanes) || 0)));
-    const lanesEachWay = oneway
-      ? Math.max(1, Math.min(5, tagged || (width >= 10 ? 2 : 1)))
-      : Math.max(1, Math.min(4, tagged ? Math.floor(tagged / 2) : (width >= 13 ? 2 : 1)));
-    const way = String(road.name || '') || String(road.id).replace(/\.\d+$/, '');
-    const limit = Number(road.maxspeed_mps);
-    const speed = limit >= 2 ? Math.max(3, Math.min(31, limit)) * (0.9 + 0.12 * textHash(way + 'v')) : kind[0] * (0.88 + 0.24 * textHash(way + 'v'));
-    const lane = measureLane({
-      id: `${chunk.chunk_key}_${road.id}`, chunkKey: chunk.chunk_key, pts: kept, hw, width, lanesEachWay, oneway,
-      laneW: width / (lanesEachWay * (oneway ? 1 : 2)), speed, gap: kind[1],
-    });
-    return lane.total >= 12 ? lane : null;
-  }
-
-  function laneAddPoints(lane, dists) {
-    // puts a point on a lane at each distance along it (unless one is there already): a place a car can turn at
-    let added = false;
-    dists.slice().sort((a, b) => a - b).forEach((d) => {
-      const cum = lane.cum;
-      if (d < 1.0 || d > lane.total - 1.0) return;
-      let i = 0;
-      while (i < cum.length - 2 && cum[i + 1] < d) i++;
-      if (d - cum[i] < 1.0 || cum[i + 1] - d < 1.0) return;
-      const f = (d - cum[i]) / (cum[i + 1] - cum[i]);
-      const a = lane.pts[i], b = lane.pts[i + 1];
-      lane.pts.splice(i + 1, 0, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-      cum.splice(i + 1, 0, d);
-      added = true;
-    });
-    if (added) lane.exits = null;
-  }
-
-  function lanesMeet(a, b) {
-    // -> [distances along a, distances along b] where two lanes cross, or where the end of one lies on the other
-    const da = [], db = [];
-    const pad = TRAFFIC_JOIN_M;
-    if (a.box[0] > b.box[2] + pad || b.box[0] > a.box[2] + pad || a.box[1] > b.box[3] + pad || b.box[1] > a.box[3] + pad) return [da, db];
-    for (let i = 0; i + 1 < a.pts.length; i++) {
-      const p = a.pts[i], rx = a.pts[i + 1][0] - p[0], rz = a.pts[i + 1][1] - p[1];
-      for (let j = 0; j + 1 < b.pts.length; j++) {
-        const q = b.pts[j], sx = b.pts[j + 1][0] - q[0], sz = b.pts[j + 1][1] - q[1];
-        const cross = rx * sz - rz * sx;
-        if (Math.abs(cross) < 1e-9) continue;
-        const t = ((q[0] - p[0]) * sz - (q[1] - p[1]) * sx) / cross;
-        const u = ((q[0] - p[0]) * rz - (q[1] - p[1]) * rx) / cross;
-        if (t < 0 || t > 1 || u < 0 || u > 1) continue;
-        da.push(a.cum[i] + t * (a.cum[i + 1] - a.cum[i]));
-        db.push(b.cum[j] + u * (b.cum[j + 1] - b.cum[j]));
-      }
-    }
-    const endOn = (from, onto, out) => {
-      [from.pts[0], from.pts[from.pts.length - 1]].forEach((e) => {
-        let best = pad, at = -1;
-        for (let j = 0; j + 1 < onto.pts.length; j++) {
-          const q = onto.pts[j], sx = onto.pts[j + 1][0] - q[0], sz = onto.pts[j + 1][1] - q[1];
-          const len2 = sx * sx + sz * sz;
-          if (len2 < 1e-9) continue;
-          const f = Math.max(0, Math.min(1, ((e[0] - q[0]) * sx + (e[1] - q[1]) * sz) / len2));
-          const d = Math.hypot(e[0] - (q[0] + sx * f), e[1] - (q[1] + sz * f));
-          if (d < best) { best = d; at = onto.cum[j] + f * (onto.cum[j + 1] - onto.cum[j]); }
-        }
-        if (at >= 0) out.push(at);
+  function roadJunctions(roads) {
+    // -> for each road, in the same order: { half: half its width, verge, len, ends: [start, end], cuts }.
+    // An end is null where the road meets nothing, else { arms, half, verge }: how many arms meet there (2 = it
+    // carries on as another road) and the narrowest carriageway and verge among them. `cuts` are the stretches
+    // ([from, to] metres along the road, in order, apart) that lie inside a junction of three or more arms.
+    const rs = (roads || []).map((rd) => {
+      const line = roadCentreLine(rd && rd.points, 1e9);
+      const at = [0];
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      line.forEach((p, i) => {
+        if (i) at.push(at[i - 1] + Math.hypot(p[0] - line[i - 1][0], p[1] - line[i - 1][1]));
+        x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]);
       });
+      return {
+        line, at, len: at[at.length - 1] || 0, box: [x0, x1, z0, z1],
+        half: (Number(rd && rd.width_m) || 9.0) / 2, verge: roadVerge(rd),
+        level: !(rd && (rd.bridge || rd.tunnel)),                 // a bridge or a tunnel crosses without meeting
+        ends: [null, null], cuts: [],
+      };
+    });
+    const nearest = (r, x, z) => {
+      let d = Infinity, s = 0;
+      for (let i = 0; i < r.line.length - 1; i++) {
+        const ax = r.line[i][0], az = r.line[i][1], dx = r.line[i + 1][0] - ax, dz = r.line[i + 1][1] - az;
+        const l2 = dx * dx + dz * dz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+        const far = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+        if (far < d) { d = far; s = r.at[i] + Math.sqrt(l2) * t; }
+      }
+      return { d, s };
     };
-    endOn(a, b, db); endOn(b, a, da);
-    return [da, db];
-  }
-
-  function trafficAddLane(net, lane) {
-    // adds a road to the network; where it meets a road already there, both get a point at the meeting place
-    const mine = [];
-    net.lanes.forEach((other) => {
-      const met = lanesMeet(lane, other);
-      if (met[0].length) mine.push(...met[0]);
-      if (met[1].length) laneAddPoints(other, met[1]);
-    });
-    laneAddPoints(lane, mine);
-    net.lanes.push(lane);
-    net.cells = null;
-  }
-
-  function trafficCells(net) {
-    if (net.cells) return net.cells;
-    const cells = new Map();
-    net.lanes.forEach((lane) => {
-      lane.exits = null;
-      lane.pts.forEach((p, i) => {
-        const key = `${Math.floor(p[0] / 8)}_${Math.floor(p[1] / 8)}`;
-        if (!cells.has(key)) cells.set(key, []);
-        cells.get(key).push({ lane, i });
-      });
-    });
-    net.cells = cells;
-    return cells;
-  }
-
-  function trafficExits(net, lane, i) {
-    // -> the ways on from point i of a lane onto the other lanes that pass there: [{lane, d, dir, hx, hz}]
-    const cells = trafficCells(net);
-    if (!lane.exits) lane.exits = [];
-    if (lane.exits[i]) return lane.exits[i];
-    const p = lane.pts[i], out = [];
-    const gx = Math.floor(p[0] / 8), gz = Math.floor(p[1] / 8);
-    for (let ax = gx - 1; ax <= gx + 1; ax++) for (let az = gz - 1; az <= gz + 1; az++) {
-      (cells.get(`${ax}_${az}`) || []).forEach((v) => {
-        const o = v.lane, j = v.i;
-        if (o === lane || Math.hypot(o.pts[j][0] - p[0], o.pts[j][1] - p[1]) > TRAFFIC_JOIN_M) return;
-        [[1, j, j + 1], [-1, j, j - 1]].forEach(([dir, from, to]) => {
-          if (to < 0 || to >= o.pts.length || (o.oneway && dir !== o.oneway)) return;   // never the wrong way up a one-way street
-          const len = Math.abs(o.cum[to] - o.cum[from]) || 1;
-          out.push({ lane: o, d: o.cum[j], dir, hx: (o.pts[to][0] - o.pts[from][0]) / len, hz: (o.pts[to][1] - o.pts[from][1]) / len });
+    // where a road ends: on nothing, on the end of another road, or part of the way along one
+    rs.forEach((a, ai) => {
+      if (a.line.length < 2) return;
+      [0, 1].forEach((e) => {
+        const p = a.line[e ? a.line.length - 1 : 0];
+        const met = [];
+        let arms = 1, half = a.half, verge = a.verge, wide = 0;
+        rs.forEach((b, bi) => {
+          if (bi === ai || b.line.length < 2) return;
+          if (p[0] < b.box[0] - ROAD_JOIN_M || p[0] > b.box[1] + ROAD_JOIN_M || p[1] < b.box[2] - ROAD_JOIN_M || p[1] > b.box[3] + ROAD_JOIN_M) return;
+          const hit = nearest(b, p[0], p[1]);
+          if (hit.d > ROAD_JOIN_M) return;
+          const atEnd = hit.s < ROAD_JOIN_M || hit.s > b.len - ROAD_JOIN_M;
+          arms += atEnd ? 1 : 2;
+          half = Math.min(half, b.half); verge = Math.min(verge, b.verge); wide = Math.max(wide, b.half);
+          met.push({ b, s: hit.s, atEnd });
         });
+        if (!met.length) return;
+        a.ends[e] = { arms, half, verge };
+        if (arms < 3) return;
+        const reach = wide + ROAD_LINE_GAP_M;
+        a.cuts.push(e ? [a.len - reach, a.len] : [0, reach]);
+        met.forEach((m) => { if (!m.atEnd) m.b.cuts.push([m.s - a.half - ROAD_LINE_GAP_M, m.s + a.half + ROAD_LINE_GAP_M]); });
       });
-    }
-    lane.exits[i] = out;
-    return out;
-  }
-
-  function trafficPose(car) {
-    // -> where a car is (in the right-hand lane of the way it is going) and the way it faces
-    const lane = car.lane, cum = lane.cum, pts = lane.pts;
-    const d = Math.max(0, Math.min(lane.total, car.d));
-    let i = car.segHint || 0;
-    if (i > cum.length - 2 || cum[i] > d || cum[i + 1] < d) { i = 0; while (i < cum.length - 2 && cum[i + 1] < d) i++; }
-    car.segHint = i;
-    const segLen = Math.max(0.01, cum[i + 1] - cum[i]);
-    const f = (d - cum[i]) / segLen;
-    const ux = ((pts[i + 1][0] - pts[i][0]) / segLen) * car.dir, uz = ((pts[i + 1][1] - pts[i][1]) / segLen) * car.dir;
-    // two-way: lanes counted out from the middle, on the right; one-way: lanes across the whole road
-    const idx = Math.min(car.laneIdx || 0, lane.lanesEachWay - 1);
-    const side = car.mid ? 0 : lane.laneW * (lane.oneway ? idx + 0.5 - lane.lanesEachWay / 2 : 0.5 + idx);
-    // x is east and z is south, so the right of the way (ux, uz) is (-uz, ux)
-    const bx = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f - uz * side, bz = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f + ux * side;
-    return { x: bx + (car.ox || 0), z: bz + (car.oz || 0), bx, bz, hx: ux, hz: uz, yaw: Math.atan2(ux, uz) };
-  }
-
-  function trafficStep(net, car, dist, rand) {
-    // moves a car `dist` metres on: along its lane, and at a junction onto the road it takes from there
-    const lane = car.lane, cum = lane.cum, last = cum.length - 1;
-    let next;                                                   // the point of the lane the car comes to next
-    if (car.dir > 0) { next = 1; while (next < last && cum[next] <= car.d + 1e-6) next++; }
-    else { next = last - 1; while (next > 0 && cum[next] >= car.d - 1e-6) next--; }
-    const nd = car.d + car.dir * dist;
-    if ((cum[next] - nd) * car.dir > 0) { car.d = nd; return; }  // not there yet
-    const atEnd = next === 0 || next === last;
-    const was = trafficPose(car);
-    const ways = trafficExits(net, lane, next).filter((w) => w.hx * was.hx + w.hz * was.hz > -0.5);   // never back the way it came
-    let take = null;
-    if (ways.length && (atEnd || rand() < 0.22)) {
-      // at the end of a road: mostly straight on; passing a side road: only ever a turn (straight on is its own lane)
-      const weight = ways.map((w) => { const on = w.hx * was.hx + w.hz * was.hz; return atEnd ? (on > 0.8 ? 4 : 1) : (on > 0.9 ? 0 : 1); });
-      let pick = rand() * weight.reduce((s, w) => s + w, 0);
-      for (let k = 0; k < ways.length; k++) { pick -= weight[k]; if (weight[k] > 0 && pick <= 0) { take = ways[k]; break; } }
-    }
-    if (take) { car.lane = take.lane; car.d = take.d; car.dir = take.dir; car.turns = (car.turns || 0) + 1; }
-    else if (atEnd && lane.oneway) {
-      // a one-way street that leads nowhere (the edge of what is loaded): the car leaves, and one comes in at its start
-      car.d = car.dir > 0 ? 0 : lane.total; car.segHint = 0; car.ox = 0; car.oz = 0; car.cameIn = (car.cameIn || 0) + 1;
-      return;
-    }
-    else if (atEnd) { car.d = cum[next]; car.dir = -car.dir; car.turnsBack = (car.turnsBack || 0) + 1; }   // nothing leads on: turn round
-    else { car.d = nd; return; }
-    car.segHint = 0; car.ox = 0; car.oz = 0;
-    const now = trafficPose(car);
-    car.ox = was.x - now.x; car.oz = was.z - now.z;             // it swings across to its new lane, it does not jump there
-  }
-
-  function trafficRoomAhead(car, others) {
-    // -> 1 when the way is clear, down to 0 when the car must stop: for the car in front of it going its way, or
-    //    for one crossing just ahead that goes first (the lower id goes first, so no two wait for each other)
-    let room = 1;
-    for (let i = 0; i < others.length; i++) {
-      const o = others[i];
-      if (o === car || o.px === undefined) continue;
-      const dx = o.px - car.px, dz = o.pz - car.pz;
-      if (Math.abs(dx) > 16 || Math.abs(dz) > 16) continue;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 16 || dist < 0.01 || dx * car.hx + dz * car.hz < dist * 0.62) continue;     // not ahead
-      const along = car.hx * o.hx + car.hz * o.hz;
-      if (along > 0.5) room = Math.min(room, Math.max(0, (dist - 6.5) / 9));
-      else if (along > -0.5 && dist < 11 && o.id < car.id) room = 0;
-    }
-    return room;
-  }
-
-  function trafficDrive(net, car, others, dt, rand) {
-    // one frame of a car: its speed for the room it has, then on along the network
-    let room = trafficRoomAhead(car, others);
-    car.held = room < 0.05 ? (car.held || 0) + dt : 0;
-    if (car.held > 6) { room = 0.5; if (car.held > 7.5) car.held = 0; }      // nobody waits for ever
-    const want = car.lane.speed * (car.pace || 1) * room;
-    car.speed += Math.max(-9 * dt, Math.min(3.5 * dt, want - car.speed));
-    if (car.speed > 0.01) trafficStep(net, car, car.speed * dt, rand);
-    const ease = Math.exp(-dt * 2.2);
-    car.ox = (car.ox || 0) * ease; car.oz = (car.oz || 0) * ease;
-    const pose = trafficPose(car);
-    car.px = pose.x; car.pz = pose.z; car.hx = pose.hx; car.hz = pose.hz;
-    return pose;
-  }
-
-  function planChunkTraffic(lanes, room) {
-    // -> the cars a chunk starts with, without their meshes: spread along its roads, facing either way
-    const cars = [];
-    lanes.forEach((lane) => {
-      const count = Math.floor(lane.total / lane.gap + textHash(lane.id + 'n'));
-      for (let k = 0; k < count; k++) {
-        const id = `${lane.id}#${k}`;
-        const car = {
-          id, lane, d: ((k + 0.15 + 0.7 * textHash(id + 'p')) / count) * lane.total, dir: lane.oneway || (textHash(id + 'd') < 0.5 ? 1 : -1),
-          laneIdx: Math.min(lane.lanesEachWay - 1, Math.floor(textHash(id + 'l') * Math.max(2, lane.lanesEachWay))), pace: 0.94 + 0.12 * textHash(id + 's'), speed: lane.speed, held: 0, ox: 0, oz: 0,
-          rank: textHash(id + 'r'), home: lane.chunkKey,
-          classId: textHash(id + 'k') < 0.04 ? 'police_cruiser' : TRAFFIC_CLASSES[Math.floor(textHash(id + 'c') * TRAFFIC_CLASSES.length)],
-          color: TRAFFIC_PAINTS[Math.floor(textHash(id + 'h') * TRAFFIC_PAINTS.length)],
-        };
-        const pose = trafficPose(car);
-        car.px = pose.x; car.pz = pose.z; car.hx = pose.hx; car.hz = pose.hz; car.yaw = pose.yaw;
-        cars.push(car);
-      }
     });
-    cars.sort((a, b) => a.rank - b.rank);                       // when a chunk has more than it may start with, which stay is chance
-    return cars.slice(0, Math.max(0, Math.min(TRAFFIC_PER_CHUNK, room)));
+    // where two roads cross part of the way along both
+    for (let ai = 0; ai < rs.length; ai++) {
+      const a = rs[ai];
+      if (!a.level || a.line.length < 2) continue;
+      for (let bi = ai + 1; bi < rs.length; bi++) {
+        const b = rs[bi];
+        if (!b.level || b.line.length < 2) continue;
+        if (a.box[0] > b.box[1] || b.box[0] > a.box[1] || a.box[2] > b.box[3] || b.box[2] > a.box[3]) continue;
+        for (let i = 0; i < a.line.length - 1; i++) {
+          const p = a.line[i], q = a.line[i + 1], rx = q[0] - p[0], rz = q[1] - p[1];
+          for (let k = 0; k < b.line.length - 1; k++) {
+            const u = b.line[k], v = b.line[k + 1], sx = v[0] - u[0], sz = v[1] - u[1];
+            const den = rx * sz - rz * sx;
+            if (Math.abs(den) < 1e-9) continue;
+            const t = ((u[0] - p[0]) * sz - (u[1] - p[1]) * sx) / den, w = ((u[0] - p[0]) * rz - (u[1] - p[1]) * rx) / den;
+            if (t < -1e-6 || t > 1 + 1e-6 || w < -1e-6 || w > 1 + 1e-6) continue;
+            const sa = a.at[i] + (a.at[i + 1] - a.at[i]) * t, sb = b.at[k] + (b.at[k + 1] - b.at[k]) * w;
+            // at an end of either road it is a join, which is dealt with above
+            if (sa < ROAD_JOIN_M || sa > a.len - ROAD_JOIN_M || sb < ROAD_JOIN_M || sb > b.len - ROAD_JOIN_M) continue;
+            a.cuts.push([sa - b.half - ROAD_LINE_GAP_M, sa + b.half + ROAD_LINE_GAP_M]);
+            b.cuts.push([sb - a.half - ROAD_LINE_GAP_M, sb + a.half + ROAD_LINE_GAP_M]);
+          }
+        }
+      }
+    }
+    return rs.map((r) => {
+      const cuts = [];
+      r.cuts.map(([a, b]) => [Math.max(0, a), Math.min(r.len, b)]).filter(([a, b]) => b > a).sort((m, n) => m[0] - n[0])
+        .forEach((c) => {
+          const last = cuts[cuts.length - 1];
+          if (last && c[0] <= last[1] + 0.01) last[1] = Math.max(last[1], c[1]); else cuts.push(c);
+        });
+      return { half: r.half, verge: r.verge, len: r.len, ends: r.ends, cuts };
+    });
   }
 
-  // ---- Roads as they are drawn: one unbroken ribbon a road, its bends mitred and its ends rounded, so that a
-  // road has no notch at a bend and roads that meet close up on each other. These work on plain numbers (no
-  // three.js), which is how they are tested.
+  function lineRuns(line, ys, cuts) {
+    // -> the stretches of a line that lie outside `cuts` ([from, to] metres along it, in order, apart), each as
+    // { line, ys }; a stretch shorter than 1.5 m is left out
+    if (!cuts || !cuts.length) return [{ line, ys }];
+    const at = [0];
+    for (let i = 1; i < line.length; i++) at.push(at[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]));
+    const len = at[at.length - 1];
+    const keep = [];
+    let from = 0;
+    cuts.forEach(([a, b]) => { if (a - from > 1.5) keep.push([from, Math.min(a, len)]); from = Math.max(from, b); });
+    if (len - from > 1.5) keep.push([from, len]);
+    const pointAt = (s) => {
+      let i = 0;
+      while (i < line.length - 2 && at[i + 1] < s) i++;
+      const t = at[i + 1] > at[i] ? Math.max(0, Math.min(1, (s - at[i]) / (at[i + 1] - at[i]))) : 0;
+      return [[line[i][0] + (line[i + 1][0] - line[i][0]) * t, line[i][1] + (line[i + 1][1] - line[i][1]) * t], ys[i] + (ys[i + 1] - ys[i]) * t];
+    };
+    return keep.map(([a, b]) => {
+      const first = pointAt(a), last = pointAt(b);
+      const run = { line: [first[0]], ys: [first[1]] };
+      for (let i = 0; i < line.length; i++) if (at[i] > a + 0.05 && at[i] < b - 0.05) { run.line.push(line[i]); run.ys.push(ys[i]); }
+      run.line.push(last[0]); run.ys.push(last[1]);
+      return run;
+    });
+  }
+
   function roadCentreLine(pts, maxStep) {
     // -> the road's points with repeated points dropped and long stretches cut so none is longer than maxStep
     const out = [];
@@ -1029,7 +914,8 @@
   function pushRibbon(out, line, ys, halfW, lift, skirt, caps) {
     // Adds to `out` ({pos: [], idx: []}) a ribbon along `line` ([[x, z], ...]) that lies `lift` above the ground
     // heights `ys`: its top, its two sides down to `skirt` below the top (0 = no sides), a round patch at each
-    // sharp bend, and with `caps` a round patch at each end (what closes a junction, or rounds off a dead end).
+    // sharp bend, and with `caps` a round patch at each end (what closes a join, or rounds off a dead end): `true`
+    // for one as wide as the ribbon at both ends, or [radius at the start, radius at the end] (0 = none).
     if (!line || line.length < 2) return 0;
     const { left, right, bends } = ribbonSides(line, halfW);
     for (let i = 0; i < line.length - 1; i++) {
@@ -1049,8 +935,9 @@
     bends.forEach((i) => pushDisc(out, line[i][0], ys[i] + lift, line[i][1], halfW, 10));
     if (caps) {
       const e = line.length - 1;
-      pushDisc(out, line[0][0], ys[0] + lift, line[0][1], halfW, 12);
-      pushDisc(out, line[e][0], ys[e] + lift, line[e][1], halfW, 12);
+      const radii = Array.isArray(caps) ? caps : [halfW, halfW];
+      if (radii[0] > 0) pushDisc(out, line[0][0], ys[0] + lift, line[0][1], Math.min(halfW, radii[0]), 12);
+      if (radii[1] > 0) pushDisc(out, line[e][0], ys[e] + lift, line[e][1], Math.min(halfW, radii[1]), 12);
     }
     return line.length - 1;
   }
@@ -1085,23 +972,170 @@
     return { oneWay, centre: rw >= 8.8 && !oneWay, lines, width: rw };
   }
 
+  const ROAD_RAISE_M = 0.6;
+  const ROAD_BED_LIFT_M = 0.17;       // the top of the pavement above the height its road stands at
+  const ROAD_TAR_LIFT_M = 0.205;      // the top of the carriageway above it
+  const ROAD_TOP_CELL_M = 16;
+
+  function roadGroundLine(line, reach, heightAt) {
+    // -> the height a road stands at, at each point of its line: the highest ground across its whole width
+    // (`reach` to each side: carriageway and pavement), so that where the ground slopes across a road no grass
+    // lies over its edge. Never more than ROAD_RAISE_M above the ground under its middle: the sides of the
+    // pavement go further down than that, so nothing shows under it.
+    const { left, right } = ribbonSides(line, reach);
+    return line.map((p, i) => {
+      const mid = heightAt(p[0], p[1]);
+      let top = mid;
+      [left[i], right[i]].forEach((q) => {
+        if (!q) return;
+        top = Math.max(top, heightAt(q[0], q[1]), heightAt((p[0] + q[0]) / 2, (p[1] + q[1]) / 2));
+      });
+      return Math.min(top, mid + ROAD_RAISE_M);
+    });
+  }
+
   function chunkRoadArrays(roads, heightAt) {
     // -> everything a chunk's roads are drawn with, as four lists of triangles: the pavement bed, the carriageway,
     // the yellow middle lines and the white lane lines. `heightAt(x, z)` is the ground.
     const bed = { pos: [], idx: [] }, tar = { pos: [], idx: [] }, mid = { pos: [], idx: [] }, lanes = { pos: [], idx: [] };
+    const tops = [];
     let drawn = 0;
-    (roads || []).forEach((rd) => {
+    const meets = roadJunctions(roads);
+    (roads || []).forEach((rd, ri) => {
       const line = roadCentreLine(rd.points, 11.5);
       if (line.length < 2) return;
-      const ys = line.map((p) => heightAt(p[0], p[1]));
       const marks = roadLaneLines(rd);
-      pushRibbon(bed, line, ys, marks.width / 2 + 1.8, 0.17, 0.75, true);
-      pushRibbon(tar, line, ys, marks.width / 2, 0.205, 0, true);
-      if (marks.centre) pushRibbon(mid, line, ys, 0.08, 0.235, 0, false);
-      marks.lines.forEach((off) => pushLaneDashes(lanes, line, ys, off, 0.235, 0.42));
+      const half = marks.width / 2, verge = roadVerge(rd), meet = meets[ri];
+      const ys = roadGroundLine(line, half + verge, heightAt);
+      // the patch at each end: as wide as the road where it ends on nothing, else as wide as the narrowest road there
+      const capTar = meet.ends.map((en) => (en ? en.half : half));
+      const capBed = meet.ends.map((en, e) => capTar[e] + (en ? en.verge : verge));
+      pushRibbon(bed, line, ys, half + verge, ROAD_BED_LIFT_M, 0.75, capBed);
+      pushRibbon(tar, line, ys, half, ROAD_TAR_LIFT_M, 0, capTar);
+      tops.push({ line, ys, half, reach: half + verge, capTar, capBed });
+      const runs = lineRuns(line, ys, meet.cuts);
+      if (marks.centre) runs.forEach((run) => pushRibbon(mid, run.line, run.ys, 0.08, 0.235, 0, false));
+      marks.lines.forEach((off) => runs.forEach((run) => pushLaneDashes(lanes, run.line, run.ys, off, 0.235, 0.42)));
       drawn++;
     });
-    return { bed, tar, mid, lanes, drawn };
+    return { bed, tar, mid, lanes, drawn, tops };
+  }
+
+  function roadTopIndex(tops) {
+    // -> where the tops of a chunk's roads are, to be asked with `roadTopAt`. `tops` is what `chunkRoadArrays`
+    // drew them from, and the same shapes are kept here as were drawn (`pushRibbon`): the two triangles of each
+    // stretch of carriageway and of pavement, and the level round patches at the bends and the ends. A road
+    // stands above the ground wherever the ground slopes across it (`roadGroundLine`), so a wheel or a foot that
+    // is on a road stands on the road's top, not on the ground under it.
+    const index = { cells: new Map(), parts: [], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
+    const put = (part, x0, z0, x1, z1) => {
+      const at = index.parts.push(part) - 1;
+      index.x0 = Math.min(index.x0, x0); index.z0 = Math.min(index.z0, z0);
+      index.x1 = Math.max(index.x1, x1); index.z1 = Math.max(index.z1, z1);
+      for (let cx = Math.floor(x0 / ROAD_TOP_CELL_M); cx <= Math.floor(x1 / ROAD_TOP_CELL_M); cx++) {
+        for (let cz = Math.floor(z0 / ROAD_TOP_CELL_M); cz <= Math.floor(z1 / ROAD_TOP_CELL_M); cz++) {
+          const key = cx * 65536 + cz;
+          if (!index.cells.has(key)) index.cells.set(key, []);
+          index.cells.get(key).push(at);
+        }
+      }
+    };
+    const tri = (tar, p, py, q, qy, r, ry) => put({ tar, ax: p[0], az: p[1], ay: py, bx: q[0], bz: q[1], by: qy, cx: r[0], cz: r[1], cy: ry },
+      Math.min(p[0], q[0], r[0]), Math.min(p[1], q[1], r[1]), Math.max(p[0], q[0], r[0]), Math.max(p[1], q[1], r[1]));
+    const disc = (tar, x, z, y, r) => { if (r > 0) put({ tar, x, z, y, r }, x - r, z - r, x + r, z + r); };
+    (tops || []).forEach((t) => {
+      const line = t.line, e = line.length - 1;
+      [[true, t.half, ROAD_TAR_LIFT_M, t.capTar], [false, t.reach, ROAD_BED_LIFT_M, t.capBed]].forEach(([tar, halfW, lift, caps]) => {
+        const { left, right, bends } = ribbonSides(line, halfW);
+        const y = (i) => t.ys[i] + lift;
+        for (let i = 0; i < e; i++) {
+          tri(tar, left[i], y(i), right[i], y(i), right[i + 1], y(i + 1));
+          tri(tar, left[i], y(i), right[i + 1], y(i + 1), left[i + 1], y(i + 1));
+        }
+        bends.forEach((i) => disc(tar, line[i][0], line[i][1], y(i), halfW));
+        [0, e].forEach((i, end) => disc(tar, line[i][0], line[i][1], y(i), Math.min(halfW, (caps && caps[end]) || 0)));
+      });
+    });
+    return index;
+  }
+
+  function roadTopAt(index, x, z) {
+    // -> the height of the top of the road at a point: of the carriageway where there is one (the highest, where
+    // two lie over one another), else of the pavement; null where there is no road
+    if (!index || x < index.x0 || x > index.x1 || z < index.z0 || z > index.z1) return null;
+    const list = index.cells.get(Math.floor(x / ROAD_TOP_CELL_M) * 65536 + Math.floor(z / ROAD_TOP_CELL_M));
+    if (!list) return null;
+    let tar = null, bed = null;
+    for (let k = 0; k < list.length; k++) {
+      const s = index.parts[list[k]];
+      let y;
+      if (s.r) {
+        if (Math.hypot(x - s.x, z - s.z) > s.r) continue;
+        y = s.y;
+      } else {
+        // how much of each corner the point is made of: all three from 0 to 1 when it is inside the triangle
+        const d = (s.bz - s.cz) * (s.ax - s.cx) + (s.cx - s.bx) * (s.az - s.cz);
+        if (Math.abs(d) < 1e-12) continue;
+        const u = ((s.bz - s.cz) * (x - s.cx) + (s.cx - s.bx) * (z - s.cz)) / d;
+        const v = ((s.cz - s.az) * (x - s.cx) + (s.ax - s.cx) * (z - s.cz)) / d;
+        if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+        y = u * s.ay + v * s.by + (1 - u - v) * s.cy;
+      }
+      if (s.tar) tar = tar === null ? y : Math.max(tar, y);
+      else bed = bed === null ? y : Math.max(bed, y);
+    }
+    return tar !== null ? tar : bed;
+  }
+
+  function standHeight(ground, tops, x, z) {
+    // -> what somebody or something at (x, z) stands on: the top of the road where one lies over the ground there,
+    // else the ground. `tops` are the road tops of the chunks that are loaded (`roadTopIndex`).
+    let top = ground;
+    for (let i = 0; i < tops.length; i++) {
+      const y = roadTopAt(tops[i], x, z);
+      if (y !== null && y > top) top = y;
+    }
+    return top;
+  }
+
+  function roomSpot(room, it) {
+    // -> [x, z] of a piece of furniture in a building standing at (room.x, room.z) with outline room.w by room.d,
+    // or null when the piece has no place inside its walls. The place is (it.dx, it.dz) from the middle of the
+    // room; a piece without one is taken where it was put, if that is inside.
+    const hasPlace = typeof it.dx === 'number' && typeof it.dz === 'number';
+    const dx = hasPlace ? it.dx : Number(it.x) - room.x, dz = hasPlace ? it.dz : Number(it.z) - room.z;
+    if (!isFinite(dx) || !isFinite(dz)) return null;
+    if (Math.abs(dx) > room.w / 2 - 0.25 || Math.abs(dz) > room.d / 2 - 0.25) return null;
+    return [room.x + dx, room.z + dz];
+  }
+
+  // ---- The tag a piece of furniture carries
+  // Every kind of piece has a tag in the catalogue the manager sends (`cbm/interiors.py`, PIECE_TAGS): what the
+  // piece is for, where it is usually put, and the rules it is stood by. The world shows it for any piece that is
+  // pointed at or walked up to, and for a kind chosen in the furnishing strip before it is placed.
+  function pieceTagCard(it, catalog) {
+    // -> what to show for a piece (or for a bare kind: {kind}): {title, name, what, where, rules, by}; null when
+    // the catalogue has no tag for it
+    const cat = it && ((catalog || {})[it.mesh_kind] || (catalog || {})[it.kind]);
+    const tag = cat && cat.tag;
+    if (!tag) return null;
+    const title = `${tag.emoji || cat.emoji || ''} ${tag.label || cat.label || ''}`.trim();
+    const own = it.label && it.label !== (tag.label || cat.label) ? String(it.label) : '';
+    return {
+      title, name: own, what: String(tag.what || ''), where: String(tag.where || ''),
+      rules: Array.isArray(tag.rules) ? tag.rules.map(String) : [],
+      by: String(it.by || it.placed_by || ''),
+    };
+  }
+
+  function nearestPiece(spots, x, z, reach) {
+    // -> the piece standing nearest (x, z) and within `reach` metres of it, or null. `spots` are {x, z, it}.
+    let best = null, bestD = reach;
+    (spots || []).forEach((s) => {
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d <= bestD) { best = s; bestD = d; }
+    });
+    return best;
   }
 
   // ---- Looking round the world: the sums behind zoom, pan and tilt
@@ -1157,6 +1191,83 @@
     const sx = a[0] - b[0], sz = a[1] - b[1];
     if (Math.hypot(sx, sz) > most) return null;
     return [sx, sz];
+  }
+
+  // ---- A phone in the hand: the sums behind the thumbstick, the glide after a swipe and how sharp the town is
+  // drawn. Plain numbers (no page, no three.js), which is how they are tested.
+  const STICK_DEAD = 0.14;            // a thumb resting on the stick is not a step
+
+  function stickVector(dx, dy, reach) {
+    // how far the thumb is from where the stick stands (pixels) -> {x, y, kx, ky}: the push each way (-1..1) and
+    // where the knob is drawn. Nothing inside the dead middle; from its edge the push grows evenly to full at `reach`.
+    const d = Math.hypot(dx, dy), r = Math.max(1, reach);
+    if (d < 1e-6) return { x: 0, y: 0, kx: 0, ky: 0 };
+    const k = Math.min(1, d / r);
+    const push = k <= STICK_DEAD ? 0 : (k - STICK_DEAD) / (1 - STICK_DEAD);
+    return { x: (dx / d) * push, y: (dy / d) * push, kx: (dx / d) * k * r, ky: (dy / d) * k * r };
+  }
+
+  function stickHome(x, y, boxW, boxH, half) {
+    // -> where the stick stands for a thumb that came down at (x, y) of its corner of the view: under the thumb,
+    // and whole inside the corner (boxW by boxH), so no part of it is off the screen.
+    return [Math.max(half, Math.min(Math.max(half, boxW - half), x)), Math.max(half, Math.min(Math.max(half, boxH - half), y))];
+  }
+
+  const GLIDE_FROM_PX_S = 140;        // a finger lifted slower than this lets go without a glide
+  const GLIDE_MOST_PX_S = 2600;
+  function swipeSpeed(trail, now) {
+    // trail: where the finger was over its last moments, [{t (seconds), x, y}], oldest first -> [px/s, px/s] as it
+    // lifted, or null when it had come to rest (or hardly moved): then the view stays where it was left.
+    if (!trail || trail.length < 2) return null;
+    const last = trail[trail.length - 1];
+    if (now - last.t > 0.09) return null;
+    let first = last;
+    for (let i = trail.length - 2; i >= 0 && last.t - trail[i].t <= 0.12; i--) first = trail[i];
+    const span = last.t - first.t;
+    if (span < 0.02) return null;
+    let vx = (last.x - first.x) / span, vy = (last.y - first.y) / span;
+    const v = Math.hypot(vx, vy);
+    if (v < GLIDE_FROM_PX_S) return null;
+    if (v > GLIDE_MOST_PX_S) { vx *= GLIDE_MOST_PX_S / v; vy *= GLIDE_MOST_PX_S / v; }
+    return [vx, vy];
+  }
+  function glideStep(v, dt) {
+    // the glide a moment later: it loses five sixths of its speed every fifth of a second (so it carries on about
+    // a ninth of what the finger was doing in a second), and is over (null) once it is hardly moving.
+    const k = Math.exp(-Math.max(0, dt) * 9);
+    const vx = v[0] * k, vy = v[1] * k;
+    return Math.hypot(vx, vy) < 14 ? null : [vx, vy];
+  }
+
+  // How sharp the town is drawn: a share of the screen's own sharpness. A phone that cannot keep up at full
+  // sharpness draws fewer dots and keeps its frame rate; it goes back up when there is room, and waits longer
+  // each time going up turns out to be more than it can hold.
+  const SHARP_STEPS = [1, 0.85, 0.72, 0.6, 0.5];
+  const SHARP_SLOW_MS = 23.5;         // frames further apart than this (under about 42 a second): too slow
+  const SHARP_QUICK_MS = 18.5;        // frames closer than this (54 a second or more): room to spare
+  function sharpnessStep(state, gapMs, workMs, dt) {
+    // state: {step, slow, quick, wait, backoff, sinceUp} (or null to begin); gapMs: frame to frame, smoothed;
+    // workMs: what the page's own code spends on a frame. -> the state a moment later. A frame that is slow
+    // because the page's own code is (workMs most of gapMs) is not helped by drawing fewer dots, so it is let be.
+    const s = Object.assign({ step: 0, slow: 0, quick: 0, wait: 0, backoff: 40, sinceUp: 1e9 }, state || {});
+    s.wait = Math.max(0, s.wait - dt);
+    s.sinceUp += dt;
+    if (gapMs > SHARP_SLOW_MS && workMs < gapMs * 0.7) { s.slow += dt; s.quick = 0; }
+    else if (gapMs < SHARP_QUICK_MS) { s.quick += dt; s.slow = Math.max(0, s.slow - dt); }
+    else { s.quick = 0; s.slow = Math.max(0, s.slow - dt); }
+    if (s.slow > 2 && s.step < SHARP_STEPS.length - 1) {
+      s.step++; s.slow = 0; s.quick = 0;
+      if (s.sinceUp < 10) { s.wait = s.backoff; s.backoff = Math.min(600, s.backoff * 2); }   // it had just gone up, and could not hold it
+    } else if (s.quick > 6 && s.wait <= 0 && s.step > 0) {
+      s.step--; s.quick = 0; s.slow = 0; s.sinceUp = 0;
+    }
+    return s;
+  }
+  function sharpnessOf(step, screenRatio) {
+    // -> the dots drawn for each dot of the page: never more than twice, and never under one (or under the
+    // screen's own, where that is less), so a screen that is not a sharp one is left as it is.
+    const full = Math.min(Number(screenRatio) || 1, 2);
+    return Math.max(Math.min(full, 1), full * SHARP_STEPS[Math.max(0, Math.min(SHARP_STEPS.length - 1, step | 0))]);
   }
 
   // ---- The character: how they look (the wardrobe) and how they move. Plain numbers and lists (no three.js),
@@ -1280,11 +1391,6 @@
     return out;
   }
 
-  function mixHex(a, b, t) {
-    // -> the colour a part of the way (t: 0..1) from a to b
-    const at = (hex, i) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
-    return '#' + [0, 1, 2].map((i) => Math.round(at(a, i) + (at(b, i) - at(a, i)) * t).toString(16).padStart(2, '0')).join('');
-  }
   const shadeHex = (hex, by) => mixHex(hex, by < 0 ? '#000000' : '#ffffff', Math.min(1, Math.abs(by)));
 
   const FIGURE_BUILDS = {
@@ -1617,7 +1723,7 @@
         list.forEach((o, i) => {
           const yaw = streetObjectYaw(o), x = Number(o.x), z = Number(o.z);
           const cs = Math.cos(yaw), sn = Math.sin(yaw);
-          dummy.position.set(x + px * cs + pz * sn, getTerrainHeight(x, z) + py, z - px * sn + pz * cs);
+          dummy.position.set(x + px * cs + pz * sn, getStandHeight(x, z) + py, z - px * sn + pz * cs);
           dummy.rotation.set(shape === 'oct' ? Math.PI / 2 : 0, yaw, 0);   // the face of a sign stands upright
           dummy.rotation.order = 'YXZ';
           dummy.scale.set(1, 1, 1);
@@ -1634,71 +1740,666 @@
     return counts;
   }
 
-  function buildVehicleMesh(hexColor, isPolice, classId) {
+  let _beamGeo = null;
+  const PASSER_SEEN_M = 150;          // a passer-by is drawn (and has a figure made) within this far of the view
+
+  function mergeGeos(parts) {
+    // parts: [[geometry, x, y, z, turn about x]] -> one geometry holding them all where they stand (corners and
+    // their normals; no texture coordinates: nothing merged here is textured)
+    const pos = [], nor = [];
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), at = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+    const v = new THREE.Vector3(), n = new THREE.Vector3();
+    parts.forEach(([geo, x, y, z, rx]) => {
+      q.setFromEuler(e.set(rx || 0, 0, 0));
+      m.compose(at.set(x, y, z), q, one);
+      const p = geo.attributes.position, pn = geo.attributes.normal, idx = geo.index, count = idx ? idx.count : p.count;
+      for (let i = 0; i < count; i++) {
+        const k = idx ? idx.getX(i) : i;
+        v.fromBufferAttribute(p, k).applyMatrix4(m); pos.push(v.x, v.y, v.z);
+        n.fromBufferAttribute(pn, k).applyQuaternion(q); nor.push(n.x, n.y, n.z);
+      }
+    });
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return out;
+  }
+
+  // ---- Drawing less
+  // A frame costs most in how many separate things are drawn, not in how many triangles they have. A building the
+  // builders put up was some forty boxes, a street prop three to twelve, a piece of furniture about seven, each
+  // drawn by itself every frame. `bakeGroup` makes at most three of them: everything plainly lit, everything that
+  // glows, and everything that is glass, each one shape that keeps its colours corner by corner. What cannot be
+  // merged stays as it was: a textured part, a lamp that flashes, a part that is switched off.
+  const BAKE_KINDS = ['lit', 'glow', 'glass'];
+  // `?apart=1` in the address draws everything piece by piece, as it was: for telling what the merging saves, and
+  // for seeing whether something that looks wrong is the merging's doing.
+  const DRAW_APART = typeof location !== 'undefined' && /[?&]apart=1(&|$)/.test(location.search || '');
+
+  function bakeKind(mat) {
+    // -> which of the three a material goes with, or null when its mesh is left as it is
+    if (!mat || Array.isArray(mat) || !mat.color || mat.map || mat.wireframe || mat.side === THREE.DoubleSide) return null;
+    if (mat.blending !== undefined && mat.blending !== THREE.NormalBlending) return null;
+    if ((world.beacons || []).some((b) => b.a === mat || b.b === mat)) return null;       // it flashes
+    if (mat.transparent && mat.opacity < 0.95) return 'glass';
+    if (mat.isMeshBasicMaterial) return 'glow';
+    if (mat.emissive && mat.emissiveIntensity >= 0.5 && mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.05) return 'glow';
+    return 'lit';
+  }
+
+  function newBakeParts() {
+    const part = () => ({ pos: [], nor: [], col: [], shadow: false });
+    return { lit: part(), glow: part(), glass: part() };
+  }
+
+  function bakeParts(root, into, local, textured) {
+    // Adds every mesh under `root` that can be merged to `into` (`newBakeParts`) -> those meshes. The corners are
+    // where they stand in the world, or, with `local`, where they stand in `root`. With `textured` (a Map), the
+    // meshes that have a picture on them are listed there by their material, for `mergeTextured`.
+    root.updateMatrixWorld(true);
+    const base = local ? new THREE.Matrix4().copy(root.matrixWorld).invert() : null;
+    const m = new THREE.Matrix4(), nm = new THREE.Matrix3(), v = new THREE.Vector3(), n = new THREE.Vector3();
+    const done = [];
+    const walk = (o) => {
+      if (!o.visible) return;
+      if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && !o.children.length && !(o.userData && (o.userData.keep || o.userData.baked))) {
+        const kind = bakeKind(o.material), geo = o.geometry;
+        const mat = o.material;
+        if (textured && !kind && mat && !Array.isArray(mat) && mat.map && mat.side !== THREE.DoubleSide && !mat.transparent
+          && geo && geo.attributes.position && geo.attributes.normal && geo.attributes.uv && o.matrixWorld.determinant() > 0) {
+          if (!textured.has(mat)) textured.set(mat, []);
+          textured.get(mat).push(o);
+        }
+        m.copy(o.matrixWorld);
+        if (base) m.premultiply(base);
+        if (kind && geo && geo.attributes.position && geo.attributes.normal && m.determinant() > 0) {
+          nm.getNormalMatrix(m);
+          // (what glows is shown as its own colour under a middling light with its glow on top, as it looked)
+          const mat = o.material, c = kind === 'glow' && mat.emissive && !mat.isMeshBasicMaterial
+            ? { r: Math.min(1, mat.color.r * 0.55 + mat.emissive.r * mat.emissiveIntensity), g: Math.min(1, mat.color.g * 0.55 + mat.emissive.g * mat.emissiveIntensity),
+              b: Math.min(1, mat.color.b * 0.55 + mat.emissive.b * mat.emissiveIntensity) }
+            : mat.color;
+          const p = geo.attributes.position, pn = geo.attributes.normal, idx = geo.index, count = idx ? idx.count : p.count;
+          const b = into[kind];
+          for (let i = 0; i < count; i++) {
+            const k = idx ? idx.getX(i) : i;
+            v.fromBufferAttribute(p, k).applyMatrix4(m); b.pos.push(v.x, v.y, v.z);
+            n.fromBufferAttribute(pn, k).applyMatrix3(nm).normalize(); b.nor.push(n.x, n.y, n.z);
+            b.col.push(c.r, c.g, c.b);
+          }
+          if (o.castShadow) b.shadow = true;
+          done.push(o);
+        }
+      }
+      o.children.slice().forEach(walk);
+    };
+    walk(root);
+    return done;
+  }
+
+  function bakedMeshes(parts) {
+    // -> a mesh for each of the three kinds that has anything in it
+    if (!world.bakeMats) {
+      world.bakeMats = {
+        lit: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56, metalness: 0.2 }),
+        glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
+        // (under half opaque: a tap goes through glass to the piece behind it, see `pieceAtPointer`)
+        glass: new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.45, roughness: 0.12, metalness: 0.7, depthWrite: false }),
+      };
+    }
+    const out = [];
+    BAKE_KINDS.forEach((kind) => {
+      const b = parts[kind];
+      if (!b.pos.length) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.nor, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, world.bakeMats[kind]);
+      mesh.castShadow = kind === 'lit' && !!b.shadow; mesh.receiveShadow = kind === 'lit';
+      mesh.userData.baked = kind;
+      out.push(mesh);
+    });
+    return out;
+  }
+
+  function mergeTextured(root, meshes, mat) {
+    // Several meshes with the same picture on them (the fronts of the tall buildings of a block) -> one mesh,
+    // each corner keeping its place on the picture
+    root.updateMatrixWorld(true);
+    const base = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const m = new THREE.Matrix4(), nm = new THREE.Matrix3(), v = new THREE.Vector3(), n = new THREE.Vector3();
+    let total = 0;
+    meshes.forEach((o) => { total += o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count; });
+    const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), uv = new Float32Array(total * 2);
+    let at = 0, shadow = false;
+    meshes.forEach((o) => {
+      const geo = o.geometry, p = geo.attributes.position, pn = geo.attributes.normal, pu = geo.attributes.uv, idx = geo.index;
+      m.copy(o.matrixWorld).premultiply(base); nm.getNormalMatrix(m);
+      const count = idx ? idx.count : p.count;
+      for (let i = 0; i < count; i++, at++) {
+        const k = idx ? idx.getX(i) : i;
+        v.fromBufferAttribute(p, k).applyMatrix4(m); pos[at * 3] = v.x; pos[at * 3 + 1] = v.y; pos[at * 3 + 2] = v.z;
+        n.fromBufferAttribute(pn, k).applyMatrix3(nm).normalize(); nor[at * 3] = n.x; nor[at * 3 + 1] = n.y; nor[at * 3 + 2] = n.z;
+        uv[at * 2] = pu.getX(k); uv[at * 2 + 1] = pu.getY(k);
+      }
+      if (o.castShadow) shadow = true;
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = shadow; mesh.receiveShadow = true;
+    mesh.userData.baked = 'pictured';
+    return mesh;
+  }
+
+  function mergeEdges(root) {
+    // The outlines drawn round the buildings of a block (one set of lines a building) -> one set of lines
+    const lines = [];
+    root.traverse((o) => { if (o.isLineSegments && !o.geometry.index && !(o.userData && o.userData.baked)) lines.push(o); });
+    if (DRAW_APART || lines.length < 2) return;
+    root.updateMatrixWorld(true);
+    const base = new THREE.Matrix4().copy(root.matrixWorld).invert(), m = new THREE.Matrix4(), v = new THREE.Vector3();
+    let total = 0;
+    lines.forEach((o) => { total += o.geometry.attributes.position.count; });
+    const pos = new Float32Array(total * 3);
+    let at = 0;
+    lines.forEach((o) => {
+      const p = o.geometry.attributes.position;
+      m.copy(o.matrixWorld).premultiply(base);
+      for (let i = 0; i < p.count; i++, at++) { v.fromBufferAttribute(p, i).applyMatrix4(m); pos[at * 3] = v.x; pos[at * 3 + 1] = v.y; pos[at * 3 + 2] = v.z; }
+      o.geometry.dispose();
+      for (let p = o.parent, c = o; p; c = p, p = p.parent) { p.remove(c); if (p === root || p.children.length) break; }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.computeBoundingSphere();
+    const all = new THREE.LineSegments(geo, lines[0].material);
+    all.userData.baked = 'lines';
+    root.add(all);
+  }
+
+  function bakeGroup(root, withPictures) {
+    // Merges what can be merged under `root`, where it stands -> root (as it was, when there is nothing to gain).
+    // `withPictures`: meshes that share one pictured material are merged too (they keep that material).
+    if (DRAW_APART) return root;
+    const parts = newBakeParts(), pictured = withPictures ? new Map() : null;
+    const done = bakeParts(root, parts, true, pictured);
+    const sets = [];
+    if (pictured) pictured.forEach((meshes, mat) => { if (meshes.length > 1) sets.push([meshes, mat]); });
+    if (done.length < 2 && !sets.length) return root;
+    const merged = sets.map(([meshes, mat]) => mergeTextured(root, meshes, mat));
+    const gone = done.length > 1 ? done.slice() : [];
+    sets.forEach(([meshes]) => meshes.forEach((o) => gone.push(o)));
+    gone.forEach((o) => {
+      // (and a group that held nothing else goes with it)
+      for (let p = o.parent, c = o; p; c = p, p = p.parent) { p.remove(c); if (p === root || p.children.length) break; }
+    });
+    if (done.length > 1) bakedMeshes(parts).forEach((mesh) => root.add(mesh));
+    merged.forEach((mesh) => root.add(mesh));
+    return root;
+  }
+
+  function clearBaked(group) {
+    // Empties a group, giving back the memory of the merged shapes in it (each is used by one mesh only)
+    disposeBaked(group);
+    while (group.children.length) group.remove(group.children[0]);
+  }
+
+  function disposeBaked(group) {
+    group.traverse((o) => { if ((o.isMesh || o.isLineSegments) && o.userData && o.userData.baked && o.geometry) o.geometry.dispose(); });
+  }
+
+  // ---- Cars drawn together
+  // Every car is the same few shapes as the others of its kind, and each part of each car was drawn by itself:
+  // eight draws a car, parked or moving, two hundred cars in a town. Now a part is not drawn itself (it is on a
+  // layer the view does not look at). Every frame its place and its colour are copied into one mesh that all
+  // the cars of its kind share, so a kind of car is eight draws however many of them there are. A car is still
+  // its own group: what moves it, hides it, lights its lamps or dents it does as it did and knows nothing of this.
+  const CAR_PART_LAYER = 1;
+  const CAR_PAINT_ROUGH = 0.19;
+  const CAR_TINTED = { paint: 1, head: 1, tail: 1, blinkL: 1, blinkR: 1 };       // the parts whose colour is a car's own
+  const CAR_SMALL = { chrome: 1, head: 1, tail: 1, blinkL: 1, blinkR: 1, beam: 1 };   // not drawn on a car this far off:
+  const CAR_FAR_M = 130;
+  const CAR_ROUND_M = 9;              // a car is drawn when a ball this big round it is in view (so its shadow is too)
+
+  function carInView(frustum, eye, ball, x, y, z) {
+    // -> 0 not drawn, 1 its large parts only, 2 all of it
+    ball.center.set(x, y + 1, z);
+    if (frustum && !frustum.intersectsSphere(ball)) return 0;
+    return eye && Math.hypot(x - eye.x, y - eye.y, z - eye.z) > CAR_FAR_M ? 1 : 2;
+  }
+
+  function carDrawnTogether(g, kind, parts) {
+    // parts: {paint: mesh, glass: mesh, ...}
+    if (DRAW_APART) return;
+    g.userData.carParts = Object.keys(parts).map((part) => {
+      parts[part].layers.set(CAR_PART_LAYER);
+      return { mesh: parts[part], part, key: `${kind}|${part}` };
+    });
+    (world.carsDrawn || (world.carsDrawn = new Set())).add(g);
+  }
+
+  function carSet(draw, cp, room) {
+    const mesh = cp.mesh;
+    let mat = mesh.material;
+    if (cp.part === 'paint') mat = draw.paintMat || (draw.paintMat = new THREE.MeshStandardMaterial({ color: '#ffffff', metalness: 0.72, roughness: CAR_PAINT_ROUGH, envMapIntensity: 1.35 }));
+    else if (CAR_TINTED[cp.part]) mat = draw.lampMat || (draw.lampMat = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }));
+    const inst = new THREE.InstancedMesh(mesh.geometry, mat, room);
+    inst.frustumCulled = false;                 // (its cars are all over the town)
+    inst.castShadow = mesh.castShadow; inst.receiveShadow = mesh.receiveShadow; inst.renderOrder = mesh.renderOrder;
+    inst.count = 0;
+    inst.userData.carSet = cp.key;
+    draw.group.add(inst);
+    return { inst, n: 0, tinted: !!CAR_TINTED[cp.part], room };
+  }
+
+  function drawCarsTogether() {
+    const cars = world.carsDrawn;
+    if (!cars || !world.scene) return;
+    let draw = world.carDraw;
+    if (!draw || draw.scene !== world.scene) {
+      if (draw) draw.sets.forEach((s) => s.inst.dispose());
+      draw = world.carDraw = { scene: world.scene, group: new THREE.Group(), sets: new Map(), cars: 0 };
+      world.scene.add(draw.group);
+    }
+    draw.sets.forEach((s) => { s.n = 0; });
+    let shown = 0;
+    const cam = world.camera, at = new THREE.Vector3();
+    let frustum = null;
+    const ball = draw.ball || (draw.ball = new THREE.Sphere(new THREE.Vector3(), CAR_ROUND_M));
+    if (cam) {
+      cam.updateMatrixWorld();
+      frustum = (draw.frustum || (draw.frustum = new THREE.Frustum())).setFromProjectionMatrix(
+        (draw.viewMat || (draw.viewMat = new THREE.Matrix4())).multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    }
+    cars.forEach((g) => {
+      let seen = true, top = g;
+      for (let p = g; p; p = p.parent) { if (!p.visible) seen = false; top = p; }
+      if (top !== world.scene) {
+        // it has left the world: forgotten here (and should it ever be put back, its parts draw themselves)
+        g.userData.carParts.forEach((cp) => cp.mesh.layers.set(0));
+        g.userData.carParts = null;
+        cars.delete(g);
+        return;
+      }
+      if (!seen) return;
+      g.updateWorldMatrix(true, false);
+      at.setFromMatrixPosition(g.matrixWorld);
+      const how = carInView(frustum, cam && cam.position, ball, at.x, at.y, at.z);
+      if (!how) return;
+      shown++;
+      g.updateWorldMatrix(false, true);
+      const dull = Math.abs(g.userData.paint.roughness - CAR_PAINT_ROUGH) > 0.02;     // a dented car's dull paint is its own
+      g.userData.carParts.forEach((cp) => {
+        const mesh = cp.mesh;
+        if (cp.part === 'paint') { mesh.layers.set(dull ? 0 : CAR_PART_LAYER); if (dull) return; }
+        if (!mesh.visible || (how === 1 && CAR_SMALL[cp.part])) return;
+        let s = draw.sets.get(cp.key);
+        if (!s) { s = carSet(draw, cp, 16); draw.sets.set(cp.key, s); }
+        if (s.n >= s.room) {
+          const more = carSet(draw, cp, s.room * 2);
+          more.inst.instanceMatrix.array.set(s.inst.instanceMatrix.array);
+          if (s.inst.instanceColor) { more.inst.setColorAt(0, mesh.material.color); more.inst.instanceColor.array.set(s.inst.instanceColor.array); }
+          draw.group.remove(s.inst); s.inst.dispose();
+          more.n = s.n; s = more; draw.sets.set(cp.key, s);
+        }
+        s.inst.setMatrixAt(s.n, mesh.matrixWorld);
+        if (s.tinted) s.inst.setColorAt(s.n, mesh.material.color);
+        s.n++;
+      });
+    });
+    draw.cars = shown;
+    draw.sets.forEach((s) => {
+      s.inst.count = s.n; s.inst.visible = s.n > 0;
+      s.inst.instanceMatrix.needsUpdate = true;
+      if (s.inst.instanceColor) s.inst.instanceColor.needsUpdate = true;
+    });
+  }
+
+  // The street props are merged by where they stand: three shapes for each square of town this size that has any.
+  // (One shape for the whole town would be drawn in full whichever way the view looks.)
+  const PROP_CELL_M = 160;
+
+  function rebuildCityProps() {
+    // Draws the props again. A prop that has not changed is not built again: what it is made of is kept.
+    if (DRAW_APART) {
+      while (world.propsGroup.children.length) world.propsGroup.remove(world.propsGroup.children[0]);
+      (world.cityProps || []).forEach((p) => world.propsGroup.add(buildCityPropMesh(p)));
+      return;
+    }
+    const kept = world.propBakes || (world.propBakes = new Map());
+    const cells = new Map(), live = new Set();
+    (world.cityProps || []).forEach((p, i) => {
+      const key = String(p.id || `#${i}`), px = Number(p.x) || 0, pz = Number(p.z) || 0;
+      const sig = JSON.stringify([px, pz, p.kind, p.verification_status, getBuildingDetailLevel(p.id, p), p.detail || 0, p.heading_deg || 0,
+        p.color, p.width_m, p.depth_m, p.height_m, p.parts || 0, Math.round(getStandHeight(px, pz) * 20)]);
+      let made = kept.get(key);
+      if (!made || made.sig !== sig) {
+        const g = buildCityPropMesh(p), parts = newBakeParts();
+        bakeParts(g, parts, false).forEach((o) => { if (o.parent) o.parent.remove(o); });
+        BAKE_KINDS.forEach((kind) => ['pos', 'nor', 'col'].forEach((f) => { parts[kind][f] = new Float32Array(parts[kind][f]); }));
+        let left = 0;
+        g.traverse((o) => { if (o.isMesh) left++; });
+        made = { sig, parts, rest: left ? g : null };              // (`rest`: what of it could not be merged)
+        kept.set(key, made);
+      }
+      live.add(key);
+      const cell = `${Math.floor(px / PROP_CELL_M)}_${Math.floor(pz / PROP_CELL_M)}`;
+      if (!cells.has(cell)) cells.set(cell, []);
+      cells.get(cell).push(made);
+    });
+    kept.forEach((_, key) => { if (!live.has(key)) kept.delete(key); });
+    clearBaked(world.propsGroup);
+    cells.forEach((list) => {
+      const all = newBakeParts();
+      BAKE_KINDS.forEach((kind) => {
+        const to = all[kind];
+        ['pos', 'nor', 'col'].forEach((f) => {
+          let n = 0;
+          list.forEach((made) => { n += made.parts[kind][f].length; });
+          const flat = new Float32Array(n);
+          n = 0;
+          list.forEach((made) => { flat.set(made.parts[kind][f], n); n += made.parts[kind][f].length; });
+          to[f] = flat;
+        });
+        to.shadow = list.some((made) => made.parts[kind].shadow);
+      });
+      bakedMeshes(all).forEach((mesh) => world.propsGroup.add(mesh));
+      list.forEach((made) => { if (made.rest) world.propsGroup.add(made.rest); });
+    });
+    world.propCounts = { props: (world.cityProps || []).length, squares: cells.size };
+  }
+
+  // Furniture is drawn in a room that is near: within this far of the eye or of whoever is played. From further
+  // off it could only be seen through a doorway, a few pixels of it.
+  const ROOM_SEEN_M = 28;
+
+  function roomSeen(room, points, was) {
+    // -> whether a room's furniture is drawn: one of the points [x, z] is near its walls (a little further counts
+    // once it is drawn, so that it does not come and go at the line)
+    const reach = ROOM_SEEN_M + (was ? 6 : 0);
+    return points.some(([px, pz]) => Math.hypot(Math.max(0, Math.abs(px - room.x) - (room.w || 13) / 2), Math.max(0, Math.abs(pz - room.z) - (room.d || 11) / 2)) <= reach);
+  }
+
+  function showRoomsNear() {
+    if (!world.decorGroup) return;
+    const points = [];
+    if (world.cam) points.push([world.cam.x, world.cam.z]);
+    if (world.camera) points.push([world.camera.position.x, world.camera.position.z]);
+    let drawn = 0, hidden = 0;
+    world.decorGroup.children.forEach((g) => {
+      const room = g.userData && g.userData.room;
+      if (!room) return;
+      g.visible = DRAW_APART || roomSeen(room, points, g.visible);
+      if (g.visible) drawn++; else hidden++;
+    });
+    world.roomCounts = { drawn, hidden };
+  }
+
+  // ---- The dressing of a street
+  // The small things a chunk brings for its streets (`cbm/dressing.py`: a Colab world pack makes them for its
+  // cells, the manager for a chunk that has none): bollards, signs, bins, planters, racks, meters, tables before
+  // the shops, benches and young trees in tubs along the kerb, a letter box at each house, benches in the parks,
+  // covers and drains in the road, the plant on the flat roofs. A chunk has a few hundred. They cost a phone almost nothing because of how they are drawn:
+  //  * a kind is a few plain boxes and tubes, made once (`dressShape`);
+  //  * everything on the ground in one quarter of a cell is ONE shape, and the roofs of that quarter another;
+  //  * the ground shape is made when the eye or whoever is played first comes within DRESS_SEEN_M of the
+  //    quarter, drawn only within that, and given back once they are twice as far; the roofs are seen from
+  //    further (DRESS_ROOF_SEEN_M), being the town's skyline.
+  // `?dressing=0` in the address leaves it all out.
+  const DRESS_SEEN_M = 130;
+  const DRESS_ROOF_SEEN_M = 420;
+  const DRESS_OFF = DRAW_APART || (typeof location !== 'undefined' && /[?&]dressing=0(&|$)/.test(location.search || ''));
+  const DRESS_FLAT = { drain: 1, manhole: 1 };
+  const DRESS_TINTS = ['#c2410c', '#0f766e', '#b91c1c', '#1d4ed8'];        // a parasol, a paper box: one of these
+  const _dressShapes = new Map();
+
+  function dressTemplate(kind, variant) {
+    // -> the pieces of one thing, standing at the origin: x along the street, +z its front (towards the street)
     const g = new THREE.Group();
-    const cls = classId || (isPolice ? 'police_cruiser' : 'electric_sedan');
-    const paint = new THREE.MeshStandardMaterial({ color: hexColor || '#38bdf8', metalness: 0.72, roughness: 0.19, envMapIntensity: 1.35 });
-    const glass = new THREE.MeshStandardMaterial({ color: '#8ad4ff', metalness: 0.88, roughness: 0.08, envMapIntensity: 1.45 });
-    const dark = new THREE.MeshStandardMaterial({ color: '#11151d', roughness: 0.78 });
-    const chrome = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.88, roughness: 0.18, envMapIntensity: 1.3 });
+    const mat = (c) => getPooledStdMat(c, 0.7, 0.1);
+    const box = (w, h, d, x, y, z, c, rx, ry) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c));
+      m.position.set(x, y, z); if (rx) m.rotation.x = rx; if (ry) m.rotation.y = ry;
+      g.add(m); return m;
+    };
+    const tube = (top, bottom, h, sides, x, y, z, c, rx, rz) => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(top, bottom, h, sides), mat(c));
+      m.position.set(x, y, z); if (rx) m.rotation.x = rx; if (rz) m.rotation.z = rz;
+      g.add(m); return m;
+    };
+    const tint = DRESS_TINTS[variant % DRESS_TINTS.length];
+    if (kind === 'bollard') {
+      tube(0.085, 0.1, 0.9, 6, 0, 0.45, 0, '#3b4450'); tube(0.1, 0.1, 0.07, 6, 0, 0.74, 0, '#e8c34a');
+    } else if (kind === 'street_sign') {
+      tube(0.035, 0.04, 3.0, 5, 0, 1.5, 0, '#8d96a0');
+      box(0.84, 0.2, 0.03, 0, 2.78, 0, '#1f6f43'); box(0.84, 0.2, 0.03, 0, 2.54, 0, '#1f6f43', 0, Math.PI / 2);
+    } else if (kind === 'litter_bin' || kind === 'park_bin') {
+      tube(0.26, 0.23, 0.85, 8, 0, 0.425, 0, kind === 'park_bin' ? '#6b4f2e' : '#2f5d50'); tube(0.29, 0.29, 0.07, 8, 0, 0.885, 0, '#1f2937');
+    } else if (kind === 'mailbox_post') {
+      box(0.09, 1.05, 0.09, 0, 0.525, 0, '#7c5a3a'); box(0.2, 0.22, 0.46, 0, 1.15, 0, '#e5e7eb'); box(0.03, 0.16, 0.1, 0.115, 1.2, 0.1, '#dc2626');
+    } else if (kind === 'bike_rack') {
+      for (const hx of [-0.75, 0, 0.75]) {
+        box(0.05, 0.8, 0.05, hx - 0.25, 0.4, 0, '#9aa5b1'); box(0.05, 0.8, 0.05, hx + 0.25, 0.4, 0, '#9aa5b1'); box(0.55, 0.05, 0.05, hx, 0.8, 0, '#9aa5b1');
+      }
+      // a bicycle left at it
+      tube(0.32, 0.32, 0.04, 8, -0.7, 0.32, 0.2, '#1b1f24', Math.PI / 2); tube(0.32, 0.32, 0.04, 8, 0.3, 0.32, 0.2, '#1b1f24', Math.PI / 2);
+      box(1.0, 0.05, 0.04, -0.2, 0.62, 0.2, tint); box(0.05, 0.5, 0.04, 0.05, 0.6, 0.2, tint); box(0.3, 0.05, 0.1, 0.02, 0.88, 0.2, '#1b1f24');
+    } else if (kind === 'planter') {
+      box(1.4, 0.5, 0.7, 0, 0.25, 0, '#8b929b'); box(1.28, 0.06, 0.58, 0, 0.5, 0, '#3b2f25');
+      [-0.42, 0, 0.42].forEach((bx, i) => {
+        const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.3, 0), mat(['#2f8f46', '#3aa655', '#267a3a'][(i + variant) % 3]));
+        m.position.set(bx, 0.72, 0); m.scale.set(1, 0.85, 1); g.add(m);
+      });
+    } else if (kind === 'cafe_set') {
+      tube(0.38, 0.38, 0.04, 10, 0, 0.74, 0, '#d9d2c5'); tube(0.04, 0.04, 0.72, 5, 0, 0.36, 0, '#4b5563'); tube(0.22, 0.24, 0.03, 8, 0, 0.015, 0, '#4b5563');
+      for (const sx of [-0.72, 0.72]) {
+        box(0.4, 0.05, 0.4, sx, 0.45, 0, '#6b4f2e'); box(0.04, 0.44, 0.4, sx + Math.sign(sx) * 0.18, 0.69, 0, '#6b4f2e');
+        box(0.04, 0.45, 0.36, sx - 0.16, 0.225, 0, '#374151'); box(0.04, 0.45, 0.36, sx + 0.16, 0.225, 0, '#374151');
+      }
+      // its parasol, above head height
+      tube(0.025, 0.025, 2.3, 5, 0, 1.15, 0, '#9aa5b1'); tube(0.05, 0.95, 0.3, 8, 0, 2.42, 0, tint);
+    } else if (kind === 'parking_meter') {
+      tube(0.04, 0.045, 1.1, 5, 0, 0.55, 0, '#8d96a0'); box(0.16, 0.26, 0.12, 0, 1.23, 0, '#374151'); box(0.1, 0.08, 0.02, 0, 1.27, 0.065, '#9fd6c2');
+    } else if (kind === 'park_bench' || kind === 'kerb_bench') {
+      const wood = kind === 'kerb_bench' ? '#a8703a' : '#8a5a2b';
+      box(1.6, 0.06, 0.42, 0, 0.45, 0.04, wood); box(1.6, 0.4, 0.05, 0, 0.75, -0.2, wood);
+      box(0.06, 0.45, 0.4, -0.66, 0.225, 0.04, '#374151'); box(0.06, 0.45, 0.4, 0.66, 0.225, 0.04, '#374151');
+    } else if (kind === 'tree_tub') {
+      // a young street tree in its tub: the crown is overhead, clear of whoever walks by
+      box(0.86, 0.5, 0.86, 0, 0.25, 0, '#6b7280'); box(0.74, 0.05, 0.74, 0, 0.5, 0, '#3b2f25');
+      tube(0.06, 0.08, 2.1, 5, 0, 1.55, 0, '#6b4a2f');
+      [[0, 3.0, 0, 0.95], [0.35, 2.7, 0.2, 0.6], [-0.3, 2.75, -0.25, 0.62]].forEach(([lx, ly, lz, r], i) => {
+        const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), mat(['#2f8f46', '#3aa655', '#267a3a', '#4c9f52'][(i + variant) % 4]));
+        m.position.set(lx, ly, lz); m.scale.set(1, 0.85, 1); g.add(m);
+      });
+    } else if (kind === 'picnic_table') {
+      box(1.8, 0.06, 0.75, 0, 0.74, 0, '#8a5a2b'); box(1.8, 0.05, 0.26, 0, 0.44, 0.6, '#8a5a2b'); box(1.8, 0.05, 0.26, 0, 0.44, -0.6, '#8a5a2b');
+      box(0.08, 0.72, 1.46, -0.7, 0.36, 0, '#5b3d1e'); box(0.08, 0.72, 1.46, 0.7, 0.36, 0, '#5b3d1e');
+    } else if (kind === 'news_box') {
+      box(0.5, 0.78, 0.42, 0, 0.61, 0, tint); box(0.4, 0.32, 0.02, 0, 0.74, 0.215, '#e5e7eb');
+      box(0.06, 0.22, 0.06, -0.18, 0.11, 0, '#374151'); box(0.06, 0.22, 0.06, 0.18, 0.11, 0, '#374151');
+    } else if (kind === 'sandwich_board') {
+      box(0.6, 0.9, 0.03, 0, 0.44, 0.11, '#1f2937', -0.24); box(0.6, 0.9, 0.03, 0, 0.44, -0.11, '#1f2937', 0.24);
+      box(0.48, 0.6, 0.012, 0, 0.5, 0.125, '#f1f5f9', -0.24);
+    } else if (kind === 'wheelie_bins') {
+      [[-0.32, '#14532d'], [0.32, '#1e3a8a']].forEach(([bx, c]) => { box(0.5, 0.95, 0.55, bx, 0.5, 0, c); box(0.54, 0.06, 0.6, bx, 1.0, 0, '#111827'); });
+    } else if (kind === 'drain') {
+      box(0.55, 0.02, 0.32, 0, 0.012, 0, '#1b1f24'); box(0.04, 0.024, 0.26, -0.14, 0.014, 0, '#4b5563'); box(0.04, 0.024, 0.26, 0.14, 0.014, 0, '#4b5563');
+    } else if (kind === 'manhole') {
+      tube(0.38, 0.38, 0.02, 10, 0, 0.012, 0, '#3a3f45'); tube(0.3, 0.3, 0.026, 10, 0, 0.014, 0, '#2a2e33');
+    } else if (kind === 'roof_ac') {
+      box(1.8, 0.9, 1.1, 0, 0.55, 0, '#aeb6bf'); tube(0.38, 0.38, 0.06, 10, 0, 1.03, 0, '#2a2e33');
+      box(1.9, 0.1, 0.12, 0, 0.05, 0.42, '#4b5563'); box(1.9, 0.1, 0.12, 0, 0.05, -0.42, '#4b5563');
+    } else if (kind === 'roof_vent') {
+      tube(0.17, 0.18, 0.55, 6, 0, 0.275, 0, '#9aa5b1'); tube(0.3, 0.3, 0.1, 8, 0, 0.6, 0, '#7b8591');
+    } else if (kind === 'roof_hatch') {
+      box(1.5, 2.1, 1.5, 0, 1.05, 0, '#8d949c'); box(0.8, 1.7, 0.04, 0, 0.87, 0.76, '#4b5563'); box(1.62, 0.08, 1.62, 0, 2.14, 0, '#6b7280');
+    } else if (kind === 'roof_dish') {
+      tube(0.05, 0.06, 0.6, 5, 0, 0.3, 0, '#8d96a0'); tube(0.5, 0.08, 0.16, 10, 0, 0.72, 0.08, '#e5e7eb', 0.9);
+    } else if (kind === 'roof_solar') {
+      for (const sx of [-0.82, 0.82]) { box(1.5, 0.05, 1.8, sx, 0.42, 0, '#1e3a5f', 0.3); box(0.06, 0.62, 0.06, sx, 0.31, -0.78, '#8d96a0'); }
+    } else {
+      box(0.4, 0.4, 0.4, 0, 0.2, 0, '#9aa5b1');             // a kind this viewer does not know: a plain block
+    }
+    return g;
+  }
 
-    const len = cls === 'pickup_truck' || cls === 'cargo_van' ? 5.3 : cls === 'offroad_suv' ? 4.9 : 4.6;
-    const wid = cls === 'pickup_truck' || cls === 'offroad_suv' ? 2.25 : 2.15;
-    const bodyH = cls === 'cargo_van' ? 1.55 : cls === 'offroad_suv' || cls === 'pickup_truck' ? 0.86 : cls === 'gt_coupe' ? 0.62 : 0.72;
+  function dressShape(kind, variant) {
+    // -> what a kind is made of, as loose corners {pos, nor, col} (Float32Arrays), made once
+    const key = `${kind}|${variant}`;
+    let got = _dressShapes.get(key);
+    if (!got) {
+      const g = dressTemplate(kind, variant), parts = newBakeParts();
+      bakeParts(g, parts, true);
+      g.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+      got = { pos: new Float32Array(parts.lit.pos), nor: new Float32Array(parts.lit.nor), col: new Float32Array(parts.lit.col) };
+      _dressShapes.set(key, got);
+    }
+    return got;
+  }
 
-    // Soft-beveled sculpted vehicle body shell + front/rear rounded bumpers
-    const body = new THREE.Mesh(getSoftBoxGeo(wid, bodyH, len, 0.16), paint);
-    body.position.y = 0.36 + bodyH / 2; body.castShadow = true; body.receiveShadow = true; g.add(body);
-    const frontBump = new THREE.Mesh(getSoftBoxGeo(wid * 0.96, 0.24, 0.28, 0.08), dark);
-    frontBump.position.set(0, 0.44, len / 2 + 0.04); g.add(frontBump);
-    const rearBump = new THREE.Mesh(getSoftBoxGeo(wid * 0.96, 0.24, 0.26, 0.08), dark);
-    rearBump.position.set(0, 0.44, -len / 2 - 0.04); g.add(rearBump);
+  function dressMesh(things, kinds, heightAt, skip) {
+    // things: [[kind, x, z, turn in degrees, height?]] -> one mesh of all of them where they stand (null when
+    // there are none). `heightAt(x, z)` is the ground under a thing that has no height of its own;
+    // `skip(x, z, on a roof)` says a thing is left out (something a builder put up stands there now, or the
+    // building whose roof it was on is not drawn).
+    const use = [];
+    let total = 0;
+    things.forEach((it) => {
+      const kind = kinds[it[0]], x = Number(it[1]), z = Number(it[2]);
+      if (!kind || !Number.isFinite(x) || !Number.isFinite(z) || (skip && !DRESS_FLAT[kind] && skip(x, z, it[4] !== undefined))) return;
+      const shape = dressShape(kind, (Math.floor(x * 7) ^ Math.floor(z * 13)) & 3);
+      use.push([shape, x, it[4] !== undefined ? Number(it[4]) : heightAt(x, z) + (DRESS_FLAT[kind] ? 0.03 : 0), z, ((Number(it[3]) || 0) * Math.PI) / 180]);
+      total += shape.pos.length;
+    });
+    if (!total) return null;
+    const pos = new Float32Array(total), nor = new Float32Array(total), col = new Float32Array(total);
+    let at = 0;
+    use.forEach(([shape, x, y, z, turn]) => {
+      const c = Math.cos(turn), s = Math.sin(turn), p = shape.pos, n = shape.nor;
+      for (let i = 0; i < p.length; i += 3) {
+        pos[at + i] = x + p[i] * c + p[i + 2] * s; pos[at + i + 1] = y + p[i + 1]; pos[at + i + 2] = z - p[i] * s + p[i + 2] * c;
+        nor[at + i] = n[i] * c + n[i + 2] * s; nor[at + i + 1] = n[i + 1]; nor[at + i + 2] = -n[i] * s + n[i + 2] * c;
+      }
+      col.set(shape.col, at);
+      at += p.length;
+    });
+    const made = bakedMeshes({ lit: { pos, nor, col, shadow: false }, glow: { pos: [] }, glass: { pos: [] } })[0];
+    made.userData.things = use.length;
+    return made;
+  }
+
+  function dressOfChunk(chunk, grp) {
+    // What a chunk brings, sorted into the four quarters of its cell (nothing is drawn yet: `showDressingNear`)
+    const d = chunk && chunk.dressing;
+    if (DRESS_OFF || !d || !Array.isArray(d.kinds)) return null;
+    const midX = (Number(chunk.ix) || 0) * 320, midZ = (Number(chunk.iz) || 0) * 320;
+    const quarters = [0, 1, 2, 3].map((q) => ({
+      box: [midX - (q & 1 ? 0 : 160), midZ - (q & 2 ? 0 : 160), midX + (q & 1 ? 160 : 0), midZ + (q & 2 ? 160 : 0)],
+      ground: [], roof: [], groundMesh: null, roofMesh: null,
+    }));
+    const sort = (list, into) => (Array.isArray(list) ? list : []).forEach((it) => {
+      if (Array.isArray(it) && it.length >= 4) quarters[(it[1] >= midX ? 1 : 0) + (it[2] >= midZ ? 2 : 0)][into].push(it);
+    });
+    sort(d.at, 'ground'); sort(d.roof, 'roof');
+    return { kinds: d.kinds.map(String), quarters, grp, things: quarters.reduce((n, q) => n + q.ground.length + q.roof.length, 0) };
+  }
+
+  function showDressingNear() {
+    const points = [];
+    if (world.cam) points.push([world.cam.x, world.cam.z]);
+    if (world.camera) points.push([world.camera.position.x, world.camera.position.z]);
+    // what the builders have put up since: nothing of the dressing is drawn inside a building of theirs or
+    // right by a thing of theirs
+    const lots = (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
+      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
+      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
+    const inAny = (boxes, x, z) => boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
+    let made = 0;
+    const count = { things: 0, drawn: 0, quarters: 0, shapes: 0 };
+    Object.values(world.loadedChunks || {}).forEach((grp) => {
+      const dress = grp && grp.userData && grp.userData.dress;
+      if (!dress) return;
+      count.things += dress.things;
+      dress.quarters.forEach((q) => {
+        const far = Math.min(...points.map(([px, pz]) => Math.hypot(Math.max(0, q.box[0] - px, px - q.box[2]), Math.max(0, q.box[1] - pz, pz - q.box[3]))));
+        [['ground', 'groundMesh', DRESS_SEEN_M], ['roof', 'roofMesh', DRESS_ROOF_SEEN_M]].forEach(([list, slot, seen]) => {
+          if (!q[list].length) return;
+          const show = far <= seen + (q[slot] && q[slot].visible ? 15 : 0);
+          if (show && !q[slot] && made < 2) {                 // (two new shapes at a look at most, so nothing stutters)
+            q[slot] = dressMesh(q[list], dress.kinds, getStandHeight, (x, z, onRoof) => inAny(onRoof ? (dress.notDrawn || []) : lots, x, z)) || new THREE.Group();
+            q[slot].userData.dressing = list;
+            grp.add(q[slot]);
+            made++;
+          }
+          if (q[slot]) {
+            if (!show && far > seen * 2) {
+              grp.remove(q[slot]);
+              if (q[slot].geometry) q[slot].geometry.dispose();
+              q[slot] = null;
+            } else {
+              q[slot].visible = show;
+              if (show) { count.quarters++; count.shapes += q[slot].isMesh ? 1 : 0; count.drawn += (q[slot].userData.things || 0); }
+            }
+          }
+        });
+      });
+    });
+    world.dressCounts = count;
+  }
+
+  // What a kind of vehicle is made of, merged: one shape for everything in its paint, one for its glass, one for
+  // its dark parts (bumpers, tyres, arches), one for its bright metal, one for each side's indicators. A car was
+  // some twenty-five separate pieces, each drawn by itself every frame; with a hundred cars in the town that was
+  // most of what the view had to draw. The shapes are made once for each kind and every car of the kind uses them.
+  const _carShapes = new Map();
+
+  function vehicleShapes(cls, isPolice) {
+    const key = `${cls}|${isPolice ? 1 : 0}`;
+    if (_carShapes.has(key)) return _carShapes.get(key);
+    const len = cls === 'city_bus' ? 4.6 + TRAFFIC_BUS_LONG_M : cls === 'pickup_truck' || cls === 'cargo_van' ? 5.3 : cls === 'offroad_suv' ? 4.9 : 4.6;
+    const wid = cls === 'city_bus' ? 2.5 : cls === 'pickup_truck' || cls === 'offroad_suv' ? 2.25 : 2.15;
+    const bodyH = cls === 'city_bus' ? 2.5 : cls === 'cargo_van' ? 1.55 : cls === 'offroad_suv' || cls === 'pickup_truck' ? 0.86 : cls === 'gt_coupe' ? 0.62 : 0.72;
+    const bodyY = 0.36 + bodyH / 2;
+    const b = { paint: [], glass: [], dark: [], chrome: [], blinkL: [], blinkR: [] };
+    const put = (bucket, geo, x, y, z, rx) => b[bucket].push([geo, x, bucket === 'paint' ? y - bodyY : y, z, rx || 0]);   // (the paint is hung on the body: see below)
+
+    // the body shell and its bumpers
+    put('paint', getSoftBoxGeo(wid, bodyH, len, 0.16), 0, bodyY, 0);
+    put('dark', getSoftBoxGeo(wid * 0.96, 0.24, 0.28, 0.08), 0, 0.44, len / 2 + 0.04);
+    put('dark', getSoftBoxGeo(wid * 0.96, 0.24, 0.26, 0.08), 0, 0.44, -len / 2 - 0.04);
 
     if (cls === 'pickup_truck') {
-      const cab = new THREE.Mesh(getSoftBoxGeo(wid * 0.88, 0.68, 2.2, 0.14), glass);
-      cab.position.set(0, 0.36 + bodyH + 0.30, 0.45); cab.castShadow = true; g.add(cab);
-      const bedInner = new THREE.Mesh(getSoftBoxGeo(wid * 0.84, 0.18, 2.0, 0.05), dark);
-      bedInner.position.set(0, 0.36 + bodyH + 0.02, -1.45); g.add(bedInner);
+      put('glass', getSoftBoxGeo(wid * 0.88, 0.68, 2.2, 0.14), 0, 0.36 + bodyH + 0.30, 0.45);
+      put('dark', getSoftBoxGeo(wid * 0.84, 0.18, 2.0, 0.05), 0, 0.36 + bodyH + 0.02, -1.45);
+    } else if (cls === 'city_bus') {
+      // a band of windows down each side and a tall windscreen (its lit destination board is its own piece)
+      put('glass', getSoftBoxGeo(wid + 0.04, 0.95, len * 0.9, 0.06), 0, 0.36 + bodyH * 0.66, -0.15);
+      put('glass', getSoftBoxGeo(wid * 0.9, 1.2, 0.2, 0.06), 0, 0.36 + bodyH * 0.56, len / 2 - 0.05);
     } else if (cls === 'cargo_van') {
-      const windshield = new THREE.Mesh(getSoftBoxGeo(wid * 0.88, 0.62, 0.9, 0.12), glass);
-      windshield.position.set(0, 1.48, len * 0.41); g.add(windshield);
+      put('glass', getSoftBoxGeo(wid * 0.88, 0.62, 0.9, 0.12), 0, 1.48, len * 0.41);
     } else if (cls === 'offroad_suv') {
-      const suvCab = new THREE.Mesh(getSoftBoxGeo(wid * 0.88, 0.72, len * 0.66, 0.15), glass);
-      suvCab.position.set(0, 0.36 + bodyH + 0.32, -0.2); suvCab.castShadow = true; g.add(suvCab);
-      const roofRack = new THREE.Mesh(getSoftBoxGeo(wid * 0.76, 0.08, len * 0.52, 0.03), dark);
-      roofRack.position.set(0, 0.36 + bodyH + 0.70, -0.2); g.add(roofRack);
-      const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.24, 14), dark);
-      spare.rotation.x = Math.PI / 2; spare.position.set(0, 1.05, -len / 2 - 0.12); g.add(spare);
+      put('glass', getSoftBoxGeo(wid * 0.88, 0.72, len * 0.66, 0.15), 0, 0.36 + bodyH + 0.32, -0.2);
+      put('dark', getSoftBoxGeo(wid * 0.76, 0.08, len * 0.52, 0.03), 0, 0.36 + bodyH + 0.70, -0.2);
+      put('dark', new THREE.CylinderGeometry(0.38, 0.38, 0.24, 14), 0, 1.05, -len / 2 - 0.12, Math.PI / 2);   // the spare wheel on the back
     } else {
       const cabH = cls === 'gt_coupe' ? 0.48 : 0.58;
-      const cabin = new THREE.Mesh(getSoftBoxGeo(1.88, cabH, 2.25, 0.16), glass);
-      cabin.position.set(0, 0.36 + bodyH + 0.24, -0.15); cabin.castShadow = true; g.add(cabin);
-      const roofCap = new THREE.Mesh(getSoftBoxGeo(1.74, 0.09, 1.72, 0.04), paint);
-      roofCap.position.set(0, 0.36 + bodyH + 0.24 + cabH * 0.48, -0.18); g.add(roofCap);
-      if (cls === 'gt_coupe') {
-        const wing = new THREE.Mesh(getSoftBoxGeo(2.05, 0.08, 0.34, 0.03), dark);
-        wing.position.set(0, 0.36 + bodyH + 0.28, -len / 2 + 0.22); g.add(wing);
-      }
+      put('glass', getSoftBoxGeo(1.88, cabH, 2.25, 0.16), 0, 0.36 + bodyH + 0.24, -0.15);
+      put('paint', getSoftBoxGeo(1.74, 0.09, 1.72, 0.04), 0, 0.36 + bodyH + 0.24 + cabH * 0.48, -0.18);
+      if (cls === 'gt_coupe') put('dark', getSoftBoxGeo(2.05, 0.08, 0.34, 0.03), 0, 0.36 + bodyH + 0.28, -len / 2 + 0.22);
     }
 
-    // Soft-edged side mirrors & chrome intake grille
-    for (const sx of [-wid / 2 - 0.08, wid / 2 + 0.08]) {
-      const mir = new THREE.Mesh(getSoftBoxGeo(0.18, 0.13, 0.24, 0.045), paint);
-      mir.position.set(sx, 1.05, 0.85); g.add(mir);
-    }
-    const grille = new THREE.Mesh(getSoftBoxGeo(wid * 0.62, 0.26, 0.10, 0.04), chrome);
-    grille.position.set(0, 0.60, len / 2 + 0.04); g.add(grille);
+    // side mirrors and the grille
+    for (const sx of [-wid / 2 - 0.08, wid / 2 + 0.08]) put('paint', getSoftBoxGeo(0.18, 0.13, 0.24, 0.045), sx, cls === 'city_bus' ? 1.95 : 1.05, cls === 'city_bus' ? len / 2 - 0.5 : 0.85);
+    put('chrome', getSoftBoxGeo(wid * 0.62, 0.26, 0.10, 0.04), 0, 0.60, len / 2 + 0.04);
 
-    if (isPolice || cls === 'police_cruiser') {
-      const stripe = new THREE.Mesh(getSoftBoxGeo(wid + 0.04, 0.22, len * 0.94, 0.05), new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.28 }));
-      stripe.position.y = 0.68; g.add(stripe);
-      const redBar = new THREE.Mesh(getSoftBoxGeo(0.65, 0.2, 0.28, 0.06), new THREE.MeshStandardMaterial({ color: '#ff2233', emissive: '#ff2233', emissiveIntensity: 1.5 }));
-      redBar.position.set(-0.36, 1.72, -0.15); g.add(redBar);
-      const blueBar = new THREE.Mesh(getSoftBoxGeo(0.65, 0.2, 0.28, 0.06), new THREE.MeshStandardMaterial({ color: '#2288ff', emissive: '#2288ff', emissiveIntensity: 1.5 }));
-      blueBar.position.set(0.36, 1.72, -0.15); g.add(blueBar);
-      world.beacons.push({ a: redBar.material, b: blueBar.material });
-    }
-    const wheels = [];
+    // four wheels (tyre, rim) under four arches
     const wRad = cls === 'offroad_suv' || cls === 'pickup_truck' ? 0.42 : 0.36;
     const wGeo = new THREE.CylinderGeometry(wRad, wRad, 0.28, 16);
     wGeo.rotateZ(Math.PI / 2);
@@ -1707,28 +2408,84 @@
     const archGeo = getSoftBoxGeo(0.14, 0.22, wRad * 2.15, 0.05);
     const wOffZ = len * 0.31, wOffX = wid * 0.49;
     for (const [wx, wz] of [[-wOffX, wOffZ], [wOffX, wOffZ], [-wOffX, -wOffZ], [wOffX, -wOffZ]]) {
-      const wheelGrp = new THREE.Group();
-      wheelGrp.position.set(wx, wRad, wz);
-      const tire = new THREE.Mesh(wGeo, dark);
-      tire.castShadow = true;
-      wheelGrp.add(tire);
-      const rim = new THREE.Mesh(rimGeo, chrome);
-      wheelGrp.add(rim);
-      g.add(wheelGrp);
-      wheels.push(wheelGrp);
-      const arch = new THREE.Mesh(archGeo, dark);
-      arch.position.set(wx * 0.96, wRad + 0.28, wz);
-      g.add(arch);
+      put('dark', wGeo, wx, wRad, wz);
+      put('chrome', rimGeo, wx, wRad, wz);
+      put('dark', archGeo, wx * 0.96, wRad + 0.28, wz);
     }
-    const head = new THREE.Mesh(getSoftBoxGeo(wid * 0.82, 0.16, 0.12, 0.045), new THREE.MeshBasicMaterial({ color: '#fffbe6' }));
+    // indicators at the four corners (the car faces +z, so its right-hand side is -x)
+    const blinkGeo = getSoftBoxGeo(0.2, 0.15, 0.14, 0.04);
+    put('blinkL', blinkGeo, wid * 0.47, 0.68, len / 2 + 0.05); put('blinkL', blinkGeo, wid * 0.47, 0.68, -len / 2 - 0.05);
+    put('blinkR', blinkGeo, -wid * 0.47, 0.68, len / 2 + 0.05); put('blinkR', blinkGeo, -wid * 0.47, 0.68, -len / 2 - 0.05);
+
+    const made = { len, wid, bodyH, bodyY, pieces: Object.keys(b).reduce((n, k) => n + b[k].length, 0) };
+    Object.keys(b).forEach((k) => { made[k] = mergeGeos(b[k]); });
+    _carShapes.set(key, made);
+    return made;
+  }
+
+  function buildVehicleMesh(hexColor, isPolice, classId) {
+    const g = new THREE.Group();
+    const cls = classId || (isPolice ? 'police_cruiser' : 'electric_sedan');
+    const paint = new THREE.MeshStandardMaterial({ color: hexColor || '#38bdf8', metalness: 0.72, roughness: CAR_PAINT_ROUGH, envMapIntensity: 1.35 });
+    if (!world.carMats) {
+      // every car's glass, dark parts and bright metal are the same three materials
+      world.carMats = {
+        glass: new THREE.MeshStandardMaterial({ color: '#8ad4ff', metalness: 0.88, roughness: 0.08, envMapIntensity: 1.45 }),
+        dark: new THREE.MeshStandardMaterial({ color: '#11151d', roughness: 0.78 }),
+        chrome: new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.88, roughness: 0.18, envMapIntensity: 1.3 }),
+        stripe: new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.28 }),
+        board: new THREE.MeshBasicMaterial({ color: '#fbbf24', toneMapped: false }),
+        beam: new THREE.MeshBasicMaterial({ color: '#fff1bf', transparent: true, opacity: 0.2, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }),
+      };
+    }
+    const mats = world.carMats, shape = vehicleShapes(cls, isPolice || cls === 'police_cruiser');
+    const { len, wid, bodyH } = shape;
+
+    // everything in the car's paint is one piece, hung at the middle of the body shell (a damaged car's body
+    // sags and crumples about that point: `applyVehicleDamageVisuals`)
+    const body = new THREE.Mesh(shape.paint, paint);
+    body.position.y = shape.bodyY; body.castShadow = true; body.receiveShadow = true; g.add(body);
+    const glassMesh = new THREE.Mesh(shape.glass, mats.glass);
+    glassMesh.castShadow = true; g.add(glassMesh);
+    const darkMesh = new THREE.Mesh(shape.dark, mats.dark);
+    darkMesh.castShadow = true; g.add(darkMesh);
+    const chromeMesh = new THREE.Mesh(shape.chrome, mats.chrome);
+    g.add(chromeMesh);
+
+    if (cls === 'city_bus') {
+      const board = new THREE.Mesh(getSoftBoxGeo(wid * 0.7, 0.26, 0.1, 0.03), mats.board);   // its lit destination board
+      board.position.set(0, 0.36 + bodyH - 0.2, len / 2 + 0.04); g.add(board);
+    }
+    if (isPolice || cls === 'police_cruiser') {
+      const stripe = new THREE.Mesh(getSoftBoxGeo(wid + 0.04, 0.22, len * 0.94, 0.05), mats.stripe);
+      stripe.position.y = 0.68; g.add(stripe);
+      const redBar = new THREE.Mesh(getSoftBoxGeo(0.65, 0.2, 0.28, 0.06), new THREE.MeshStandardMaterial({ color: '#ff2233', emissive: '#ff2233', emissiveIntensity: 1.5 }));
+      redBar.position.set(-0.36, 1.72, -0.15); g.add(redBar);
+      const blueBar = new THREE.Mesh(getSoftBoxGeo(0.65, 0.2, 0.28, 0.06), new THREE.MeshStandardMaterial({ color: '#2288ff', emissive: '#2288ff', emissiveIntensity: 1.5 }));
+      blueBar.position.set(0.36, 1.72, -0.15); g.add(blueBar);
+      world.beacons.push({ a: redBar.material, b: blueBar.material });
+    }
+    const head = new THREE.Mesh(getSoftBoxGeo(wid * 0.82, 0.16, 0.12, 0.045), new THREE.MeshBasicMaterial({ color: '#fffbe6', toneMapped: false }));
     head.position.set(0, 0.68, len / 2 + 0.04); g.add(head);
-    const tail = new THREE.Mesh(getSoftBoxGeo(wid * 0.82, 0.16, 0.12, 0.045), new THREE.MeshBasicMaterial({ color: '#ff2a2a' }));
+    const tail = new THREE.Mesh(getSoftBoxGeo(wid * 0.82, 0.16, 0.12, 0.045), new THREE.MeshBasicMaterial({ color: '#ff2a2a', toneMapped: false }));
     tail.position.set(0, 0.68, -len / 2 - 0.04); g.add(tail);
-    g.userData.wheels = wheels;
+    // the indicators, and the pool of light the head lamps throw on the road: both stay unlit until something
+    // that drives the car switches them on
+    const blinkL = new THREE.MeshBasicMaterial({ color: '#6b4a12', toneMapped: false }), blinkR = new THREE.MeshBasicMaterial({ color: '#6b4a12', toneMapped: false });
+    const blinkLMesh = new THREE.Mesh(shape.blinkL, blinkL), blinkRMesh = new THREE.Mesh(shape.blinkR, blinkR);
+    g.add(blinkLMesh, blinkRMesh);
+    if (!_beamGeo) { _beamGeo = new THREE.PlaneGeometry(3.4, 7.5); _beamGeo.rotateX(-Math.PI / 2); }
+    const beam = new THREE.Mesh(_beamGeo, mats.beam);
+    beam.position.set(0, 0.07, len / 2 + 4.1); beam.visible = false; g.add(beam);
+    g.userData.tail = tail; g.userData.blinkL = blinkL; g.userData.blinkR = blinkR; g.userData.beam = beam;
+    g.userData.wheels = [];             // (the wheels are part of the one dark piece: a turning tyre looks the same as a still one)
     g.userData.body = body;
     g.userData.paint = paint;
     g.userData.origColor = hexColor || '#38bdf8';
     g.userData.head = head;
+    g.userData.pieces = shape.pieces;
+    carDrawnTogether(g, `${cls}|${isPolice || cls === 'police_cruiser' ? 1 : 0}`,
+      { paint: body, glass: glassMesh, dark: darkMesh, chrome: chromeMesh, head, tail, blinkL: blinkLMesh, blinkR: blinkRMesh, beam });
     return g;
   }
 
@@ -1958,11 +2715,24 @@
     return Math.max(Number(tp.min_y_m) ?? -1.5, y);
   }
 
+  function getStandHeight(wx, wz) {
+    // What stands at a point stands on this: the road's top where there is a road, else the ground. Roads stand
+    // above the ground wherever it slopes across them, so whatever is put at the height of the ground there is
+    // seen sunk into the road.
+    if (!world.roadTops) {
+      world.roadTops = Object.values(world.loadedChunks || {}).map((g) => g && g.userData && g.userData.roadTops);
+      if (world.roadTopsNew && !world.roadTops.includes(world.roadTopsNew)) world.roadTops.push(world.roadTopsNew);
+      world.roadTops = world.roadTops.filter((t) => t && t.parts.length);
+    }
+    return standHeight(getTerrainHeight(wx, wz), world.roadTops, Number(wx) || 0, Number(wz) || 0);
+  }
+
   function getTerrainSlopePitch(wx, wz, yawRad, spanM) {
+    // how something that stands there is tipped, front to back
     const sp = spanM || 2.2;
     const dx = Math.sin(yawRad) * sp, dz = Math.cos(yawRad) * sp;
-    const frontY = getTerrainHeight(wx + dx, wz + dz);
-    const rearY = getTerrainHeight(wx - dx, wz - dz);
+    const frontY = getStandHeight(wx + dx, wz + dz);
+    const rearY = getStandHeight(wx - dx, wz - dz);
     return -Math.atan2(frontY - rearY, sp * 2.0);
   }
 
@@ -2215,7 +2985,7 @@
   function buildCityPropMesh(p) {
     const g = new THREE.Group();
     const px0 = p.x || 0, pz0 = p.z || 0;
-    const py0 = getTerrainHeight(px0, pz0);
+    const py0 = getStandHeight(px0, pz0);
     g.position.set(px0, py0, pz0);
     const neon = new THREE.MeshStandardMaterial({ color: p.color || '#f472b6', emissive: p.color || '#f472b6', emissiveIntensity: 1.1, roughness: 0.25 });
     const metal = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.7, roughness: 0.3 });
@@ -2271,7 +3041,6 @@
       if (pLvl >= 2) {
         renderBuildingUpgradeDetails(g, { x: 0, z: 0, w: bw, h: bh, d: bd, door: 'south', col: winCol }, pLvl);
       }
-      if (p.heading_deg) g.rotation.y = (Number(p.heading_deg) * Math.PI) / 180;
     } else if (k === 'fire_hydrant') {
       const red = new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.35, metalness: 0.3 });
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.78, 10), red); body.position.y = 0.39; g.add(body);
@@ -2306,6 +3075,15 @@
       for (const lx of [-0.78, 0.78]) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.46, 0.52), metal); leg.position.set(lx, 0.23, 0); g.add(leg);
       }
+    } else if (k === 'park_gazebo') {
+      // a timber pavilion: a deck, four posts and a low pitched roof, open on every side
+      const timber = new THREE.MeshStandardMaterial({ color: p.color || '#a16207', roughness: 0.8 });
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.18, 4.4), timber); deck.position.y = 0.09; g.add(deck);
+      for (const [ox, oz] of [[-1.9, -1.9], [1.9, -1.9], [-1.9, 1.9], [1.9, 1.9]]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.6, 0.2), timber); post.position.set(ox, 1.48, oz); g.add(post);
+      }
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 1.3, 4), new THREE.MeshStandardMaterial({ color: '#57534e', roughness: 0.7 }));
+      roof.position.y = 3.43; roof.rotation.y = Math.PI / 4; roof.castShadow = true; g.add(roof);
     } else if (k === 'solar_streetlight') {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 7.4, 9), metal); pole.position.y = 3.7; g.add(pole);
       const arm = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.10, 0.12), metal); arm.position.set(0.75, 7.3, 0); g.add(arm);
@@ -2351,7 +3129,31 @@
       const ped = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 0.8, 12), metal); ped.position.y = 0.4; g.add(ped);
       const art = new THREE.Mesh(new THREE.TorusKnotGeometry(1.2, 0.32, 48, 10), neon); art.position.y = 2.6; g.add(art);
     }
+    // turned the way it was stood (cbm/world_sim.py, PROP_RULES): its front to the street, or its arm out over it
+    if (p.heading_deg) g.rotation.y = (Number(p.heading_deg) * Math.PI) / 180;
     return g;
+  }
+
+  // What of a prop is solid, as it is drawn: [left to right, front to back] in metres. A kind that is not here is
+  // as big as it says it is (or 1.6 m square); a pavilion and an arch are walked through, between their posts.
+  const CITY_PROP_SOLID = {
+    fire_hydrant: [0.5, 0.5], solar_streetlight: [0.4, 0.4], crosswalk_signal: [0.4, 0.4], utility_pole: [0.5, 0.5],
+    mailbox_usps: [0.6, 0.6], street_bench: [1.9, 0.6], bus_shelter: [3.8, 1.8], charging_station: [5.6, 3.6],
+    holo_billboard: [0.9, 0.9], food_truck: [3.0, 5.8], street_stage: [9.2, 5.8], osm_building: [12, 10],
+  };
+  const CITY_PROP_POSTS = { neon_arch: [[-4.8, 0], [4.8, 0]], park_gazebo: [[-1.9, -1.9], [1.9, -1.9], [-1.9, 1.9], [1.9, 1.9]] };
+
+  function cityPropSolids(p) {
+    // -> the boxes a prop is solid over, [x, z, width, depth] each, turned as the prop is turned
+    const k = p.kind || 'osm_building';
+    if (k === 'helipad' || k === 'basketball_court') return [];
+    const turn = ((Number(p.heading_deg) || 0) * Math.PI) / 180, c = Math.cos(turn), s = Math.sin(turn);
+    const px = Number(p.x) || 0, pz = Number(p.z) || 0;
+    if (CITY_PROP_POSTS[k]) return CITY_PROP_POSTS[k].map(([ox, oz]) => [px + ox * c + oz * s, pz - ox * s + oz * c, k === 'neon_arch' ? 1.0 : 0.3, k === 'neon_arch' ? 1.0 : 0.3]);
+    const size = CITY_PROP_SOLID[k] || [1.6, 1.6];
+    const sized = k === 'osm_building' || !CITY_PROP_SOLID[k];
+    const w = (sized && Number(p.width_m)) || size[0], d = (sized && Number(p.depth_m)) || size[1];
+    return [[px, pz, Math.abs(w * c) + Math.abs(d * s), Math.abs(w * s) + Math.abs(d * c)]];
   }
 
   // High-Detail Multi-Part Procedural 3D Interior Furniture & Workstation Builder
@@ -2414,10 +3216,12 @@
         box(0.82, 0.07, 1.08, 0, 0.38 + r * 0.28, 0, glow);
       }
     } else if (k === 'sectional_sofa' || k === 'sofa') {
-      box(2.5, 0.38, 0.95, 0, 0.22, 0, pri);
-      box(2.5, 0.52, 0.24, 0, 0.56, -0.36, pri);
-      box(0.92, 0.38, 0.85, 0.79, 0.22, 0.88, pri);
-      box(0.32, 0.26, 0.32, -0.82, 0.52, 0.02, new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.7 }));
+      // (seat, back, the end that turns the corner, a cushion: together they are 2.5 m by 1.8 m, and stand in the
+      // middle of the floor space the piece is given, which is what is kept clear around it)
+      box(2.5, 0.38, 0.95, 0, 0.22, -0.41, pri);
+      box(2.5, 0.52, 0.24, 0, 0.56, -0.77, pri);
+      box(0.92, 0.38, 0.85, 0.79, 0.22, 0.47, pri);
+      box(0.32, 0.26, 0.32, -0.82, 0.52, -0.39, new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.7 }));
     } else if (k === 'king_platform_bed' || k === 'bed') {
       box(2.3, 0.24, 2.2, 0, 0.12, 0, wood);
       box(2.35, 1.05, 0.16, 0, 0.54, -1.04, wood);
@@ -2614,7 +3418,7 @@
       wBeams.forEach((gr, idx) => {
         const len = Math.max(3.0, Number(gr.length_m) || 12.0);
         const yaw = ((Number(gr.yaw_deg) || 0) * Math.PI) / 180;
-        const gy = getTerrainHeight(gr.x, gr.z);
+        const gy = getStandHeight(gr.x, gr.z);
         const gPitch = getTerrainSlopePitch(gr.x, gr.z, yaw, len * 0.45);
         dummy.rotation.order = 'YXZ';
         dummy.position.set(gr.x, gy + 0.54, gr.z);
@@ -2637,7 +3441,7 @@
         for (let k = 0; k < nPosts && pIdx < totalPosts; k++) {
           const off = -len * 0.46 + (len * 0.92) * (k / Math.max(1, nPosts - 1));
           const pxP = gr.x + ux * off, pzP = gr.z + uz * off;
-          const pyP = getTerrainHeight(pxP, pzP);
+          const pyP = getStandHeight(pxP, pzP);
           dummy.position.set(pxP, pyP + 0.40, pzP);
           dummy.rotation.set(0, yaw, 0);
           dummy.scale.set(1, 1, 1);
@@ -2689,7 +3493,7 @@
         const len = Math.max(4.0, Number(jb.length_m) || 14.0);
         const yaw = ((Number(jb.yaw_deg) || 0) * Math.PI) / 180;
         const ux = Math.sin(yaw), uz = Math.cos(yaw);
-        const jy = getTerrainHeight(jb.x, jb.z);
+        const jy = getStandHeight(jb.x, jb.z);
         const jPitch = getTerrainSlopePitch(jb.x, jb.z, yaw, len * 0.45);
         dummy.rotation.order = 'YXZ';
         dummy.position.set(jb.x, jy + 0.17, jb.z);
@@ -2755,10 +3559,10 @@
       for (let k = 0; k < nBars && bIdx < totalBars; k++) {
         const off = -w * 0.42 + (w * 0.84) * (k / Math.max(1, nBars - 1));
         const bxC = cw.x + nx * off, bzC = cw.z + nz * off;
-        const byC = getTerrainHeight(bxC, bzC);
+        const byC = getStandHeight(bxC, bzC);
         const bPitch = getTerrainSlopePitch(bxC, bzC, yaw, 1.3);
         dummy.rotation.order = 'YXZ';
-        dummy.position.set(bxC, byC + 0.105, bzC);
+        dummy.position.set(bxC, byC + 0.035, bzC);
         dummy.rotation.set(bPitch, yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -3008,9 +3812,16 @@
       // each layer is drawn in front of the one below it wherever the two are too close for the depth buffer to tell
       const over = (mat, n) => { mat.polygonOffset = true; mat.polygonOffsetFactor = -n; mat.polygonOffsetUnits = -n; return mat; };
       const tar = over(new THREE.MeshStandardMaterial({ color: tarCol, roughness: 0.60, metalness: 0.18 }), 2);
+      // Pavement never lies on a carriageway. Each road stands at the height of the ground under its own middle
+      // line, so where two meet, the pavement of one can stand a little higher than the carriageway of the other.
+      // The carriageways are therefore drawn first and mark every pixel they fill (the stencil); the pavement is
+      // drawn after them and leaves those pixels alone. `buildChunkRoadGroup` sets the order they are drawn in.
+      tar.stencilWrite = true; tar.stencilRef = 1; tar.stencilFunc = THREE.AlwaysStencilFunc; tar.stencilZPass = THREE.ReplaceStencilOp;
+      const bed = new THREE.MeshStandardMaterial({ color: bedCol, roughness: 0.85, metalness: 0.04 });
+      bed.stencilWrite = true; bed.stencilRef = 1; bed.stencilFunc = THREE.NotEqualStencilFunc;
       world.roadMaterials.push(tar);
       world.roadMatSets[key] = {
-        bed: new THREE.MeshStandardMaterial({ color: bedCol, roughness: 0.85, metalness: 0.04 }),
+        bed,
         tar,
         mid: over(new THREE.MeshBasicMaterial({ color: '#eab308' }), 4),
         lanes: over(new THREE.MeshBasicMaterial({ color: '#e5e7eb' }), 4),
@@ -3018,6 +3829,9 @@
     }
     return world.roadMatSets[key];
   }
+
+  // every chunk's carriageways, then every chunk's pavement, then the paint (see `roadMaterialsFor`)
+  const ROAD_DRAW_ORDER = { tar: 1, bed: 2, mid: 3, lanes: 3 };
 
   function buildChunkRoadGroup(chunk, biome, chunkGrp) {
     const mats = roadMaterialsFor(biome || chunk.biome || world.activeBiome || {});
@@ -3032,9 +3846,13 @@
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, mats[k]);
       mesh.receiveShadow = true;
+      mesh.renderOrder = ROAD_DRAW_ORDER[k];
       rg.add(mesh);
     });
     chunkGrp.userData.roadGroup = rg;
+    chunkGrp.userData.roadTops = roadTopIndex(arr.tops);
+    world.roadTopsNew = chunkGrp.userData.roadTops;      // asked from now on, though the chunk is not among the loaded ones yet
+    world.roadTops = null;
     chunkGrp.userData.roadsDrawn = arr.drawn;
     // some of it stood on ground that is not here yet: it is set down again when more ground arrives
     chunkGrp.userData.roadsOffGround = (world.demMisses || 0) > missesBefore;
@@ -3061,9 +3879,11 @@
   }
 
   function removeLoadedEarthChunk(chunkKey) {
+    world.roadTopsNew = null; world.roadTops = null;
     const oldGrp = world.loadedChunks[chunkKey];
     if (oldGrp && world.earthGroup) {
       world.earthGroup.remove(oldGrp);
+      disposeBaked(oldGrp);
     }
     delete world.loadedChunks[chunkKey];
     if (world.demChunks) delete world.demChunks[chunkKey];
@@ -3074,11 +3894,424 @@
     delete world.landCounts[chunkKey];
     // Its roads leave the network, and so do the cars that are on them at that moment.
     world.trafficNet.lanes = world.trafficNet.lanes.filter((l) => l.chunkKey !== chunkKey);
+    world.trafficNet.signalSpots = (world.trafficNet.signalSpots || []).filter((s) => s[2] !== chunkKey);
     world.trafficNet.cells = null;
     world.chunkTraffic = (world.chunkTraffic || []).filter((t) => {
       if (t.lane && t.lane.chunkKey !== chunkKey) return true;
       if (t.mesh && t.mesh.parent) t.mesh.parent.remove(t.mesh);
+      t.gone = true;
       return false;
+    });
+    world.beacons = (world.beacons || []).filter((b) => !b.car || !b.car.gone);
+    world.passers = (world.passers || []).filter((p) => {
+      if (p.lane && p.lane.chunkKey !== chunkKey) return true;
+      dropPasserFigure(p);
+      return false;
+    });
+  }
+
+  function cityHourNow() {
+    // the hour in the town itself: by the sun where the town is (or the hour this view has been asked to show)
+    if (Number.isFinite(world.shownHour)) return world.shownHour;
+    return cityHourAt(Date.now(), Number((world.geoAnchor && world.geoAnchor.origin_lon) ?? -80.1918));
+  }
+
+  function showTownAtHour(hour) {
+    // Looks at the town as it is at another hour of its day, in this view only (nothing is sent to the PC): the
+    // light, the lamps and who is out all follow. With no hour, back to the town's own clock.
+    world.shownHour = hour === null || hour === undefined || !Number.isFinite(Number(hour)) ? null : ((Number(hour) % 24) + 24) % 24;
+    world.cityTick = 99;                                          // who is out is looked at again straight away
+    return applyCityLook(true);
+  }
+
+  function townNow() {
+    // what the cars and the people on foot go by at this moment: the clock on the wall (the signals and the
+    // police calls keep to it, so every view shows the same), how wet it is, and the sirens that are going
+    const ms = townClock();
+    if (!world.town || world.town.ms !== ms) world.town = { ms, wet: cityWet(world.weather), sirens: trafficSirens(world.chunkTraffic || [], ms) };
+    return world.town;
+  }
+
+  function townClock() {
+    // the time the town goes by: this device's clock, put right by the manager's (two screens whose clocks are a
+    // second apart then still show the same traffic light)
+    return Date.now() + ((world.townShare && world.townShare.skew) || 0);
+  }
+
+  function addTrafficCar(car) {
+    // gives a car of the town's traffic its mesh and puts it among the cars of this view
+    const beaconsWere = world.beacons.length;
+    const tm = buildVehicleMesh(car.color, car.classId === 'police_cruiser', car.classId);
+    if (world.beacons.length > beaconsWere) world.beacons[world.beacons.length - 1].car = car;   // its lights go only while it is on a call
+    tm.rotation.order = 'YXZ';
+    tm.position.set(car.px, getStandHeight(car.px, car.pz) + 0.10, car.pz);
+    tm.rotation.set(0, car.yaw, 0);
+    tm.visible = !car.off;
+    world.trafficGroup.add(tm);
+    car.mesh = tm;
+    world.chunkTraffic.push(car);
+  }
+
+  function stepTownShare(dt) {
+    // every two seconds: tells the manager this view is open; when it leads and another view is open it says
+    // where its cars and people are, and when it follows it puts its own where the leading view has them
+    const s = world.townShare || (world.townShare = {
+      id: Array.from({ length: 12 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join(''),
+      next: 0, lead: null, views: 0, busy: false, skew: 0, sent: 0, got: 0, last: null, failed: 0, made: 0,
+    });
+    // (by the clock, not by frames drawn: a view that is drawing slowly still says it is open in time)
+    const clock = Date.now();
+    if (s.lead === false) townRemember(world.chunkTraffic || [], performance.now() / 1000);
+    if (clock < s.next || s.busy || !world.trafficNet || !world.trafficNet.lanes.length) return;
+    s.next = clock + 2000; s.busy = true;
+    const body = { view: s.id };
+    if (s.lead && s.views > 1) { body.town = townSnapshot(world.chunkTraffic || [], world.passers || []); s.sent++; }
+    const asked = Date.now();
+    CBM.api('/api/world-hub/town', body).then((r) => {
+      s.busy = false;
+      if (!r || !r.ok) return;
+      const back = Date.now();
+      if (back - asked < 1500 && Number.isFinite(r.now)) s.skew = Math.round(r.now - (asked + back) / 2);   // (a slow answer says little about the clock)
+      s.lead = !!r.lead; s.views = Number(r.views) || 1; s.failed = 0;
+      if (!s.lead && r.town && Number.isFinite(r.at)) {
+        s.got++;
+        s.last = townApply(world.trafficNet, world.chunkTraffic || [], world.passers || [], r.town, (r.now - r.at) / 1000 + (back - asked) / 2000, performance.now() / 1000);
+        // cars the leading view has and this one has lost are made again (what is heard next puts them in place)
+        s.last.lacking.forEach((id) => {
+          const car = world.chunkTraffic.length < TRAFFIC_MAX && world.trafficGroup ? trafficCarNamed(world.trafficNet, id) : null;
+          if (!car) return;
+          car.off = true;
+          addTrafficCar(car);
+          s.made++;
+        });
+        s.last.lacking = s.last.lacking.length;
+      }
+    }).catch(() => { s.busy = false; s.failed++; if (s.failed > 3) s.next = Date.now() + 20000; });   // (a manager that does not have this yet is asked again in a while)
+  }
+
+  // a signal's three lamps, top to bottom: [the light it is, lit, unlit, how high on the pole]
+  const SIGNAL_LAMPS = [['red', '#ff2a2a', '#3a0f0f', 3.72], ['amber', '#ffb020', '#3a2a0a', 3.32], ['green', '#22e36a', '#0c331a', 2.92]];
+
+  function stepStreetFittings() {
+    // The signals at the junctions that have them, their stop lines, and a shelter at each bus stop the town
+    // makes up. They are built anew when the loaded roads change (a junction at the edge of a chunk gets its
+    // signals when the chunk beyond it loads), and the lamps are switched by the clock every frame. Every signal
+    // in the town is one of two sets (the way that has green first, and the other), so six lamp colours do them all.
+    const net = world.trafficNet;
+    if (!world.earthGroup || !net) return;
+    const cells = trafficCells(net);
+    if (!world.signalMats) {
+      world.signalMats = [0, 1].map(() => SIGNAL_LAMPS.map((l) => new THREE.MeshBasicMaterial({ color: l[2], toneMapped: false })));
+      world.signalGeo = { pole: new THREE.CylinderGeometry(0.08, 0.1, 3.5, 8), box: new THREE.BoxGeometry(0.44, 1.3, 0.3), lamp: new THREE.SphereGeometry(0.15, 10, 8), line: new THREE.PlaneGeometry(1, 0.45) };
+      world.signalGeo.line.rotateX(-Math.PI / 2);
+      Object.assign(world.signalGeo, { roof: new THREE.BoxGeometry(3.8, 0.14, 1.8), back: new THREE.BoxGeometry(3.6, 2.3, 0.08), bench: new THREE.BoxGeometry(2.4, 0.12, 0.48), post: new THREE.CylinderGeometry(0.06, 0.06, 2.45, 8) });
+      world.shelterGlass = new THREE.MeshStandardMaterial({ color: '#38bdf8', transparent: true, opacity: 0.38, roughness: 0.1 });
+      world.signalDark = new THREE.MeshStandardMaterial({ color: '#1f2933', roughness: 0.6, metalness: 0.4 });
+      world.signalLine = new THREE.MeshBasicMaterial({ color: '#e5e7eb' });
+    }
+    if (world.fittingsFor !== cells || !world.fittings || world.fittings.parent !== world.earthGroup) {
+      world.fittingsFor = cells;
+      if (world.fittings) {
+        if (world.fittings.parent) world.fittings.parent.remove(world.fittings);
+        world.fittings.traverse((o) => { if (o.isInstancedMesh) o.dispose(); });
+      }
+      const group = new THREE.Group(), list = townFittings(net), dummy = new THREE.Object3D(), geo = world.signalGeo;
+      const put = (g, mat, items, place) => {
+        if (!items.length) return;
+        const inst = new THREE.InstancedMesh(g, mat, items.length);
+        items.forEach((h, i) => { dummy.scale.set(1, 1, 1); dummy.rotation.set(0, 0, 0); place(h); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); });
+        inst.instanceMatrix.needsUpdate = true;
+        inst.frustumCulled = false;                               // (they stand all over the town, not round one spot)
+        group.add(inst);
+      };
+      const heads = list.heads;
+      heads.forEach((h) => { h.y = getStandHeight(h.x, h.z); h.yaw = Math.atan2(h.hx, h.hz); });
+      put(geo.pole, world.signalDark, heads, (h) => { dummy.position.set(h.x, h.y + 1.75, h.z); });
+      put(geo.box, world.signalDark, heads, (h) => { dummy.position.set(h.x, h.y + 3.32, h.z); dummy.rotation.set(0, h.yaw, 0); });
+      [0, 1].forEach((set) => SIGNAL_LAMPS.forEach((l, k) => put(geo.lamp, world.signalMats[set][k], heads.filter((h) => h.set === set), (h) => {
+        dummy.position.set(h.x + h.hx * 0.13, h.y + l[3], h.z + h.hz * 0.13);
+      })));
+      put(geo.line, world.signalLine, heads, (h) => {
+        dummy.position.set(h.lineX, getStandHeight(h.lineX, h.lineZ) + 0.045, h.lineZ); dummy.rotation.set(0, h.yaw, 0); dummy.scale.set(h.lineHalf * 2, 1, 1);
+      });
+      // a shelter at each stop the town makes up, its open side to the road: a roof, a glass back, a bench, two posts
+      const stops = list.stops;
+      stops.forEach((s) => { s.y = getStandHeight(s.x, s.z); s.yaw = Math.atan2(s.hz, -s.hx); s.fx = Math.sin(s.yaw); s.fz = Math.cos(s.yaw); });
+      const part = (g, mat, y, back, items, side) => put(g, mat, items, (s) => {
+        // (`back`: metres behind its middle, away from the road; `side`: metres along the road)
+        const along = side ? s.side * side : 0;
+        dummy.position.set(s.x - s.fx * back + s.fz * along, s.y + y, s.z - s.fz * back - s.fx * along); dummy.rotation.set(0, s.yaw, 0);
+      });
+      part(world.signalGeo.roof, world.signalDark, 2.48, 0, stops);
+      part(world.signalGeo.back, world.shelterGlass, 1.25, 0.8, stops);
+      part(world.signalGeo.bench, world.signalDark, 0.52, 0.45, stops);
+      part(world.signalGeo.post, world.signalDark, 1.22, 0.8, stops.map((s) => ({ ...s, side: 1 })).concat(stops.map((s) => ({ ...s, side: -1 }))), 1.75);
+      world.earthGroup.add(group);
+      world.fittings = group;
+      world.fittingCounts = { junctions: list.junctions, heads: heads.length, stops: list.stops.length };
+      world.fittingList = list;
+    }
+    const ph = signalPhase(townClock(), false);
+    [ph.a, ph.b].forEach((light, set) => SIGNAL_LAMPS.forEach((l, k) => {
+      const m = world.signalMats[set][k], on = light === l[0];
+      if (m.userData.on !== on) { m.userData.on = on; m.color.set(on ? l[1] : l[2]); }
+    }));
+  }
+
+  // ---- Sound. Everything is made on the spot (no sound files): engines are two saw waves through a filter,
+  // tyres and rain are hiss, a footfall is a thud cut from the same hiss, a bird is a rising whistle, a horn two
+  // square notes, a siren a note that goes up and down. A browser lets a page make sound only once it has been
+  // clicked or tapped, so it starts at the first touch; the choice to have it off is kept in this browser.
+  function townSoundOn() { return readStored('cbm_world_sound', true) !== false; }
+
+  function setTownSound(on) {
+    writeStored('cbm_world_sound', !!on);
+    if (on) startTownSound();
+    else if (world.sound) world.sound.master.gain.setTargetAtTime(0, world.sound.ctx.currentTime, 0.05);
+    return !!on;
+  }
+
+  function startTownSound() {
+    if (!townSoundOn() || !world.canvas || !world.canvas.isConnected) return;
+    if (world.sound) { if (world.sound.ctx.state === 'suspended' && !document.hidden) world.sound.ctx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    let ctx;
+    try { ctx = new AC(); } catch (e) { return; }
+    const master = ctx.createGain();
+    master.gain.value = 0; master.connect(ctx.destination);
+    // two seconds of hiss, played round and round: tyres, rain and footfalls are cut from it
+    const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const hiss = (type, hz, q) => {
+      const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      src.buffer = noise; src.loop = true; f.type = type; f.frequency.value = hz; f.Q.value = q; g.gain.value = 0;
+      src.connect(f); f.connect(g); g.connect(master); src.start();
+      return g;
+    };
+    const tyres = hiss('bandpass', 700, 0.6), rain = hiss('highpass', 2600, 0.5);
+    const engGain = ctx.createGain(), engFilter = ctx.createBiquadFilter(), e1 = ctx.createOscillator(), e2 = ctx.createOscillator();
+    engGain.gain.value = 0; engFilter.type = 'lowpass'; engFilter.frequency.value = 260;
+    e1.type = 'sawtooth'; e2.type = 'sawtooth'; e1.frequency.value = 55; e2.frequency.value = 82;
+    e1.connect(engFilter); e2.connect(engFilter); engFilter.connect(engGain); engGain.connect(master); e1.start(); e2.start();
+    const sirenGain = ctx.createGain(), sirenOsc = ctx.createOscillator(), lfo = ctx.createOscillator(), lfoGain = ctx.createGain();
+    sirenGain.gain.value = 0; sirenOsc.type = 'triangle'; sirenOsc.frequency.value = 800; lfo.frequency.value = 0.7; lfoGain.gain.value = 180;
+    lfo.connect(lfoGain); lfoGain.connect(sirenOsc.frequency); sirenOsc.connect(sirenGain); sirenGain.connect(master); sirenOsc.start(); lfo.start();
+    world.sound = { ctx, master, noise, tyres, rain, engGain, e1, e2, sirenGain, nextStep: 0, nextBird: 2, horns: 0, chirps: 0, footfalls: 0, mix: null };
+  }
+
+  function soundBurst(kind, gain) {
+    // a short sound made on the spot: a footfall ('step'), a bird ('chirp'), a car's horn ('horn')
+    const s = world.sound, ctx = s.ctx, t = ctx.currentTime, g = ctx.createGain();
+    const loud = (v) => Math.max(0.0002, v * gain);
+    g.connect(s.master);
+    if (kind === 'step') {
+      const src = ctx.createBufferSource(), f = ctx.createBiquadFilter();
+      src.buffer = s.noise; f.type = 'lowpass'; f.frequency.value = 420;
+      src.connect(f); f.connect(g);
+      g.gain.setValueAtTime(0.0002, t); g.gain.exponentialRampToValueAtTime(loud(0.5), t + 0.008); g.gain.exponentialRampToValueAtTime(0.0002, t + 0.09);
+      src.start(t, Math.random() * 1.5, 0.1);
+      s.footfalls++;
+    } else if (kind === 'chirp') {
+      const o = ctx.createOscillator(), base = 2400 + Math.random() * 1400, notes = 1 + Math.floor(Math.random() * 3);
+      o.type = 'sine'; o.connect(g);
+      g.gain.setValueAtTime(0.0002, t);
+      for (let k = 0; k < notes; k++) {
+        const at = t + k * 0.11;
+        o.frequency.setValueAtTime(base, at); o.frequency.exponentialRampToValueAtTime(base * 1.35, at + 0.07);
+        g.gain.setValueAtTime(0.0002, at); g.gain.exponentialRampToValueAtTime(loud(0.12), at + 0.02); g.gain.exponentialRampToValueAtTime(0.0002, at + 0.09);
+      }
+      o.start(t); o.stop(t + 0.45);
+      s.chirps++;
+    } else {
+      [392, 494].forEach((hz) => { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = hz; o.connect(g); o.start(t); o.stop(t + 0.42); });
+      g.gain.setValueAtTime(0.0002, t); g.gain.exponentialRampToValueAtTime(loud(0.1), t + 0.02);
+      g.gain.setValueAtTime(loud(0.1), t + 0.34); g.gain.exponentialRampToValueAtTime(0.0002, t + 0.42);
+      s.horns++;
+    }
+  }
+
+  function stepTownSound(dt, eye) {
+    // each frame: how loud everything is from where the view is, and the short sounds that are due
+    if (!world.soundHooked) {
+      world.soundHooked = true;
+      ['pointerdown', 'keydown', 'touchend'].forEach((ev) => window.addEventListener(ev, startTownSound, { passive: true }));
+      document.addEventListener('visibilitychange', () => {
+        if (!world.sound) return;
+        if (document.hidden) world.sound.ctx.suspend(); else if (townSoundOn()) world.sound.ctx.resume();
+      });
+    }
+    const s = world.sound;
+    if (!s) return;
+    const on = townSoundOn() && s.ctx.state === 'running', t = s.ctx.currentTime;
+    const cars = [], walkers = [];
+    (world.chunkTraffic || []).forEach((c) => {
+      if (c.off || c.px === undefined) return;
+      const far = Math.hypot(c.px - eye.x, c.pz - eye.z);
+      if (far < 90 || (c.onCall && far < 220)) cars.push({ far, speed: c.speed || 0, onCall: !!c.onCall });
+      if (c.horn && far < 70 && on) soundBurst('horn', 1 / (1 + (far / 25) * (far / 25)));
+    });
+    (world.passers || []).forEach((p) => {
+      if (p.off || p.inside || p.sitting || p.waiting || (p.wait || 0) > 0 || p.px === undefined) return;
+      const far = Math.hypot(p.px - eye.x, p.pz - eye.z);
+      if (far < 16) walkers.push(far);
+    });
+    if (!world.inCarId && world.camMode !== 'explorer' && world.walker && (world.walker.speed || 0) > 0.6 && world.walker.onGround) walkers.push(0.5);   // whoever is being played
+    const look = world.look || { day: 1 };
+    const mix = townSoundMix({ cars, walkers, day: look.day, wet: cityWet(world.weather), birds: !!(world.birds && world.birds.group.visible) });
+    const set = (param, v) => param.setTargetAtTime(v, t, 0.25);
+    set(s.master.gain, townSoundOn() ? 0.5 : 0);
+    set(s.engGain.gain, 0.22 * mix.engine); set(s.e1.frequency, mix.pitch); set(s.e2.frequency, mix.pitch * 1.5);
+    set(s.tyres.gain, 0.16 * mix.tyres); set(s.rain.gain, 0.2 * mix.rain); set(s.sirenGain.gain, 0.07 * mix.siren);
+    s.nextStep -= dt;
+    if (on && mix.steps > 0 && s.nextStep <= 0) { soundBurst('step', mix.stepGain); s.nextStep = (0.85 + 0.3 * Math.random()) / mix.steps; }
+    s.nextBird -= dt;
+    if (on && mix.birds > 0 && s.nextBird <= 0) { soundBurst('chirp', mix.birds); s.nextBird = 1.2 + Math.random() * 5; }
+    s.mix = mix;
+  }
+
+  function dropPasserFigure(p) {
+    [p.mesh, p.mesh2].forEach((m) => {
+      if (!m) return;
+      if (m.parent) m.parent.remove(m);
+      m.traverse((o) => { if (o.isMesh && o.geometry && !o.userData.shared) o.geometry.dispose(); });
+    });
+    p.mesh = null; p.mesh2 = null;
+  }
+
+  const BROLLY_COLOURS = ['#1f2937', '#b91c1c', '#1d4ed8', '#047857', '#f59e0b'];
+
+  function figureBrolly(fig, seed, up) {
+    // an umbrella over a figure, put up in the rain (made the first time it is needed)
+    let b = fig.userData.brolly;
+    if (!b && !up) return;
+    if (!b) {
+      if (!world.brollyGeo) {
+        world.brollyGeo = { top: new THREE.ConeGeometry(0.66, 0.26, 10, 1, true), stick: new THREE.CylinderGeometry(0.014, 0.014, 0.95, 5) };
+        world.brollyMats = BROLLY_COLOURS.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.7, side: THREE.DoubleSide }));
+        world.brollyStick = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5 });
+      }
+      const tall = fig.userData.tall || 1.75;
+      b = new THREE.Group();
+      const top = new THREE.Mesh(world.brollyGeo.top, world.brollyMats[Math.floor(textHash(`${seed}brolly`) * BROLLY_COLOURS.length)]);
+      top.position.set(-0.12, tall + 0.3, 0.05); top.userData.shared = true;
+      const stick = new THREE.Mesh(world.brollyGeo.stick, world.brollyStick);
+      stick.position.set(-0.12, tall - 0.2, 0.05); stick.userData.shared = true;
+      b.add(top, stick);
+      fig.add(b);
+      fig.userData.brolly = b;
+    }
+    b.visible = up;
+  }
+
+  function peopleOnFoot() {
+    // -> [{x, z}] everybody a driver has to mind: whoever is being played (on foot), the agents, the visitors,
+    //    and the passers-by who are in the road
+    const people = [];
+    if (!world.inCarId && world.camMode !== 'explorer') people.push({ x: world.cam.x, z: world.cam.z });
+    (world.agents || []).forEach((a) => { if (!a.in_car && a.name !== world.controlWho && Number.isFinite(a.x) && Number.isFinite(a.z)) people.push({ x: a.x, z: a.z, stays: true }); });
+    (world.visitors || []).forEach((v) => { if (!v.in_jail && !v.in_court) people.push({ x: v.x || 0, z: v.z || 140, stays: true }); });
+    return passersToMind(world.passers || [], people);
+  }
+
+  function cityMakeUpTime(seconds) {
+    // the view was away (another tab, the screen off): the town has gone on meanwhile
+    const made = cityCatchUp(world.trafficNet, (world.chunkTraffic || []).filter((c) => c.lane && c.mesh), world.passers || [], seconds, Math.random, townNow());
+    (world.chunkTraffic || []).forEach((c) => { if (c.lane && c.px !== undefined) c.yaw = trafficPose(c).yaw; });
+    world.cityInfo.madeUp = (world.cityInfo.madeUp || 0) + made;
+    world.cityInfo.lastAway = Math.round(seconds);
+    return made;
+  }
+
+  function stepBirds(dt, eye) {
+    // A few flocks wheel over the town by day; they roost in the dark and in the rain. A flock keeps to its own
+    // patch of sky by the clock, and one that is left far behind is found again over the streets near the view.
+    if (!world.scene) return;
+    if (!world.birds || world.birds.group.parent !== world.scene) {
+      const group = new THREE.Group();
+      const wing = (sign) => {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.2, 0, 0, -0.16, sign * 0.78, 0, -0.06], 3));
+        return geo;
+      };
+      const geoL = wing(-1), geoR = wing(1);
+      const mat = new THREE.MeshBasicMaterial({ color: '#1f2937', side: THREE.DoubleSide });
+      const flocks = [0, 1, 2].map((f) => {
+        const flock = { cx: 0, cz: 0, placed: false, r: 26 + f * 13, high: 34 + f * 11, turn: (f % 2 ? -1 : 1) * (0.2 - f * 0.035), birds: [] };
+        for (let k = 0; k < 6; k++) {
+          const body = new THREE.Group(), l = new THREE.Mesh(geoL, mat), r = new THREE.Mesh(geoR, mat);
+          body.add(l, r); group.add(body);
+          flock.birds.push({ body, l, r, lag: k * 0.085, out: ((k % 3) - 1) * 2.4, up: (k % 2) * 1.3, beat: 7 + (k % 4) });
+        }
+        return flock;
+      });
+      world.scene.add(group);
+      world.birds = { group, flocks };
+    }
+    const flying = (world.look || applyCityLook(false)).day > 0.3 && world.weather !== 'rain';   // they roost in the dark and in the rain
+    world.birds.group.visible = flying;
+    if (!flying) return;
+    const t = Date.now() / 1000;
+    world.birds.flocks.forEach((flock, f) => {
+      if (!flock.placed || Math.hypot(flock.cx - eye.x, flock.cz - eye.z) > 420) {
+        const a = textHash(`flock${f}:${Math.floor(t / 60)}`) * Math.PI * 2;
+        flock.cx = eye.x + Math.sin(a) * (70 + f * 55); flock.cz = eye.z + Math.cos(a) * (70 + f * 55); flock.placed = true;
+      }
+      const ground = getTerrainHeight(flock.cx, flock.cz);
+      flock.birds.forEach((b) => {
+        const a = t * flock.turn - b.lag * Math.sign(flock.turn), r = flock.r + b.out;
+        b.body.position.set(flock.cx + Math.sin(a) * r, ground + flock.high + b.up + Math.sin(t * 0.7 + b.lag * 9) * 1.5, flock.cz + Math.cos(a) * r);
+        b.body.rotation.set(0, a + (flock.turn > 0 ? Math.PI / 2 : -Math.PI / 2), 0);
+        const flap = Math.sin(t * b.beat + b.lag * 30) * 0.55;
+        b.l.rotation.z = -flap; b.r.rotation.z = flap;
+      });
+    });
+    world.cityInfo.birds = world.birds.flocks.reduce((n, fl) => n + fl.birds.length, 0);
+  }
+
+  function stepPassers(dt, nowSec, eye) {
+    // the people on foot: on along their walk, and drawn (near the view only)
+    const lit = world.passers || [];
+    let made = 0;
+    lit.forEach((p, i) => {
+      if (p.off) { if (p.mesh) p.mesh.visible = false; return; }
+      const pose = passerStep(world.trafficNet, p, dt, Math.random, world.chunkTraffic, townNow());
+      const near = Math.hypot(pose.x - eye.x, pose.z - eye.z) < PASSER_SEEN_M;
+      // (somebody who has gone in at a door, or is on a bus, is out of sight)
+      if (!near || p.inside) { if (p.mesh) p.mesh.visible = false; if (p.mesh2) p.mesh2.visible = false; return; }
+      if (!p.mesh) {
+        if (made >= 1 || !world.trafficGroup) return;           // one new figure a frame, so nothing stutters
+        made++;
+        p.mesh = new THREE.Group();
+        p.mesh.userData = {};
+        dressFigure(p.mesh, lookFromSeed(`passer:${p.id}`));
+        world.trafficGroup.add(p.mesh);
+        p.faceYaw = pose.yaw;
+      }
+      const turn = Math.atan2(Math.sin(pose.yaw - p.faceYaw), Math.cos(pose.yaw - p.faceYaw));
+      p.faceYaw += turn * Math.min(1, dt * 6);
+      p.mesh.visible = true;
+      p.mesh.position.set(pose.x, getStandHeight(pose.x, pose.z), pose.z);
+      p.mesh.rotation.set(0, p.faceYaw, 0);
+      poseFigure(p.mesh, p.sitting ? sitPose() : walkerPose(selfMover(p.mesh.userData, pose.x, pose.z, dt), nowSec + i));
+      const wet = cityWet(world.weather) > 0;
+      figureBrolly(p.mesh, p.id, wet && !!p.brolly);
+      if (pose.pal) {
+        // whoever walks with them: a second figure beside them, in step
+        if (!p.mesh2) {
+          if (made >= 1) return;
+          made++;
+          p.mesh2 = new THREE.Group();
+          p.mesh2.userData = {};
+          dressFigure(p.mesh2, lookFromSeed(`pal:${p.id}`));
+          world.trafficGroup.add(p.mesh2);
+        }
+        p.mesh2.visible = true;
+        p.mesh2.position.set(pose.pal.x, getStandHeight(pose.pal.x, pose.pal.z), pose.pal.z);
+        p.mesh2.rotation.set(0, p.faceYaw, 0);
+        poseFigure(p.mesh2, p.sitting ? sitPose() : walkerPose(selfMover(p.mesh2.userData, pose.pal.x, pose.pal.z, dt), nowSec + i + 0.4));
+        figureBrolly(p.mesh2, `${p.id}pal`, wet && textHash(`${p.id}palumb`) < 0.7);
+      }
     });
   }
 
@@ -3346,6 +4579,20 @@
     const fenceMat = getPooledStdMat('#8b6a47', 0.88, 0.04);
     const garageDoorMat = getPooledStdMat('#f1f5f9', 0.55, 0.12);
     const brickChimMat = getPooledStdMat('#8c3b2b', 0.85, 0.04);
+    // The buildings of each quarter of the cell are merged once they are all made (`bakeGroup`): what is always
+    // drawn in one group, what is drawn only from near (`detailGrp`) in another. A quarter, so that the view can
+    // leave out the ones it is not looking at.
+    const midX = (Number(chunk.ix) || 0) * 320, midZ = (Number(chunk.iz) || 0) * 320;
+    const quarters = {};
+    const quarterOf = (qx, qz) => {
+      const key = (qx >= midX ? 1 : 0) + (qz >= midZ ? 2 : 0);
+      if (!quarters[key]) {
+        quarters[key] = { main: new THREE.Group(), detail: new THREE.Group() };
+        grp.add(quarters[key].main); detailGrp.add(quarters[key].detail);
+      }
+      return quarters[key];
+    };
+    const frontMats = new Map();        // one material for every front with the same picture, so they can be one mesh
 
     // Sync live road-cleared parcel coordinates for canonical venues if refined by chunk map data
     if (!world.earthFlyActive && chunk.venue_placements && typeof chunk.venue_placements === 'object') {
@@ -3362,21 +4609,27 @@
       if (moved) rebuildCanonicalVenues();
     }
 
+    const notDrawn = [];
     (chunk.buildings || []).forEach((b) => {
       const fp = b.footprint || [];
       if (fp.length < 3) return;
-      if (!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5)) return;
-      if ((world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) return;
+      if ((!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5))
+        || (world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) {
+        // (a venue or a building of the builders' stands here: this one is not drawn, nor what was on its roof)
+        notDrawn.push([b.cx, b.cz, (Number(b.span_x) || 12) / 2 + 0.5, (Number(b.span_z) || 11) / 2 + 0.5]);
+        return;
+      }
       const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
       const bh = Math.max(3.5, Number(b.height_m) || 12.0);
       const bGroundY = typeof b.ground_y === 'number' ? b.ground_y : getTerrainHeight(b.cx, b.cz);
       const bFoundH = Math.max(2.2, Number(b.foundation_h) || 3.2);
+      const quarter = quarterOf(b.cx, b.cz);
       const bGrp = new THREE.Group();
       bGrp.position.y = bGroundY;
-      grp.add(bGrp);
+      quarter.main.add(bGrp);
       const bDetailGrp = new THREE.Group();
       bDetailGrp.position.y = bGroundY;
-      detailGrp.add(bDetailGrp);
+      quarter.detail.add(bDetailGrp);
       const arch = b.arch || {};
       const trimMat = getPooledStdMat(arch.trim_color || '#e2e8f0', 0.5, 0.08);
 
@@ -3402,17 +4655,23 @@
         bevelSegments: 2,
       });
       const facadeTex = !b.is_house && bh >= 9.5 ? getArchFacadeTex(arch.facade_type || 'modern_ribbon', b.wall_color || '#cbd5e1') : null;
-      const mat = facadeTex ? new THREE.MeshStandardMaterial({
+      const frontKey = facadeTex ? `${facadeTex.uuid}|${arch.facade_type === 'curtain_glass' ? 1 : 0}` : '';
+      const frontNew = !!facadeTex && !frontMats.has(frontKey);
+      if (frontNew) frontMats.set(frontKey, new THREE.MeshStandardMaterial({
         color: '#ffffff',
         map: facadeTex,
         roughness: arch.facade_type === 'curtain_glass' ? 0.18 : 0.52,
         metalness: arch.facade_type === 'curtain_glass' ? 0.68 : 0.18,
-      }) : getPooledStdMat(b.wall_color || '#cbd5e1', arch.facade_type === 'curtain_glass' ? 0.22 : 0.56, arch.facade_type === 'curtain_glass' ? 0.62 : 0.16);
+        // its windows are lit in the dark (how many of them by the hour: `applyCityLook`)
+        emissive: '#ffffff', emissiveMap: facadeTex.userData.lit, emissiveIntensity: (world.look ? world.look.windows : 0) * 3.4,
+      }));
+      const mat = facadeTex ? frontMats.get(frontKey) : getPooledStdMat(b.wall_color || '#cbd5e1', arch.facade_type === 'curtain_glass' ? 0.22 : 0.56, arch.facade_type === 'curtain_glass' ? 0.62 : 0.16);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       bGrp.add(mesh);
+      if (frontNew) (grp.userData.windowMats = grp.userData.windowMats || []).push(mat);
 
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), edgeMat);
       edges.rotation.x = -Math.PI / 2;
@@ -3513,6 +4772,8 @@
       });
     });
 
+    Object.values(quarters).forEach((q) => { bakeGroup(q.main, true); bakeGroup(q.detail, true); mergeEdges(q.detail); });
+
     // Land of each kind (a park, a wood, a beach, a car park...) and water, at the height of the ground it lies on
     const landCount = {};
     (chunk.zones || []).forEach((zn) => {
@@ -3567,14 +4828,23 @@
     }
     if (lamps.length) {
       const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.65, roughness: 0.32 });
-      const bulbMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+      // every lamp in the town shares one bulb and one pool of light on the ground, lit from dusk to dawn
+      if (!world.lampBulbMat) {
+        world.lampBulbMat = new THREE.MeshBasicMaterial({ color: '#8b8f86', toneMapped: false });
+        world.lampPoolMat = new THREE.MeshBasicMaterial({ color: '#ffd98a', transparent: true, opacity: 0.2, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+        world.lampPoolGeo = new THREE.CircleGeometry(6.5, 20); world.lampPoolGeo.rotateX(-Math.PI / 2);
+        applyCityLook(true);
+      }
+      const bulbMat = world.lampBulbMat;
+      const poolInst = new THREE.InstancedMesh(world.lampPoolGeo, world.lampPoolMat, lamps.length);
+      poolInst.userData.lampPools = true; poolInst.visible = !!(world.look && world.look.lamps); poolInst.renderOrder = 4;
       const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.13, 5.6, 6), poleMat, lamps.length);
       const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.15, 0.10, 0.12), poleMat, lamps.length);
       const headInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.52, 0.13, 0.26), bulbMat, lamps.length);
       const dummy = new THREE.Object3D();
       lamps.forEach((lp, i) => {
         const yaw = ((Number(lp.yaw_deg) || 0) * Math.PI) / 180;
-        const gy = getTerrainHeight(lp.x, lp.z);
+        const gy = getStandHeight(lp.x, lp.z);
         dummy.position.set(lp.x, gy + 2.8, lp.z); dummy.rotation.set(0, yaw, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); poleInst.setMatrixAt(i, dummy.matrix);
         const nx = -Math.cos(yaw), nz = Math.sin(yaw);
@@ -3583,6 +4853,9 @@
         dummy.updateMatrix(); armInst.setMatrixAt(i, dummy.matrix);
         dummy.position.set(lp.x + nx * 0.92, gy + 5.46, lp.z + nz * 0.92);
         dummy.updateMatrix(); headInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(lp.x + nx * 1.6, getStandHeight(lp.x + nx * 1.6, lp.z + nz * 1.6) + 0.06, lp.z + nz * 1.6);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix(); poolInst.setMatrixAt(i, dummy.matrix);
         addCollider(lp.x, lp.z, 0.65, 0.65, 'earth', {
           kind: 'streetlight', label: 'Streetlight Pole', chunkKey: chunk.chunk_key, hp: 55, passWhenDestroyed: true,
           onHit(c, px, pz) {
@@ -3598,14 +4871,16 @@
       poleInst.instanceMatrix.needsUpdate = true;
       armInst.instanceMatrix.needsUpdate = true;
       headInst.instanceMatrix.needsUpdate = true;
-      grp.add(poleInst); grp.add(armInst); grp.add(headInst);
+      poolInst.instanceMatrix.needsUpdate = true;
+      grp.add(poleInst); grp.add(armInst); grp.add(headInst); grp.add(poolInst);
+      grp.userData.lampPools = poolInst;
     }
     if (hyds.length) {
       const hydMat = new THREE.MeshStandardMaterial({ color: '#dc2626', metalness: 0.35, roughness: 0.4 });
       const hydInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.22, 0.78, 8), hydMat, hyds.length);
       const dummy = new THREE.Object3D();
       hyds.forEach((hy, i) => {
-        const gy = getTerrainHeight(hy.x, hy.z);
+        const gy = getStandHeight(hy.x, hy.z);
         dummy.position.set(hy.x, gy + 0.39, hy.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); hydInst.setMatrixAt(i, dummy.matrix);
         addCollider(hy.x, hy.z, 0.65, 0.65, 'earth', {
@@ -3624,10 +4899,12 @@
       grp.add(hydInst);
     }
     addStreetObjects(grp, chunk);
+    grp.userData.dress = dressOfChunk(chunk, grp);              // the dressing of its streets: drawn when it is near
+    if (grp.userData.dress) grp.userData.dress.notDrawn = notDrawn;
     (chunk.world_objects || []).forEach((wo) => {
-      if (wo.kind === 'traffic_signal' || wo.kind === 'bus_shelter') {
-        grp.add(buildCityPropMesh({ kind: wo.kind === 'traffic_signal' ? 'crosswalk_signal' : 'bus_shelter', x: wo.x, z: wo.z }));
-      }
+      // a signal the map gives: the junction it stands at has signals (`trafficSignalAt` draws and keeps them)
+      if (wo.kind === 'traffic_signal') (world.trafficNet.signalSpots = world.trafficNet.signalSpots || []).push([wo.x, wo.z, chunk.chunk_key]);
+      else if (wo.kind === 'bus_shelter') grp.add(buildCityPropMesh({ kind: 'bus_shelter', x: wo.x, z: wo.z }));
     });
 
     // Drivable Curbside Parked 3D Cars on Real Sloped Streets!
@@ -3636,7 +4913,7 @@
       if (world.streamedCars.some((c) => c.id === cid)) return;
       const cm = buildVehicleMesh(pc.color || '#38bdf8', pc.class_id === 'police_cruiser', pc.class_id);
       const yawRad = ((pc.yaw_deg || 0) * Math.PI) / 180;
-      const py = getTerrainHeight(pc.x, pc.z) + 0.10;
+      const py = getStandHeight(pc.x, pc.z) + 0.10;
       const pPitch = getTerrainSlopePitch(pc.x, pc.z, yawRad, 2.1);
       cm.rotation.order = 'YXZ';
       cm.position.set(pc.x, py, pc.z);
@@ -3653,15 +4930,19 @@
       }
       const lanes = (chunk.roads || []).map((rd) => trafficLaneOf(chunk, rd)).filter(Boolean);
       lanes.forEach((lane) => trafficAddLane(world.trafficNet, lane));
-      planChunkTraffic(lanes, TRAFFIC_MAX - world.chunkTraffic.length).forEach((car) => {
-        const tm = buildVehicleMesh(car.color, car.classId === 'police_cruiser', car.classId);
-        tm.rotation.order = 'YXZ';
-        tm.position.set(car.px, getTerrainHeight(car.px, car.pz) + 0.10, car.pz);
-        tm.rotation.set(0, car.yaw, 0);
-        world.trafficGroup.add(tm);
-        car.mesh = tm;
-        world.chunkTraffic.push(car);
+      // a shelter the map gives is a stop for the buses on the road it stands by
+      (chunk.world_objects || []).forEach((wo) => { if (wo.kind === 'bus_shelter') laneAddStop(lanes, wo.x, wo.z); });
+      // places people on foot can go to from the pavement: the doors of the buildings along the streets, the benches
+      (chunk.buildings || []).forEach((b) => {
+        if (b.is_house || !Number.isFinite(Number(b.cx)) || !Number.isFinite(Number(b.cz))) return;
+        laneAddPlace(lanes, Number(b.cx), Number(b.cz), b.kind === 'commercial' || b.kind === 'retail' ? 'shop' : 'door', Math.min(Number(b.span_x) || 10, Number(b.span_z) || 10) / 2);
       });
+      (chunk.world_objects || []).forEach((wo) => { if (wo.kind === 'bench') laneAddPlace(lanes, Number(wo.x), Number(wo.z), 'bench', 0); });
+      // (they are on their way already, and only those that are out at this hour: see "A town that keeps going")
+      const out = cityShares(cityHourNow(), world.weather);
+      startChunkTraffic(world.trafficNet, lanes, TRAFFIC_MAX - world.chunkTraffic.length, { share: out.cars, cars: world.chunkTraffic, feet: world.passers }).forEach(addTrafficCar);
+      // people on foot along its pavements (a figure is made for one the first time they come near the view)
+      startChunkPassers(world.trafficNet, lanes, PASSER_MAX - world.passers.length, { share: out.feet }).forEach((p) => world.passers.push(p));
     }
 
     // Walk-In 1:1 User Real-Life Address Homes (with Pitched Roof, Driveway, Mailbox, Optional Pool & Driveway 3D Car!)
@@ -3720,6 +5001,7 @@
     grp.userData.centerXZ = [(Number(chunk.ix) || 0) * 320, (Number(chunk.iz) || 0) * 320];
     world.earthGroup.add(grp);
     world.loadedChunks[chunk.chunk_key] = grp;
+    world.roadTopsNew = null; world.roadTops = null;
     world.loadedChunkDigests[chunk.chunk_key] = chunk.digest || '';
 
     // Optional Non-Blocking Cached Satellite Ortho Base Overlay (default OFF so tile HTTP requests never slow 3D streaming!)
@@ -3728,7 +5010,34 @@
     }
   }
 
+  function anchorTag(anchor) {
+    // -> the start of the name of every chunk streamed for a place ("lat_lon"), as the PC writes it
+    const olat = (anchor && anchor.origin_lat) || 25.7650, olon = (anchor && anchor.origin_lon) || -80.1918;
+    return `${pyRound4(olat)}_${pyRound4(olon)}`;
+  }
+
+  function setGeoAnchor(anchor) {
+    // The place the world is streamed for. Chunks drawn for another place (from the copy this browser keeps,
+    // before the PC said where the town now is) are taken down: two towns are never drawn on one another.
+    const was = anchorTag(world.geoAnchor);
+    world.geoAnchor = anchor;
+    world.anchorFromPc = true;
+    const now = anchorTag(anchor);
+    const stale = Object.keys(world.loadedChunks || {}).some((ck) => !ck.startsWith(`${now}_`));
+    if (was === now && !stale) return false;
+    if (!stale && !Object.keys(world.loadedChunks || {}).length) return false;
+    clearEarthCache();
+    streamEarthAroundCamera(true);
+    return true;
+  }
+
+  function chunkIsForHere(chunk) {
+    // a chunk the PC sent for a place the view has since left is not drawn
+    return !world.anchorFromPc || String((chunk && chunk.chunk_key) || '').startsWith(`${anchorTag(world.geoAnchor)}_`);
+  }
+
   function clearEarthCache() {
+    world.roadTopsNew = null; world.roadTops = null;
     world.loadedChunks = {};
     world.loadedChunkDigests = {};
     world.loadedAerials = {};
@@ -3737,6 +5046,8 @@
     world.streamedRealHomes = [];
     world.streamedCars = [];
     world.chunkTraffic = [];
+    (world.passers || []).forEach(dropPasserFigure);
+    world.passers = [];
     world.waterLevels = {};
     world.madeUpWaterSquares = {};
     world.streetObjectCounts = {};
@@ -3767,11 +5078,10 @@
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
     const fz = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
     const ix = Math.round(fx / 320), iz = Math.round(fz / 320);
-    const olat = (world.geoAnchor && world.geoAnchor.origin_lat) || 25.7650;
-    const olon = (world.geoAnchor && world.geoAnchor.origin_lon) || -80.1918;
+    const place = anchorTag(world.geoAnchor);
     const scKey = `${world.sceneryOverride || 'auto_regional'}_${Number(world.terrainReliefScale ?? 1).toFixed(2)}`;
     const ring = streamRingFor(world.zoomDist);
-    const anchorKey = `${pyRound4(olat)}_${pyRound4(olon)}:${ix}:${iz}:${world.deliveryMode}:${scKey}:${ring}`;
+    const anchorKey = `${place}:${ix}:${iz}:${world.deliveryMode}:${scKey}:${ring}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
 
@@ -3783,12 +5093,13 @@
     // 1. Instant <30ms Cache-First Render from Browser IndexedDB when using Auto Regional default relief
     if (scKey === 'auto_regional_1.00') {
       await Promise.all(coords.map(async ([cx, cz]) => {
-        const ck = `${pyRound4(olat)}_${pyRound4(olon)}_${cx}_${cz}`;
+        const ck = `${place}_${cx}_${cz}`;
         if (world.loadedChunkDigests[ck]) {
           known_digests[ck] = world.loadedChunkDigests[ck];
           return;
         }
         const cachedRec = await WorldBrowserCache.getChunk(ck);
+        if (place !== anchorTag(world.geoAnchor)) return;      // the PC said the town is elsewhere meanwhile
         if (cachedRec && cachedRec.chunk && cachedRec.chunk.terrain_params) {
           world.browserCacheStats.hits += 1;
           buildExtrudedEarthChunk(cachedRec.chunk);
@@ -3797,7 +5108,7 @@
       }));
     } else {
       coords.forEach(([cx, cz]) => {
-        const ck = `${pyRound4(olat)}_${pyRound4(olon)}_${cx}_${cz}`;
+        const ck = `${place}_${cx}_${cz}`;
         if (world.loadedChunkDigests[ck]) known_digests[ck] = world.loadedChunkDigests[ck];
       });
     }
@@ -3819,6 +5130,7 @@
         if (r.biome) applyBiomeScenery(r.biome);
         if (r.live_weather) applyLiveRegionalWeather(r.live_weather);
         for (const chk of (r.chunks || [])) {
+          if (!chunkIsForHere(chk)) continue;
           buildExtrudedEarthChunk(chk);
           WorldBrowserCache.putChunk(chk);
         }
@@ -3827,7 +5139,7 @@
     } catch (e) {
       // Fallback to single center chunk if batch endpoint is momentarily unavailable
       CBM.api(`/api/world-hub/chunk?ix=${ix}&iz=${iz}&mode=${world.deliveryMode || 'ultra'}`).then((r) => {
-        if (r && r.ok) {
+        if (r && r.ok && chunkIsForHere(r)) {
           buildExtrudedEarthChunk(r);
           WorldBrowserCache.putChunk(r).then(() => refreshBrowserCacheStats());
         }
@@ -4149,11 +5461,12 @@
     if (detailLv >= 2) {
       renderBuildingUpgradeDetails(parent, b, detailLv);
     }
+    bakeGroup(parent);                  // some forty boxes become three shapes (and its wooden floor, which is textured)
   }
 
   function rebuildCanonicalVenues() {
     if (!world.viceBackdropGroup) return;
-    while (world.viceBackdropGroup.children.length) world.viceBackdropGroup.remove(world.viceBackdropGroup.children[0]);
+    clearBaked(world.viceBackdropGroup);
     world.viceColliders = [];
     const roofTileMat = new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 });
     const driveMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.86 });
@@ -4292,7 +5605,7 @@
     const needDynColliders = (bSig !== world.dynamicSig) || (pSig !== world.propsSig);
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
-      while (world.dynamicGroup.children.length) world.dynamicGroup.remove(world.dynamicGroup.children[0]);
+      clearBaked(world.dynamicGroup);
       (world.buildings || []).forEach((b) => {
         const bw = b.w || 14, bh = b.h || 6.6, bd = b.d || 12;
         const isRes = b.zone === 'residential' || Boolean(b.owner);
@@ -4314,8 +5627,7 @@
     }
     if (pSig !== world.propsSig && world.propsGroup) {
       world.propsSig = pSig;
-      while (world.propsGroup.children.length) world.propsGroup.remove(world.propsGroup.children[0]);
-      (world.cityProps || []).forEach((p) => world.propsGroup.add(buildCityPropMesh(p)));
+      rebuildCityProps();
     }
     if (needDynColliders) {
       world.dynamicColliders = [];
@@ -4330,20 +5642,12 @@
       });
       (world.cityProps || []).forEach((p) => {
         const k = p.kind || 'osm_building';
-        if (k === 'helipad' || k === 'basketball_court') return;
-        if (k === 'neon_arch') {
-          addCollider((p.x || 0) - 4.8, p.z || 0, 1.0, 1.0, 'dynamic', { kind: 'city_prop', label: p.label || 'Neon Arch Pillar', id: p.id, hp: 95 });
-          addCollider((p.x || 0) + 4.8, p.z || 0, 1.0, 1.0, 'dynamic', { kind: 'city_prop', label: p.label || 'Neon Arch Pillar', id: p.id, hp: 95 });
-          return;
-        }
-        const pw = Number(p.width_m) || (k === 'osm_building' ? 12 : k === 'food_truck' ? 3.0 : k === 'street_stage' ? 9.2 : 1.6);
-        const pd = Number(p.depth_m) || (k === 'osm_building' ? 10 : k === 'food_truck' ? 5.8 : k === 'street_stage' ? 5.8 : 1.6);
-        addCollider(p.x || 0, p.z || 0, pw, pd, 'dynamic', {
+        cityPropSolids(p).forEach(([bx, bz, bw, bd]) => addCollider(bx, bz, bw, bd, 'dynamic', {
           kind: k === 'osm_building' ? 'building' : 'city_prop',
-          label: p.label || k.replace(/_/g, ' '),
+          label: p.label || (k === 'neon_arch' ? 'Neon Arch Pillar' : k.replace(/_/g, ' ')),
           id: p.id,
-          hp: k === 'osm_building' ? 200 : 85,
-        });
+          hp: k === 'osm_building' ? 200 : k === 'neon_arch' ? 95 : 85,
+        }));
       });
     }
     const bpSig = JSON.stringify((world.explorerBlueprints || []).map((bp) => [bp.ref, bp.x, bp.z]));
@@ -4430,31 +5734,61 @@
         }
       });
     }
-    const dSig = JSON.stringify([world.interiors || {}, world.interiorStyles || {}]);
+    // Furniture is drawn inside a building that is drawn, and nowhere else: each piece stands where its place in
+    // the room (dx, dz from the middle) puts it in the building as it stands in the view (`interiorSpaceDrawn`).
+    // A room whose building is not in the view (a venue while looking round somewhere else on Earth, a building
+    // that is gone) is not drawn at all, so nothing is ever left standing in a street.
+    const homes = Object.keys(world.interiors || {}).concat(Object.keys(world.interiorStyles || {}))
+      .filter((sid, i, all) => all.indexOf(sid) === i).map((sid) => { const m = interiorSpaceDrawn(sid); return m ? [sid, m.x, m.z, m.w, m.d] : [sid]; });
+    const dSig = JSON.stringify([world.interiors || {}, world.interiorStyles || {}, homes]);
     if (dSig !== world.decorSig && world.decorGroup) {
       world.decorSig = dSig;
-      while (world.decorGroup.children.length) world.decorGroup.remove(world.decorGroup.children[0]);
+      clearBaked(world.decorGroup);
+      const roomGroups = {};
+      const roomGroup = (sid, meta) => {                          // everything in one room, shown or hidden together
+        if (!roomGroups[sid]) {
+          roomGroups[sid] = new THREE.Group();
+          roomGroups[sid].userData.room = { sid, x: meta.x, z: meta.z, w: meta.w || 13, d: meta.d || 11 };
+          roomGroups[sid].visible = false;
+          world.decorGroup.add(roomGroups[sid]);
+        }
+        return roomGroups[sid];
+      };
       // Render themed floor accents & cove lighting inside styled buildings
       Object.entries(world.interiorStyles || {}).forEach(([sid, st]) => {
-        const meta = VENUES.find((v) => v.id === sid) || (world.buildings || []).find((b) => (b.id || b.kind) === sid);
+        const meta = interiorSpaceDrawn(sid);
         if (!meta || !st) return;
         const mGy = getTerrainHeight(meta.x, meta.z);
         const fw = (meta.w || 13) - 0.6, fd = (meta.d || 11) - 0.6;
         const flMat = new THREE.MeshStandardMaterial({ color: st.floor_color || '#334155', roughness: st.floor_style === 'carrara_marble' ? 0.18 : 0.65, metalness: 0.15 });
         const fl = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.06, fd), flMat);
         fl.position.set(meta.x, mGy + 0.21, meta.z); fl.receiveShadow = true;
-        world.decorGroup.add(fl);
+        roomGroup(sid, meta).add(fl);
         if (st.lighting_color) {
           const coveMat = new THREE.MeshBasicMaterial({ color: st.lighting_color });
           const cove = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.85, 0.08, 0.12), coveMat);
           cove.position.set(meta.x, mGy + (meta.h || 5.4) - 0.35, meta.z - fd * 0.44);
-          world.decorGroup.add(cove);
+          roomGroup(sid, meta).add(cove);
         }
       });
-      Object.values(world.interiors || {}).forEach((items) => {
+      let shown = 0, hidden = 0;
+      const spots = [];
+      Object.entries(world.interiors || {}).forEach(([sid, items]) => {
         if (!Array.isArray(items)) return;
-        items.forEach((it) => world.decorGroup.add(buildDetailedInteriorMesh(it)));
+        const room = interiorSpaceDrawn(sid);
+        items.forEach((it) => {
+          const at = room ? interiorPieceSpot(room, it) : null;
+          if (!at) { hidden++; return; }
+          const mesh = bakeGroup(buildDetailedInteriorMesh({ ...it, x: at[0], z: at[1] }));
+          mesh.userData.piece = it;                       // its tag is read from this when it is pointed at
+          roomGroup(sid, room).add(mesh);
+          spots.push({ x: at[0], z: at[1], it, sid });
+          shown++;
+        });
       });
+      world.decorSpots = spots;
+      world.decorCounts = { shown, hidden };
+      showRoomsNear();
     }
   }
 
@@ -4463,23 +5797,102 @@
     const w = world.weather;
     const wet = Number((world.graphics && world.graphics.road_wetness) ?? (w === 'rain' ? 0.9 : w === 'sunset' ? 0.45 : 0.15));
     world.roadMaterials.forEach((m) => { m.roughness = Math.max(0.08, 0.85 - wet * 0.72); m.metalness = 0.1 + wet * 0.55; });
-    if (world.renderer && world.graphics && world.graphics.exposure) {
-      world.renderer.toneMappingExposure = Number(world.graphics.exposure) || 1.12;
-    }
-    if (w === 'night') {
-      world.sunLight.color.set('#89b4fa'); world.sunLight.intensity = 0.45; world.hemiLight.intensity = 0.36;
-      world.scene.fog.color.set('#0b162a'); world.scene.fog.density = 0.0026;
-    } else if (w === 'sunset') {
-      world.sunLight.color.set('#ff9e64'); world.sunLight.intensity = 1.25; world.hemiLight.intensity = 0.62;
-      world.scene.fog.color.set('#d97e6a'); world.scene.fog.density = 0.0021;
-    } else if (w === 'rain' || w === 'overcast') {
-      world.sunLight.color.set('#cbd5e1'); world.sunLight.intensity = 0.68; world.hemiLight.intensity = 0.52;
-      world.scene.fog.color.set('#475569'); world.scene.fog.density = 0.0032;
-    } else {
-      world.sunLight.color.set('#fff8e7'); world.sunLight.intensity = 1.32; world.hemiLight.intensity = 0.78;
-      world.scene.fog.color.set('#9fd0f5'); world.scene.fog.density = 0.0018;
-    }
+    applyCityLook(true);
     if (world.rainPoints) world.rainPoints.visible = (w === 'rain');
+  }
+
+  function applyCityLook(force) {
+    // The light on the town, by its own hour and its weather (`cityLook`): the sun or the moon, the sky's light,
+    // the haze, the street lamps and the windows. Worked out afresh a few times a minute; -> the look.
+    const stamp = `${world.weather}|${Math.floor(Date.now() / 20000)}|${world.geoAnchor ? world.geoAnchor.origin_lon : ''}`;
+    if (!force && world.look && world.lookStamp === stamp) return world.look;
+    const look = cityLook(world.weather, cityHourNow());
+    world.look = look; world.lookStamp = stamp;
+    if (world.sunLight && world.hemiLight && world.scene && world.scene.fog) {
+      world.sunLight.color.set(look.sun.color); world.sunLight.intensity = look.sun.intensity;
+      world.hemiLight.intensity = look.hemi;
+      world.scene.fog.color.set(look.fog.color); world.scene.fog.density = look.fog.density;
+    }
+    if (world.renderer) world.renderer.toneMappingExposure = ((world.graphics && Number(world.graphics.exposure)) || 1.14) * look.exposure;
+    if (world.lampBulbMat) {
+      world.lampBulbMat.color.set(look.lamps ? '#fff3b0' : '#8b8f86');
+    }
+    let pools = 0, fronts = 0;
+    Object.values(world.loadedChunks || {}).forEach((g) => {
+      const u = (g && g.userData) || {};
+      if (u.lampPools) { u.lampPools.visible = look.lamps; pools++; }
+      (u.windowMats || []).forEach((m) => { m.emissiveIntensity = look.windows * 3.4; fronts++; });
+    });
+    world.lookCounts = { pools, fronts };
+    return look;
+  }
+
+  function interiorSpaceDrawn(sid) {
+    // -> the building a room belongs to, as it stands in the view right now ({x, z, w, d}), or null when that
+    // building is not drawn
+    const hm = (world.streamedRealHomes || []).find((x) => x.id === sid);
+    if (hm) return hm;
+    if (!world.earthFlyActive) {
+      const v = VENUES.find((x) => x.id === sid);
+      if (v) return v;
+    }
+    const b = (world.buildings || []).find((x) => (x.id || x.kind) === sid);
+    return b ? { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, h: b.h } : null;
+  }
+
+  function showPieceTag(it, pinned) {
+    // Shows the tag of a piece (or of a bare kind, {kind}) in the card at the corner of the view; null hides it.
+    // A card that was asked for (a tap, a kind chosen) stays until it is closed; one shown by walking up to a
+    // piece goes when the piece is left behind.
+    const el = world.tagCardEl;
+    if (!el) return;
+    const card = it ? pieceTagCard(it, world.interiorCatalog) : null;
+    if (!card) {
+      el.style.display = 'none'; world.tagCardFor = null; world.tagCardPinned = false;
+      return;
+    }
+    world.tagCardFor = it; world.tagCardPinned = !!pinned;
+    const line = (head, body) => h('div', { style: 'margin-top:5px' },
+      h('span', { style: 'font-weight:700;color:#7dd3fc', text: head }), h('span', { text: ' ' + body }));
+    el.replaceChildren(...[
+      h('div', { style: 'display:flex;align-items:flex-start;gap:8px' },
+        h('div', { style: 'flex:1 1 auto;font-weight:800;font-size:13px', text: '🏷️ ' + card.title }),
+        h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => showPieceTag(null) }, '✕')),
+      card.name ? h('div', { style: 'color:#fbbf24;font-size:11px', text: '“' + card.name + '”' + (card.by ? ' · placed by ' + card.by : '') }) : null,
+      line('What it is for:', card.what),
+      line('Where it goes:', card.where),
+      card.rules.length ? h('div', { style: 'margin-top:5px;font-weight:700;color:#7dd3fc', text: 'Its rules:' }) : null,
+      card.rules.length ? h('ul', { style: 'margin:2px 0 0 16px;padding:0' }, ...card.rules.map((r) => h('li', { text: r }))) : null,
+    ].filter(Boolean));
+    el.style.display = 'block';
+  }
+
+  function pieceAtPointer(clientX, clientY) {
+    // -> the piece of furniture that is seen at a point of the view (nothing nearer is in front of it), or null
+    if (!world.camera || !world.canvas || !world.decorGroup) return null;
+    const box = world.canvas.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    const ray = world.tagRay || (world.tagRay = new THREE.Raycaster());
+    ray.setFromCamera({ x: ((clientX - box.left) / box.width) * 2 - 1, y: -((clientY - box.top) / box.height) * 2 + 1 }, world.camera);
+    const seen = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+    const pieceOf = (o) => { for (let p = o; p; p = p.parent) if (p.userData && p.userData.piece) return p.userData.piece; return null; };
+    const groups = [world.decorGroup, world.dynamicGroup, world.propsGroup, world.earthGroup].filter(Boolean);
+    const hits = ray.intersectObjects(groups, true).filter((ht) => ht.object.isMesh && seen(ht.object)
+      && (pieceOf(ht.object) || !(ht.object.material && ht.object.material.transparent && ht.object.material.opacity < 0.5)));
+    return hits.length ? pieceOf(hits[0].object) : null;
+  }
+
+  function tapForPieceTag(clientX, clientY) {
+    // A tap or a click that was not a drag: the tag of the piece under it, if there is one
+    let it = null;
+    try { it = pieceAtPointer(clientX, clientY); } catch (e) { it = null; }     // looking never breaks moving about
+    if (it) showPieceTag(it, true);
+  }
+
+  function interiorPieceSpot(room, it) {
+    // -> [x, z] where a piece stands in the view: its place in the room, from the middle of the building as
+    // drawn. null when that is not inside the walls (a piece kept from before pieces had a place in a room).
+    return roomSpot(room, it);
   }
 
   function detectInsideBuilding(px, pz) {
@@ -4538,7 +5951,7 @@
       if (Array.isArray(wData.social_feed)) world.socialFeed = wData.social_feed;
       if (wData.rulesets) world.rulesets = wData.rulesets;
       if (wData.common_goal) world.commonGoal = wData.common_goal;
-      if (wData.geo_anchor) world.geoAnchor = wData.geo_anchor;
+      if (wData.geo_anchor) setGeoAnchor(wData.geo_anchor);
       if (Array.isArray(wData.explorer_blueprints)) world.explorerBlueprints = wData.explorer_blueprints;
       else if (Array.isArray(wData.gods_eye_blueprints)) world.explorerBlueprints = wData.gods_eye_blueprints;
       if (wData.interiors && typeof wData.interiors === 'object') world.interiors = wData.interiors;
@@ -4565,10 +5978,41 @@
           world.relSig = sig;
           world.relView = officeData.relationships_view;
           if (world.detailEl) setTimeout(() => paintWorldSidebar(world.detailEl), 0);
+          refreshAgentsDrawer();
         }
       }
       if (typeof wData.autonomy === 'boolean') world.autonomy = wData.autonomy;
       if (Array.isArray(wData.decisions)) world.decisions = wData.decisions;
+      if (Array.isArray(wData.conversations)) {
+        // a conversation is played from the moment this page first sees it; one that was over before
+        // then is only listed in the sidebar
+        const nowS = Date.now() / 1000, serverNow = officeData.now || nowS;
+        const seen = {};
+        let fresh = false;
+        for (const c of wData.conversations) {
+          if (c.id in world.talkSeen) { seen[c.id] = world.talkSeen[c.id]; continue; }
+          seen[c.id] = (serverNow - c.at) < 20 ? nowS : 0;
+          fresh = true;
+        }
+        world.talkSeen = seen;
+        world.conversations = wData.conversations;
+        if (fresh && world.detailEl) setTimeout(() => paintWorldSidebar(world.detailEl), 0);
+        if (fresh) refreshAgentsDrawer();
+      }
+      if (Array.isArray(officeData.owner_talk)) {
+        // an answer is shown over the agent from the moment this page first sees it
+        const nowS = Date.now() / 1000, serverNow = officeData.now || nowS;
+        const seen = {};
+        let fresh = false;
+        for (const m of officeData.owner_talk) {
+          if (m.id in world.ownerTalkSeen) { seen[m.id] = world.ownerTalkSeen[m.id]; continue; }
+          seen[m.id] = (serverNow - m.at) < 40 ? nowS : 0;
+          fresh = true;
+        }
+        world.ownerTalkSeen = seen;
+        world.ownerTalk = officeData.owner_talk;
+        if (fresh) refreshAgentsDrawer();
+      }
       if (Array.isArray(wData.collision_log)) world.collisionLog = wData.collision_log;
       if (wData.damage_map && typeof wData.damage_map === 'object') world.damageMap = wData.damage_map;
       if (Array.isArray(wData.cars)) {
@@ -4764,16 +6208,22 @@
     }
     const dx = Math.max(bldg.x - bldg.w / 2 + 1.2, Math.min(bldg.x + bldg.w / 2 - 1.2, world.cam.x + Math.sin(world.cam.yaw) * 2.5));
     const dz = Math.max(bldg.z - bldg.d / 2 + 1.2, Math.min(bldg.z + bldg.d / 2 - 1.2, world.cam.z + Math.cos(world.cam.yaw) * 2.5));
-    const r = await CBM.api('/api/office/lounge', {
-      action: 'world_decorate',
-      agent: who,
-      building_id: bldg.id,
-      kind,
-      high_detail: true,
-      propose_if_shared: isShared && world.controlWho !== 'Owner',
-      rationale: `${who} proposed adding ${kind.replace(/_/g, ' ')} to shared ${bldg.label}`,
-      x: dx, z: dz,
-    });
+    let r = null;
+    try {
+      r = await CBM.api('/api/office/lounge', {
+        action: 'world_decorate',
+        agent: who,
+        building_id: bldg.id,
+        kind,
+        high_detail: true,
+        propose_if_shared: isShared && world.controlWho !== 'Owner',
+        rationale: `${who} proposed adding ${kind.replace(/_/g, ' ')} to shared ${bldg.label}`,
+        x: dx, z: dz,
+      });
+    } catch (e) {
+      CBM.toast(`🛋️ ${e.message}`);        // the rules for furnishing a room refused it: say why
+      return;
+    }
     if (r && r.ok && r.world) {
       syncFromOfficeData({ world: r.world });
       if (r.proposed) CBM.toast(`🗳️ Shared Space: Proposed '${r.proposal.title}' for team vote!`);
@@ -5078,6 +6528,82 @@
     world.fullscreen = on !== undefined ? !!on : !world.fullscreen;
     if (world.mountEl) world.mountEl.classList.toggle('of-fullscreen', world.fullscreen);
     try { if (window.CBMNative && window.CBMNative.setFullscreen) window.CBMNative.setFullscreen(world.fullscreen); } catch (e) {}
+    syncFullscreenUi();
+  }
+  function syncFullscreenUi() {
+    [world.fsBtnEl, world.fsTopBtnEl].forEach((b) => {
+      if (!b) return;
+      b.textContent = world.fullscreen ? '✕' : '⛶';
+      b.title = world.fullscreen ? 'Leave full screen' : 'Full screen';
+    });
+  }
+
+  // ---- On a touch screen: a stick that comes to the thumb, buttons a thumb can hit, a glide after a swipe, and
+  // a town drawn only as sharp as the phone can keep up with (the sums are under "A phone in the hand")
+  const SHARP_FIXED = (() => {
+    // ?sharp=0..4 holds the sharpness at one step (0 is full), for looking at what a step costs
+    const m = typeof location !== 'undefined' ? /[?&]sharp=([0-4])(&|$)/.exec(location.search || '') : null;
+    return m ? Number(m[1]) : null;
+  })();
+  function touchScreen() {
+    try { if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true; } catch (e) {}
+    return (navigator.maxTouchPoints || 0) > 0 && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  }
+  function sizeTouchUi() {
+    // The size of what is pressed, for a finger or for a mouse. A phone zooms with two fingers, so its zoom
+    // buttons make way for bigger ones.
+    const touch = !!world.touchUi;
+    const round = (el, px, font) => { if (el) { el.style.width = el.style.height = el.style.minHeight = `${px}px`; if (font) el.style.fontSize = `${font}px`; } };
+    (world.navBtnEls || []).forEach((b) => round(b, touch ? 42 : 32, touch ? 16 : 13));
+    (world.zoomBtnEls || []).forEach((b) => { b.style.display = touch ? 'none' : 'flex'; });
+    (world.actBtnEls || []).forEach((b) => round(b, touch ? 46 : 38, touch ? 15 : 11.5));
+    if (world.navClusterEl) world.navClusterEl.style.bottom = touch ? '62px' : '56px';
+    const ring = touch ? 84 : 70;
+    world.joyReach = touch ? 28 : 23;
+    round(world.joyPadEl, ring);
+    round(world.joyKnobEl, touch ? 38 : 28);
+    if (world.joyZoneEl) {
+      // the stick's corner of the view: on a phone a thumb put down anywhere in it brings the stick to it
+      world.joyZoneEl.style.width = touch ? '46%' : `${ring + 20}px`;
+      world.joyZoneEl.style.height = touch ? 'min(210px, 58%)' : `${ring + 16}px`;
+    }
+    restJoyPad();
+  }
+  function restJoyPad() {
+    // the stick, let go: back in its corner
+    if (!world.joyPadEl) return;
+    world.joyPadEl.style.left = '10px'; world.joyPadEl.style.bottom = '8px'; world.joyPadEl.style.top = 'auto';
+    world.joyPadEl.style.opacity = '1';
+    if (world.joyKnobEl) world.joyKnobEl.style.transform = 'translate(0px,0px)';
+  }
+  function sawTouch() {
+    // a finger on the view of a screen that did not say it was a touch screen: it is one
+    if (world.touchUi) return;
+    world.touchUi = true;
+    sizeTouchUi();
+  }
+  function sharpnessNow(screenRatio, away) {
+    // -> the dots to draw for each dot of the page, this frame. `away`: seconds since the frame before.
+    if (SHARP_FIXED !== null) return sharpnessOf(SHARP_FIXED, screenRatio);
+    // (a gap of half a second or more is a page that was not being looked at, not a slow phone)
+    if (away > 0 && away < 0.5 && !(typeof document !== 'undefined' && document.hidden)) {
+      world.sharpGapMs = world.sharpGapMs ? world.sharpGapMs * 0.95 + away * 1000 * 0.05 : away * 1000;
+      world.sharpSeenFor = (world.sharpSeenFor || 0) + away;
+      // (the first moments of a view are spent loading, and say nothing of what the phone can draw)
+      if (world.sharpSeenFor > 4) world.sharp = sharpnessStep(world.sharp, world.sharpGapMs, world.frameMs || 0, away);
+    }
+    return sharpnessOf(world.sharp ? world.sharp.step : 0, screenRatio);
+  }
+  function stepGlide(dt) {
+    // The view goes on a little after a swipe, as a thing pushed does: round the one being played, or along the
+    // ground when the finger was moving the map. A finger put down again stops it.
+    const g = world.glide;
+    if (!g) return;
+    if (world.wardrobe || world.canvasTouches.size || world.lookDrag) { world.glide = null; return; }
+    if (g.pan) panWorldByDrag(g.x, g.y, g.x + g.vx * dt, g.y + g.vy * dt);
+    else { world.cam.yaw -= g.vx * dt * 0.0062 * 0.6; world.lastOrbitAt = performance.now() / 1000; }   // (a turn carries on less than the ground does)
+    const next = glideStep([g.vx, g.vy], dt);
+    if (next) { g.vx = next[0]; g.vy = next[1]; } else world.glide = null;
   }
 
   // Slide-over Mobile-Friendly Glass Drawers: Social Metaverse | Missions & Rulesets | City Builder & Shaders
@@ -5099,6 +6625,28 @@
     world.drawerEl.style.display = 'flex';
     const boxStyle = 'padding:8px 10px;border-radius:9px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10);margin-bottom:7px;font-size:11.5px';
     const inpStyle = 'width:100%;padding:5px 8px;border-radius:7px;background:#090d14;color:#e6edf3;border:1px solid rgba(255,255,255,.18);font-size:11.5px;margin-bottom:5px';
+
+    if (world.drawerTab === 'agents') {
+      const near = agentNearMe();
+      world.talkBoxStyle = boxStyle;
+      world.talkInpEl = h('input', {
+        style: inpStyle + ';margin-bottom:0;flex:1;min-width:0', maxlength: 240,
+        placeholder: near ? `Say something to ${near.agent.name}…` : 'Walk up to an agent to talk…',
+        oninput: (e) => { world.talkText = e.target.value; },
+        onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') sayToAgent(); },
+      });
+      world.talkInpEl.value = world.talkText || '';
+      world.talkSendEl = h('button', { class: 'small primary', onclick: sayToAgent }, 'Say');
+      world.talkSendEl.disabled = !near || world.talkBusy;
+      world.talkBodyEl = h('div', {}, ...agentsDrawerBody(boxStyle).filter(Boolean));
+      world.drawerEl.replaceChildren(
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+          h('b', { style: 'color:#7dd3fc;font-size:12.5px', text: '💬 Agents · talk to them, and how they get on' }),
+          h('button', { class: 'small', onclick: () => toggleDrawer('') }, '✕')),
+        h('div', { style: 'display:flex;gap:6px;align-items:center;margin-bottom:7px' }, world.talkInpEl, world.talkSendEl),
+        world.talkBodyEl);
+      return;
+    }
 
     if (world.drawerTab === 'web3') {
       const w3 = world.web3Telemetry || {};
@@ -5434,6 +6982,7 @@
         h('option', { value: 'utility_pole', text: '⚡ Distribution Utility Pole' }),
         h('option', { value: 'mailbox_usps', text: '📫 USPS Blue Collection Box' }),
         h('option', { value: 'street_bench', text: '🪑 ADA Sidewalk Bench' }),
+        h('option', { value: 'park_gazebo', text: '⛲ Timber Park Pavilion' }),
         h('option', { value: 'solar_streetlight', text: '💡 LED Cobra-Head Streetlight' }),
         h('option', { value: 'highway_gantry', text: '🛣️ Interstate Sign Gantry' }));
       world.drawerEl.replaceChildren(
@@ -6161,7 +7710,7 @@
       });
 
       world.speedMph = Math.round(Math.abs(cam.speed) * 2.23);
-      const carGy = getTerrainHeight(cam.x, cam.z);
+      const carGy = getStandHeight(cam.x, cam.z);
       const carPitch = getTerrainSlopePitch(cam.x, cam.z, cam.yaw, 2.2);
       // Slight realistic uphill gravity pull / downhill momentum on steep hills
       cam.speed += Math.sin(carPitch) * 4.2 * dt;
@@ -6201,7 +7750,7 @@
       cam.z = Math.max(-roamBound, Math.min(roamBound, cam.z + world.playerKnockVz * dt));
       const drag = Math.pow(0.06, dt);
       world.playerKnockVx *= drag; world.playerKnockVz *= drag;
-      const kdGy = getTerrainHeight(cam.x, cam.z);
+      const kdGy = getStandHeight(cam.x, cam.z);
       cam.y = kdGy + (world.playerKnockTimer > 0.55 ? 0.58 : (1.75 - (world.playerKnockTimer / 0.55) * 1.17));
       world.speedMph = 0;
     } else if (world.camMode !== 'explorer') {
@@ -6224,7 +7773,7 @@
       world.speedMph = Math.round(w.speed * 2.237);
       const fig = figureOf(world.controlWho);
       const eye = ((fig && fig.userData.eye) || 1.72) * (1 - 0.3 * w.crouch);
-      cam.y = getTerrainHeight(cam.x, cam.z) + eye + w.y;
+      cam.y = getStandHeight(cam.x, cam.z) + eye + w.y;
       cam.vy = 0;
       const panned = Math.abs(world.panOffset.x) > 0.05 || Math.abs(world.panOffset.z) > 0.05;
       if (!firstPerson && !world.wardrobe && !world.lookDrag && !panned && w.speed > 0.6 && nowSec - (world.lastOrbitAt || -9) > 1.4) {
@@ -6250,7 +7799,7 @@
       } else {
         world.speedMph = 0;
       }
-      const footGy = getTerrainHeight(cam.x, cam.z);
+      const footGy = getStandHeight(cam.x, cam.z);
       const standY = footGy + 1.75;
       if (world.keys[' '] && cam.y <= standY + 0.08) cam.vy = 6.8;
       if (cam.vy > 0 || cam.y > standY + 0.08) {
@@ -6275,7 +7824,7 @@
       if (vc.mesh) {
         const vYaw = vc.yaw || 0;
         vc.mesh.rotation.order = 'YXZ';
-        vc.mesh.position.set(vc.x, getTerrainHeight(vc.x, vc.z) + 0.10, vc.z);
+        vc.mesh.position.set(vc.x, getStandHeight(vc.x, vc.z) + 0.10, vc.z);
         vc.mesh.rotation.set(getTerrainSlopePitch(vc.x, vc.z, vYaw, 2.1), vYaw, 0);
       }
     });
@@ -6299,6 +7848,16 @@
     const prevId = world.insideBuilding ? world.insideBuilding.id : '';
     world.insideBuilding = detectInsideBuilding(cam.x, cam.z);
     const curId = world.insideBuilding ? world.insideBuilding.id : '';
+    // Walking up to a piece inside a building shows its tag; walking away puts the card down again (a card that
+    // was asked for by a tap stays until it is closed).
+    world.roomsLookAt = (world.roomsLookAt || 0) + dt;
+    if (world.roomsLookAt > 0.25) { world.roomsLookAt = 0; showRoomsNear(); showDressingNear(); }
+    world.tagLookAt = (world.tagLookAt || 0) + dt;
+    if (world.tagLookAt > 0.3 && !world.tagCardPinned) {
+      world.tagLookAt = 0;
+      const near = world.insideBuilding ? nearestPiece((world.decorSpots || []).filter((s) => s.sid === world.insideBuilding.id), cam.x, cam.z, 2.4) : null;
+      if ((near ? near.it.id : null) !== ((world.tagCardFor && world.tagCardFor.id) || null)) showPieceTag(near ? near.it : null, false);
+    }
     if (curId !== prevId && world.decorBarEl) {
       world.decorBarEl.style.display = world.insideBuilding ? 'flex' : 'none';
       if (world.insideBuilding && world.decorLabelEl) {
@@ -6336,8 +7895,31 @@
     }
 
     // Animate 3D Traffic Vehicles Driving Along Real Streamed OSM Roads!
+    const onFoot = peopleOnFoot(), townIs = townNow();
+    stepStreetFittings();
+    const lampsLit = (world.look || applyCityLook(false)).headLamps;
+    const blinkOn = Math.floor(Date.now() / 380) % 2 === 0;
+    const eyeAt = world.camera ? world.camera.position : null;
+    world.cityTick = (world.cityTick || 0) + dt;
+    if (world.cityTick > 4) {
+      // who is out follows the hour: cars and people set out and turn in where nobody is looking
+      world.cityTick = 0;
+      const out = cityShares(cityHourNow(), world.weather), from = { x: cam.x + ((world.panOffset && world.panOffset.x) || 0), z: cam.z + ((world.panOffset && world.panOffset.z) || 0) };
+      world.cityOut = out;
+      // (a view that follows another's town leaves who is out to the one that leads: it says so every two seconds)
+      if (!(world.townShare && world.townShare.lead === false && world.townShare.got)) {
+        cityRollCall((world.chunkTraffic || []).filter((c) => c.px !== undefined), out.cars, from, 130);
+        cityRollCall((world.passers || []).filter((p) => p.px !== undefined), out.feet, from, PASSER_SEEN_M + 20);
+      }
+    }
     (world.chunkTraffic || []).forEach((ct) => {
       if (!ct.mesh || !ct.lane) return;
+      if (ct.off) {
+        ct.mesh.visible = false;
+        // (one that has driven out of the town comes in again along its edge a little later)
+        if (ct.away > 0) trafficAway(world.trafficNet, ct, dt, Math.random, world.chunkTraffic, world.cityOut ? world.cityOut.cars : undefined);
+        return;
+      }
       let pose;
       if ((ct.knockTimer || 0) > 0) {
         // knocked off its line: it stays where it was pushed, then eases back to its lane
@@ -6346,24 +7928,43 @@
         ct.ox = ct.mesh.position.x - pose.x; ct.oz = ct.mesh.position.z - pose.z;
         ct.px = ct.mesh.position.x; ct.pz = ct.mesh.position.z;
       } else {
-        pose = trafficDrive(world.trafficNet, ct, world.chunkTraffic, dt, Math.random);
+        pose = trafficDrive(world.trafficNet, ct, world.chunkTraffic, dt, Math.random, onFoot, townIs);
+        if (ct.off) { ct.mesh.visible = false; return; }          // it has just driven out of the town
       }
       const tx = pose.x, tz = pose.z;
+      // a car the eye is inside of is not drawn (the view from behind somebody standing by a street is often over its lane)
+      ct.mesh.visible = !(eyeAt && Math.hypot(eyeAt.x - tx, eyeAt.z - tz) < 3.1 && eyeAt.y - getStandHeight(tx, tz) < 2.6);
+      const lampsOf = ct.mesh.userData;
+      if (lampsOf.tail) {
+        // brake lights when it slows or stands, an indicator while it turns, head lamps and their pool of light in the dark
+        const braking = !!ct.braking, sig = ct.signal || 0;
+        if (lampsOf.wasBraking !== braking) { lampsOf.wasBraking = braking; lampsOf.tail.material.color.set(braking ? '#ff2a2a' : '#7f1d1d'); }
+        const left = (sig < 0 || sig === 2) && blinkOn, right = sig > 0 && blinkOn;   // (2: both, its hazard lights)
+        if (lampsOf.wasLeft !== left) { lampsOf.wasLeft = left; lampsOf.blinkL.color.set(left ? '#ffb020' : '#6b4a12'); }
+        if (lampsOf.wasRight !== right) { lampsOf.wasRight = right; lampsOf.blinkR.color.set(right ? '#ffb020' : '#6b4a12'); }
+        const lit = lampsLit && !ct.parked;                       // (a parked car's lamps are off)
+        if (lampsOf.wasLit !== lit) {
+          lampsOf.wasLit = lit;
+          lampsOf.head.material.color.set(lit ? '#fffbe6' : '#d6d0b8');
+          lampsOf.beam.visible = lit;
+        }
+      }
       const turn = Math.atan2(Math.sin(pose.yaw - ct.yaw), Math.cos(pose.yaw - ct.yaw));
       ct.yaw += turn * Math.min(1, dt * 4.0);                             // comes round a bend or a turn, not snapping to it
       const tyaw = ct.yaw;
       if ((ct.knockTimer || 0) > 0) {
         ct.knockTimer = Math.max(0, ct.knockTimer - dt);
-        ct.mesh.position.y = getTerrainHeight(ct.mesh.position.x, ct.mesh.position.z) + 0.10;
+        ct.mesh.position.y = getStandHeight(ct.mesh.position.x, ct.mesh.position.z) + 0.10;
       } else {
         ct.mesh.rotation.order = 'YXZ';
-        ct.mesh.position.set(tx, getTerrainHeight(tx, tz) + 0.10, tz);
+        ct.mesh.position.set(tx, getStandHeight(tx, tz) + 0.10, tz);
         ct.mesh.rotation.set(getTerrainSlopePitch(tx, tz, tyaw, 2.1), tyaw, 0);
       }
       (ct.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += ct.speed * dt * 2.2; });
       const tMph = Math.round((ct.speed || 0) * 2.23);
       const tDirX = Math.sin(tyaw), tDirZ = Math.cos(tyaw);
       // Moving street traffic can knock down jaywalking agents, visitors, or on-foot player!
+      if ((ct.speed || 0) < 1.5) return;                       // it has stopped, or is at a crawl: nobody is hurt
       world.agents.forEach((a) => {
         if (world.controlWho === a.name || a.in_car) return;
         if (Math.hypot(a.x - ct.mesh.position.x, a.z - ct.mesh.position.z) < 1.8) {
@@ -6392,6 +7993,12 @@
         }
       }
     });
+
+    const cityEye = { x: cam.x + ((world.panOffset && world.panOffset.x) || 0), z: cam.z + ((world.panOffset && world.panOffset.z) || 0) };
+    stepPassers(dt, nowSec, cityEye);
+    stepBirds(dt, cityEye);
+    stepTownSound(dt, cityEye);
+    stepTownShare(dt);
 
     // Broadcast GTA-Online Global Free-Roam Presence every 4.5s while moving
     world.roamBroadcastTimer += dt;
@@ -6481,10 +8088,24 @@
   }
 
   function renderFrame(ts) {
-    if (!world.canvas || !world.canvas.isConnected) { world.raf = 0; return; }
+    if (!world.canvas || !world.canvas.isConnected) {
+      world.raf = 0;
+      if (world.sound) world.sound.ctx.suspend();                 // the view is closed: the town is not heard either
+      return;
+    }
     const dt = Math.min(0.06, world.lastTs ? (ts - world.lastTs) / 1000 : 0.016);
+    const away = world.lastTs ? (ts - world.lastTs) / 1000 : 0;
     world.lastTs = ts;
+    const frameBegan = performance.now();
+    if (away > 0 && away < 1) world.frameGapMs = (world.frameGapMs || away * 1000) * 0.95 + away * 1000 * 0.05;   // frame to frame, smoothed
+    if (away > 1.5) cityMakeUpTime(away - dt);                 // nobody was looking for a while: the town went on
+    else if (away - dt > 0.015 && world.trafficNet) {
+      // A frame that came late (a slow phone, a tab at the back): the town keeps to the clock all the same, so
+      // that two screens showing one town stay together whatever each can draw.
+      world.cityInfo.keptTime = (world.cityInfo.keptTime || 0) + cityCatchUp(world.trafficNet, (world.chunkTraffic || []).filter((c) => c.lane && c.mesh), world.passers || [], away - dt, Math.random, townNow());
+    }
     const nowSec = ts / 1000;
+    stepGlide(dt);
     stepWorld(dt, nowSec);
 
     const cv = world.canvas, hcv = world.hudCanvas, scv = world.skyCanvas;
@@ -6495,33 +8116,72 @@
     const H = Math.max(120, Math.round(rect.height || cv.clientHeight || 220));
     const renderer = world.renderer || initThreeScene(cv);
     if (!renderer) return;
-    const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+    // The town is drawn as sharp as the phone keeps up with (`sharpnessNow`); the words and the map over it
+    // stay as sharp as the screen.
+    const sharp = sharpnessNow(dpr, away);
+    const pw = Math.floor(W * sharp), ph = Math.floor(H * sharp);
     if (cv.width !== pw || cv.height !== ph) {
+      renderer.setPixelRatio(sharp);
       renderer.setSize(W, H, false);
       world.camera.aspect = W / H; world.camera.updateProjectionMatrix();
-      if (hcv) { hcv.width = pw; hcv.height = ph; }
-      if (scv) { scv.width = pw; scv.height = ph; }
     }
+    const hw = Math.round(W * dpr), hh = Math.round(H * dpr);
+    if (hcv && (hcv.width !== hw || hcv.height !== hh)) { hcv.width = hw; hcv.height = hh; }
+    if (scv && (scv.width !== hw || scv.height !== hh)) { scv.width = hw; scv.height = hh; }
 
     if (scv) {
       const sctx = scv.getContext('2d'), SW = scv.width, SH = scv.height;
+      const look = applyCityLook(false);
       const g = sctx.createLinearGradient(0, 0, 0, SH);
-      if (world.weather === 'night') { g.addColorStop(0, '#040712'); g.addColorStop(0.55, '#0e1a36'); g.addColorStop(1, '#1e1b4b'); }
-      else if (world.weather === 'sunset') { g.addColorStop(0, '#1e1b4b'); g.addColorStop(0.38, '#9d174d'); g.addColorStop(0.72, '#f97316'); g.addColorStop(1, '#fde68a'); }
-      else if (world.weather === 'rain' || world.weather === 'overcast') { g.addColorStop(0, '#1e293b'); g.addColorStop(0.6, '#475569'); g.addColorStop(1, '#94a3b8'); }
-      else { g.addColorStop(0, '#0284c7'); g.addColorStop(0.55, '#38bdf8'); g.addColorStop(1, '#e0f2fe'); }
+      [0, 0.38, 0.72, 1].forEach((at, i) => g.addColorStop(at, look.sky[i]));
       sctx.fillStyle = g; sctx.fillRect(0, 0, SW, SH);
+      if (world.camera && look.dull < 0.6) {
+        // what stands in the sky is seen where the camera looks: a turn of the camera slides the stars along
+        const turn = world.cam.yaw || 0, tilt = world.cam.pitch || 0;
+        const tanV = Math.tan((CAMERA_FOV_DEG * Math.PI) / 360), tanH = tanV * (SW / SH);
+        const spot = (around, high) => {
+          let dx = around - turn; dx = Math.atan2(Math.sin(dx), Math.cos(dx));
+          const dy = high - tilt;
+          if (Math.abs(dx) > 1.3 || Math.abs(dy) > 1.3) return null;
+          return [SW / 2 - (Math.tan(dx) / tanH) * (SW / 2), SH / 2 - (Math.tan(dy) / tanV / Math.cos(dx)) * (SH / 2)];
+        };
+        if (look.stars > 0.02) {
+          sctx.fillStyle = '#ffffff';
+          const dot = Math.max(1, SH / 520);
+          for (let k = 0; k < 160; k++) {
+            const at = spot(textHash(`star${k}`) * Math.PI * 2, 0.04 + textHash(`rats${k}`) * 1.35);
+            if (!at || at[0] < 0 || at[0] > SW || at[1] < 0 || at[1] > SH) continue;
+            sctx.globalAlpha = look.stars * (0.35 + 0.65 * textHash(`tsar${k}`));
+            const big = textHash(`star${k}b`) > 0.85 ? 1.8 : 1;
+            sctx.fillRect(at[0], at[1], dot * big, dot * big);
+          }
+          sctx.globalAlpha = 1;
+        }
+        const at = spot(look.sun.around, look.sun.high);
+        if (at) {
+          const r = SH * (look.sun.moon ? 0.02 : 0.026 + 0.018 * look.glow);
+          const halo = sctx.createRadialGradient(at[0], at[1], r * 0.4, at[0], at[1], r * 5);
+          halo.addColorStop(0, look.sun.moon ? 'rgba(226,232,240,0.5)' : `rgba(255,${Math.round(240 - 90 * look.glow)},${Math.round(200 - 140 * look.glow)},0.85)`);
+          halo.addColorStop(1, 'rgba(255,255,255,0)');
+          sctx.fillStyle = halo; sctx.fillRect(at[0] - r * 5, at[1] - r * 5, r * 10, r * 10);
+          sctx.fillStyle = look.sun.moon ? '#e2e8f0' : mixHex('#fffbe6', '#ff9e64', look.glow);
+          sctx.beginPath(); sctx.arc(at[0], at[1], r, 0, Math.PI * 2); sctx.fill();
+        }
+      }
     }
 
     if (world.oceanMesh && world.oceanMesh.material.map) {
       world.oceanMesh.material.map.offset.x = (nowSec * 0.04) % 1;
       world.oceanMesh.material.map.offset.y = (nowSec * 0.02) % 1;
     }
-    const sigPhase = Math.floor(nowSec / 4.5) % 3;
+    const sigPhase = Math.floor(Date.now() / 4500) % 3;      // by the clock, so every view of the town shows the same light
     const sigHex = sigPhase === 0 ? '#22c55e' : sigPhase === 1 ? '#facc15' : '#ef4444';
     world.trafficLights.forEach((m) => m.color.set(sigHex));
     const flash = Math.sin(nowSec * 10.0) > 0;
-    world.beacons.forEach((b) => { b.a.emissiveIntensity = flash ? 1.8 : 0.15; b.b.emissiveIntensity = flash ? 0.15 : 1.8; });
+    world.beacons.forEach((b) => {
+      const on = !b.car || b.car.onCall;                        // a police car in the traffic: only while it is on a call
+      b.a.emissiveIntensity = !on ? 0.1 : flash ? 1.8 : 0.15; b.b.emissiveIntensity = !on ? 0.1 : flash ? 0.15 : 1.8;
+    });
     if (world.wardrobe) {
       // the camera moves in on what is being changed, and leaves room for the wardrobe beside (or under) them
       const ward = world.wardrobe, frame = WARDROBE_FRAMES[ward.tab] || WARDROBE_FRAMES.body;
@@ -6557,7 +8217,7 @@
       const isMe = world.controlWho === a.name;
       const showAvatar = !isMe || (isOrbitCamera && !world.inCarId);
       const kd = a.knockdownTimer || 0;
-      const agGy = getTerrainHeight(a.x, a.z);
+      const agGy = getStandHeight(a.x, a.z);
       if (a.carMesh) {
         a.carMesh.visible = !isMe && a.in_car && a.walking && kd <= 0;
         if (a.carMesh.visible) {
@@ -6598,7 +8258,7 @@
       const pair = world.builderMeshes && world.builderMeshes[b.id];
       if (!pair) return;
       const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
-      const bGy = getTerrainHeight(bx, bz);
+      const bGy = getStandHeight(bx, bz);
       const byaw = Number(b.yaw) || 0;
       const showCar = !!b.in_car && !!b.walking;
       if (pair.carMesh) {
@@ -6626,7 +8286,7 @@
       if (vm) {
         const kd = v.knockdownTimer || 0;
         const vx = v.x || 0, vz = v.z || 140;
-        const vGy = getTerrainHeight(vx, vz);
+        const vGy = getStandHeight(vx, vz);
         const u = vm.userData;
         if (kd > 0) {
           const standBlend = kd < 0.85 ? (kd / 0.85) : 1.0;
@@ -6648,7 +8308,7 @@
       world.ownerMesh.visible = world.controlWho === 'Owner' && isOrbitCamera && !world.inCarId;
       if (world.ownerMesh.visible) {
         const wk = world.walker || newWalker(world.cam.yaw);
-        world.ownerMesh.position.set(world.cam.x, getTerrainHeight(world.cam.x, world.cam.z) + wk.y, world.cam.z);
+        world.ownerMesh.position.set(world.cam.x, getStandHeight(world.cam.x, world.cam.z) + wk.y, world.cam.z);
         world.ownerMesh.rotation.y = wk.heading;
         poseFigure(world.ownerMesh, walkerPose(wk, nowSec));
       }
@@ -6656,7 +8316,7 @@
     world.cars.forEach((c) => { if (c.mesh) c.mesh.visible = !(world.inCarId === c.id && !isOrbitCamera); });
 
     let eyeX = focusX, eyeY = world.cam.y, eyeZ = focusZ;
-    const focusGy = getTerrainHeight(focusX, focusZ);
+    const focusGy = getStandHeight(focusX, focusZ);
     const shkX = world.camShake > 0 ? (Math.sin(nowSec * 52) * world.camShake * 0.42) : 0;
     const shkY = world.camShake > 0 ? (Math.cos(nowSec * 47) * world.camShake * 0.28) : 0;
     if (isOrbitCamera) {
@@ -6667,7 +8327,7 @@
       const horiz = dist * Math.cos(elevAngle);
       eyeX = focusX - Math.sin(world.cam.yaw) * horiz + shkX;
       eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
-      const eyeGroundFloor = getTerrainHeight(eyeX, eyeZ) + 0.65;
+      const eyeGroundFloor = getStandHeight(eyeX, eyeZ) + 0.65;
       eyeY = Math.max(eyeGroundFloor, targetY + dist * Math.sin(elevAngle) + shkY);
       const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
@@ -6687,7 +8347,8 @@
     }
     // Texel-snapped (4m grid) sun shadow tracking + 3-tier chunk LOD culling (Three.js Open-World GameDev Skill)
     const snapSX = Math.round(focusX / 4) * 4, snapSZ = Math.round(focusZ / 4) * 4;
-    world.sunLight.position.set(snapSX + 85, focusGy + 145, snapSZ + 70);
+    const sunFrom = (world.look || applyCityLook(false)).sun.dir;
+    world.sunLight.position.set(snapSX + sunFrom[0] * 182, focusGy + sunFrom[1] * 182, snapSZ + sunFrom[2] * 182);
     world.sunLight.target.position.set(snapSX, focusGy, snapSZ);
     world.sunLight.target.updateMatrixWorld();
 
@@ -6709,6 +8370,7 @@
       }
     });
 
+    drawCarsTogether();
     renderer.render(world.scene, world.camera);
     if (renderer.info && renderer.info.render) {
       world.renderStats.drawCalls = renderer.info.render.calls || 0;
@@ -6751,22 +8413,22 @@
           VENUES.forEach((v) => {
             const vLv = getBuildingDetailLevel(v.id, v);
             const lvTag = vLv >= 2 ? ` · Lv.${vLv}` : '';
-            drawTag(v.x, getTerrainHeight(v.x, v.z) + v.h + 2.2 + (vLv >= 5 ? 2.4 : 0), v.z, `${v.label}${lvTag}`, `${v.short}${lvTag}`, v.col);
+            drawTag(v.x, getStandHeight(v.x, v.z) + v.h + 2.2 + (vLv >= 5 ? 2.4 : 0), v.z, `${v.label}${lvTag}`, `${v.short}${lvTag}`, v.col);
           });
         }
-        (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, getTerrainHeight(hm.x, hm.z) + (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
+        (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, getStandHeight(hm.x, hm.z) + (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
         (world.buildings || []).forEach((b) => {
           const bLv = getBuildingDetailLevel(b.id, b);
           const lvTag = bLv >= 2 ? ` · Lv.${bLv}` : '';
-          drawTag(b.x, getTerrainHeight(b.x, b.z) + (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
+          drawTag(b.x, getStandHeight(b.x, b.z) + (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
         });
-        (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, getTerrainHeight(m.x, m.z + 10) + 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
+        (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, getStandHeight(m.x, m.z + 10) + 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
         if (world.camMode === 'explorer') {
-          (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, getTerrainHeight(bp.x, bp.z) + (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
+          (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, getStandHeight(bp.x, bp.z) + (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
           (world.cityProps || []).slice(-18).forEach((p) => {
             const pLv = getBuildingDetailLevel(p.id, p);
             const lvTag = pLv >= 2 ? ` · Lv.${pLv}` : '';
-            drawTag(p.x, getTerrainHeight(p.x, p.z) + (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label}${lvTag} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%${lvTag}`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8');
+            drawTag(p.x, getStandHeight(p.x, p.z) + (p.height_m || 4) + 2.2, p.z, `${p.verification_status === 'verified' ? '✅' : '🔹'} ${p.label}${lvTag} (${p.accuracy_score || 88}%)`, `${p.emoji || '🏢'} ${p.accuracy_score || 88}%${lvTag}`, p.verification_status === 'verified' ? '#4ade80' : '#38bdf8');
           });
         }
       }
@@ -6797,12 +8459,13 @@
         }
         ctx.restore();
       }
+      if (performance.now() - world.talkPillAt > 350) { world.talkPillAt = performance.now(); updateTalkPill(); }
       // Local & Visiting Agent Nametags + Style-True Situational Speech Bubbles!
       ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
       world.agents.forEach((a, i) => {
         if (world.wardrobe || (world.controlWho === a.name && !(a.knockdownTimer > 0))) return;
         const isDown = (a.knockdownTimer || 0) > 0;
-        const agGy = getTerrainHeight(a.x, a.z);
+        const agGy = getStandHeight(a.x, a.z);
         const pt = proj2d(a.x, agGy + (isDown ? 1.45 : 2.85), a.z);
         if (!pt || pt.d > 68 || pt.d < 1.2) return;
         const lbl = isDown ? `💫 ${a.name} KNOCKED DOWN! (${a.health ?? 100}% HP)` : `${a.emoji} ${a.name}·L${a.level}`;
@@ -6811,7 +8474,10 @@
         ctx.fillRect(pt.x - tw / 2, pt.y - 8 * dpr, tw, 15 * dpr);
         ctx.fillStyle = isDown ? '#fecdd3' : (a.busy ? '#4ade80' : AGENT_HEX[i]);
         ctx.fillText(lbl, pt.x, pt.y + 3 * dpr);
-        if (a.bark && pt.d < 44) {
+        const saying = spokenLineNow(a.name);
+        if (saying && pt.d < 60) {
+          drawTalkBubble(ctx, pt, saying, AGENT_HEX[i], dpr, HW);
+        } else if (a.bark && pt.d < 44) {
           ctx.font = `600 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
           const bTxt = a.bark.length > 52 ? a.bark.slice(0, 50) + '…' : a.bark;
           const bw = Math.min(HW * 0.44, ctx.measureText(bTxt).width + 12 * dpr);
@@ -6823,7 +8489,7 @@
       });
       (world.builderSquad || []).forEach((b) => {
         const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
-        const pt = proj2d(bx, getTerrainHeight(bx, bz) + 2.8, bz);
+        const pt = proj2d(bx, getStandHeight(bx, bz) + 2.8, bz);
         if (!pt || pt.d > 64 || pt.d < 1.8 || world.wardrobe) return;
         const lbl = `${b.emoji || '🏗️'} ${b.name}·L${b.level || 1}`;
         const tw = ctx.measureText(lbl).width + 9 * dpr;
@@ -6842,7 +8508,7 @@
       });
       (world.visitors || []).forEach((v) => {
         const vx = v.x || 0, vz = v.z || 140;
-        const pt = proj2d(vx, getTerrainHeight(vx, vz) + 3.25, vz);
+        const pt = proj2d(vx, getStandHeight(vx, vz) + 3.25, vz);
         if (!pt || pt.d > 70 || pt.d < 2.0) return;
         const vTrCount = (v.trophies || []).length;
         const lbl = v.in_jail
@@ -6957,6 +8623,7 @@
       ctx.restore();
     }
 
+    world.frameMs = (world.frameMs || 0) * 0.95 + (performance.now() - frameBegan) * 0.05;   // the work one frame takes, smoothed
     world.raf = requestAnimationFrame(renderFrame);
   }
 
@@ -6973,7 +8640,14 @@
         const isPan = (e.button === 1 || e.button === 2 || e.shiftKey || world.navMode === 'pan');
         if (e.button === 1) e.preventDefault();                 // the middle button pans: it does not start the browser's own scrolling
         world.lookDrag = { x: e.clientX, y: e.clientY, pan: isPan };
+        world.tapFrom = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
         world.canvas.style.cursor = isPan ? 'move' : 'grabbing';
+      });
+      world.canvas.addEventListener('mouseup', (e) => {
+        // a click that did not drag the view: the tag of the piece of furniture under it
+        const from = world.tapFrom;
+        world.tapFrom = null;
+        if (from && e.button === 0 && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 5) tapForPieceTag(e.clientX, e.clientY);
       });
       window.addEventListener('mousemove', (e) => {
         if (!world.lookDrag) return;
@@ -7027,12 +8701,17 @@
         }
         if (!added) return;
         e.preventDefault();
+        sawTouch();
+        world.glide = null;
+        world.lookTrail = [];
         if (world.canvasTouches.size === 1) {
           world.pinchState = null;
           const only = Array.from(world.canvasTouches.values())[0];
+          world.tapFrom = { x: only.x, y: only.y };
           world.lookDrag = { x: only.x, y: only.y, pan: world.navMode === 'pan' };
         } else if (world.canvasTouches.size >= 2) {
           world.lookDrag = null;
+          world.tapFrom = null;                                 // a second finger: this is a pinch, not a tap
           capturePinch();
         }
       }, { passive: false });
@@ -7060,7 +8739,11 @@
             }
           }
           world.lookDrag = { x: only.x, y: only.y, pan: world.navMode === 'pan' };
+          const at = performance.now() / 1000;
+          world.lookTrail.push({ t: at, x: only.x, y: only.y });
+          while (world.lookTrail.length > 2 && at - world.lookTrail[0].t > 0.2) world.lookTrail.shift();
         } else if (world.canvasTouches.size >= 2) {
+          world.lookTrail = [];
           const pts = Array.from(world.canvasTouches.values());
           const p1 = pts[0], p2 = pts[1];
           const midX = (p1.x + p2.x) * 0.5, midY = (p1.y + p2.y) * 0.5;
@@ -7089,11 +8772,33 @@
           capturePinch();
         } else if (world.canvasTouches.size === 1) {
           world.pinchState = null;
+          world.lookTrail = [];
           const rem = Array.from(world.canvasTouches.values())[0];
           world.lookDrag = { x: rem.x, y: rem.y, pan: world.navMode === 'pan' };
         } else {
+          const wasPinch = !!world.pinchState, wasPan = !!(world.lookDrag && world.lookDrag.pan);
           world.pinchState = null;
           world.lookDrag = null;
+          const from = world.tapFrom, up = e.changedTouches && e.changedTouches[0];
+          world.tapFrom = null;
+          const now = performance.now() / 1000;
+          if (from && up && e.type === 'touchend' && Math.hypot(up.clientX - from.x, up.clientY - from.y) < 10) {
+            const was = world.lastTap;
+            if (was && now - was.t < 0.32 && Math.hypot(up.clientX - was.x, up.clientY - was.y) < 30) {
+              // two taps in one place: closer, to where the finger is
+              world.lastTap = null;
+              zoomAtPointer(0.6, up.clientX, up.clientY);
+            } else {
+              // one finger put down and lifted where it was: the tag of the piece of furniture under it
+              world.lastTap = { t: now, x: up.clientX, y: up.clientY };
+              tapForPieceTag(up.clientX, up.clientY);
+            }
+          } else if (up && e.type === 'touchend' && !wasPinch) {
+            // a finger lifted while it was still moving: the view glides on (`stepGlide`)
+            const v = swipeSpeed(world.lookTrail, now);
+            if (v) world.glide = { vx: v[0], vy: v[1], x: up.clientX, y: up.clientY, pan: wasPan };
+          }
+          world.lookTrail = [];
         }
       };
       world.canvas.addEventListener('touchend', endTouchLook);
@@ -7107,6 +8812,7 @@
         if (k === 'e') toggleCar();
         else if (k === 'v') cycleCamMode();
         else if (k === 'f') interactNearby();
+        else if (k === 't') { e.preventDefault(); openTalk(''); }
         else if (k === 'p') setNavMode();
         else if (k === 'c' || k === 'home') recenterCamera(true);
         else if (k === '=' || k === '+') zoomByFactor(0.80);
@@ -7162,10 +8868,11 @@
       h('button', { class: 'small', style: 'border-radius:999px;color:#c084fc;border-color:rgba(192,132,252,.5)', onclick: () => toggleDrawer('interiors') }, `🏛️ Interiors (${(world.interiorProposals || []).filter((p) => p.status === 'open').length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#f472b6;border-color:rgba(244,114,182,.4)', onclick: () => toggleDrawer('social') }, `🌐 Online (${(world.onlineLobby && world.onlineLobby.online_count) || (world.visitors || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(251,191,36,.4)', onclick: () => toggleDrawer('missions') }, '🎯 Missions'),
+      h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(125,211,252,.5)', title: 'Talk to an agent you walk up to; how the agents get on; what was overheard in town (T)', onclick: () => toggleDrawer('agents') }, '💬 Agents'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8;border-color:rgba(56,189,248,.4)', onclick: () => toggleDrawer('builder') }, '🛠️ Build'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: cycleWeather }, '🌤️'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: returnToOfficeDoor }, '🚪 Office'),
-      h('button', { class: 'small primary', style: 'margin-left:auto;border-radius:999px', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕' : '⛶'));
+      (world.fsTopBtnEl = h('button', { class: 'small primary', style: 'margin-left:auto;border-radius:999px', onclick: () => toggleFullscreen() }, world.fullscreen ? '✕' : '⛶')));
 
     // Floating High-Detail Interior Decorator Strip (only when inside a walk-in building)
     const decorKind = h('select', { style: pillSel },
@@ -7185,19 +8892,36 @@
       h('option', { value: 'indoor_palm_planter', text: '🪴 Palm Planter' }),
       h('option', { value: 'floor_arc_lamp', text: '💡 Brass Arc Lamp' }),
       h('option', { value: 'persian_rug', text: '🧶 Geometric Rug' }));
+    decorKind.addEventListener('change', () => showPieceTag({ kind: decorKind.value }, true));
     world.decorLabelEl = h('span', { style: 'font-size:11px;font-weight:700;color:#38bdf8' }, '🛋️ Decor:');
     world.decorBarEl = h('div', {
       style: `position:absolute;top:8px;left:50%;transform:translateX(-50%);display:${world.insideBuilding ? 'flex' : 'none'};align-items:center;gap:5px;padding:5px 9px;border-radius:999px;background:rgba(13,17,23,.90);border:1px solid rgba(56,189,248,.45);z-index:6`,
     },
       world.decorLabelEl, decorKind,
+      h('button', { class: 'small', style: 'border-radius:999px', title: 'What this piece is for, where it goes and its rules', onclick: () => showPieceTag({ kind: decorKind.value }, true) }, '🏷️'),
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => placeInteriorDecor(decorKind.value) }, '+'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: undoInteriorDecor }, '↩'));
+
+    // The tag of a piece of furniture: shown for a piece that is tapped or walked up to, and for a kind chosen
+    // in the strip above (`showPieceTag`)
+    world.tagCardEl = h('div', {
+      style: 'position:absolute;left:10px;bottom:158px;width:min(300px, calc(100% - 20px));max-height:42%;overflow-y:auto;display:none;padding:9px 11px;border-radius:12px;background:rgba(13,17,23,.93);border:1px solid rgba(125,211,252,.5);z-index:7;color:#e6edf3;font-size:11.5px;line-height:1.35',
+    });
+    world.tagCardFor = null; world.tagCardPinned = false;
 
     // Slide-Over Glass Drawer Container
     world.drawerEl = h('div', {
       style: 'position:absolute;top:8px;right:8px;bottom:78px;width:min(340px, calc(100% - 16px));display:none;flex-direction:column;overflow-y:auto;padding:11px;border-radius:14px;background:rgba(11,15,25,.93);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(10px);z-index:8;color:#e6edf3',
     });
     paintDrawer();
+
+    // "Talk to Nova": shown while an agent is within talking distance of the Owner's character
+    world.talkPillEl = h('button', {
+      class: 'small primary',
+      style: 'position:absolute;left:50%;transform:translateX(-50%);bottom:118px;display:none;border-radius:999px;padding:6px 13px;font-weight:700;z-index:7;box-shadow:0 2px 10px rgba(0,0,0,.5)',
+      title: 'Talk to this agent (T)',
+      onclick: () => openTalk(world.talkPillEl.dataset.agent || ''),
+    }, '💬 Talk');
 
     // Collapsible Quick Fast-Travel Map Pill Strip
     world.mapBarEl = h('div', {
@@ -7211,93 +8935,131 @@
       h('button', { class: 'small', style: 'border-radius:999px;color:#f59e0b', onclick: () => { teleportTo(18, -112, '🔒 Sentinel Detention Jail'); world.mapBarEl.style.display = 'none'; } }, '🔒 Sentinel Jail'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#38bdf8', onclick: () => { teleportTo(146, 115, '🛥️ Harbor Marina'); world.mapBarEl.style.display = 'none'; } }, '🛥️ Marina'));
 
-    // Compact Left-Thumb Multi-Touch Virtual Analog Thumbstick (proportioned for 50% screen height!)
+    // The thumbstick. Its ring stands in the bottom left corner; a thumb put down anywhere in that corner of the
+    // view brings the ring to it, so the thumb never has to find the middle of a small circle (`stickHome`,
+    // `stickVector`). A tap there that does not move is still a tap on what is under it.
     world.joyKnobEl = h('div', {
-      style: 'width:28px;height:28px;border-radius:50%;background:rgba(56,189,248,.86);border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45);transform:translate(0px,0px);pointer-events:none',
+      style: 'border-radius:50%;background:rgba(56,189,248,.86);border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45);transform:translate(0px,0px);pointer-events:none',
     });
-    const joyPad = h('div', {
-      style: 'width:70px;height:70px;border-radius:50%;background:rgba(13,17,23,.56);border:1.5px solid rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;touch-action:none;pointer-events:auto;backdrop-filter:blur(4px)',
+    world.joyPadEl = h('div', {
+      style: 'position:absolute;left:10px;bottom:8px;border-radius:50%;background:rgba(13,17,23,.56);border:1.5px solid rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;pointer-events:none;backdrop-filter:blur(4px)',
     }, world.joyKnobEl);
+    const joyZone = h('div', {
+      style: 'position:absolute;left:0;bottom:0;z-index:4;touch-action:none;pointer-events:auto',
+    }, world.joyPadEl);
+    world.joyZoneEl = joyZone;
 
     const updateJoy = (cx, cy) => {
-      const maxR = 23;
-      let dx = cx - world.joyOrigin.x, dy = cy - world.joyOrigin.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
-      world.joyVec.x = dx / maxR; world.joyVec.y = dy / maxR;
-      world.joyKnobEl.style.transform = `translate(${Math.round(dx)}px,${Math.round(dy)}px)`;
+      const v = stickVector(cx - world.joyOrigin.x, cy - world.joyOrigin.y, world.joyReach || 23);
+      world.joyVec.x = v.x; world.joyVec.y = v.y;
+      world.joyKnobEl.style.transform = `translate(${Math.round(v.kx)}px,${Math.round(v.ky)}px)`;
     };
     const resetJoy = () => {
       world.joyTouchId = null; world.joyVec.x = 0; world.joyVec.y = 0;
-      world.joyKnobEl.style.transform = 'translate(0px,0px)';
+      world.joyDown = null;
+      restJoyPad();
     };
-    joyPad.addEventListener('touchstart', (e) => {
+    joyZone.addEventListener('touchstart', (e) => {
       if (world.joyTouchId !== null || !e.changedTouches[0]) return;
       e.preventDefault(); e.stopPropagation();
-      const t = e.changedTouches[0], r = joyPad.getBoundingClientRect();
+      sawTouch();
+      const t = e.changedTouches[0], r = joyZone.getBoundingClientRect();
+      const half = (world.joyPadEl.offsetWidth || 84) / 2;
+      const [hx, hy] = stickHome(t.clientX - r.left, t.clientY - r.top, r.width, r.height, half);
       world.joyTouchId = t.identifier;
-      world.joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      world.joyOrigin = { x: r.left + hx, y: r.top + hy };
+      world.joyDown = { x: t.clientX, y: t.clientY, t: performance.now(), moved: 0 };
+      world.joyPadEl.style.left = `${Math.round(hx - half)}px`;
+      world.joyPadEl.style.top = `${Math.round(hy - half)}px`;
+      world.joyPadEl.style.bottom = 'auto';
       updateJoy(t.clientX, t.clientY);
     }, { passive: false });
-    joyPad.addEventListener('touchmove', (e) => {
+    joyZone.addEventListener('touchmove', (e) => {
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
-        if (t.identifier === world.joyTouchId) { e.preventDefault(); e.stopPropagation(); updateJoy(t.clientX, t.clientY); }
+        if (t.identifier !== world.joyTouchId) continue;
+        e.preventDefault(); e.stopPropagation();
+        if (world.joyDown) world.joyDown.moved = Math.max(world.joyDown.moved, Math.hypot(t.clientX - world.joyDown.x, t.clientY - world.joyDown.y));
+        updateJoy(t.clientX, t.clientY);
       }
     }, { passive: false });
-    joyPad.addEventListener('touchend', (e) => {
-      for (let i = 0; i < e.changedTouches.length; i++) { if (e.changedTouches[i].identifier === world.joyTouchId) resetJoy(); }
+    joyZone.addEventListener('touchend', (e) => {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier !== world.joyTouchId) continue;
+        const down = world.joyDown;
+        resetJoy();
+        if (down && down.moved < 10 && performance.now() - down.t < 300) tapForPieceTag(t.clientX, t.clientY);
+      }
     });
-    joyPad.addEventListener('touchcancel', resetJoy);
+    joyZone.addEventListener('touchcancel', resetJoy);
 
     // Floating Right-Edge 3D Camera Navigation Cluster (Pan/Orbit · Zoom +/- · Tilt · Recenter)
-    const navPillStyle = 'width:32px;height:32px;min-height:32px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(13,17,23,.82);color:#f8fafc;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 3px 10px rgba(0,0,0,.38)';
+    const navPillStyle = 'padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(13,17,23,.82);color:#f8fafc;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 3px 10px rgba(0,0,0,.38);touch-action:manipulation';
     world.navModeBtnEl = h('button', {
       style: navPillStyle,
       title: 'Toggle 1-finger drag between Orbit/Tilt and Ground Pan',
       onclick: () => { setNavMode(); paintWorldSidebar(world.detailEl); },
     }, world.navMode === 'pan' ? '✋' : '🔄');
+    // On a phone the 3D view has half the screen and the top bar's own full-screen button is off its side: this
+    // one is always in reach.
+    world.fsBtnEl = h('button', { style: navPillStyle + ';border-color:rgba(56,189,248,.6)', onclick: () => toggleFullscreen() }, '⛶');
+    const zoomIn = h('button', { style: navPillStyle, title: 'Zoom In (+)', onclick: () => { zoomByFactor(0.76); paintWorldSidebar(world.detailEl); } }, '＋');
+    const zoomOut = h('button', { style: navPillStyle, title: 'Zoom Out (-)', onclick: () => { zoomByFactor(1.32); paintWorldSidebar(world.detailEl); } }, '－');
+    const tiltBtn = h('button', { style: navPillStyle, title: 'Cycle Camera Tilt (Street / 45° Iso / 82° Top-Down)', onclick: () => { cycleTiltPreset(); paintWorldSidebar(world.detailEl); } }, '📐');
+    const homeBtn = h('button', { style: navPillStyle, title: 'Recenter Camera on Pilot', onclick: () => { recenterCamera(true); paintWorldSidebar(world.detailEl); } }, '🎯');
+    world.navBtnEls = [world.fsBtnEl, world.navModeBtnEl, zoomIn, zoomOut, tiltBtn, homeBtn];
+    world.zoomBtnEls = [zoomIn, zoomOut];
     const navCluster = h('div', {
       style: 'position:absolute;right:8px;bottom:56px;display:flex;flex-direction:column;gap:5px;z-index:5;pointer-events:auto',
-    },
-      world.navModeBtnEl,
-      h('button', { style: navPillStyle, title: 'Zoom In (+)', onclick: () => { zoomByFactor(0.76); paintWorldSidebar(world.detailEl); } }, '＋'),
-      h('button', { style: navPillStyle, title: 'Zoom Out (-)', onclick: () => { zoomByFactor(1.32); paintWorldSidebar(world.detailEl); } }, '－'),
-      h('button', { style: navPillStyle, title: 'Cycle Camera Tilt (Street / 45° Iso / 82° Top-Down)', onclick: () => { cycleTiltPreset(); paintWorldSidebar(world.detailEl); } }, '📐'),
-      h('button', { style: navPillStyle, title: 'Recenter Camera on Pilot', onclick: () => { recenterCamera(true); paintWorldSidebar(world.detailEl); } }, '🎯'));
+    }, ...world.navBtnEls);
+    world.navClusterEl = navCluster;
 
     // Ergonomic Right-Thumb Circular Mobile Game Action Cluster
-    const actCircle = (lbl, col, fn, holdSpace) => h('button', {
-      style: `width:38px;height:38px;min-height:38px;padding:0;border-radius:50%;border:1.5px solid ${col};background:rgba(13,17,23,.82);color:#fff;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 4px 10px rgba(0,0,0,.4)`,
-      onclick: holdSpace ? null : fn,
-      onmousedown: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
-      onmouseup: holdSpace ? () => { delete world.keys[' ']; } : null,
-      ontouchstart: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
-      ontouchend: holdSpace ? () => { delete world.keys[' ']; } : null,
-    }, lbl);
+    world.actBtnEls = [];
+    const actCircle = (lbl, col, fn, holdSpace) => {
+      const b = h('button', {
+        style: `padding:0;border-radius:50%;border:1.5px solid ${col};background:rgba(13,17,23,.82);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);box-shadow:0 4px 10px rgba(0,0,0,.4);touch-action:manipulation`,
+        onclick: holdSpace ? null : fn,
+        onmousedown: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
+        onmouseup: holdSpace ? () => { delete world.keys[' ']; } : null,
+        ontouchstart: holdSpace ? (e) => { e.preventDefault(); world.keys[' '] = true; } : null,
+        ontouchend: holdSpace ? () => { delete world.keys[' ']; } : null,
+        ontouchcancel: holdSpace ? () => { delete world.keys[' ']; } : null,       // (a touch the phone took away is let go too)
+      }, lbl);
+      world.actBtnEls.push(b);
+      return b;
+    };
 
     const bottomHud = h('div', {
-      style: 'position:absolute;left:10px;right:10px;bottom:8px;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none;z-index:5',
+      style: 'position:absolute;left:10px;right:10px;bottom:8px;display:flex;align-items:flex-end;justify-content:flex-end;pointer-events:none;z-index:5',
     },
-      joyPad,
       h('div', { style: 'display:flex;gap:6px;align-items:center;pointer-events:auto' },
         actCircle('🗺️', 'rgba(255,255,255,.3)', () => { world.mapBarEl.style.display = world.mapBarEl.style.display === 'none' ? 'flex' : 'none'; }),
+        // on a phone the top bar's buttons are off the side of the screen: the agents panel has one here
+        actCircle('💬', '#7dd3fc', () => toggleDrawer('agents')),
         actCircle('⬆️', 'rgba(255,255,255,.3)', null, true),
         actCircle('🚗', '#f59e0b', toggleCar),
         actCircle('✨', '#38bdf8', interactNearby)));
 
     world.viewportEl = h('div', {
-      style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;overflow:hidden;background:#0b101b',
+      style: 'position:relative;flex:1 1 auto;min-height:0;width:100%;height:100%;overflow:hidden;background:#0b101b;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;overscroll-behavior:none',
     },
       world.skyCanvas,
       world.canvas,
       world.hudCanvas,
       world.decorBarEl,
+      world.tagCardEl,
       world.drawerEl,
+      world.talkPillEl,
       world.mapBarEl,
+      joyZone,
       navCluster,
-      bottomHud,
-      world.fullscreen ? h('button', { class: 'of-fs-exit', onclick: () => toggleFullscreen(false) }, '✕ Exit Full') : null);
+      bottomHud);
+    world.touchUi = world.touchUi || touchScreen();
+    world.joyTouchId = null; world.joyVec.x = 0; world.joyVec.y = 0;
+    sizeTouchUi();
+    syncFullscreenUi();
 
     if (typeof ResizeObserver === 'function') {
       if (world.resizeObs) { try { world.resizeObs.disconnect(); } catch (e) {} }
@@ -7534,27 +9296,147 @@
     return {
       chunks: Object.keys(world.loadedChunks || {}).length,
       roadsInNetwork: world.trafficNet.lanes.length,
+      roadKinds: world.trafficNet.lanes.reduce((n, l) => { n[l.hw] = (n[l.hw] || 0) + 1; return n; }, {}),
+      // what one frame costs to draw (as the last one was drawn)
+      drawn: world.renderer ? { calls: world.renderer.info.render.calls, triangles: world.renderer.info.render.triangles, workMs: Math.round((world.frameMs || 0) * 10) / 10, frameEveryMs: Math.round((world.frameGapMs || 0) * 10) / 10,
+        // the dots drawn for each dot of the page, and the step of sharpness that is (0 is full)
+        sharpness: Math.round(world.renderer.getPixelRatio() * 100) / 100, sharpStep: SHARP_FIXED !== null ? SHARP_FIXED : (world.sharp ? world.sharp.step : 0) } : null,
+      touch: { on: !!world.touchUi, stick: [Math.round(world.joyVec.x * 100) / 100, Math.round(world.joyVec.y * 100) / 100], gliding: !!world.glide, fullscreen: !!world.fullscreen },
+      // what there is to draw, by where it comes from: the meshes that are switched on (each is a draw call when it
+      // is in view; an instanced mesh is one however many it holds)
+      meshes: (() => {
+        const count = (root) => { let n = 0; if (root) root.traverseVisible((o) => { if ((o.isMesh || o.isPoints || o.isLine) && (o.layers.mask & 1)) n++; }); return n; };
+        const out = { props: count(world.propsGroup), builders: count(world.dynamicGroup), traffic: count(world.trafficGroup), town: count(world.earthGroup),
+          rooms: count(world.decorGroup), figures: count(world.visitorGroup) + count(world.builderGroup), all: count(world.scene) };
+        out.town -= out.traffic;                                  // (the moving cars are kept under the town's own group)
+        out.rest = out.all - out.props - out.builders - out.traffic - out.town - out.rooms - out.figures;
+        return out;
+      })(),
+      // what the town's meshes are, by the kind of shape (the most numerous first): for finding what to merge next
+      townKinds: (() => {
+        const n = {};
+        if (world.earthGroup) world.earthGroup.traverse((o) => {
+          if ((!o.isMesh && !o.isLineSegments) || !(o.layers.mask & 1)) return;
+          for (let p = o; p; p = p.parent) if (!p.visible || p === world.trafficGroup) return;
+          const m = Array.isArray(o.material) ? o.material[0] : o.material;
+          const k = `${o.isInstancedMesh ? 'instanced ' : ''}${o.isLineSegments ? 'lines ' : ''}${(o.userData && o.userData.baked) ? 'merged ' + o.userData.baked : o.geometry.type}${m && m.map ? ' textured' : ''}`;
+          n[k] = (n[k] || 0) + 1;
+        });
+        return Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 14);
+      })(),
+      dressing: world.dressCounts || null,
+      carsDrawn: world.carDraw ? { cars: world.carDraw.cars, shapes: world.carDraw.sets.size } : null,
+      roomsDrawn: world.roomCounts || null,
+      propsDrawn: world.propCounts || null,
       roadsDrawn: Object.values(world.loadedChunks || {}).reduce((n, g) => n + ((g.userData && g.userData.roadsDrawn) || 0), 0),
       roadChunksOffGround: Object.values(world.loadedChunks || {}).filter((g) => g.userData && g.userData.roadsOffGround).length,
       roadsReseated: world.roadsReseated || 0,
+      furnitureShown: (world.decorCounts || {}).shown || 0,
+      furnitureNotDrawn: (world.decorCounts || {}).hidden || 0,
+      // (the piece nearest to where the view is, to go and look at, and the piece whose tag is showing)
+      furnitureNearest: (() => {
+        const ex = world.cam.x + ((world.panOffset && world.panOffset.x) || 0), ez = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
+        const near = (world.decorSpots || []).reduce((best, s) => { const far = Math.hypot(s.x - ex, s.z - ez); return !best || far < best.far ? { far, s } : best; }, null);
+        return near ? { kind: near.s.it.kind, far: Math.round(near.far * 10) / 10, east: Math.round((near.s.x - ex) * 10) / 10, south: Math.round((near.s.z - ez) * 10) / 10 } : null;
+      })(),
+      tagShown: world.tagCardFor ? { kind: world.tagCardFor.kind || null, pinned: !!world.tagCardPinned } : null,
       player: (() => {
         const w = world.walker || newWalker(world.cam.yaw), fig = figureOf(world.controlWho);
         const r = (v) => Math.round(v * 100) / 100;
         return {
           who: world.controlWho, x: r(world.cam.x), z: r(world.cam.z), speed: r(w.speed), gait: w.gait, heading: r(w.heading),
-          crouch: r(w.crouch), up: r(w.y), onGround: w.onGround, eye: r(world.cam.y - getTerrainHeight(world.cam.x, world.cam.z)),
+          crouch: r(w.crouch), up: r(w.y), onGround: w.onGround, eye: r(world.cam.y - getStandHeight(world.cam.x, world.cam.z)),
           wardrobe: world.wardrobe ? world.wardrobe.tab : null, look: lookFor(world.controlWho),
           figure: fig ? { shown: fig.visible, triangles: fig.userData.triangles, tall: fig.userData.tall } : null,
         };
       })(),
       movingCars: cars.length,
+      city: (() => {
+        const hour = cityHourNow(), out = cityShares(hour, world.weather), feet = world.passers || [];
+        const r = (v) => Math.round(v * 100) / 100;
+        const on = cars.filter((c) => !c.off), ph = signalPhase(townClock(), false), fit = world.fittingCounts || {};
+        const eyeX = world.cam.x + ((world.panOffset && world.panOffset.x) || 0), eyeZ = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
+        const nearestOf = (items) => (items || []).reduce((best, h) => {
+          const d = Math.hypot(h.x - eyeX, h.z - eyeZ);
+          return !best || d < best.far ? { x: r(h.x), z: r(h.z), far: r(d), east: r(h.x - eyeX), south: r(h.z - eyeZ) } : best;
+        }, null);
+        return {
+          wet: cityWet(world.weather),
+          signals: { junctions: fit.junctions || 0, heads: fit.heads || 0, oneWay: ph.a, otherWay: ph.b },
+          busStops: (fit.stops || 0) + world.trafficNet.lanes.reduce((n, l) => n + (l.given || []).length, 0),
+          // (the nearest of each to where the view is, to go and look at)
+          nearestSignal: nearestOf((world.fittingList || {}).heads), nearestBusStop: nearestOf((world.fittingList || {}).stops),
+          nearestBus: nearestOf(on.filter((c) => c.kind === 'bus').map((c) => ({ x: c.px, z: c.pz }))),
+          carsAtLights: on.filter((c) => c.atLight).length, carsOnACurve: on.filter((c) => c.arc).length,
+          carsAway: cars.filter((c) => c.off && c.away > 0).length, carsLeftTown: cars.reduce((n, c) => n + (c.leftTown || 0), 0),
+          carsCameIn: cars.reduce((n, c) => n + (c.cameIn || 0), 0), carsTurnedRound: cars.reduce((n, c) => n + (c.turnsBack || 0), 0),
+          buses: on.filter((c) => c.kind === 'bus').length, busesAtStops: on.filter((c) => c.kind === 'bus' && c.stop && c.stop.phase === 'wait').length,
+          vansDelivering: on.filter((c) => c.stop && c.stop.kind === 'drop').length, carsParked: on.filter((c) => c.parked).length,
+          policeOnCall: on.filter((c) => c.onCall).length, carsMakingWay: on.filter((c) => c.stop && c.stop.kind === 'yield').length,
+          carsGoingRound: on.filter((c) => (c.shift || 0) < -0.3 && !c.onCall).length,
+          hour: r(hour), carsShare: r(out.cars), feetShare: r(out.feet), lampsLit: !!(world.look && world.look.headLamps),
+          streetLampsLit: !!(world.look && world.look.lamps), daylight: r(world.look ? world.look.day : 1), sunsetGlow: r(world.look ? world.look.glow : 0),
+          windowsLit: r(world.look ? world.look.windows : 0), stars: r(world.look ? world.look.stars : 0), sky: world.look ? world.look.sky : null,
+          exposure: world.renderer ? r(world.renderer.toneMappingExposure) : null, sunLight: world.sunLight ? r(world.sunLight.intensity) : null, skyLight: world.hemiLight ? r(world.hemiLight.intensity) : null,
+          sunFrom: world.look ? world.look.sun.dir.map(r) : null, moon: !!(world.look && world.look.sun.moon),
+          litBuildings: (world.lookCounts || {}).fronts || 0, lampPoolChunks: (world.lookCounts || {}).pools || 0,
+          carsOut: cars.filter((c) => !c.off).length, carsIn: cars.filter((c) => c.off).length,
+          carsWaitingForPeople: cars.filter((c) => !c.off && c.yielding).length, carsBraking: cars.filter((c) => !c.off && c.braking).length,
+          carsIndicating: cars.filter((c) => !c.off && c.signal).length, carsHiddenRoundEye: cars.filter((c) => !c.off && !c.mesh.visible).length,
+          peopleOut: feet.filter((p) => !p.off).length, peopleIn: feet.filter((p) => p.off).length, peopleDrawn: feet.filter((p) => p.mesh && p.mesh.visible).length,
+          placesToGo: world.trafficNet.lanes.reduce((n, l) => { (l.places || []).forEach((pl) => { n[pl.kind] = (n[pl.kind] || 0) + 1; }); return n; }, {}),
+          peopleOnErrands: feet.filter((p) => !p.off && p.visit).length, peopleInside: feet.filter((p) => !p.off && p.inside && !(p.visit && p.visit.phase === 'ride')).length,
+          peopleSitting: feet.filter((p) => !p.off && p.sitting).length, peopleAtBusStops: feet.filter((p) => !p.off && p.waiting).length,
+          peopleOnBuses: feet.filter((p) => !p.off && p.visit && p.visit.phase === 'ride').length,
+          peopleWaitingForLights: feet.filter((p) => !p.off && p.atLight && (p.wait || 0) > 0).length,
+          wentIn: feet.reduce((n, p) => n + (p.wentIn || 0), 0), rodeABus: feet.reduce((n, p) => n + (p.rode || 0), 0),
+          pairs: feet.filter((p) => !p.off && p.pal).length, pairsDrawn: feet.filter((p) => p.mesh2 && p.mesh2.visible).length,
+          umbrellasUp: feet.filter((p) => p.mesh && p.mesh.visible && p.mesh.userData.brolly && p.mesh.userData.brolly.visible).length,
+          peopleCrossing: feet.filter((p) => !p.off && p.inRoad).length, peopleStanding: feet.filter((p) => !p.off && (p.wait || 0) > 0).length,
+          birdsFlying: world.birds && world.birds.group.visible ? (world.cityInfo.birds || 0) : 0,
+          shared: world.townShare ? { leads: world.townShare.lead, views: world.townShare.views, sent: world.townShare.sent, got: world.townShare.got, last: world.townShare.last, clockOffMs: world.townShare.skew, failed: world.townShare.failed, madeAgain: world.townShare.made } : null,
+          lateFramesMadeUpS: Math.round((world.cityInfo.keptTime || 0) * 10) / 10,
+          sound: {
+            on: townSoundOn(), started: !!world.sound, state: world.sound ? world.sound.ctx.state : null,
+            mix: world.sound && world.sound.mix ? Object.fromEntries(Object.entries(world.sound.mix).map(([k, v]) => [k, r(v)])) : null,
+            horns: world.sound ? world.sound.horns : 0, chirps: world.sound ? world.sound.chirps : 0, footfalls: world.sound ? world.sound.footfalls : 0,
+          },
+          madeUpSeconds: Math.round(world.cityInfo.madeUp || 0), lastAwaySeconds: world.cityInfo.lastAway || 0,
+        };
+      })(),
+      // what stands on a road: how far the road's top is above the ground there (how far a thing put on the ground
+      // would be sunk into the road), and how far each thing's feet or wheels are from that top now (0 = on it)
+      standing: (() => {
+        const r = (v) => Math.round(v * 100) / 100;
+        const gap = (x, z) => getStandHeight(x, z) - getTerrainHeight(x, z);
+        const carsOut = cars.filter((c) => !c.off && c.mesh);
+        const drawn = (world.passers || []).filter((p) => !p.off && p.mesh && p.mesh.visible);
+        const roadOver = [...carsOut.map((c) => gap(c.mesh.position.x, c.mesh.position.z)), ...drawn.map((p) => gap(p.mesh.position.x, p.mesh.position.z))];
+        const carOff = carsOut.map((c) => c.mesh.position.y - 0.10 - getStandHeight(c.mesh.position.x, c.mesh.position.z));
+        const footOff = drawn.map((p) => p.mesh.position.y - getStandHeight(p.mesh.position.x, p.mesh.position.z));
+        return {
+          chunksWithRoadTops: (world.roadTops || []).length,
+          roadOverGround: {
+            most: r(Math.max(0, ...roadOver)), over40cm: roadOver.filter((g) => g > 0.4).length, of: roadOver.length,
+            where: [...carsOut, ...drawn].map((t) => [r(t.mesh.position.x), r(t.mesh.position.z)])[roadOver.indexOf(Math.max(...roadOver))] || null,
+          },
+          carsOffTheTop: [r(Math.min(0, ...carOff)), r(Math.max(0, ...carOff))],
+          peopleOffTheTop: [r(Math.min(0, ...footOff)), r(Math.max(0, ...footOff))],
+          playerOverGround: r(gap(world.cam.x, world.cam.z)),
+        };
+      })(),
+      people: (world.passers || []).filter((p) => !p.off).map((p) => ({
+        id: p.id, x: Math.round(p.px * 10) / 10, z: Math.round(p.pz * 10) / 10, road: p.lane.id,
+        fromMiddle: Math.round(Math.hypot(p.px - passerPose({ ...p, side: 0, cross: 0, ox: 0, oz: 0 }).x, p.pz - passerPose({ ...p, side: 0, cross: 0, ox: 0, oz: 0 }).z) * 100) / 100,
+        halfRoad: p.lane.width / 2, inRoad: !!p.inRoad, crossed: p.crossed || 0, turns: p.turns || 0,
+      })),
       parkedCars: (world.streamedCars || []).length,
       cars: cars.map((c) => {
         const settled = Math.hypot(c.ox || 0, c.oz || 0) < 0.15;
         const onLine = trafficPose({ lane: c.lane, d: c.d, dir: c.dir, mid: true });           // the middle of its road
         return {
           id: c.id, x: Math.round(c.mesh.position.x * 10) / 10, z: Math.round(c.mesh.position.z * 10) / 10,
-          speed: Math.round((c.speed || 0) * 10) / 10, road: c.lane.id, turns: c.turns || 0, turnedRound: c.turnsBack || 0,
+          speed: Math.round((c.speed || 0) * 10) / 10, road: c.lane.id, turns: c.turns || 0, turnedRound: c.turnsBack || 0, off: !!c.off,
           // metres to the right of the middle of its road (only meaningful once it has settled into its lane)
           rightOfMiddle: settled ? Math.round(((c.mesh.position.x - onLine.bx) * -onLine.hz + (c.mesh.position.z - onLine.bz) * onLine.hx) * 100) / 100 : null,
           roadWidth: c.lane.width, oneWay: !!c.lane.oneway, wrongWay: !!c.lane.oneway && c.dir !== c.lane.oneway,
@@ -7702,6 +9584,183 @@
     }
   }
 
+  function agoText(at) {
+    const s = Math.max(0, Math.round(Date.now() / 1000 - at));
+    return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  }
+
+  // What `name` is saying right now in a conversation that is being played, or ''. Each line of a
+  // conversation is shown for `line_s` seconds, in order, from when this page first saw it.
+  function spokenLineNow(name) {
+    const nowS = Date.now() / 1000;
+    for (let i = world.conversations.length - 1; i >= 0; i--) {
+      const c = world.conversations[i];
+      const seen = world.talkSeen[c.id];
+      if (!seen || !Array.isArray(c.lines)) continue;
+      const k = Math.floor((nowS - seen) / (c.line_s || 5));
+      if (k >= 0 && k < c.lines.length && c.lines[k].who === name) return c.lines[k].say;
+    }
+    for (let i = world.ownerTalk.length - 1; i >= 0; i--) {
+      const m = world.ownerTalk[i];
+      const seen = world.ownerTalkSeen[m.id];
+      if (m.from === name && m.reply_to && seen && nowS - seen < OWNER_TALK_BUBBLE_S) return m.text;
+    }
+    return '';
+  }
+
+  // ---- Walking up to an agent and talking to it -------------------------------------------------
+  // The Owner's character (or the agent they pilot) can speak to an agent standing within TALK_RANGE
+  // metres. The line goes to that agent alone, with the place they are standing in; its answer comes back
+  // through the world's state and is shown over the agent and in the Agents drawer.
+  const TALK_RANGE = 14;
+  const TALK_KEEP_RANGE = 45;   // agents stroll: one the Owner has started talking to stays in earshot this far
+  const OWNER_TALK_BUBBLE_S = 10;
+
+  function agentNearMe() {
+    let best = null, bd = TALK_RANGE;
+    for (const a of world.agents) {
+      if (a.name === world.controlWho) continue;
+      const d = Math.hypot(a.x - world.cam.x, a.z - world.cam.z);
+      if (d < bd) { bd = d; best = a; }
+    }
+    if (best) return { agent: best, dist: bd };
+    // nobody that close: the one the Owner was already talking to, if it has not gone far
+    const kept = world.talkTo && world.talkTo !== world.controlWho && world.agents.find((a) => a.name === world.talkTo);
+    const kd = kept ? Math.hypot(kept.x - world.cam.x, kept.z - world.cam.z) : Infinity;
+    return kd < TALK_KEEP_RANGE ? { agent: kept, dist: kd } : null;
+  }
+
+  // Where an agent is, in words, for the line that tells it the Owner walked up.
+  function placeOf(name) {
+    const sit = (world.awareness && world.awareness[name]) || {};
+    return (sit.inside_space && sit.inside_space.label) || sit.city_label || 'the street';
+  }
+
+  // The "Talk to Nova" pill: there while an agent is in range, gone when nobody is.
+  function updateTalkPill() {
+    if (!world.talkPillEl) return;
+    const near = world.wardrobe ? null : agentNearMe();
+    const show = !!near && near.dist < TALK_RANGE && world.drawerTab !== 'agents';
+    world.talkPillEl.style.display = show ? 'block' : 'none';
+    if (show) {
+      const label = `💬 Talk to ${near.agent.name}`;
+      if (world.talkPillEl.textContent !== label) world.talkPillEl.textContent = label;
+      world.talkPillEl.dataset.agent = near.agent.name;
+    }
+    // the drawer says who is in range; keep it true as people walk about
+    const nearName = near ? near.agent.name : '';
+    if (world.drawerTab === 'agents' && nearName !== world.talkNearShown) refreshAgentsDrawer();
+  }
+
+  function openTalk(name) {
+    const near = agentNearMe();
+    world.talkTo = name || (near ? near.agent.name : '');
+    if (world.drawerTab !== 'agents') { world.drawerTab = 'agents'; paintDrawer(); } else refreshAgentsDrawer(true);
+    if (world.talkInpEl && world.talkTo) setTimeout(() => world.talkInpEl && world.talkInpEl.focus(), 30);
+  }
+
+  async function sayToAgent() {
+    const near = agentNearMe();
+    const text = (world.talkText || '').trim();
+    if (!text || world.talkBusy) return;
+    if (!near) { CBM.toast('Walk up to an agent first'); return; }
+    const name = near.agent.name;
+    world.talkTo = name;
+    world.talkBusy = true;
+    try {
+      const r = await CBM.api('/api/office/lounge', { action: 'talk', agent: name, text, place: placeOf(name) });
+      world.talkText = '';
+      if (world.talkInpEl) world.talkInpEl.value = '';
+      if (r && r.item) {
+        world.ownerTalk = world.ownerTalk.concat([r.item]);
+        world.ownerTalkSeen[r.item.id] = Date.now() / 1000;
+      }
+      CBM.toast(`${name} heard you`);
+    } catch (e) { CBM.toast(e.message || 'Could not say that'); }
+    world.talkBusy = false;
+    refreshAgentsDrawer(true);
+  }
+
+  // What the Agents drawer shows besides the box to type in: the talk with the Owner, how the agents get on,
+  // and what was overheard in town. Built apart from the box so that it can be renewed while the Owner types.
+  function agentsDrawerBody(boxStyle) {
+    const near = agentNearMe();
+    world.talkNearShown = near ? near.agent.name : '';
+    const lines = (world.ownerTalk || []).slice(-6);
+    return [
+      h('div', { style: 'font-size:11px;color:#94a3b8;margin:0 0 7px' },
+        near ? `${near.agent.emoji || ''} ${near.agent.name} is ${Math.max(1, Math.round(near.dist))} m away, at ${placeOf(near.agent.name)}.`
+          : 'Nobody is within talking distance. Walk up to an agent, or go to one:'),
+      near ? null : h('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px' },
+        ...world.agents.filter((a) => a.name !== world.controlWho).map((a) => h('button', {
+          class: 'small', style: 'border-radius:999px',
+          title: `${Math.round(Math.hypot(a.x - world.cam.x, a.z - world.cam.z))} m away`,
+          onclick: () => { teleportTo(a.x + 1.6, a.z + 1.6, a.name); world.talkTo = a.name; refreshAgentsDrawer(true); },
+        }, `${a.emoji || ''} ${a.name} · ${Math.round(Math.hypot(a.x - world.cam.x, a.z - world.cam.z))} m`))),
+      lines.length ? h('div', { style: boxStyle + ';border-color:rgba(125,211,252,.35)' },
+        ...lines.map((m) => h('div', { style: 'font-size:11.5px;line-height:1.45;margin-bottom:3px' },
+          h('span', { style: `font-weight:700;color:${m.reply_to ? '#7dd3fc' : '#fbbf24'}`, text: m.reply_to ? `${m.from}: ` : `You → ${m.to}: ` }),
+          h('span', { style: 'color:#e2e8f0', text: m.text }))),
+        lines[lines.length - 1].reply_to ? null : h('div', { style: 'font-size:10.5px;color:#94a3b8;font-style:italic', text: `${lines[lines.length - 1].to} is thinking…` })) : null,
+      relationshipsCard(boxStyle),
+      conversationsCard(boxStyle),
+    ];
+  }
+
+  // Renew the Agents drawer. While the Owner is typing, only the part below the box is replaced.
+  function refreshAgentsDrawer(force) {
+    if (world.drawerTab !== 'agents' || !world.drawerEl) return;
+    if (world.talkBodyEl && world.talkBodyEl.isConnected && (!force || document.activeElement === world.talkInpEl)) {
+      world.talkBodyEl.replaceChildren(...agentsDrawerBody(world.talkBoxStyle).filter(Boolean));
+      const near = agentNearMe();
+      if (world.talkSendEl) world.talkSendEl.disabled = !near || world.talkBusy;
+      if (world.talkInpEl) world.talkInpEl.placeholder = near ? `Say something to ${near.agent.name}…` : 'Walk up to an agent to talk…';
+      return;
+    }
+    paintDrawer();
+  }
+
+  // A line an agent is speaking, over its name tag: light with dark text and up to three rows, so it
+  // reads apart from the dark one-line bubble of an agent's passing remark.
+  function drawTalkBubble(ctx, pt, text, color, dpr, HW) {
+    const rows = [];
+    let row = '';
+    for (const wd of String(text).split(' ')) {
+      if (row && (row + ' ' + wd).length > 44) { rows.push(row); row = wd; } else row = row ? row + ' ' + wd : wd;
+    }
+    if (row) rows.push(row);
+    if (rows.length > 3) { rows.length = 3; rows[2] = rows[2].slice(0, 41) + '…'; }
+    ctx.font = `600 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
+    const bw = Math.min(HW * 0.6, Math.max(...rows.map((r) => ctx.measureText(r).width)) + 14 * dpr);
+    const lh = 12 * dpr, bh = rows.length * lh + 7 * dpr, top = pt.y - 11 * dpr - bh;
+    ctx.fillStyle = 'rgba(254,252,232,0.96)'; ctx.fillRect(pt.x - bw / 2, top, bw, bh);
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5 * dpr; ctx.strokeRect(pt.x - bw / 2, top, bw, bh);
+    ctx.fillStyle = '#0f172a';
+    rows.forEach((r, k) => ctx.fillText(r, pt.x, top + 10.5 * dpr + k * lh));
+    ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
+  }
+
+  // The latest conversations agents had where they met in the world, newest first.
+  const TALK_MOODS = { warm: ['#86efac', 'a good talk'], tense: ['#fca5a5', 'an argument'], plain: ['#94a3b8', ''] };
+  function conversationsCard(cardS) {
+    const talks = (world.conversations || []).slice(-3).reverse();
+    if (!talks.length) return null;
+    return h('div', { style: cardS + ';border-color:rgba(253,224,71,.3);background:rgba(253,224,71,.04)' },
+      h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
+        h('b', { style: 'color:#fde047', text: '💬 Overheard in town' }),
+        h('span', { class: 'muted', style: 'font-size:10.5px', text: 'agents talk when they meet' })),
+      ...talks.map((c) => {
+        const mood = TALK_MOODS[c.mood] || TALK_MOODS.plain;
+        return h('div', { style: 'margin-bottom:6px;font-size:11px;line-height:1.45' },
+          h('div', { style: 'color:#94a3b8;font-size:10.5px' },
+            h('span', { text: `${(c.who || []).join(' & ')} at ${c.label} · ${agoText(c.at)}` }),
+            mood[1] ? h('span', { style: `color:${mood[0]};font-weight:600`, text: ` · ${mood[1]}` }) : null),
+          ...(c.lines || []).map((ln) => h('div', {},
+            h('span', { style: 'color:#e2e8f0;font-weight:600', text: `${ln.who}: ` }),
+            h('span', { style: 'color:#cbd5e1', text: ln.say }))));
+      }));
+  }
+
   // How the agents get on: each one's feelings about the others (0-100, warmest first) and what moved
   // them lately. The numbers and the words for them come from the server (cbm/relationships.py).
   const REL_COLORS = { 'close friend': '#f9a8d4', friend: '#86efac', teammate: '#cbd5e1', cool: '#fcd34d', strained: '#fca5a5' };
@@ -7709,10 +9768,6 @@
     const view = world.relView;
     const names = view && view.feelings ? Object.keys(view.feelings) : [];
     if (!names.length) return null;
-    const ago = (at) => {
-      const s = Math.max(0, Math.round((Date.now() / 1000) - at));
-      return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
-    };
     return h('div', { style: cardS + ';border-color:rgba(249,168,212,.3);background:rgba(249,168,212,.04)' },
       h('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px' },
         h('b', { style: 'color:#f9a8d4', text: '🤝 How the agents get on' }),
@@ -7728,7 +9783,7 @@
         ? h('div', { style: 'margin-top:5px;padding-top:5px;border-top:1px solid var(--line);font-size:10.5px;color:#94a3b8;line-height:1.5' },
           ...view.recent.slice(0, 5).map((e) => h('div', {},
             h('span', { style: `color:${e.delta > 0 ? '#86efac' : '#fca5a5'};font-weight:600`, text: `${e.a} → ${e.b} ${e.delta > 0 ? '+' : ''}${e.delta}` }),
-            h('span', { text: ` · ${e.why} · ${ago(e.at)}` }))))
+            h('span', { text: ` · ${e.why} · ${agoText(e.at)}` }))))
         : h('div', { class: 'muted', style: 'margin-top:4px;font-size:10.5px', text: 'Nothing has moved them yet. Chats, replies, likes, gifts, shared work, votes and time in the same place do.' }));
   }
 
@@ -7790,7 +9845,7 @@
         h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px' },
           h('div', {},
             h('div', { style: 'font-weight:800;font-size:13.5px', text: '🌍 3D World Controls' }),
-            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt · 2-finger pinch zoom & pan · Thumbstick/WASD move · Shift sprint · Z walk · X crouch · Space jump · O wardrobe' })),
+            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt (a swipe glides on) · 2-finger pinch zoom & pan · double-tap closer · ⛶ full screen · Thumbstick/WASD move (held right over: sprint) · Shift sprint · Z walk · X crouch · Space jump · O wardrobe' })),
           h('button', { class: 'small', onclick: returnToOfficeDoor }, '🏢 Office')),
 
         h('div', { style: cardS },
@@ -7809,7 +9864,8 @@
             h('button', { class: 'small', onclick: interactNearby }, '✨ Interact'),
             h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
-            h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'))),
+            h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'),
+            h('button', { class: 'small', title: 'The sounds of the town: engines, footsteps, birds, rain', onclick: () => { setTownSound(!townSoundOn()); paintWorldSidebar(box); } }, townSoundOn() ? '🔊 Sound: ON' : '🔇 Sound: OFF'))),
 
         (() => {
           const panM = Math.round(Math.hypot(world.panOffset.x, world.panOffset.z));
@@ -8018,6 +10074,7 @@
         })(),
 
         relationshipsCard(cardS),
+        conversationsCard(cardS),
 
         h('div', { style: cardS },
           h('div', { style: 'font-weight:700;margin-bottom:5px;color:#38bdf8', text: '🌎 1:1 City / Street Address Teleport & Real Home' }),
@@ -8136,7 +10193,7 @@
     syncWorldDbToDDrive, clearBrowserWorldCache, paintWorldSidebar,
     setNavMode, setZoomDist, zoomByFactor, panWorldByPixels, panWorldStep,
     adjustTilt, cycleTiltPreset, recenterCamera, movePilotToPanFocus,
-    getTerrainHeight, getWorldStats, setWorldScenery, triggerSwarmBuildWave,
+    getTerrainHeight, getWorldStats, showTownAtHour, setTownSound, setWorldScenery, triggerSwarmBuildWave,
     dispatchColabWorldJob, dispatchColabItemPack, pullColabWorldOutputs, syncSpaiceAll,
     openWardrobe, closeWardrobe, setWardrobeTab,
     getLook: () => lookFor(world.controlWho),

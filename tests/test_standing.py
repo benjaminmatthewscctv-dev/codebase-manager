@@ -285,7 +285,8 @@ class Gate(unittest.TestCase):
         self.assertTrue(self.asks(quiet))
         self.assertEqual(len(self.d.rules_view()["rules"]), 1)
         self.d.set_settings({"rules": "auto"}, PC)
-        self.assertTrue(wait_for(lambda: self.job()["id"] in self.ran))
+        again = self.job()                                          # one job, and it is waited for: a job is
+        self.assertTrue(wait_for(lambda: again["id"] in self.ran), again["state"])  # planned before it is run
         self.assertEqual([i for i in (phone["id"], lan["id"], off["id"], quiet["id"]) if i in self.ran], [])
 
     def test_a_job_raised_by_its_agent_is_another_function_and_needs_its_own_approvals(self):

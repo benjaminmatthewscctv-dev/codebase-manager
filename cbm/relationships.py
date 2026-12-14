@@ -25,6 +25,8 @@ EVENTS = {
     "like": (0, 1, "liked {b}'s post", "{a} liked their post"),
     "mention": (0, 1, "called {b} out on the feed", "{a} called them out on the feed"),
     "together": (1, 1, "spent time with {b}{where}", "spent time with {a}{where}"),
+    "good_talk": (2, 2, "had a good talk with {b}{where}", "had a good talk with {a}{where}"),
+    "argument": (-2, -2, "argued with {b}{where}", "argued with {a}{where}"),
     "visit": (1, 2, "went to see {b}{where}", "{a} came to see them{where}"),
     "gift": (1, 4, "made {b} a gift", "{a} made them a gift"),
     "shared_work": (3, 3, "worked on something with {b}", "worked on something with {a}"),
@@ -199,6 +201,16 @@ def prompt_line(world, name, others):
         return ""
     return ("How you get on with them — " + ". ".join(f"{o}: {PHRASES[word]}, {MANNER[word]}" for o, word in notable)
             + ". Show it in how you speak; never state it outright.")
+
+
+def how_to_speak(world, a, b):
+    """One sentence on how `a` gets on with `b` and how that should sound when `a` speaks to them."""
+    word = band(feeling(world, a, b))
+    if word == "teammate":
+        return f"To {a}, {b} is a teammate: {a} should be easy and natural with them."
+    if "friend" in word:
+        return f"To {a}, {b} is {PHRASES[word]}: {a} should {MANNER[word]}."
+    return f"{a} is {PHRASES[word]} with {b}: {a} should {MANNER[word]}."
 
 
 def recent(world, limit=6):

@@ -36,10 +36,11 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PACK_VERSION = 5            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
+PACK_VERSION = 6            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
                             # a cell fewer things than a live chunk has, and without their names, roofs or parks;
                             # 3 had lakes and ponds but no rivers, canals or streams; 4 knew three street objects
-                            # and two kinds of land, and nothing of a road's lanes or which way it runs
+                            # and two kinds of land, and nothing of a road's lanes or which way it runs; 5 had no
+                            # dressing for its streets (`cbm/dressing.py`): the manager made it for each chunk
 CELL_M = 320.0
 M_PER_DEG_LAT = 111132.0
 M_PER_DEG_LON = 111412.0
@@ -595,9 +596,9 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
     manager adds to them, and its elevation grid. -> counts, with how much each limit left out. `keep(gx, gz)`
     says which cells are wanted (all, without it); `pack_name` is the pack's own name when `name` is only that of
     one part of it (a city of the cities pack)."""
-    from . import earth_stream
+    from . import dressing as street_dress, earth_stream
     lim = {**DEFAULT_LIMITS, **(limits or {})}
-    stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0,
+    stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0, "dressing": 0,
              "left_out": {"roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0}}
     pending = []
 
@@ -647,6 +648,13 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
         boxes = earth_stream._building_boxes(buildings)
         objects = [o for o in (json.loads(b) for b in raw_objs[:lim["objects"]])
                    if not earth_stream._point_inside_buildings(o["x"], o["z"], boxes, pad_m=0.8)]
+        # The dressing of its streets, by the widths the viewer draws its roads at and clear of all the above.
+        kept_objects = (objects + so)[:lim["objects"] + 60]
+        dress = street_dress.street_dressing(
+            earth_stream.with_uniform_roads({"roads": roads})["roads"], buildings, zones=zones, waterways=waterways,
+            world_objects=kept_objects, flora=fl, parked_cars=pc, crosswalks=cw, seed=seed, box=(-half, -half, half, half),
+            wet=earth_stream.water_test(zones, waterways))
+        stats["dressing"] += len(dress["at"]) + len(dress["roof"])
         stats["roads"] += len(roads)
         stats["buildings"] += len(buildings)
         stats["objects"] += len(objects)
@@ -654,9 +662,9 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
         stats["waterways"] += len(waterways)
         pending.append((f"{name}:{gx}:{gz}", clat, clon, biome.get("base_elevation_asl_m", 40.0), {
             "source": f"world_pack:{pack_name or name}", "biome_id": biome["id"], "buildings": buildings, "roads": roads,
-            "zones": zones, "waterways": waterways, "world_objects": (objects + so)[:lim["objects"] + 60], "flora": fl,
+            "zones": zones, "waterways": waterways, "world_objects": kept_objects, "flora": fl,
             "guardrails": gr,
-            "crosswalks": cw, "parked_cars": pc, "traffic_lanes": tl}))
+            "crosswalks": cw, "parked_cars": pc, "traffic_lanes": tl, "dressing": dress}))
         if len(pending) >= batch_cells:
             write()
     write()

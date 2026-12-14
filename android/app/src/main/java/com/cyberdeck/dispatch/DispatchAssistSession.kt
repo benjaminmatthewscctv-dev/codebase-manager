@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -138,6 +139,8 @@ class DispatchAssistSession(context: Context) : VoiceInteractionSession(context)
 
     override fun onHandleAssist(state: AssistState) {
         super.onHandleAssist(state)
+        // Android only calls this from 10 on, which is also where the page on screen can be asked for.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val uri = state.assistContent?.webUri?.toString()
         if (!uri.isNullOrBlank()) {
             capturedUrl = uri
@@ -437,14 +440,6 @@ class DispatchAssistSession(context: Context) : VoiceInteractionSession(context)
     private fun sendToOffice(appCtx: Context, pairing: Pairing, text: String, gen: Int) {
         io.execute {
             try {
-                // Capture current last message count so we can detect the agents' new reply
-                var prevCount = 0
-                try {
-                    val pre = Link.get(appCtx, pairing, "/api/office", timeoutMs = 4000)
-                    prevCount = pre.json()?.optJSONObject("lounge")?.optJSONArray("messages")?.length() ?: 0
-                } catch (_: Exception) {
-                }
-
                 val r = Link.post(appCtx, pairing, "/api/office/note", JSONObject().put("text", text))
                 main.post {
                     sendBtn?.isEnabled = true
@@ -464,35 +459,35 @@ class DispatchAssistSession(context: Context) : VoiceInteractionSession(context)
 
                 if (r.code !in 200..299) return@execute
 
-                // Poll briefly for the Office agents' reply
-                for (attempt in 0 until 5) {
+                // The PC answers with the line it stored: its id and its time are what the agents' answer is
+                // matched against. The local model can take the best part of a minute to write that answer.
+                val sent = r.json()?.optJSONObject("item")
+                val sentId = sent?.optString("id").orEmpty()
+                val sentAt = sent?.optDouble("at", 0.0) ?: 0.0
+                for (attempt in 0 until OFFICE_REPLY_POLLS) {
                     if (pollGen.get() != gen) return@execute
                     try {
-                        Thread.sleep(2500L)
+                        Thread.sleep(OFFICE_REPLY_EVERY_MS)
                     } catch (_: InterruptedException) {
                         return@execute
                     }
                     if (pollGen.get() != gen) return@execute
-                    val post = Link.get(appCtx, pairing, "/api/office", timeoutMs = 5000)
-                    val msgs = post.json()?.optJSONObject("lounge")?.optJSONArray("messages") ?: continue
-                    if (msgs.length() > prevCount) {
-                        // Find newest non-user message
-                        for (i in msgs.length() - 1 downTo prevCount) {
-                            val m = msgs.optJSONObject(i) ?: continue
-                            val who = m.optString("from").ifBlank { m.optString("agent") }.trim()
-                            val body = m.optString("text").ifBlank { m.optString("body") }.trim()
-                            if (body.isNotEmpty() && !who.equals("You", ignoreCase = true) && !who.equals("User", ignoreCase = true)) {
-                                val formatted = if (who.isNotEmpty()) "$who: $body" else body
-                                main.post {
-                                    if (pollGen.get() != gen) return@post
-                                    showStatus("Office replied")
-                                    showReply(formatted)
-                                    speak(formatted)
-                                }
-                                return@execute
-                            }
-                        }
+                    val office = Link.get(appCtx, pairing, "/api/office", timeoutMs = 6000)
+                    val line = OfficeChat.reply(if (office.code == 200) office.json() else null, sentId, sentAt) ?: continue
+                    // Shown here, so the watcher need not announce the same line again.
+                    val seen = PairStore.ownerLineSeen(appCtx)
+                    if (seen == null || line.at > seen) PairStore.setOwnerLineSeen(appCtx, line.at)
+                    main.post {
+                        if (pollGen.get() != gen) return@post
+                        showStatus(context.getString(R.string.assist_office_replied))
+                        showReply(line.spoken())
+                        speak(line.spoken())
                     }
+                    return@execute
+                }
+                main.post {
+                    if (pollGen.get() != gen) return@post
+                    showStatus(context.getString(R.string.assist_office_no_reply))
                 }
             } catch (e: Exception) {
                 main.post {
@@ -544,6 +539,11 @@ class DispatchAssistSession(context: Context) : VoiceInteractionSession(context)
                 }
             }
         }
+    }
+
+    private companion object {
+        const val OFFICE_REPLY_POLLS = 28          // about 70 seconds in all
+        const val OFFICE_REPLY_EVERY_MS = 2500L
     }
 
     private fun extractSpokenOrReply(j: JSONObject?): String? {

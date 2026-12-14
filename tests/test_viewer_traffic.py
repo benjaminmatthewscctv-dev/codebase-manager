@@ -23,11 +23,13 @@ NODE = shutil.which("node")
 RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const a = src.indexOf('  function textHash(str) {');
+// the rules of the roads, the traffic, the people on foot and the town are files of their own, loaded before the viewer
+['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
+const a = src.indexOf('  // ---- The rules of the town');
 const b = src.indexOf('  function buildVehicleMesh(');
 if (a < 0 || b < a) throw new Error('the traffic functions were not found in world.js');
 const api = new Function(src.slice(a, b) + `; return { clipLineToBox, trafficLaneOf, trafficAddLane, trafficExits, trafficPose,
-  trafficStep, trafficRoomAhead, trafficDrive, planChunkTraffic, TRAFFIC_PER_CHUNK };`)();
+  trafficStep, trafficRoomAhead, trafficDrive, trafficAway, planChunkTraffic, TRAFFIC_PER_CHUNK };`)();
 const chunks = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 let seed = 12345;
 const rand = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
@@ -64,8 +66,9 @@ const out = {
   perChunkMax: Math.max(...chunks.map((ch) => cars.filter((c) => c.home === ch.chunk_key).length)),
   atStart: cars.filter((c) => Math.hypot(c.px - c.lane.pts[0][0], c.pz - c.lane.pts[0][1]) < 6).length,
   bothWays: [cars.filter((c) => c.dir > 0).length, cars.filter((c) => c.dir < 0).length],
-  wrongSide: 0, offRoad: 0, tooClose: 0, minGap: 1e9, looked: 0, leftChunk: 0, turned: 0, turnedBack: 0, stuck: 0,
+  wrongSide: 0, offRoad: 0, tooClose: 0, minGap: 1e9, looked: 0, leftChunk: 0, turned: 0, turnedBack: 0, stuck: 0, leftTown: 0, pulledOut: 0,
 };
+const r2 = (v) => Math.round(v * 100) / 100;
 const xs = start.map((p) => p.x), zs = start.map((p) => p.z);
 out.spread = [Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)];
 // nearest neighbour at the start: cars are not in heaps
@@ -75,20 +78,26 @@ out.nearest = Math.min(...start.map((p, i) => Math.min(...start.map((q, j) => (i
 const moved = cars.map(() => 0);
 for (let step = 0; step < 2400; step++) {
   cars.forEach((c, i) => {
+    // (a car that has driven out of the town is away for a while, then comes in again along the edge)
+    if (c.off) { api.trafficAway(net, c, 0.1, rand, cars); return; }
     const x0 = c.px, z0 = c.pz;
     const pose = api.trafficDrive(net, c, cars, 0.1, rand);
+    if (c.off) { out.leftTown++; return; }
     moved[i] += Math.hypot(pose.x - x0, pose.z - z0);
-    if (Math.hypot(c.ox, c.oz) > 0.15) return;             // swinging across to a new lane at a junction
+    if (Math.hypot(c.ox, c.oz) > 0.15 || c.arc) return;    // coming round a turn at a junction
     out.looked++;
     const o = offLine(c.lane, pose);
     if (o.d > c.lane.width / 2 + 0.05) out.offRoad++;
-    if (o.right < 0.9) out.wrongSide++;
+    if ((c.shift || 0) < -0.05) { out.pulledOut++; if (o.right < -0.6) out.wrongSide++; }   // out round something standing at the kerb
+    else if (o.right < 0.9) out.wrongSide++;
   });
   for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
     const p = cars[i], q = cars[j];
-    if (p.lane !== q.lane || p.dir !== q.dir || Math.hypot(p.ox, p.oz) > 0.15 || Math.hypot(q.ox, q.oz) > 0.15) continue;
-    const g = Math.abs(p.d - q.d);
-    if (g < out.minGap) out.minGap = g;
+    // (two lanes going the same way are side by side: only cars in the same one are behind each other)
+    if (p.off || q.off || p.arc || q.arc || p.lane !== q.lane || p.dir !== q.dir || (p.laneIdx || 0) !== (q.laneIdx || 0) || Math.hypot(p.ox, p.oz) > 0.15 || Math.hypot(q.ox, q.oz) > 0.15) continue;
+    if (Math.abs((p.shift || 0) - (q.shift || 0)) > 1.8) continue;   // one of them is going round the other, which stands at the kerb
+    const g = Math.abs(p.d - q.d) - ((p.long || 0) + (q.long || 0)) / 2;   // (a bus is longer than a car)
+    if (g < out.minGap) { out.minGap = g; out.minGapOf = [p.id, p.kind, r2(p.shift || 0), p.stop && p.stop.kind, q.id, q.kind, r2(q.shift || 0), q.stop && q.stop.kind]; }
     if (g < 4.8) out.tooClose++;                            // a car is 4.6 m long
   }
 }
@@ -96,6 +105,8 @@ out.leftChunk = cars.filter((c) => c.lane.chunkKey !== c.home).length;
 out.turned = cars.filter((c) => (c.turns || 0) > 0).length;
 out.turnedBack = cars.reduce((s, c) => s + (c.turnsBack || 0), 0);
 out.stuck = moved.filter((m) => m < 300).length;
+out.slowest = cars.map((c, i) => [Math.round(moved[i]), c.id, c.kind, c.off, c.away, c.stop && c.stop.kind, c.stop && c.stop.phase, r2(c.speed), c.lane.hw]).sort((a, b) => a[0] - b[0]).slice(0, 6);
+out.kinds = cars.reduce((n, c) => { n[c.kind] = (n[c.kind] || 0) + 1; return n; }, {});
 
 // A side road that ends on the middle of a main road, with no point of the main road there: the two are joined.
 const tNet = { lanes: [], cells: null };

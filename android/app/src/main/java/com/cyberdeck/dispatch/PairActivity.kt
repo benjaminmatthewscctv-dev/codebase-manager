@@ -2,6 +2,7 @@ package com.cyberdeck.dispatch
 
 import android.app.Activity
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -82,7 +83,10 @@ class PairActivity : Activity() {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         }
-        PairLink.firstLink(text)?.let { link.setText(it) }
+        PairLink.firstLink(text)?.let {
+            link.setText(it)
+            error.visibility = View.GONE      // what was wrong with the link before says nothing about this one
+        }
     }
 
     private fun pasteFromClipboard() {
@@ -92,6 +96,7 @@ class PairActivity : Activity() {
             Toast.makeText(this, R.string.pair_clipboard_empty, Toast.LENGTH_SHORT).show()
         } else {
             link.setText(PairLink.firstLink(text) ?: text.trim())
+            error.visibility = View.GONE
         }
     }
 
@@ -152,5 +157,26 @@ class PairActivity : Activity() {
         paste.isEnabled = !on
         link.isEnabled = !on
         if (on) error.visibility = View.GONE
+    }
+
+    companion object {
+        /**
+         * The intent that opens this screen. Text shared to the app (ACTION_SEND) is carried along, so that the
+         * link in it fills the field; anything else opens the screen empty.
+         */
+        fun intentFor(ctx: Context, from: Intent?): Intent {
+            val open = Intent(ctx, PairActivity::class.java)
+            val shared = sharedText(from?.action, from?.getStringExtra(Intent.EXTRA_TEXT))
+            if (shared != null) {
+                open.action = Intent.ACTION_SEND
+                open.type = "text/plain"
+                open.putExtra(Intent.EXTRA_TEXT, shared)
+            }
+            return open
+        }
+
+        /** The text of a share that is worth passing on: null unless something was shared and it is not blank. */
+        fun sharedText(action: String?, text: String?): String? =
+            if (action == Intent.ACTION_SEND) text?.trim()?.takeIf { it.isNotEmpty() } else null
     }
 }

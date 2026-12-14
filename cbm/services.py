@@ -446,12 +446,14 @@ class _Desk:
             if up:
                 continue
             can = bool(row.get("restart"))
+            # noted before the task shows its button: a restart that fails from then on is said on the task, also
+            # one that failed while the lines below were still being written
+            tried = (self.jobs.get(key) or {}).get("at")
             with d.lock:
                 task["service"] = {"key": key, "name": row["name"], "can_restart": can}
             audit.log("service.job_waiting", task["id"], actor="manager", service=key, why=str(why)[:200])
             d._event(task, "status", f"Waiting: {row['name']} is not answering. Restart it with the button here or "
                      "under Agents, Services. This job starts by itself when it is back.", status=True, save=True)
-            tried = (self.jobs.get(key) or {}).get("at")
             for _ in range(max(1, int(hold / 3))):     # asked every three seconds
                 if task["state"] != was:            # cancelled while it waited
                     return None

@@ -45,6 +45,7 @@ object PairStore {
     private const val K_LAST_ROUTE = "last_route"
     private const val K_COOKIED = "cookied"
     private const val K_UPDATE_ALERTED = "update_alerted"
+    private const val K_OWNER_LINE = "owner_line_seen"
 
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -151,6 +152,17 @@ object PairStore {
 
     fun setUpdateAlerted(ctx: Context, code: Long) {
         prefs(ctx).edit().putLong(K_UPDATE_ALERTED, code).apply()
+    }
+
+    /**
+     * The time (the PC's clock, seconds) of the newest line an agent addressed to the owner that has been seen:
+     * announced by the watcher, or shown by the assistant. Null before the watcher's first look.
+     */
+    fun ownerLineSeen(ctx: Context): Double? =
+        prefs(ctx).getString(K_OWNER_LINE, null)?.toDoubleOrNull()
+
+    fun setOwnerLineSeen(ctx: Context, at: Double) {
+        prefs(ctx).edit().putString(K_OWNER_LINE, at.toString()).apply()
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

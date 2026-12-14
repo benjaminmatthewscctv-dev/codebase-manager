@@ -20,7 +20,15 @@ import uuid
 from . import assign, audit, config, desk, dispatch, persona, relationships, remote, webtools, world_sim
 
 MAX_AGENTS = 4
-LOUNGE_MAX_MESSAGES = 60
+LOUNGE_MAX_TALK = 100            # lines of conversation kept in the live chat
+LOUNGE_MAX_NOTICES = 24          # automatic notices (trophies, training, things built) kept beside them
+LOUNGE_MAX_MESSAGES = LOUNGE_MAX_TALK + LOUNGE_MAX_NOTICES
+CHAT_ARCHIVE_DAYS = 30           # every line is also kept in a file for its day, for this long
+OWNER_QUESTION_GAP_S = 1200      # a question to the Owner in passing is flagged for them this often at most
+OWNER_REPLY_TRIES = 12           # an answer owed to the Owner waits this many times for a turn in flight
+OWNER_REPLY_WAIT_S = 4
+IDEA_PROPOSE_GAP_S = 3 * 3600    # an agent puts an idea to the Owner this often at most
+REPEAT_LOOKBACK = 5              # an agent's own latest lines that its next one is held against
 LOUNGE_TRANSCRIPT_CHARS = 300    # of each message, as an agent reads it back in its next turn
 LOUNGE_MAX_IDEAS = 30
 LOUNGE_MAX_BRIEFINGS = 40
@@ -982,8 +990,7 @@ def award_trophy(app, agent_name, trophy_id="golden_cup", reward_id="", note="",
             "text": f"{trophy['emoji']} {actor} credited {trophy['label']} (+{xp_val} XP) onto Row {shelf_row} for {target['name']}{lvl_note}" + (f" — {reason_txt}" if reason_txt else ""),
             "task_id": None,
         }
-        _lounge["messages"].append(msg)
-        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _post(msg, notice=True)
 
     _save_lounge()
     audit.log("office.trophy", actor=actor, agent=target["name"], trophy=trophy["id"], xp=xp_val, shelf_row=shelf_row, leveled_up=leveled_up)
@@ -1131,8 +1138,7 @@ def _record_denial(agent_name, reason, verdict, reward_id="", actor="Dispatcher"
             "text": f"⚖️ {actor} denied trophy for {agent_name} — {verdict}",
             "task_id": None,
         }
-        _lounge["messages"].append(msg)
-        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _post(msg, notice=True)
     _save_lounge()
     audit.log("office.trophy.denied", actor=actor, agent=agent_name, verdict=verdict)
     try:
@@ -1423,6 +1429,12 @@ def _load_lounge():
                             base_w["damage_map"] = raw["world"]["damage_map"]
                         if isinstance(raw["world"].get("building_upgrades"), dict):
                             base_w["building_upgrades"] = raw["world"]["building_upgrades"]
+                        # Where each building stands on its lot, and which rooms have been put right by the rules
+                        # for furnishing (`interiors.RULES_VERSION`): without these every room is gone through
+                        # again at each start, and a room the builders finished is opened again.
+                        for kept in ("venue_placements", "interior_frames", "interior_tidy"):
+                            if isinstance(raw["world"].get(kept), dict):
+                                base_w[kept] = raw["world"][kept]
                         if isinstance(raw["world"].get("geo_anchor"), dict) and raw["world"]["geo_anchor"].get("origin_lat"):
                             base_w["geo_anchor"] = raw["world"]["geo_anchor"]
                         if isinstance(raw["world"].get("parcel_claims"), dict):
@@ -1805,6 +1817,248 @@ def _active_chats(app, d, active_tasks, recent_tasks):
     return chats[:8]
 
 
+# ---------------------------------------------------------------- The chat: talk, notices and the archive
+_NOTICE_KINDS = ("trophy", "craft", "mission")
+_NOTICE_VIBES = ("training", "outing", "sentient", "craft")
+_archive_pruned = ""
+
+
+def _is_notice(msg):
+    """Whether a chat line is an automatic notice (a trophy verdict, a training note, something built, given
+    or moved) and not something said. A line written since the two were told apart carries the answer; an
+    older one is told by its kind."""
+    if not isinstance(msg, dict):
+        return False
+    if "notice" in msg:
+        return bool(msg["notice"])
+    return (msg.get("kind") in _NOTICE_KINDS or msg.get("vibe") in _NOTICE_VIBES
+            or (msg.get("kind") == "lounge" and msg.get("executor") == "owner"))
+
+
+def _talk(limit=None):
+    """The conversation without the notices, oldest first. Call with the lock held."""
+    out = [m for m in _lounge["messages"] if not _is_notice(m)]
+    return out[-limit:] if limit else out
+
+
+def _trim_chat(msgs):
+    """Keep the newest LOUNGE_MAX_TALK lines of talk and the newest LOUNGE_MAX_NOTICES notices, in order, so
+    that a run of trophy verdicts cannot push the conversation out of the list."""
+    room = {False: LOUNGE_MAX_TALK, True: LOUNGE_MAX_NOTICES}
+    keep = []
+    for m in reversed(msgs):
+        kind = _is_notice(m)
+        if room[kind] > 0:
+            room[kind] -= 1
+            keep.append(m)
+    keep.reverse()
+    msgs[:] = keep
+
+
+def _wants_owner(msg):
+    """Whether a line an agent said is one the Owner should be told about wherever they are: an answer to
+    what they said, an idea put to them, or (every so often, not each time) a question asked of them."""
+    if msg.get("executor") == "owner" or msg.get("kind") == "owner":
+        return False
+    if msg.get("reply_to") or msg.get("kind") == "idea":
+        return True
+    if str(msg.get("to") or "").strip().lower() != "owner" or "?" not in str(msg.get("text") or ""):
+        return False
+    last = max((float(m.get("at") or 0) for m in _lounge["messages"]
+                if m.get("for_owner") and not m.get("reply_to") and m.get("kind") != "idea"), default=0.0)
+    return float(msg.get("at") or time.time()) - last >= OWNER_QUESTION_GAP_S
+
+
+def _post(msg, notice=False):
+    """Add one line to the chat (call with the lock held): mark it talk or notice, mark it for the Owner when
+    it is theirs to hear, keep the list within its limits and write the line to its day's archive."""
+    msg["notice"] = bool(notice)
+    if not notice and _wants_owner(msg):
+        msg["for_owner"] = True
+    _lounge["messages"].append(msg)
+    _trim_chat(_lounge["messages"])
+    _archive(msg)
+    return msg
+
+
+def _chat_dir():
+    return _lounge_path().parent / "office_chat"
+
+
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _archive(msg):
+    """Write a line to the file for its day (office_chat/2026-12-12.jsonl beside the office's own file). The
+    live list keeps about an hour; these files keep CHAT_ARCHIVE_DAYS days, and older ones are deleted."""
+    global _archive_pruned
+    try:
+        day = time.strftime("%Y-%m-%d", time.localtime(float(msg.get("at") or time.time())))
+        folder = _chat_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / f"{day}.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        if _archive_pruned != day:
+            _archive_pruned = day
+            oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - CHAT_ARCHIVE_DAYS * 86400))
+            for p in folder.glob("*.jsonl"):
+                if _DAY_RE.match(p.stem) and p.stem < oldest:
+                    p.unlink()
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def chat_history(app, params, ctx):
+    """Chat older than the live list holds, newest first, read back from the day files.
+    `before`: only lines earlier than this time; `limit`: how many; `notices=1`: the notices too."""
+    _load_lounge()
+    p = params or {}
+    try:
+        before = float(p.get("before") or 0) or time.time() + 1
+    except (TypeError, ValueError):
+        before = time.time() + 1
+    limit = int(_clamp(p.get("limit"), 1, 200, 40))
+    with_notices = str(p.get("notices") or "") in ("1", "true")
+    last_day = time.strftime("%Y-%m-%d", time.localtime(before))
+    items = []
+    try:
+        files = sorted((f for f in _chat_dir().glob("*.jsonl") if _DAY_RE.match(f.stem) and f.stem <= last_day),
+                       reverse=True)
+    except OSError:
+        files = []
+    for f in files:
+        try:
+            rows = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for row in reversed(rows):
+            try:
+                m = json.loads(row)
+            except ValueError:
+                continue
+            if not isinstance(m, dict) or float(m.get("at") or 0) >= before:
+                continue
+            if not with_notices and _is_notice(m):
+                continue
+            items.append(m)
+            if len(items) >= limit:
+                return {"ok": True, "items": items, "more": True}
+    return {"ok": True, "items": items, "more": False}
+
+
+def _lines_for_owner(limit=5, max_age_s=86400):
+    """The latest lines marked for the Owner, oldest first, as /api/state lists them for the phone's watcher.
+    Call with the lock held."""
+    now, out = time.time(), []
+    for m in reversed(_lounge["messages"]):
+        if not m.get("for_owner") or _is_notice(m):
+            continue
+        if now - float(m.get("at") or 0) > max_age_s:
+            continue
+        out.append({"id": m.get("id"), "at": m.get("at"), "from": m.get("from"),
+                    "text": _short(m.get("text"), 300)})
+        if len(out) >= limit:
+            break
+    out.reverse()
+    return out
+
+
+# ---------------------------------------------------------------- Who a line is said to, and saying it again
+_OWNER_WORDS = {"owner", "the owner", "boss", "user", "you", "human"}
+_OFFICE_WORDS = {"office", "the office", "team", "the team", "everyone", "everybody", "all", "crew", "group"}
+_LEAD_WORDS = (r"(?:(?:yo|hey|hi|ok|okay|alright|well|so|listen|look|oh|ah|right|true|facts|nah|yeah|yep|word)"
+               r"[\s,!.…—-]+){0,2}")
+_NOT_A_CALL = r"(?!\s*(?:['’]s\b|is\b|was\b|has\b|had\b|and\b|or\b|will\b|would\b|should\b|can\b|could\b|did\b|does\b|seems\b|looks\b))"
+
+
+def _roster_name(text):
+    low = str(text or "").strip().lstrip("@").lower()
+    return next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == low), "")
+
+
+def _opens_with(say):
+    """The name a line opens by calling ("Koda, ...", "Facts, Nova!", "@Vega ..."): an agent's name, "Owner",
+    or "" when it opens with nobody's."""
+    names = "|".join(a["name"] for a in AGENT_ROSTER) + "|Owner|Boss"
+    m = re.match(r"^[\W_]*" + _LEAD_WORDS + r"(?:@(" + names + r")\b|(" + names + r")\b\s*[,!:;—–])",
+                 str(say or ""), re.I)
+    if not m:
+        return ""
+    got = (m.group(1) or m.group(2)).lower()
+    return "Owner" if got in ("owner", "boss") else _roster_name(got)
+
+
+def _addressee(say, declared, speaker, answering_owner=False):
+    """Who a line is really said to. The model fills in `to` apart from the words, and the two can disagree
+    ("to": "Atlas" on a line that opens "Koda, ..."), which credits the wrong pair with having talked. The
+    name the line opens with wins; an answer owed to the Owner is to the Owner."""
+    if answering_owner:
+        return "Owner"
+    low = str(declared or "").strip().lstrip("@").lower()
+    if low in _OWNER_WORDS:
+        to = "Owner"
+    elif not low or low in _OFFICE_WORDS:
+        to = "Office"
+    else:
+        to = _roster_name(low) or _short(declared, 24)
+    called = _opens_with(say)
+    if called and called != speaker:
+        to = called
+    return "Office" if to == speaker else to
+
+
+def _named_agent(text):
+    """The one agent the Owner's line is said to by name ("Nova, how is the shader?", "hey Koda what's up",
+    "@Vega ..."), or "" when it is said to the room. Speech typed by voice has no commas, so a name that
+    opens the line counts unless the line goes on to talk about that agent ("Nova is quiet today")."""
+    t = str(text or "")
+    names = "|".join(a["name"] for a in AGENT_ROSTER)
+    m = re.match(r"^[\W_]*" + _LEAD_WORDS + r"@?(" + names + r")\b" + _NOT_A_CALL, t, re.I)
+    if not m:
+        m = re.search(r"(?<![\w@])@(" + names + r")\b", t, re.I)
+    return _roster_name(m.group(1)) if m else ""
+
+
+_FILLER = frozenset(
+    "a an the and or but so to of in on at for with from by as is are was were be been it its it's this that "
+    "these those i you we they he she me my your our their let's lets just like about into up out over not no "
+    "yo hey ok okay yeah nah well right real really very too can could will would should do does did have has "
+    "had if then than there here what when where who how all some any more most much get got go going".split())
+
+
+def _words(text):
+    return re.findall(r"[a-z0-9']+", str(text or "").lower())
+
+
+def _meaning(text):
+    """The words of a line that carry what it says, in order: no filler, no teammate's name, "rain's" as "rain"."""
+    names = {a["name"].lower() for a in AGENT_ROSTER} | {"owner", "dispatcher"}
+    out = []
+    for x in _words(text):
+        x = re.sub(r"'s?$", "", x.strip("'"))
+        if len(x) > 2 and x not in _FILLER and x not in names:
+            out.append(x)
+    return out
+
+
+def _repeats(say, earlier):
+    """Whether `say` says again what one of `earlier` (the same agent's latest lines) already said: it opens
+    the same way (the first word that means something, and another of the first four), or it shares half or
+    more of its meaningful words with it."""
+    w = _meaning(say)
+    if len(w) < 5:
+        return False
+    for line in earlier or []:
+        e = _meaning(line)
+        if len(e) < 5:
+            continue
+        if w[0] == e[0] and len(set(w[:4]) & set(e[:4])) >= 2:
+            return True
+        if len(set(w) & set(e)) / min(len(set(w)), len(set(e))) >= 0.5:
+            return True
+    return False
+
+
 def _comms_feed(slots, recent_tasks):
     """Combine live agent activity, persistent open lounge conversations, and recent task handoffs."""
     _load_lounge()
@@ -1833,10 +2087,12 @@ def _comms_feed(slots, recent_tasks):
             "task_id": t["id"],
         })
     with _lock:
-        items.extend(_lounge["messages"][-24:])
+        # the latest talk, and beside it the latest few notices: each line says which it is
+        chat = _talk(24) + [m for m in _lounge["messages"] if _is_notice(m)][-8:]
+        items.extend(dict(m, notice=_is_notice(m)) for m in chat)
         items.extend(_comms[-10:])
     items.sort(key=lambda x: -(x.get("at") or 0))
-    return items[:30]
+    return items[:40]
 
 
 # ---------------------------------------------------------------- Autonomous Lounge & Money Research Engine
@@ -2005,12 +2261,111 @@ def _record_idea(raw_idea, proposed_by, sources):
             "proposed_by": proposed_by,
             "sources": list(sources or [])[:4],
             "votes": 1,
+            "status": "new",
             "at": now,
             "updated": now,
         }
         _lounge["ideas"].append(entry)
         del _lounge["ideas"][:-LOUNGE_MAX_IDEAS]
         return dict(entry)
+
+
+# What becomes of an idea: "new" on the board; "proposed" once an agent has put it to the Owner; "task" once
+# the Owner said yes and it was handed to the Dispatcher (then "done" or "stopped" as that task ends);
+# "declined" when the Owner said no.
+IDEA_STATUSES = ("new", "proposed", "task", "done", "stopped", "declined")
+
+
+def _put_idea_to_owner(idea_id, by, slot=None):
+    """An agent puts one of the board's ideas to the Owner: the idea is marked as waiting for their answer and
+    a line addressed to them says so. One idea waits at a time and no more often than IDEA_PROPOSE_GAP_S, so
+    the Owner is asked now and then and not with every idea. -> the line, or None when nothing was put."""
+    now = time.time()
+    with _lock:
+        idea = next((i for i in _lounge["ideas"] if i.get("id") == idea_id), None)
+        if not idea or (idea.get("status") or "new") != "new":
+            return None
+        if any(i.get("status") == "proposed" for i in _lounge["ideas"]):
+            return None
+        if now - max((float(i.get("proposed_at") or 0) for i in _lounge["ideas"]), default=0.0) < IDEA_PROPOSE_GAP_S:
+            return None
+        idea.update(status="proposed", proposed_at=now, put_by=by)
+        step = f" First step: {idea['next_step']}" if idea.get("next_step") else ""
+        return _post({
+            "id": "msg-" + uuid.uuid4().hex[:8], "at": now, "from": by, "from_slot": slot, "to": "Owner",
+            "executor": "lounge", "kind": "idea", "idea_id": idea["id"],
+            "text": _short(f"💡 I'd like to put an idea to you: {idea['title']}. {idea['summary']}{step} "
+                           "Say yes on the ideas board and it becomes a task.", 600),
+            "task_id": None,
+        })
+
+
+def _idea_task_text(idea):
+    """The words handed to the Dispatcher when the Owner says yes to an idea."""
+    return _short(
+        f"Work on this idea from the office ideas board: \"{idea.get('title')}\". {idea.get('summary') or ''} "
+        + (f"Model: {idea['model']} ({idea.get('est_revenue') or 'TBD'}). " if idea.get("model") else "")
+        + (f"First step: {idea['next_step']}" if idea.get("next_step") else ""), 1200)
+
+
+def _decide_idea(app, ctx, idea_id, yes):
+    """The Owner's answer to an idea. Yes hands it to the Dispatcher as a task, sent as this caller and over
+    this caller's route exactly as a typed command is, so it is planned and gated the same way."""
+    with _lock:
+        idea = next((i for i in _lounge["ideas"] if i.get("id") == idea_id), None)
+        snap = dict(idea) if idea else None
+    if not snap:
+        return 404, {"error": "Idea not found"}
+    actor = ctx.get("actor", "owner")
+    if not yes:
+        with _lock:
+            idea.update(status="declined", decided_at=time.time())
+            out = dict(idea)
+        _save_lounge()
+        audit.log("office.idea", actor=actor, idea=snap.get("title"), answer="no")
+        return {"ok": True, "idea": out}
+    if snap.get("status") == "task":
+        return 400, {"error": "That idea is already a task"}
+    d = dispatch.get(app.cfg)
+    via = ctx.get("route") if ctx.get("route") in remote.ROUTES else ("web" if ctx.get("remote") else "local")
+    try:
+        task = d.submit(_idea_task_text(snap), "text", actor, route=via)
+    except dispatch.Refused as e:
+        return getattr(e, "status", 400), {"error": str(e)}
+    with _lock:
+        idea.update(status="task", task_id=task.get("id"), task_state=task.get("state"), decided_at=time.time())
+        out = dict(idea)
+        _post({
+            "id": "msg-" + uuid.uuid4().hex[:8], "at": time.time(), "from": actor,
+            "to": snap.get("put_by") or snap.get("proposed_by") or "Office", "executor": "owner", "kind": "owner",
+            "text": f"✅ Yes to \"{snap.get('title')}\": it is now a task for the Dispatcher.",
+            "task_id": task.get("id"),
+        }, notice=True)
+    _save_lounge()
+    audit.log("office.idea", actor=actor, idea=snap.get("title"), answer="yes", task=task.get("id"))
+    return {"ok": True, "idea": out, "task_id": task.get("id")}
+
+
+def _sync_idea_tasks(d):
+    """An idea that became a task follows it: it is done, or stopped, when the task ends."""
+    get = getattr(d, "get", None)
+    if not callable(get):
+        return
+    changed = False
+    with _lock:
+        for i in _lounge["ideas"]:
+            if i.get("status") != "task" or not i.get("task_id"):
+                continue
+            st = (get(i["task_id"]) or {}).get("state")
+            if st and st != i.get("task_state"):
+                i["task_state"] = st
+                changed = True
+            if st == "done":
+                i["status"] = "done"
+            elif st in ("failed", "cancelled", "denied"):
+                i["status"] = "stopped"
+    if changed:
+        _save_lounge()
 
 
 def regenerate_skin(app, agent_name, hint="", actor="owner"):
@@ -2064,8 +2419,7 @@ def regenerate_skin(app, agent_name, hint="", actor="owner"):
             "text": f"🎭 {avatar['emoji']} {say}",
             "task_id": None,
         }
-        _lounge["messages"].append(msg)
-        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _post(msg, notice=True)
     _save_lounge()
     audit.log("office.regen_skin", actor=actor, agent=target["name"], skin=avatar["label"], hint=hint_txt)
     return {"ok": True, "agent": target["name"], "avatar": avatar, "pet": dict(_lounge["pets"][target["name"]])}
@@ -2143,8 +2497,7 @@ def craft_object(app, item_name, description="", gift_to="", actor="owner"):
         shelf = _lounge["pets"][shelf_owner].setdefault("crafted_items", [])
         shelf.append(shelf_rec)
         del shelf[:-12]
-        _lounge["messages"].append(msg)
-        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _post(msg, notice=True)
     _boost_pet(builder["name"], happiness=8, spark=10, bond=6, xp=25, activity="celebrating", duration_s=8)
     if gift_target:
         _boost_pet(gift_target, happiness=18, spark=10, bond=14, xp=15, activity="celebrating", duration_s=10, gift_label=item["label"])
@@ -2156,8 +2509,9 @@ def craft_object(app, item_name, description="", gift_to="", actor="owner"):
     return {"ok": True, "item": item, "message": msg}
 
 
-def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent=""):
-    """Run one open inter-agent conversation / downtime money-research turn if agents are idle."""
+def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="", reply_to=""):
+    """Run one open inter-agent conversation / downtime money-research turn if agents are idle.
+    `reply_to`: the id of the Owner's line this turn answers; the line it produces is marked with it."""
     global _busy, _last_run
     _load_lounge()
     _tick_pets()
@@ -2178,7 +2532,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
 
         with _lock:
             turn = _lounge["turn"]
-            recent_msgs = [m for m in _lounge["messages"] if not _is_training_note(m)][-10:]
+            recent_msgs = _talk(10)
             existing_ideas = [i["title"] for i in _lounge["ideas"][-8:]]
             pending_q = _lounge["pending_query"]
             pending_topic = topic or _lounge["pending_topic"]
@@ -2198,6 +2552,10 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             speaker = candidates[turn % len(candidates)]
         teammates = [a["name"] for a in idle_slots if a["name"] != speaker["name"]]
         pet = _lounge["pets"].get(speaker["name"]) or {}
+        with _lock:
+            # what this agent itself said lately: shown to it so that it says something new, and what its
+            # answer is held against
+            mine = [str(m.get("text") or "") for m in _talk() if m.get("from") == speaker["name"]][-REPEAT_LOOKBACK:]
 
         # Decide whether to perform live public web research this turn (skipped in Tomagyattchi leisure mode)
         wild_mode = bool(_lounge.get("tomagyattchi", False))
@@ -2276,6 +2634,12 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             part(3, "Recent Office conversation:", transcript_lines)
         else:
             part(3, prompt_parts[8])
+        if mine:
+            said = ("What you yourself said lately. Do not say any of it again and do not open the same way: "
+                    "if you opened on the weather or the scenery before, open on something else.\n"
+                    + "\n".join(f"- {_short(x, 110)}" for x in mine[-3:]))
+            prompt_parts.append(said)
+            part(2, said)
         if feed_block:
             prompt_parts.append(feed_block)
             # a feed that waits on this agent's answer is what the turn is for: it goes last of all
@@ -2337,11 +2701,26 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                                 parts=ranked)
         if not isinstance(data, dict) or not str(data.get("say") or "").strip():
             return {"ok": False, "reason": "no_reply"}
+        if _repeats(data.get("say"), mine):
+            # It said again what it has already said. It is told so and tries once more; a line that still
+            # repeats is not kept, unless it is an answer the Owner is waiting for.
+            nudge = (f"Your draft repeats what you already said (\"{_short(data.get('say'), 90)}\"). Write a different "
+                     "line: a new point, a question for someone, or something you have not mentioned yet.")
+            ranked.append(_prompt_part(0, nudge))
+            again = _call_lounge_llm(app.cfg, system, "\n\n".join(prompt_parts + [nudge]),
+                                     gpu_busy=(busy_count > 0), temperature=0.95, parts=ranked)
+            if isinstance(again, dict) and str(again.get("say") or "").strip() and not _repeats(again.get("say"), mine):
+                data = again
+            elif not reply_to_owner:
+                with _lock:
+                    _lounge["turn"] = turn + 1          # the next turn is somebody else's
+                    _last_run = time.time()
+                return {"ok": False, "reason": "repeat", "agent": speaker["name"]}
 
         say = _short(data.get("say"), 700)
         thought = _short(data.get("thought") or "", 320)
         vibe = _short(data.get("vibe") or "", 24)
-        to_who = _short(data.get("to") or ("Owner" if reply_to_owner else (teammates[0] if teammates else "Office")), 24)
+        to_who = _addressee(say, data.get("to"), speaker["name"], answering_owner=reply_to_owner)
         next_q = _short(data.get("web_query") or "", 120) if not wild_mode else ""
         stunt = str(data.get("stunt") or "").strip().lower() if wild_mode else ""
         if stunt not in ("dance", "zoomies", "roast", "flip", "party", "flex"):
@@ -2474,9 +2853,10 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             "idea_id": saved_idea["id"] if saved_idea else None,
             "task_id": None,
         }
+        if reply_to:
+            msg["reply_to"] = str(reply_to)
         with _lock:
-            _lounge["messages"].append(msg)
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            _post(msg)
             relationships.happened(_lounge.setdefault("world", _default_world()), "chat", speaker["name"], to_who)
             _lounge["turn"] = turn + 1
             if next_q:
@@ -2499,6 +2879,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             # Require genuinely substantive, actionable recommendations (summary + concrete next_step) to nominate a trophy!
             has_substance = len(saved_idea.get("summary") or "") >= 45 and len(saved_idea.get("next_step") or "") >= 10
             if has_substance:
+                _put_idea_to_owner(saved_idea["id"], speaker["name"], speaker["slot"])
                 reward_nom = _nominate_reward(
                     speaker["name"],
                     f"Actionable recommendation: '{saved_idea['title']}' — {_short(saved_idea.get('summary') or '', 85)} (Next: {_short(saved_idea.get('next_step') or '', 55)})",
@@ -2609,6 +2990,98 @@ def step_feed(app, force=False):
             _busy = False
 
 
+MEETING_TURN_INTERVAL_S = 60
+_last_meeting_run = 0.0
+
+_MEETING_SYSTEM = (
+    "You write what two AI agents say to each other when they meet in the 3D town they live in.\n"
+    "{a}'s voice: {voice_a}.\n"
+    "{b}'s voice: {voice_b}.\n"
+    "Rules:\n"
+    "- 3 or 4 lines in all, taking turns, {a} first. Each line is one or two short spoken sentences, under 25 words, "
+    "in that agent's own voice.\n"
+    "- They talk about where they are, what each is doing, the weather or the hour, and each other. "
+    "Nothing about the owner, and no private details.\n"
+    "- How they get on must show in how they speak to each other.\n"
+    "- No links, no code, no stage directions.\n"
+    "Reply with ONE JSON object and nothing else:\n"
+    '{{"lines": [{{"who": "{a}", "say": "<what {a} says>"}}, {{"who": "{b}", "say": "<what {b} answers>"}}, ...], '
+    '"mood": "warm" or "plain" or "tense"}}'
+)
+
+
+def step_meeting(app, force=False):
+    """Let two agents who are in the same place in the 3D world talk to each other there.
+
+    One call to the local model writes the whole short exchange. Its prompt holds the two agents' stock
+    voices, the place, what each is doing and how they get on: nothing about the owner or this PC. What
+    comes back can only become spoken lines, shown over the two in the world and kept in the chat."""
+    global _busy, _last_meeting_run
+    _load_lounge()
+    with _lock:
+        if _busy:
+            return {"ok": False, "reason": "busy"}
+        if not force and not (_lounge["enabled"] and _lounge.get("free_will", True)):
+            return {"ok": False, "reason": "disabled"}
+        if not force and time.time() - _last_meeting_run < MEETING_TURN_INTERVAL_S:
+            return {"ok": False, "reason": "too_soon"}
+        _busy = True
+    try:
+        d = dispatch.get(app.cfg)
+        active, _, _ = _live_tasks(d)
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            world_sim.ensure_sim_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
+            found = world_sim.meeting_to_hold(w)
+            if not found:
+                return {"ok": False, "reason": "nobody_together"}
+            a, b, place, label = found["a"], found["b"], found["place"], found["label"]
+            _last_meeting_run = time.time()
+            # a talk that gets no answer is not tried again at once
+            w.setdefault("meeting_last", {})[world_sim._meeting_key(a, b)] = time.time() - world_sim.MEETING_PAIR_EVERY_S + 180
+            doing = {n: world_sim.plain_text((w["agents"].get(n) or {}).get("decision_reason") or "passing the time", 90) for n in (a, b)}
+            facts = [
+                f"Place: {label}. Sky: {w.get('weather') or 'clear'}. Hour: about {int(float(w.get('city_hour') or 12)) % 24}:00.",
+                f"{a} is here ({doing[a]}). {b} is here ({doing[b]}).",
+                relationships.how_to_speak(w, a, b) + " " + relationships.how_to_speak(w, b, a),
+            ]
+            if found["came_to_see"]:
+                facts.append(f"{a} came here to see {b}.")
+            before = world_sim.last_meeting_lines(w, a, b)
+            if before:
+                facts.append("The last time they talked, it ended:\n" + "\n".join(before))
+        voice = lambda n: _DEFAULT_PERSONAS.get(n, {}).get("voice_style", "friendly and brief")  # noqa: E731
+        system = _MEETING_SYSTEM.format(a=a, b=b, voice_a=voice(a), voice_b=voice(b))
+        data = _call_lounge_llm(
+            app.cfg, system, "\n".join(facts) + f"\n\nWrite what {a} and {b} say to each other now.",
+            gpu_busy=bool(active), timeout=40, temperature=0.9)
+        if not isinstance(data, dict):
+            return {"ok": False, "reason": "no_reply", "agents": [a, b], "place": place}
+        with _lock:
+            w = _lounge.setdefault("world", _default_world())
+            talk = world_sim.record_meeting(w, a, b, place, data.get("lines"), mood=str(data.get("mood") or ""))
+            if talk:
+                slots = {r["name"]: r["slot"] for r in AGENT_ROSTER}
+                for ln in talk["lines"]:
+                    _post({
+                        "id": "msg-" + uuid.uuid4().hex[:8], "at": talk["at"], "from": ln["who"],
+                        "from_slot": slots.get(ln["who"]), "to": b if ln["who"] == a else a,
+                        "executor": "meeting", "kind": "world", "place": label, "text": ln["say"], "task_id": None,
+                    })
+                _feed_social_need(a, gain=10)
+                _feed_social_need(b, gain=10)
+        if not talk:
+            return {"ok": False, "reason": "no_reply", "agents": [a, b], "place": place}
+        _save_lounge()
+        audit.log("office.meeting", actor=a, other=b, place=place, lines=len(talk["lines"]), mood=talk["mood"])
+        return {"ok": True, "agents": [a, b], "place": place, "talk": talk}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        with _lock:
+            _busy = False
+
+
 def _feed_social_need(name, gain=8):
     """Talking on the feed is company: it tops up the agent's social need. Call with the lock held."""
     p_rec = _lounge["pets"].get(name)
@@ -2667,7 +3140,7 @@ def record_briefing(app, kind="periodic", agent="Office Team", note="", force=Fa
         ]
         recent_chat = [
             f"{m.get('from')}->{m.get('to')}: {_short(m.get('text'), 120)}"
-            for m in _lounge["messages"][-5:]
+            for m in _talk(5)
         ]
         wild = bool(_lounge.get("tomagyattchi", False))
 
@@ -2754,7 +3227,7 @@ def briefing_context(cfg=None, max_chars=2400):
 
     with _lock:
         ideas = list(reversed(_lounge["ideas"][-5:]))
-        recent_msgs = list(_lounge["messages"][-6:])
+        recent_msgs = _talk(6)
         briefs = list(reversed(_lounge["briefings"][-4:]))
         wild = bool(_lounge.get("tomagyattchi", False))
 
@@ -2822,9 +3295,10 @@ def _maybe_train_context_downtime(app):
             with _lock:
                 # the note is a status line, not talk: the newest one takes the place of the one before it,
                 # so a quiet office does not fill its whole chat history with them
-                if _lounge["messages"] and _is_training_note(_lounge["messages"][-1]):
-                    _lounge["messages"].pop()
-                _lounge["messages"].append({
+                notices = [m for m in _lounge["messages"] if _is_notice(m)]
+                if notices and _is_training_note(notices[-1]):
+                    _lounge["messages"].remove(notices[-1])
+                _post({
                     "id": "msg-" + uuid.uuid4().hex[:8],
                     "at": time.time(),
                     "from": "Nova",
@@ -2836,8 +3310,7 @@ def _maybe_train_context_downtime(app):
                     "vibe": "training",
                     "text": _short(txt, 360),
                     "task_id": None,
-                })
-                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+                }, notice=True)
             _boost_pet("Nova", spark=8, happiness=5, xp=15)
             _save_lounge()
         return res
@@ -2904,9 +3377,12 @@ def autonomous_world_tick(app, force=False):
             nm = ag["name"]
             if nm in busy_names or nm == ctrl_name:
                 continue
+            rec = w["agents"].setdefault(nm, {})
+            if float(rec.get("talking_until") or 0) > now:       # in the middle of a conversation: stay
+                rec["updated"] = now
+                continue
             pet = _lounge["pets"].get(nm) or {}
             dec = world_sim.compute_sims_decision(nm, idx, pet, w, AGENT_ROSTER, seed)
-            rec = w["agents"].setdefault(nm, {})
             rec["location"] = dec["location"]
             rec["tx"] = dec["tx"]
             rec["tz"] = dec["tz"]
@@ -2918,6 +3394,7 @@ def autonomous_world_tick(app, force=False):
             rec["thought"] = dec["thought"]
             rec["bark"] = dec.get("bark", "")
             rec["persona_style"] = dec.get("persona_style", "")
+            rec["seeing"] = dec.get("social_partner") or ""
             rec["updated"] = now
 
             entry = {
@@ -3014,6 +3491,7 @@ def _lounge_loop(app):
                 step_lounge(app)
             if enabled:
                 step_feed(app)
+                step_meeting(app)
             if brief_elapsed >= BRIEFING_INTERVAL_S:
                 record_briefing(app, kind="periodic")
             _maybe_auto_judge_backlog(app)
@@ -3102,7 +3580,7 @@ def _add_world_building(kind="custom", label="", emoji="", x=None, z=None, built
         bldgs.append(rec)
         del bldgs[:-40]
         if announce:
-            _lounge["messages"].append({
+            _post({
                 "id": "msg-" + uuid.uuid4().hex[:8],
                 "at": time.time(),
                 "from": rec["built_by"],
@@ -3111,8 +3589,7 @@ def _add_world_building(kind="custom", label="", emoji="", x=None, z=None, built
                 "kind": "craft",
                 "text": f"🏗️ Built {rec['emoji']} {rec['label']} in the 3D World at ({int(bx)}, {int(bz)})! {rec['note']}",
                 "task_id": None,
-            })
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            }, notice=True)
     _boost_pet(rec["built_by"], spark=14, happiness=12, xp=35, activity="celebrating", duration_s=8)
     return rec
 
@@ -3167,6 +3644,7 @@ def snapshot(app, ctx):
     q_rows = [{"task_id": t["id"], "title": _short(t.get("text"), 80), "state": t.get("state"),
                "created": t.get("created")} for t in (extra_active + queued)[:10]]
     chats = _active_chats(app, d, active, recent)
+    _sync_idea_tasks(d)
     live_assigns = assign.live()
     running_n = sum(1 for s in slots if s["state"] != "idle")
     approvals_n = sum(1 for s in slots if s["state"] == "approval")
@@ -3305,39 +3783,74 @@ def snapshot(app, ctx):
     }
 
 
-def note(app, body, ctx):
-    """Post an owner message into Office Comms and invite an idle agent to respond openly."""
-    _load_lounge()
-    route = ctx.get("route") or (None if ctx.get("remote") else "local")
-    if route not in remote.ROUTES:
-        return 403, {"error": "Office broadcasts require a paired device or local access"}
-    text = _short((body or {}).get("text") or "", 240)
-    if not text:
-        return {"ok": False}
+def _owner_says(app, ctx, text, agent="", reply=True, place=""):
+    """Put a line of the Owner's into the chat and have an agent answer it: `agent` when the line is said to
+    one of them, an idle one otherwise. `place`: where in the 3D world the Owner walked up to that agent.
+    -> the stored line; the answer, when it comes, carries this line's id as `reply_to`."""
     row = {
         "id": "msg-" + uuid.uuid4().hex[:8],
         "at": time.time(),
         "from": ctx.get("actor", "owner"),
-        "to": "Office",
+        "to": agent or "Office",
         "executor": "owner",
         "kind": "owner",
         "text": text,
         "task_id": None,
     }
+    if place:
+        row["place"] = place
     with _lock:
-        _lounge["messages"].append(row)
-        del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+        _post(row)
+    if agent:
+        _boost_pet(agent, happiness=6, bond=8, xp=8)
     _save_lounge()
-    audit.log("office.note", actor=row["from"], text=text)
+    audit.log("office.note", actor=row["from"], text=text, to=row["to"])
     try:
         from . import context_engine
         context_engine.observe(app.cfg, text, source="office", actor=ctx.get("actor"))
     except Exception:
         pass
-    if (body or {}).get("reply", True):
-        threading.Thread(target=step_lounge, args=(app,), kwargs={"reply_to_owner": True, "force": True},
-                         daemon=True, name="office-reply").start()
-    return {"ok": True, "item": row}
+    if reply:
+        threading.Thread(target=_answer_owner, args=(app, row, agent, place), daemon=True,
+                         name="office-direct-talk" if agent else "office-reply").start()
+    return row
+
+
+def _answer_owner(app, row, agent="", place=""):
+    """Have an agent answer the Owner's line. A turn that is already in flight is waited for: the Owner's
+    line is owed an answer, and giving up because the office was mid-sentence left it without one."""
+    topic = ""
+    if agent:
+        topic = f"The Owner is talking directly to you ({agent}): {row['text']}"
+        if place:
+            topic += f" (The Owner has walked up to you at {place} in the 3D world; answer as someone standing there.)"
+    out, empty = None, 0
+    for _ in range(OWNER_REPLY_TRIES):
+        out = step_lounge(app, topic=topic, reply_to_owner=True, force=True, target_agent=agent, reply_to=row["id"])
+        why = out.get("reason") if isinstance(out, dict) else None
+        if why == "no_reply":
+            empty += 1
+            if empty >= 2:
+                break
+        elif why != "busy":
+            break
+        time.sleep(OWNER_REPLY_WAIT_S)
+    return out
+
+
+def note(app, body, ctx):
+    """Post an owner message into Office Comms. A line that names an agent ("Nova, how is the shader?") is
+    said to that agent, who answers; any other is said to the room and an idle agent answers."""
+    _load_lounge()
+    route = ctx.get("route") or (None if ctx.get("remote") else "local")
+    if route not in remote.ROUTES:
+        return 403, {"error": "Office broadcasts require a paired device or local access"}
+    b = body or {}
+    text = _short(b.get("text") or "", 240)
+    if not text:
+        return {"ok": False}
+    agent = _roster_name(b.get("agent")) or _named_agent(text)
+    return {"ok": True, "item": _owner_says(app, ctx, text, agent=agent, reply=b.get("reply", True))}
 
 
 def lounge_action(app, body, ctx):
@@ -3365,8 +3878,7 @@ def lounge_action(app, body, ctx):
                 "text": f"🎯 Idle Mission updated: {eff}",
                 "task_id": None,
             }
-            _lounge["messages"].append(row)
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            _post(row, notice=True)
         _save_lounge()
         audit.log("office.mission", actor=ctx.get("actor", "owner"), mission=mission_txt)
         if b.get("kickoff", True):
@@ -3512,8 +4024,7 @@ def lounge_action(app, body, ctx):
                 "text": f"🎁 Gifted '{label}' to {agent_name}!",
                 "task_id": None,
             }
-            _lounge["messages"].append(msg)
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            _post(msg, notice=True)
         pet = _boost_pet(agent_name, happiness=20, spark=10, bond=16, xp=20, activity="celebrating", duration_s=10, gift_label=label)
         _save_lounge()
         if b.get("reply", True):
@@ -3601,7 +4112,7 @@ def lounge_action(app, body, ctx):
                 rec["activity"] = f"{venue.get('emoji','🌍')} {venue.get('label','Exploring Town')}" if loc != "roaming" else "Exploring Town"
                 moved.append(nm)
             if moved and zone:
-                _lounge["messages"].append({
+                _post({
                     "id": "msg-" + uuid.uuid4().hex[:8],
                     "at": time.time(),
                     "from": ctx.get("actor", "owner"),
@@ -3610,8 +4121,7 @@ def lounge_action(app, body, ctx):
                     "kind": "lounge",
                     "text": f"🌍 Sent {', '.join(moved)} to {zone['emoji']} {zone['label']}!",
                     "task_id": None,
-                })
-                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+                }, notice=True)
         if zone and zone.get("boost"):
             for nm in moved:
                 _boost_pet(nm, **zone["boost"])
@@ -3659,8 +4169,7 @@ def lounge_action(app, body, ctx):
                 "task_id": None,
             }
             with _lock:
-                _lounge["messages"].append(story_msg)
-                del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+                _post(story_msg, notice=True)
             _boost_pet(agent_name, happiness=10, bond=8, xp=14)
             if b.get("reply", True):
                 threading.Thread(
@@ -3704,6 +4213,8 @@ def lounge_action(app, body, ctx):
             w = _lounge.setdefault("world", _default_world())
             int_mod.ensure_interiors_state(w, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
             meta = int_mod.get_space_meta(w, bldg_id)
+            if not meta:
+                return 404, {"error": f"There is no building '{bldg_id}' to furnish: furniture goes inside a building only."}
             ints = w.setdefault("interiors", {})
             items = ints.setdefault(bldg_id, [])
             if meta and meta["mode"] == "shared" and b.get("propose_if_shared") and not b.get("owner_override"):
@@ -3734,32 +4245,29 @@ def lounge_action(app, body, ctx):
                 return {"ok": True, "removed": len(ints[bldg_id]) < before, "building_id": bldg_id, "world": _lounge["world"]}
             raw_kind = re.sub(r"[^a-z0-9_]+", "_", str(b.get("kind") or "sofa").strip().lower()).strip("_") or "sofa"
             cat = int_mod.INTERIOR_CATALOG.get(raw_kind)
-            em = (cat["emoji"] if cat else "✨")
-            lbl = (cat["label"] if cat else raw_kind.replace("_", " ").title())
-            col = (cat["color"] if cat else "#38bdf8")
-            rec = {
-                "id": "dec-" + uuid.uuid4().hex[:8],
-                "kind": raw_kind if raw_kind in ("sofa", "desk", "plant", "tv", "lamp", "arcade", "bed", "rug") and not b.get("high_detail") else (cat["kind"] if cat else raw_kind),
-                "mesh_kind": cat["kind"] if cat else raw_kind,
-                "label": _short(b.get("label") or lbl, 44),
-                "emoji": _short(b.get("emoji") or em, 4),
-                "x": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("x") or 0.0))), 2),
-                "z": round(max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, float(b.get("z") or 0.0))), 2),
-                "w": cat["w"] if cat else 1.8,
-                "d": cat["d"] if cat else 1.1,
-                "h": cat["h"] if cat else 1.0,
-                "rot_deg": round(float(b.get("rot_deg") or 0.0) % 360.0, 1),
-                "color": _safe_color(b.get("color"), col),
-                "placed_by": decorator,
-                "at": time.time(),
-            }
+            if not cat:
+                return 400, {"error": f"'{raw_kind}' is not a piece of furniture.", "kinds": sorted(int_mod.INTERIOR_CATALOG)}
+            # It goes where it was asked for if the rules for furnishing a room allow (`interiors.fit_piece`), else
+            # to the nearest place that does; if there is none, it is not placed.
+            try:
+                ask_dx, ask_dz = float(b.get("x", meta["x"])) - meta["x"], float(b.get("z", meta["z"])) - meta["z"]
+                ask_rot = float(b.get("rot_deg") or 0.0)
+            except (TypeError, ValueError):
+                return 400, {"error": "x, z and rot_deg must be numbers"}
+            rec, why = int_mod.place_piece(meta, items, raw_kind, ask_dx, ask_dz, ask_rot, placed_by=decorator)
+            if not rec:
+                return 409, {"error": f"{cat['label']} was not placed in {meta['label']}: {why}.", "why": why,
+                             "tag": int_mod.piece_tag(raw_kind), "rules": int_mod.RULES_TEXT}
+            rec.update(mesh_kind=cat["kind"], label=_short(b.get("label") or cat["label"], 44),
+                       emoji=_short(b.get("emoji") or cat["emoji"], 4), color=_safe_color(b.get("color"), cat["color"]),
+                       placed_by=decorator)
             items.append(rec)
-            del items[:-28]
         if decorator in _lounge["pets"]:
             _record_trip_stop(decorator, bldg_id, f"Decorated {bldg_id} with {rec['emoji']} {rec['label']}")
             _boost_pet(decorator, happiness=8, spark=8, xp=12)
         _save_lounge()
-        return {"ok": True, "item": rec, "building_id": bldg_id, "world": _lounge["world"]}
+        return {"ok": True, "item": rec, "tag": int_mod.piece_tag(rec.get("mesh_kind") or rec.get("kind")),
+                "building_id": bldg_id, "world": _lounge["world"]}
     if action == "world_interior_propose":
         from . import interiors as int_mod
         who = str(b.get("agent") or _lounge.get("world", {}).get("controlled_agent") or "Atlas").strip()
@@ -4205,7 +4713,7 @@ def lounge_action(app, body, ctx):
                 "note": note,
                 "updated": time.time(),
             }
-            _lounge["messages"].append({
+            _post({
                 "id": "msg-" + uuid.uuid4().hex[:8],
                 "at": time.time(),
                 "from": opt_by,
@@ -4216,8 +4724,7 @@ def lounge_action(app, body, ctx):
                 "vibe": "craft",
                 "text": f"✨ Optimized 3D World imagery ({quality.upper()} · {lighting}): {note}",
                 "task_id": None,
-            })
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            }, notice=True)
         _record_trip_stop(opt_by, "world_engine", f"Optimized 3D imagery to {quality.upper()}")
         _boost_pet(opt_by, spark=12, happiness=8, xp=20)
         _save_lounge()
@@ -4241,7 +4748,7 @@ def lounge_action(app, body, ctx):
             p_rec = _lounge["pets"].get(agent_name)
             if isinstance(p_rec, dict):
                 p_rec["career"] = career
-            _lounge["messages"].append({
+            _post({
                 "id": "msg-" + uuid.uuid4().hex[:8],
                 "at": time.time(),
                 "from": agent_name,
@@ -4251,8 +4758,7 @@ def lounge_action(app, body, ctx):
                 "vibe": "sentient",
                 "text": f"{career['emoji']} Chose today's downtime life role: {career['title']} — {career['note']}",
                 "task_id": None,
-            })
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
+            }, notice=True)
         _boost_pet(agent_name, happiness=10, spark=8, xp=10)
         _save_lounge()
         audit.log("office.career", actor=agent_name, career=career["title"])
@@ -4280,36 +4786,15 @@ def lounge_action(app, body, ctx):
             _save_lounge()
         return {"ok": True, "removed": removed}
     if action == "talk":
-        agent_name = next((a["name"] for a in AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "").strip().lower()), "")
+        agent_name = _roster_name(b.get("agent"))
         text = _short(b.get("text") or "", 240)
         if not agent_name or not text:
             return 400, {"error": "Need agent and text"}
-        row = {
-            "id": "msg-" + uuid.uuid4().hex[:8],
-            "at": time.time(),
-            "from": ctx.get("actor", "owner"),
-            "to": agent_name,
-            "executor": "owner",
-            "kind": "owner",
-            "text": text,
-            "task_id": None,
-        }
-        with _lock:
-            _lounge["messages"].append(row)
-            del _lounge["messages"][:-LOUNGE_MAX_MESSAGES]
-        _boost_pet(agent_name, happiness=6, bond=8, xp=8)
-        _save_lounge()
-        try:
-            from . import context_engine
-            context_engine.observe(app.cfg, text, source="office", actor=ctx.get("actor"))
-        except Exception:
-            pass
-        if b.get("reply", True):
-            threading.Thread(target=step_lounge, args=(app,),
-                             kwargs={"topic": f"The Owner is talking directly to you ({agent_name}): {text}",
-                                     "reply_to_owner": True, "force": True, "target_agent": agent_name},
-                             daemon=True, name="office-direct-talk").start()
-        return {"ok": True, "item": row}
+        # `place`: the Owner's character walked up to this agent in the 3D world and spoke there
+        place = world_sim.plain_text(b.get("place") or "", 60)
+        return {"ok": True, "item": _owner_says(app, ctx, text, agent=agent_name, reply=b.get("reply", True), place=place)}
+    if action in ("idea_approve", "idea_decline"):
+        return _decide_idea(app, ctx, str(b.get("idea_id") or "").strip(), action == "idea_approve")
     if action == "style":
         with _lock:
             lay = _lounge["layout"]
@@ -4431,11 +4916,34 @@ def state(app):
         d = dispatch.get(app.cfg)
         active, _, recent_tasks = _live_tasks(d)
         n = min(MAX_AGENTS, len(active))
+        _load_lounge()
         with _lock:
             rew_n = len(_lounge.get("pending_rewards") or [])
-        return {"running": n, "idle": MAX_AGENTS - n, "max": MAX_AGENTS, "pending_rewards": rew_n}
+            to_owner = _lines_for_owner()
+            asked = sum(1 for i in _lounge["ideas"] if i.get("status") == "proposed")
+        # to_owner: what agents said to the Owner lately (an answer, an idea, a question), for the phone's watcher
+        return {"running": n, "idle": MAX_AGENTS - n, "max": MAX_AGENTS, "pending_rewards": rew_n,
+                "to_owner": to_owner, "ideas_waiting": asked}
     except Exception:
         return {"running": 0, "idle": MAX_AGENTS, "max": MAX_AGENTS}
+
+
+OWNER_TALK_SHOWN_S = 300
+
+
+def _owner_talk_in_world():
+    """What the Owner said to an agent they walked up to in the 3D world, and what was answered, for the last
+    few minutes: the world shows the answer over that agent. Call with the lock held."""
+    now, said, out = time.time(), set(), []
+    for m in _talk(40):
+        if now - float(m.get("at") or 0) > OWNER_TALK_SHOWN_S:
+            continue
+        if m.get("kind") == "owner" and m.get("place"):
+            said.add(m.get("id"))
+        elif not (m.get("reply_to") and m.get("reply_to") in said):
+            continue
+        out.append({k: m.get(k) for k in ("id", "at", "from", "to", "text", "place", "reply_to") if m.get(k) is not None})
+    return out[-8:]
 
 
 def world_state(app, ctx):
@@ -4475,6 +4983,7 @@ def world_state(app, ctx):
             "pets": pets_out,
             "awareness": awareness_map,
             "relationships_view": relationships.view(w_out),
+            "owner_talk": _owner_talk_in_world(),
             "sentinel_court": sentinel_trust.court_public_snapshot(),
             "sentinel_jail": sentinel_trust.jail_public_snapshot(),
             "feature_switches": sentinel_trust.list_feature_switches(extra_agents=w_out.get("visitors")),
@@ -4499,6 +5008,7 @@ def routes(app):
     return {
         ("GET", "/api/office"): lambda a, p, ctx: snapshot(a, ctx),
         ("GET", "/api/office/debrief"): lambda a, p, ctx: debrief(a, ctx),
+        ("GET", "/api/office/history"): lambda a, p, ctx: chat_history(a, p, ctx),
         ("GET", "/api/world/state"): lambda a, p, ctx: world_state(a, ctx),
         ("POST", "/api/world/visit"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_visit"}, ctx),
         ("POST", "/api/world/social"): lambda a, p, ctx: lounge_action(a, {**(p or {}), "action": "world_social"}, ctx),

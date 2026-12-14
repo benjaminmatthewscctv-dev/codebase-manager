@@ -97,7 +97,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val stored = PairStore.load(this)
         if (stored == null) {
-            startActivity(Intent(this, PairActivity::class.java))
+            // Not paired yet. Text shared to the app (the pairing link from the PC) goes on to the pairing
+            // screen, which fills its field with it; it is that screen which tells the user to share the link.
+            // A pairing screen that is already open (with a link in its field) is brought forward as it is;
+            // a second one on top of it would be empty.
+            startActivity(PairActivity.intentFor(this, intent).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
             finish()
             return
         }
@@ -210,6 +214,18 @@ class MainActivity : Activity() {
             }
             box.addView(laneSpinner)
         }
+        // To the whole Office, or to one agent by name: that agent then answers.
+        val agents = arrayOf("Atlas", "Nova", "Koda", "Vega")
+        var agentSpinner: android.widget.Spinner? = null
+        if (!isDispatcher) {
+            agentSpinner = android.widget.Spinner(this).apply {
+                adapter = android.widget.ArrayAdapter(
+                    this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                    arrayOf(getString(R.string.office_chat_everyone)) + agents,
+                )
+            }
+            box.addView(agentSpinner)
+        }
         val input = EditText(this).apply {
             hint = if (isDispatcher) getString(R.string.assist_hint) else getString(R.string.assist_hint_office)
             setSingleLine(false)
@@ -223,19 +239,23 @@ class MainActivity : Activity() {
                 val txt = input.text?.toString()?.trim().orEmpty()
                 if (txt.isEmpty()) return@setPositiveButton
                 val pickedLane = laneSpinner?.selectedItemPosition?.let { laneValues.getOrNull(it) } ?: "auto"
+                val pickedAgent = agentSpinner?.selectedItemPosition?.let { agents.getOrNull(it - 1) }
                 val app = applicationContext
                 io.execute {
                     val reply = if (isDispatcher) {
                         val payload = JSONObject().put("text", txt).put("source", "text")
                         if (pickedLane != "auto") payload.put("lane", pickedLane)
                         Link.post(app, pairing, "/api/dispatch", payload)
+                    } else if (pickedAgent != null) {
+                        Link.post(app, pairing, "/api/office/lounge",
+                            JSONObject().put("action", "talk").put("agent", pickedAgent).put("text", txt))
                     } else {
                         Link.post(app, pairing, "/api/office/note", JSONObject().put("text", txt))
                     }
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
                         if (reply.code in 200..299) {
-                            toast(if (isDispatcher) "Sent to Dispatch ($pickedLane)" else "Sent to Agent Office")
+                            toast(if (isDispatcher) "Sent to Dispatch ($pickedLane)" else "Sent to ${pickedAgent ?: "Agent Office"}")
                             navigate(if (isDispatcher) HASH_DISPATCH else HASH_OFFICE)
                             DispatchOfficeWidget.refreshAll(this)
                         } else {

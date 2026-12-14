@@ -7,7 +7,39 @@ network or a website when the PC offers those, choosing between them by itself.
 
 Package `com.cyberdeck.dispatch`. Kotlin, one module, no Java or Kotlin libraries (Android framework and Kotlin
 stdlib only; JUnit and org.json for the unit tests). Since 1.7 it carries one native library, the model engine
-behind the Offline screen (llama.cpp). Current version: **1.9** (versionCode 10).
+behind the Offline screen (llama.cpp). Current version: **4.1** (versionCode 26). The sections below describe
+4.1 and then the versions up to 1.9; what 2.0 to 4.0 added is in the commit history.
+
+## Version 4.1: hearing back from the agents
+
+What changed on 12 December 2026, on the phone and on the PC (`cbm/office.py`, "The agents' chat as the Owner
+hears it" in `tests/test_office_chat.py`).
+
+- **The assistant's Office mode shows the reply.** Holding the home button and speaking to the Office posted the
+  line and then said only "sent". It now waits for the agent's answer (up to about 70 seconds) and shows it. The
+  PC marks the answer with the id of the line it answers (`reply_to`), so the phone shows the answer to this
+  line and not whatever was said last (`OfficeChat.reply`).
+- **An alert when an agent speaks to you.** The watcher already asks the PC for its state every few seconds; that
+  state now lists what agents said to the Owner (`office.to_owner`): an answer to one of your lines, an idea put
+  to you, and now and then a question. Each new one is a notification on its own channel ("Agents talking to
+  you", off-able in Android's settings), at most three at a time, and none while the app is open. The first look
+  after an update records what is there and alerts for nothing.
+- **Speak to one agent.** The widget's quick chat has a picker (Everyone, Atlas, Nova, Koda, Vega) for Office
+  chat. From anywhere else, starting the line with a name ("Nova, how is the shader?") does the same on the PC.
+- **A pairing link shared to a fresh install is kept.** Sharing the link to the app before it was paired opened
+  the pairing screen with the field empty. The link is now carried through (`PairActivity.intentFor`), and an
+  error left from an earlier attempt is cleared when a new link is pasted or shared. Shared text now arrives at
+  a screen of its own that shows nothing and passes it on (`ShareActivity`): when it arrived at the main screen,
+  Android took a second share for the launch it already had and delivered nothing, so a new link shared after
+  the first had expired never reached the field. Opening the app from its icon brings an open pairing screen
+  forward as it is.
+- **The build recipe runs again.** A call that needs Android 10 was made without a version check
+  (`DispatchAssistSession.kt`), which lint reports as an error and which stopped `lintDebug`.
+
+Tested: 187 unit tests (12 new: `OfficeChatTest`, `PairShareTest`), lint with 0 errors. On the emulator
+(API 36, unpaired): 4.1 installs over 4.0; a link shared to a fresh install fills the field; a second link
+shared while "Can't reach the PC" shows replaces the first and clears the error; the icon keeps the field. The
+paired parts (the assistant's reply, the alert, the agent picker) were not run on a device.
 
 ## Version 1.9: the desktop by fingerprint, and programs an agent asks for
 

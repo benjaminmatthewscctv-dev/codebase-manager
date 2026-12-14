@@ -878,7 +878,9 @@ def state(app):
 
 def routes(app):
     return {
-        ("GET", "/api/context"): lambda a, p, ctx: view(a, p, ctx),
+        # /api/context itself is the search module's (context for a query); without a query it hands over to
+        # view() here, which is how a page or an app written before this address existed still asks
+        ("GET", "/api/context/profile"): lambda a, p, ctx: view(a, p, ctx),
         ("POST", "/api/context/user"): lambda a, p, ctx: manage_user(a, p, ctx),
         ("POST", "/api/context/teach"): lambda a, p, ctx: teach(a, p, ctx),
         ("POST", "/api/context/forget"): lambda a, p, ctx: forget(a, p, ctx),

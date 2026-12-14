@@ -804,6 +804,11 @@ def routes(app):
     def ctxt(app, p, ctx):
         q = (p.get("q") or "").strip()
         if not q:
+            # no query: the caller wants the owner's personal context (who is active, what has been taught),
+            # which the context engine keeps at /api/context/profile
+            eng = app.ext.get("context_engine")
+            if eng:
+                return eng.view(app, p, ctx)
             return 400, {"error": "q is required"}
         return context(q, p.get("project") or None, _int(p.get("budget"), 24000))
 

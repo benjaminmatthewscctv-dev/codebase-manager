@@ -1424,10 +1424,15 @@ function afterPoll() {
 
 function loadModules() {
   const names = (S.ws && S.ws.modules) || [];
+  // Most modules are server-side only. The PC says which have a script or a stylesheet; one that does not say
+  // (an older manager) is asked for both, as before.
+  const files = S.ws && S.ws.module_files;
+  const has = (n, kind) => !files || (files[n] || []).includes(kind);
   return Promise.all(names.map((n) => new Promise((done) => {
-    if (!document.querySelector(`link[href="/${n}.css"]`)) {
+    if (has(n, 'css') && !document.querySelector(`link[href="/${n}.css"]`)) {
       document.head.append(h('link', { rel: 'stylesheet', href: `/${n}.css` }));
     }
+    if (!has(n, 'js')) { done(); return; }
     const tag = h('script', { src: `/${n}.js` });
     tag.onload = done; tag.onerror = done;
     document.body.append(tag);

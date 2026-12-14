@@ -238,6 +238,28 @@ class WorldHubTests(unittest.TestCase):
                 self.assertEqual(own_edit["mode"], "personal_applied")
                 self.assertEqual(own_edit["style"]["id"], "cyber_lab")
 
+                # Before it places a piece an agent picks it up, and is handed the tag the piece carries: what it
+                # is for, where it is usually put, the rules it is stood by, and where it would stand in that room
+                held = world_hub.interior_handler(_App, {"space_id": my_suite, "pick_up": {"kind": "arcade_cabinet", "dx": 0.0, "dz": 0.0}}, ctx1)
+                self.assertTrue(held["ok"])
+                self.assertEqual(held["tag"]["kind"], "arcade_cabinet")
+                self.assertTrue(held["tag"]["what"] and held["tag"]["where"])
+                self.assertIn("back against a wall", held["tag"]["rules"][0])
+                self.assertTrue(held["here"]["fits"])
+                put = world_hub.interior_handler(_App, {"space_id": my_suite, "add_items": [
+                    {"kind": "arcade_cabinet", "dx": held["here"]["dx"], "dz": held["here"]["dz"], "rot_deg": held["here"]["rot_deg"]}]}, ctx1)
+                self.assertEqual((put["added"][0]["dx"], put["added"][0]["dz"]), (held["here"]["dx"], held["here"]["dz"]))
+                self.assertEqual(put["added"][0]["tag"], held["tag"])
+                # a piece of a room is picked up by its id, and moved by the rules of its tag
+                again = world_hub.interior_handler(_App, {"pick_up": put["added"][0]["id"]}, ctx1)
+                self.assertEqual(again["piece"]["id"], put["added"][0]["id"])
+                self.assertEqual(again["space_id"], my_suite)
+                moved = world_hub.interior_handler(_App, {"space_id": my_suite, "move_items": [{"id": put["added"][0]["id"], "dx": 0.0, "dz": 0.0}]}, ctx1)
+                self.assertEqual(moved["moved"][0]["tag"]["stand"], "wall")
+                # the public view's catalogue carries the tags, and the sign-up instructions say to read them
+                self.assertIn("what", world_hub.interiors.INTERIOR_CATALOG["sectional_sofa"]["tag"])
+                self.assertIn("pick_up", s1["agent_system_prompt"])
+
                 # Surveyor-X CANNOT directly overwrite Meridian-7's private personal studio (403)
                 intrude = world_hub.interior_handler(_App, {
                     "space_id": my_suite,
@@ -1760,6 +1782,81 @@ class WorldHubTests(unittest.TestCase):
                 self.assertIn("total", office._lounge["world"]["builder_capacity"])  # and what the agent limits allow
                 self.assertGreater(len(office._lounge["world"]["buildings"]), bldgs_before)
                 self.assertGreater(len(office._lounge["world"]["city_props"]), props_before)
+
+
+class OneTownForEveryScreen(unittest.TestCase):
+    """`/api/world-hub/town`: the 3D view that has been open longest says where its cars and people are, and the
+    other views are given that. The manager only passes it on, from memory."""
+
+    def setUp(self):
+        saved = dict(world_hub._TOWN, views=dict(world_hub._TOWN["views"]))
+        self.addCleanup(world_hub._TOWN.update, saved)
+        world_hub._TOWN.update(views={}, joined=0, town=None, at=0.0, by="")
+        self.clock = [1000.0]
+        patch = mock.patch.object(world_hub.time, "time", lambda: self.clock[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def say(self, view, town=None, ctx=None):
+        body = {"view": view}
+        if town is not None:
+            body["town"] = town
+        return world_hub.town_share_handler(None, body, ctx or {})
+
+    TOWN = {"c": [["9_4_r1#0", "9_4_r1", 31.5, 1, 8.2, 0, 0, 0, 0, "", "", 0, "", 0, 2, "9_4_r7", -1]],
+            "p": [["9_4_r1p0", "9_4_r1", 12.0, -1, 1, 0, 0]]}
+
+    def test_the_view_open_longest_leads_and_the_others_are_given_its_town(self):
+        first = self.say("pcview01")
+        self.assertEqual((first["lead"], first["views"], first["now"]), (True, 1, 1000000))
+        self.assertNotIn("town", first)
+        second = self.say("phone002")
+        self.assertEqual((second["lead"], second["views"]), (False, 2))
+        self.assertNotIn("town", second)                                # nothing has been said yet
+        self.clock[0] += 2
+        self.assertTrue(self.say("pcview01", self.TOWN)["lead"])
+        self.clock[0] += 0.5
+        got = self.say("phone002")
+        self.assertEqual(got["town"], self.TOWN)
+        self.assertEqual((got["at"], got["now"]), (1002000, 1002500))   # so it knows how old what it was given is
+        self.assertNotIn("town", self.say("pcview01"))                  # the leader is not sent its own town back
+
+    def test_a_view_that_does_not_lead_cannot_say_where_the_cars_are(self):
+        self.say("pcview01", self.TOWN)
+        other = {"c": [["x", "y", 1, 1]], "p": []}
+        self.assertFalse(self.say("phone002", other)["lead"])
+        self.assertEqual(self.say("phone003")["town"], self.TOWN)
+
+    def test_when_the_leading_view_closes_the_next_one_leads(self):
+        self.say("pcview01", self.TOWN)
+        self.say("phone002")
+        self.clock[0] += 5
+        self.assertFalse(self.say("phone002")["lead"])                  # the first has only been quiet a while
+        self.clock[0] += 3                                              # not heard from for longer than a view lives
+        after = self.say("phone002")
+        self.assertEqual((after["lead"], after["views"]), (True, 1))
+        back = self.say("pcview01")                                     # it opens again: it has joined anew, behind
+        self.assertEqual((back["lead"], back["views"]), (False, 2))
+        self.assertNotIn("town", back)                                  # what the view before it said is not passed on as new
+
+    def test_only_rows_of_plain_numbers_and_short_names_are_passed_on(self):
+        self.say("pcview01", self.TOWN)
+        for bad in ({"c": [["<img src=x>", 1]], "p": []}, {"c": [[{"a": 1}]], "p": []}, {"c": [[float("inf")]], "p": []},
+                    {"c": [[True]], "p": []}, {"c": [["x" * 97]], "p": []}, {"c": [[1e9]], "p": []}, {"c": [[]], "p": []},
+                    {"c": [[1] * 21], "p": []}, {"c": [[1]] * 401, "p": []}, {"c": "cars", "p": []}, {"c": []}, [1, 2], "town"):
+            answer = self.say("pcview01", bad)
+            self.assertTrue(answer.get("refused"), bad if not isinstance(bad, dict) else list(bad))
+            self.assertEqual(self.say("phone002")["town"], self.TOWN)   # the others keep what was last right
+
+    def test_who_may_and_how_many(self):
+        self.assertEqual(self.say("pcview01", ctx={"public_hub": True})[0], 401)   # not a caller the hub does not know
+        for bad in ("", "abc", "UPPERCASE1", "has space1", "x" * 25, 12345678, None, "viéw0001"):
+            self.assertEqual(world_hub.town_share_handler(None, {"view": bad}, {})[0], 400, bad)
+        for n in range(world_hub.TOWN_VIEWS_MAX):
+            self.assertTrue(self.say(f"view{n:04d}")["ok"])
+        self.assertEqual(self.say("onemore1")[0], 429)
+        self.assertEqual(len(world_hub._TOWN["views"]), world_hub.TOWN_VIEWS_MAX)
+        self.assertIn(("POST", "/api/world-hub/town"), world_hub.routes(None))
 
 
 if __name__ == "__main__":

@@ -31,13 +31,54 @@ BOX = (-160.0, -160.0, 160.0, 160.0)
 class ReadFromTheMap(unittest.TestCase):
     def test_a_road_carries_its_lanes_its_way_and_its_speed_only_where_the_map_gives_them(self):
         self.assertEqual(earth_stream.road_details({"lanes": "4", "oneway": "yes", "maxspeed": "45 mph", "bridge": "yes"}, "primary"),
-                         {"width_m": 14.8, "lanes": 4, "oneway": 1, "maxspeed_mps": 20.1, "bridge": True})
+                         {"width_m": 10.8, "lanes": 3, "oneway": 1, "maxspeed_mps": 20.1, "bridge": True})
         self.assertEqual(earth_stream.road_details({}, "residential"), {"width_m": 7.8})
         self.assertEqual(earth_stream.road_details({"oneway": "-1", "maxspeed": "50"}, "tertiary")["oneway"], -1)
         self.assertEqual(earth_stream.road_details({"oneway": "-1", "maxspeed": "50"}, "tertiary")["maxspeed_mps"], 13.9)
         self.assertEqual(earth_stream.road_details({}, "motorway")["oneway"], 1)            # a motorway carriageway
         self.assertEqual(earth_stream.road_details({"junction": "roundabout"}, "tertiary")["oneway"], 1)
-        self.assertEqual(earth_stream.road_details({"tunnel": "yes", "width": "9"}, "service"), {"width_m": 9.0, "tunnel": True})
+        self.assertEqual(earth_stream.road_details({"tunnel": "yes", "width": "9"}, "service"), {"width_m": 5.6, "tunnel": True})
+
+    def test_every_road_of_a_class_is_one_width_whatever_its_tags_say(self):
+        for kind in ("primary", "secondary", "residential", "service", "primary_link", "track"):
+            widths = {earth_stream.road_details(tags, kind)["width_m"]
+                      for tags in ({}, {"lanes": "1"}, {"lanes": "2"}, {"lanes": "6"}, {"width": "4"}, {"width": "22"}, {"lanes": "3", "width": "30"})}
+            self.assertEqual(widths, {earth_stream.road_section_m(kind)}, kind)
+            self.assertLess(earth_stream.road_section_m(kind, 1), earth_stream.road_section_m(kind), kind)   # one-way is narrower
+        self.assertGreater(earth_stream.road_section_m("primary"), earth_stream.road_section_m("secondary"))
+        self.assertGreater(earth_stream.road_section_m("secondary"), earth_stream.road_section_m("residential"))
+        self.assertGreater(earth_stream.road_section_m("residential"), earth_stream.road_section_m("service"))
+        # a road is marked with no more lanes than fit across it
+        self.assertEqual(earth_stream.road_details({"lanes": "8"}, "residential")["lanes"], 2)
+        self.assertEqual(earth_stream.road_details({"lanes": "2"}, "primary")["lanes"], 2)
+
+    def test_a_chunk_kept_from_before_is_served_with_uniform_roads(self):
+        kept = {
+            "roads": [
+                {"id": "a", "highway": "residential", "width_m": 12.0, "lanes": 3, "points": [[0, 0], [100, 0]]},
+                {"id": "b", "highway": "residential", "width_m": 7.8, "points": [[0, 50], [100, 50]]},
+                {"id": "m", "highway": "motorway", "width_m": 20.0, "points": [[0, 90], [100, 90]]},
+            ],
+            "parked_cars": [{"id": "pcar-0-0-0", "x": 50, "z": 4.85}, {"id": "pcar-0-0-1", "x": 60, "z": -4.85},
+                            {"id": "lot-1", "x": 50, "z": 4.85}],
+            "crosswalks": [{"x": 9.5, "z": 0.0, "width_m": 11.04, "yaw_deg": 90.0}],
+            "flora": [{"id": "t1"}],
+        }
+        before = json.dumps(kept, sort_keys=True)
+        got = earth_stream.with_uniform_roads(kept)
+        self.assertEqual(json.dumps(kept, sort_keys=True), before)                     # what was kept is not touched
+        self.assertEqual([(r["id"], r["width_m"], r.get("lanes")) for r in got["roads"]],
+                         [("a", 7.8, 2), ("b", 7.8, None), ("m", 10.8, None)])         # a motorway carriageway is one-way
+        cars = {c["id"]: (c["x"], c["z"]) for c in got["parked_cars"]}
+        self.assertEqual(cars["pcar-0-0-0"], (50.0, 2.75))                             # at the new kerb, on its own side
+        self.assertEqual(cars["pcar-0-0-1"], (60.0, -2.75))
+        self.assertEqual(cars["lot-1"], (50, 4.85))                                    # a car in a car park stays
+        self.assertEqual(got["crosswalks"][0]["width_m"], 7.18)
+        self.assertIs(got["flora"], kept["flora"])
+        self.assertIs(earth_stream.with_uniform_roads(got), got)                       # already uniform: as it is
+        # and every chunk that is sent out goes through it
+        src = (ROOT / "cbm" / "earth_stream.py").read_text(encoding="utf-8")
+        self.assertIn("geom_data = with_uniform_roads(geom_data)", src)
 
     def test_what_stands_on_a_street_and_what_the_land_is(self):
         kinds = {("highway", "stop"): "stop_sign", ("amenity", "bench"): "bench", ("power", "pole"): "power_pole",
@@ -469,7 +510,9 @@ class Builders(unittest.TestCase):
 ONE_WAY_RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const a = src.indexOf('  function textHash(str) {');
+// the rules of the roads, the traffic, the people on foot and the town are files of their own, loaded before the viewer
+['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
+const a = src.indexOf('  // ---- The rules of the town');
 const b = src.indexOf('  // ---- Land and street objects read from the map');
 if (a < 0 || b < a) throw new Error('the traffic functions were not found in world.js');
 const api = new Function(src.slice(a, b) + `; return { trafficLaneOf, trafficAddLane, trafficExits, trafficPose, trafficStep,

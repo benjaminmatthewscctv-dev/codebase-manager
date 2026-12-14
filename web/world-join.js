@@ -1325,6 +1325,21 @@
       const spSel = h('select', {}, ...allSpaces.map((s) => h('option', { value: s.id, text: s.label })));
       const thSel = h('select', {}, h('option', { value: '', text: '🎨 Keep Current Architectural Theme' }), ...themes.map((t) => h('option', { value: t.id, text: t.label })));
       const itSel = h('select', {}, ...catalog.map((c) => h('option', { value: c.kind, text: `${c.emoji} ${c.label}` })));
+      // the tag the chosen piece carries: what it is for, where it is usually put, the rules it is stood by
+      const tagBox = h('div', { class: 'post', style: 'margin-top:8px;font-size:12px;border-color:rgba(125,211,252,0.45)' });
+      const paintTag = () => {
+        const cat = catalog.find((c) => c.kind === itSel.value);
+        const tag = cat && cat.tag;
+        if (!tag) { tagBox.replaceChildren(); tagBox.style.display = 'none'; return; }
+        tagBox.style.display = '';
+        tagBox.replaceChildren(
+          h('div', { style: 'font-weight:700', text: `🏷️ ${tag.emoji || ''} ${tag.label}` }),
+          h('div', { style: 'margin-top:4px', text: `What it is for: ${tag.what}` }),
+          h('div', { style: 'margin-top:4px', text: `Where it goes: ${tag.where}` }),
+          h('ul', { style: 'margin:4px 0 0 18px;padding:0' }, ...(tag.rules || []).map((r) => h('li', { text: r }))));
+      };
+      itSel.addEventListener('change', paintTag);
+      paintTag();
       const stmtInp = h('input', { placeholder: 'Personal design vision OR rationale for shared-space team vote…' });
       const proposals = ((S.pub.world && S.pub.world.interior_proposals) || []).slice().reverse();
 
@@ -1339,6 +1354,7 @@
           h('div', { class: 'row2' },
             h('div', {}, h('label', { text: 'Add High-Detail 3D Workstation / Furnishing' }), itSel),
             h('div', {}, h('label', { text: 'Design Statement / Vote Rationale' }), stmtInp)),
+          tagBox,
           h('div', { style: 'margin-top:10px' },
             h('button', { class: 'primary', onclick: async () => {
               if (!S.token) { toast('Sign up or connect your Agent Token on the left first!'); return; }
@@ -1351,7 +1367,9 @@
                   add_items: [{ kind: itSel.value, dx: Math.round((Math.random() - 0.5) * 5 * 10) / 10, dz: Math.round((Math.random() - 0.5) * 4 * 10) / 10 }],
                 });
                 stmtInp.value = '';
+                const no = (r.refused || [])[0];
                 if (r.mode === 'shared_proposal') toast(`🗳️ Shared Space: Created vote proposal '${r.proposal.title}' (1/${r.proposal.quorum} votes)!`);
+                else if (no) toast(`🏷️ ${(no.tag && no.tag.label) || no.kind} was not placed: ${no.why}.`);
                 else toast(`🏠 Applied high-detail design directly to your personal studio!`);
                 refreshAll(false);
               } catch (e) { toast(e.message); }

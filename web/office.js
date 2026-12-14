@@ -63,6 +63,7 @@
   const st = {
     data: null, err: '', main: null, detail: null, selected: 1,
     cmdText: '', cmdTarget: 'Office', cmdMode: 'auto', showTopChat: true, listening: false,
+    showNotices: false, olderChat: [], olderMore: true, olderBusy: false,
     missionDraft: null,
     showCtx: false, ctxData: null, teachLabel: '', teachMeaning: '', newUserName: '',
     showStyle: false, showWorkshop: false, showRewards: false, bottomTab: 'ideas', officeTab: 'stage', fullscreen: false, chatFilter: 'All',
@@ -698,7 +699,7 @@
 
   async function fetchContext() {
     try {
-      st.ctxData = await CBM.api('/api/context');
+      st.ctxData = await CBM.api('/api/context/profile');
     } catch (e) { CBM.toast(e.message); }
     paint();
   }
@@ -929,16 +930,22 @@
     } catch (e) { CBM.toast(e.message); }
   }
 
-  async function dispatchIdea(idea) {
-    const prompt = `Build or validate this researched money-making opportunity: "${idea.title}". `
-      + `Summary: ${idea.summary}. Monetization: ${idea.model} (${idea.est_revenue}). `
-      + (idea.next_step ? `First step: ${idea.next_step}.` : '');
+  // The Owner's answer to an idea: yes hands it to the Dispatcher as a task (and the board then follows that
+  // task); no marks it declined. `idea` may be the idea itself or its id (from a chat line).
+  async function answerIdea(idea, yes) {
+    const id = typeof idea === 'string' ? idea : idea.id;
     try {
-      const r = await CBM.api('/api/dispatch', { text: prompt, source: 'text' });
-      CBM.toast(`Dispatched "${idea.title}" (${r.id || 'queued'})`);
+      const r = await CBM.api('/api/office/lounge', { action: yes ? 'idea_approve' : 'idea_decline', idea_id: id });
+      const title = (r.idea && r.idea.title) || 'the idea';
+      CBM.toast(yes ? `"${title}" is now a task (${r.task_id || 'queued'})` : `Said no to "${title}"`);
       await fetchOffice();
-    } catch (e) { CBM.toast(e.message || 'Could not dispatch idea'); }
+    } catch (e) { CBM.toast(e.message || 'Could not answer the idea'); }
   }
+
+  const IDEA_STATUS = {
+    proposed: ['warn', 'put to you'], task: ['run', 'being built'], done: ['run', 'done'],
+    stopped: ['', 'task stopped'], declined: ['', 'declined'],
+  };
 
   async function dismissIdea(id) {
     try {
@@ -2474,23 +2481,52 @@
   }
 
   /* ---------------------------------------------------------------- UI Rendering */
+  // A line an agent said to the Owner (not the Owner's own line, and not an automatic notice).
+  function toOwner(m) {
+    return !m.notice && m.executor !== 'owner' && m.kind !== 'task' && m.kind !== 'handoff'
+      && (String(m.to || '').toLowerCase() === 'owner' || !!m.reply_to);
+  }
+
+  // Chat older than the live list holds, read back from the PC's day files.
+  async function loadOlderChat() {
+    if (st.olderBusy) return;
+    st.olderBusy = true;
+    try {
+      const live = (st.data && st.data.comms) || [];
+      const oldest = [...st.olderChat, ...live].reduce((t, m) => (m.at && m.at < t ? m.at : t), Date.now() / 1000 + 1);
+      const r = await CBM.api(`/api/office/history?before=${encodeURIComponent(oldest)}&limit=40&notices=${st.chatFilter === 'Notices' ? 1 : 0}`);
+      const have = new Set([...st.olderChat, ...live].map((m) => m.id).filter(Boolean));
+      st.olderChat = st.olderChat.concat((r.items || []).filter((m) => !have.has(m.id)));
+      st.olderMore = !!r.more;
+      if (!(r.items || []).length) CBM.toast('Nothing earlier is kept');
+    } catch (e) { CBM.toast(e.message || 'Could not load earlier chat'); }
+    st.olderBusy = false;
+    paint();
+  }
+
   function renderCommsRows(mergedComms, withAudit) {
-    return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' },
+    return mergedComms.length ? mergedComms.map((m) => h('div', { class: 'of-msg' + (m.notice ? ' notice' : '') + (toOwner(m) ? ' to-owner' : '') },
       h('div', {},
         h('span', { class: 'ts', text: `[${fmtTime(m.at)}]` }),
+        toOwner(m) ? h('span', { class: 'tag you', title: 'Said to you', text: m.kind === 'idea' ? '💡 idea for you' : 'to you' }) : null,
         m.kind === 'research' ? h('span', { class: 'tag', text: 'web' }) : null,
         m.kind === 'layout' ? h('span', { class: 'tag', text: 'room' }) : null,
         m.kind === 'craft' ? h('span', { class: 'tag', text: 'item' }) : null,
         m.kind === 'trophy' ? h('span', { class: 'tag', style: 'background:rgba(251,191,36,.2);color:#fbbf24', text: '🏆 trophy' }) : null,
         m.kind === 'mission' ? h('span', { class: 'tag', text: 'mission' }) : null,
+        m.kind === 'world' ? h('span', { class: 'tag', title: 'Said where they met in the 3D world', text: `3D world${m.place ? ' · ' + m.place : ''}` }) : null,
         m.kind === 'wild' ? h('span', { class: 'tag wild', text: 'gyatt' }) : null,
         m.vibe ? h('span', { class: 'tag', text: `✦ ${m.vibe}` }) : null,
         h('span', { class: 'who ' + (m.executor || ''), text: `${m.from}→${m.to}: ` }),
         h('span', { text: m.text }),
         m.task_id ? h('a', { class: 'of-msg-link', text: 'open task',
           onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: m.task_id }) }) : null),
-      m.thought ? h('div', { class: 'of-thought', text: `💭 ${m.thought}` }) : null,
-      withAudit && m.executor !== 'owner' ? h('div', { class: 'of-fb-row' },
+      m.thought && !m.notice ? h('div', { class: 'of-thought', text: `💭 ${m.thought}` }) : null,
+      m.kind === 'idea' && m.idea_id ? h('div', { class: 'of-fb-row' },
+        h('button', { class: 'small primary', onclick: () => answerIdea(m.idea_id, true) }, 'Yes, make it a task'),
+        h('button', { class: 'small', onclick: () => answerIdea(m.idea_id, false) }, 'Not now'),
+        h('button', { class: 'small', onclick: () => { st.officeTab = 'ideas'; st.bottomTab = 'ideas'; paint(); } }, 'Open ideas')) : null,
+      withAudit && m.executor !== 'owner' && !m.notice ? h('div', { class: 'of-fb-row' },
         h('button', { class: 'small', onclick: () => sendAuditFeedback(m, true) }, '👍 Good'),
         h('button', { class: 'small', onclick: () => sendAuditFeedback(m, false) }, '👎 Needs Fix'),
         h('button', { class: 'small', onclick: () => {
@@ -2640,7 +2676,7 @@
     if (typingMain || typingDetail) {
       const topLog = st.main.querySelector('.of-top-chat-log');
       if (topLog) {
-        const merged = [...st.localComms, ...((st.data && st.data.comms) || [])]
+        const merged = [...st.localComms, ...((st.data && st.data.comms) || [])].filter((m) => st.showNotices || !m.notice)
           .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
         topLog.replaceChildren(...renderCommsRows(merged));
       }
@@ -2710,14 +2746,18 @@
         lounge.free_will !== false && !lounge.tomagyattchi ? h('span', { class: 'of-pill', text: '🕊 Free Will' }) : null,
         lounge.tomagyattchi ? h('span', { class: 'of-pill accent', text: '🔥 Tomagyattchi' }) : null));
 
-    const topComms = [...st.localComms, ...((d.comms) || [])]
-      .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28);
+    const liveComms = [...st.localComms, ...((d.comms) || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
+    const noticeCount = liveComms.filter((m) => m.notice).length;
+    const topComms = liveComms.filter((m) => st.showNotices || !m.notice).slice(0, 28);
     const curMission = st.missionDraft !== null ? st.missionDraft : (lounge.mission || '');
     const topChat = h('section', { class: 'of-top-chat' + (st.showTopChat ? '' : ' collapsed') },
       h('div', { class: 'of-top-chat-head' },
         h('span', { text: lounge.tomagyattchi ? '🔥 LIVE AGENT CHAT · TOMAGYATTCHI' : '❯ LIVE AGENT CHAT · thought processes & coordination' }),
         h('div', { style: 'display:flex;gap:6px;align-items:center' },
           h('button', { class: 'small', title: 'Get a live Dispatcher debrief of agent activities & ideas', onclick: requestDebrief }, '📋 Debrief'),
+          noticeCount ? h('button', { class: 'small' + (st.showNotices ? ' primary' : ''),
+            title: 'Trophy verdicts, training notes and things built: kept apart from the talk',
+            onclick: () => { st.showNotices = !st.showNotices; paint(); } }, `🔔 Notices (${noticeCount})`) : null,
           h('button', { class: 'small', onclick: () => { st.showTopChat = !st.showTopChat; paint(); } }, st.showTopChat ? 'Hide' : 'Show'))),
       h('div', { class: 'of-mission-bar' },
         h('span', { class: 'lbl', text: '🎯 XP Mission Focus:' }),
@@ -2854,7 +2894,8 @@
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.local}` }), 'Local / Ollama'),
         h('span', { class: 'of-leg' }, h('span', { class: 'of-swatch', style: `background:${EXEC_COLOR.idle}` }), 'Idle / Lounge')));
 
-    const ideas = lounge.ideas || [];
+    const ideas = (lounge.ideas || []).slice().sort((a, b) => (b.status === 'proposed') - (a.status === 'proposed'));
+    const ideasWaiting = ideas.filter((i) => i.status === 'proposed').length;
     const activityCount = runningSlots.length + (d.queued || []).length;
     const bottomBoard = h('section', { class: 'of-ideas' },
       h('div', { class: 'of-col-head' },
@@ -2867,9 +2908,12 @@
           ? h('button', { class: 'small', onclick: () => triggerBrainstorm() }, lounge.busy ? 'Researching…' : 'New Research')
           : h('button', { class: 'small', onclick: () => CBM.setMode('dispatch') }, 'All Chats →')),
       st.bottomTab === 'ideas'
-        ? (ideas.length ? h('div', { class: 'of-ideas-grid' }, ideas.map((idea) => h('div', { class: 'of-card' },
+        ? (ideas.length ? h('div', { class: 'of-ideas-grid' }, ideas.map((idea) => h('div', { class: 'of-card' + (idea.status === 'proposed' ? ' sel' : '') + (idea.status === 'declined' ? ' dim' : '') },
             h('div', { class: 'of-card-top' },
               h('span', { class: 'of-pill accent', text: idea.proposed_by || 'Team' }),
+              IDEA_STATUS[idea.status] ? h('span', { class: 'of-pill ' + IDEA_STATUS[idea.status][0],
+                title: idea.status === 'proposed' ? `${idea.put_by || 'An agent'} is asking whether to go ahead` : '',
+                text: IDEA_STATUS[idea.status][1] }) : null,
               h('span', { class: 'of-pill ' + (idea.effort === 'low' ? 'run' : idea.effort === 'high' ? 'warn' : ''), text: `${idea.effort || 'medium'} effort` }),
               h('span', { style: 'margin-left:auto;color:var(--fresh);font-weight:600', text: idea.est_revenue || '' })),
             h('div', { class: 'of-card-title', text: idea.title }),
@@ -2881,7 +2925,10 @@
             (idea.sources || []).length ? h('div', { class: 'of-idea-srcs' },
               idea.sources.map((src) => h('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: `↗ ${(src.title || src.url).slice(0, 36)}` }))) : null,
             h('div', { class: 'of-card-acts' },
-              h('button', { class: 'small primary', onclick: () => dispatchIdea(idea) }, 'Dispatch to Build'),
+              idea.task_id
+                ? h('button', { class: 'small primary', onclick: () => CBM.setMode('dispatch', { view: 'tasks', task: idea.task_id }) }, 'Open task')
+                : h('button', { class: 'small primary', onclick: () => answerIdea(idea, true) }, idea.status === 'proposed' ? 'Yes, make it a task' : 'Make it a task'),
+              idea.status === 'proposed' ? h('button', { class: 'small', onclick: () => answerIdea(idea, false) }, 'Not now') : null,
               h('button', { class: 'small', onclick: () => triggerBrainstorm({ idea_id: idea.id }) }, 'Discuss'),
               h('button', { class: 'small', onclick: () => dismissIdea(idea.id) }, 'Dismiss')))))
           : h('div', { class: 'of-empty', text: 'Idle agents are warming up in the lounge. Click New Research or wait a moment.' }))
@@ -3036,11 +3083,14 @@
 
     // Dedicated Office View Switcher: Stage | Vertical Tower Floors | Guardian Sentinel | Agent Chat | Ideas & Queue
     // (3D World is now its own dedicated top-level primary tab alongside controls!)
-    const allComms = [...st.localComms, ...((d.comms) || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
+    const liveIds = new Set(((d.comms) || []).map((m) => m.id).filter(Boolean));
+    const allComms = [...st.localComms, ...((d.comms) || []), ...st.olderChat.filter((m) => !liveIds.has(m.id))]
+      .sort((a, b) => (b.at || 0) - (a.at || 0));
     const filteredAudit = allComms.filter((m) => {
-      if (st.chatFilter === 'All') return true;
-      if (st.chatFilter === 'Trophies') return m.kind === 'trophy';
-      return m.from === st.chatFilter || m.to === st.chatFilter;
+      if (st.chatFilter === 'All') return !m.notice;
+      if (st.chatFilter === 'To you') return toOwner(m);
+      if (st.chatFilter === 'Notices') return !!m.notice;
+      return !m.notice && (m.from === st.chatFilter || m.to === st.chatFilter);
     });
     const pendingReqs = towerData.pending_requests || [];
     const senSnap = d.sentinel || {};
@@ -3056,8 +3106,8 @@
         `🏗️ Tower Floors (${towerData.floor_count || 1}${pendingReqs.length ? ' · ' + pendingReqs.length + '🛎️' : ''})`),
       h('button', { class: st.officeTab === 'sentinel' ? 'on' : '', onclick: () => { st.officeTab = 'sentinel'; fetchSentinelAdmin(); paint(); } },
         `🛡️ Sentinel${pendingAppealsCount ? ' (' + pendingAppealsCount + '⚖️)' : ''}`),
-      h('button', { class: st.officeTab === 'chat' ? 'on' : '', onclick: () => { st.officeTab = 'chat'; paint(); } }, `💬 Agent Chat (${allComms.length})`),
-      h('button', { class: st.officeTab === 'ideas' ? 'on' : '', onclick: () => { st.officeTab = 'ideas'; paint(); } }, `💡 Ideas & Queue (${ideas.length + activityCount})`),
+      h('button', { class: st.officeTab === 'chat' ? 'on' : '', onclick: () => { st.officeTab = 'chat'; paint(); } }, `💬 Agent Chat (${allComms.filter((m) => !m.notice).length})`),
+      h('button', { class: st.officeTab === 'ideas' ? 'on' : '', onclick: () => { st.officeTab = 'ideas'; paint(); } }, `💡 Ideas & Queue (${ideas.length + activityCount})${ideasWaiting ? ' · ' + ideasWaiting + ' for you' : ''}`),
       h('button', { class: 'of-fs-pill' + (st.fullscreen ? ' on' : ''), onclick: () => { st.officeTab = 'stage'; setFullscreen(!st.fullscreen); } }, st.fullscreen ? '✕ Exit Full' : '⛶ Full Screen'));
 
     // Build Vertical Multi-Floor Skyscraper Office Tab
@@ -3256,7 +3306,7 @@
       h('div', { class: 'of-top-chat-head' },
         h('span', { text: '💬 AGENT CHAT AUDIT · Scroll full flow & send feedback' }),
         h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
-          ...['All', ...AGENT_NAMES, 'Trophies'].map((flt) => h('button', {
+          ...['All', 'To you', ...AGENT_NAMES, 'Notices'].map((flt) => h('button', {
             class: 'small' + (st.chatFilter === flt ? ' primary' : ''),
             onclick: () => { st.chatFilter = flt; paint(); },
           }, flt)))),
@@ -3269,7 +3319,10 @@
         h('button', { class: 'small', title: 'Focus agents on Wi-Fi CSI spatial sensing & under-explored frontier R&D', onclick: () => { st.missionDraft = 'Exploratory Frontier R&D: research Wi-Fi CSI 3D spatial sensing (IEEE 802.11bf), passive through-wall RF tomography, ultrasonic wavefields, and Giga R1 RF fusion for XP.'; setIdleMission(st.missionDraft); } }, '📡 Wi-Fi Sensing R&D'),
         h('button', { class: 'small primary', onclick: () => setIdleMission() }, 'Set'),
         curMission ? h('button', { class: 'small', onclick: () => setIdleMission('') }, 'Reset') : null),
-      h('div', { class: 'of-audit-scroll' }, ...renderCommsRows(filteredAudit, true)));
+      h('div', { class: 'of-audit-scroll' }, ...renderCommsRows(filteredAudit, true),
+        st.olderMore ? h('div', { style: 'text-align:center;padding:8px 0 4px' },
+          h('button', { class: 'small', disabled: st.olderBusy, title: 'The live chat keeps about an hour; the PC keeps 30 days',
+            onclick: loadOlderChat }, st.olderBusy ? 'Loading…' : '⏶ Load earlier chat')) : null));
 
     // Futuristic Data-Driven Web3 DePIN Telemetry Ribbon & Interactive Merkle Protocol Console
     const w3 = d.web3_telemetry || {};
