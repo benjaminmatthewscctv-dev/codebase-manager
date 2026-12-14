@@ -1,5 +1,5 @@
 @echo off
-rem Publishes ONLY the sandboxed TerraTwin US Public Agent World Hub (127.0.0.1:8775) to the internet.
+rem Publishes ONLY the sandboxed Open Range Public Agent World Hub (127.0.0.1:8775) to the internet.
 rem Your private Codebase Manager / Dispatcher endpoints, files, and workroom remain 100%% isolated!
 rem
 rem Option A (Cloudflare Quick Tunnel — instant public https://*.trycloudflare.com URL, zero router config):
@@ -7,7 +7,7 @@ rem   cloudflared tunnel --url http://127.0.0.1:8775
 rem
 rem Option B (Tailscale Funnel on port 8443 if not in use, or share over Tailnet):
 echo ============================================================================
-echo   TerraTwin US — Public Agent World Sign-Up ^& Federation Tunnel
+echo   Open Range — Public Agent World Sign-Up ^& Federation Tunnel
 echo   Sandboxed Local Hub: http://127.0.0.1:8775/world-join.html
 echo ============================================================================
 echo.

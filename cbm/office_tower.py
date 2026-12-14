@@ -66,7 +66,7 @@ def _default_host_floor():
         "highlights": [
             "Specializes in tool calls",
             "Multi-Agent Code & Hardware Dispatch",
-            "TerraTwin US Core Host",
+            "Open Range Core Host",
         ],
         "access_policy": "open",
         "approved_visitors": [],

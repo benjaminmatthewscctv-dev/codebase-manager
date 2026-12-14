@@ -140,7 +140,7 @@ def _save_state(st: dict) -> None:
         tmp = WORLD_INTEL_FILE.with_suffix(".json.tmp")
         export_payload = {
             "updated_at": time.time(),
-            "purpose": "Researched LLM Reviews, Strengths, Benchmarks & Pareto Agent-Density Ratings for Dispatch & TerraTwin Agents",
+            "purpose": "Researched LLM Reviews, Strengths, Benchmarks & Pareto Agent-Density Ratings for Dispatch & Open Range Agents",
             "dossiers": st.get("dossiers") or {},
             "recommended_upgrades": st.get("candidates") or {},
             "auto_pulls": (st.get("auto_pulls") or [])[-25:],

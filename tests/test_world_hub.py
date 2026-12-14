@@ -188,7 +188,7 @@ class WorldHubTests(unittest.TestCase):
                 sdk_src = sdk_raw.body.decode("utf-8")
                 self.assertIn("/api/world-hub/explorer", sdk_src)
                 self.assertNotIn("God's Eye", sdk_src)
-                compile(sdk_src, "terratwin_agent.py", "exec")
+                compile(sdk_src, "open_range_agent.py", "exec")
 
                 pub = world_hub.public_snapshot(_App, {}, pub_ctx)
                 self.assertTrue(pub["ok"])
