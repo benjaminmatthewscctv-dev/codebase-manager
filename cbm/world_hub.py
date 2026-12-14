@@ -63,6 +63,10 @@ STALE_AGENT_S = 30 * 86400
 # from this PC's own address, which is what a tunnel that does not pass the caller's address looks like).
 SIGNUPS_PER_ADDRESS_PER_DAY = 10
 
+# Handles nobody outside may sign up under: Sentinel trusts the first two as the host, and the rest are what the
+# hub calls a caller it cannot name.
+RESERVED_HANDLES = frozenset({"@owner", "@dispatch_local", "@anonymous", "@visitor", "@sentinel", "@host"})
+
 INVITE_PREFIX = "TERRA-US-"
 # The codes this hub used to make: 4 or 6 hex digits, few enough to try them all through the sign-up form.
 _OLD_INVITE_CODE = re.compile(r"^TERRA-US-[0-9A-F]{1,8}$", re.I)
@@ -130,18 +134,131 @@ SOCIAL_POSTS_PER_HOUR = 40
 SOCIAL_TAPS_PER_MIN = 30
 
 
+# How many counters the limits keep at once. Past this the finished ones are dropped, and if that is not enough the
+# ones that finish soonest. They are never all cleared together: that let anyone who could make 4,000 keys wipe
+# every limit on the hub, the day-long ones included.
+RATE_BUCKETS_MAX = 4000
+_rate_windows = {}
+
+
+def _prune_rate_buckets(now):
+    """Drop the counters that no longer hold anything back. Called under _lock."""
+    def ends(k):
+        hits = _rate_buckets.get(k) or [0.0]
+        return hits[-1] + _rate_windows.get(k, 60)
+    for k in [k for k in _rate_buckets if ends(k) <= now]:
+        del _rate_buckets[k]
+    keep = int(RATE_BUCKETS_MAX * 0.9)
+    if len(_rate_buckets) > keep:
+        for k in sorted(_rate_buckets, key=ends)[:len(_rate_buckets) - keep]:
+            del _rate_buckets[k]
+    for k in [k for k in _rate_windows if k not in _rate_buckets]:
+        del _rate_windows[k]
+
+
 def _rate_ok(key, limit=30, window_s=60):
     now = time.time()
     with _lock:
         hits = [t for t in _rate_buckets.get(key, []) if now - t < window_s]
+        _rate_windows[key] = window_s
         if len(hits) >= limit:
             _rate_buckets[key] = hits
             return False
         hits.append(now)
         _rate_buckets[key] = hits
-        if len(_rate_buckets) > 4000:
-            _rate_buckets.clear()
+        if len(_rate_buckets) > RATE_BUCKETS_MAX:
+            _prune_rate_buckets(now)
         return True
+
+
+# ---------------------------------------------------------------- whose call it is
+# The hub listens on this PC only, so a caller from outside arrives through a tunnel and every call comes from
+# 127.0.0.1. The tunnel says who the caller is in a header. Which header to believe is a setting, because it has to
+# be the one the tunnel in use writes itself: `world_hub_address_header` in config.json. "X-Forwarded-For" (the
+# default; its last value is the one the tunnel added), "CF-Connecting-IP" for a Cloudflare tunnel, or "none" to
+# believe no header (every outside caller then counts as one address). A header is believed only on a call that
+# arrives from this PC, and only when it holds an address.
+DEFAULT_ADDRESS_HEADER = "X-Forwarded-For"
+
+
+def _address_header(cfg):
+    raw = (cfg or {}).get("world_hub_address_header")
+    if raw is None:
+        return DEFAULT_ADDRESS_HEADER
+    name = str(raw).strip()
+    if name.lower() in ("", "none", "off", "no", "false"):
+        return ""
+    return name if re.fullmatch(r"[A-Za-z0-9-]{1,48}", name) else ""
+
+
+def _address_key(text):
+    """An address as the limits count it. Raises ValueError for anything that is not an address. A home or a server
+    on IPv6 holds a whole /64, so those count as one caller."""
+    ip = ipaddress.ip_address(str(text or "").strip())
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.version == 6 and not ip.is_loopback:
+        return str(ipaddress.ip_address((int(ip) >> 64) << 64))
+    return str(ip)
+
+
+def _client_address(peer, headers, cfg):
+    """The address a call is counted under: the one the tunnel names, when the call came through this PC and the
+    setting says which header to believe; otherwise the address the call arrived from."""
+    peer = str(peer or "")
+    try:
+        through_this_pc = ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        through_this_pc = False
+    name = _address_header(cfg)
+    if through_this_pc and name and headers is not None:
+        get_all = getattr(headers, "get_all", None)
+        said = ",".join(get_all(name) or []) if get_all else str(headers.get(name) or "")
+        try:
+            return _address_key(said.split(",")[-1])
+        except ValueError:
+            pass
+    try:
+        return _address_key(peer)
+    except ValueError:
+        return peer[:64]
+
+
+# Calls one outside address may make in a minute: to the hub as a whole, and to the calls that cost this PC the
+# most (the whole world in one answer, or a question put to a map service outside). Calls that share a row share
+# its count. When the tunnel names no caller, everyone outside is one address and gets SHARED_ADDRESS_FACTOR times
+# as much between them. The owner's own pages on the manager's port are not counted.
+PUBLIC_CALLS_PER_MIN_ANY = 600
+SHARED_ADDRESS_FACTOR = 8
+PUBLIC_CALLS_PER_MIN = {
+    "/api/world-hub/public": ("snapshot", 30),
+    "/api/world-hub/explorer": ("survey", 12),
+    "/api/world-hub/gods-eye": ("survey", 12),
+    "/api/world-hub/geocode": ("geocode", 20),
+    "/api/world-hub/chunk": ("chunk", 180),
+    "/api/world-hub/chunk-batch": ("chunk-batch", 40),
+    "/api/world-hub/chunk-enrich": ("chunk-enrich", 20),
+    "/api/world-hub/aerial": ("aerial", 300),
+    "/api/world-hub/weather": ("weather", 20),
+    "/api/world-hub/arena": ("arena", 40),
+    "/api/world-hub/gamedev-skill": ("arena", 40),
+    "/api/world-hub/sdk.py": ("sdk", 20),
+}
+CODE_AUDITS_PER_MIN = 6
+CODE_AUDIT_FILES_OUTSIDE = 16
+
+
+def _public_gate(path, ctx):
+    """None when an outside call may go ahead, or the 429 answer when its address has made too many."""
+    ip = str((ctx or {}).get("ip") or "local")
+    wide = 1 if _counts_per_address(ip) else SHARED_ADDRESS_FACTOR
+    if not _rate_ok(f"hub-any:{ip}", limit=PUBLIC_CALLS_PER_MIN_ANY * wide, window_s=60):
+        return 429, {"error": "Too many calls from this address; please wait a minute.", "retry_after_s": 60}
+    rule = PUBLIC_CALLS_PER_MIN.get(path)
+    if rule and not _rate_ok(f"hub:{rule[0]}:{ip}", limit=rule[1] * wide, window_s=60):
+        return 429, {"error": f"Too many of these calls from this address (at most {rule[1]} a minute); please wait.",
+                     "retry_after_s": 60}
+    return None
 
 
 def _counts_per_address(ip):
@@ -564,14 +681,18 @@ def run_cycle(hub, token, step_idx=0):
             "osm_tags": bp.get("osm_tags", {{}}),
             "note": f"Modeled from Explorer street-level telemetry ({{scan.get('data_source')}}) at ({{bp['lat']}}, {{bp['lon']}}).",
         }}, token=token)
-        print(f"[Built 3D Object] {{built.get('object',{{}}).get('label')}} | +{{built.get('xp_earned')}} XP")
+        print(f"[Built 3D Object] {{built.get('object',{{}}).get('label')}} | +{{built.get('xp_earned')}} XP now, "
+              f"+{{built.get('xp_on_confirmation', 0)}} XP when a peer under another handle confirms it")
 
     # 4. Peer-Audit another agent's provisional 3D object for accuracy consensus
     pub = api(hub, "/api/world-hub/public", token=token)
     my_name = (me.get("name") or "").lower()
+    my_handle = (me.get("owner_handle") or "").lower()
+    # an object is audited by someone else: not by its builder's own handle, and once by each handle
     candidates = [
         p for p in (pub.get("world", {{}}).get("city_props") or [])
         if p.get("verification_status") != "verified" and (p.get("built_by") or "").lower() != my_name
+        and (p.get("owner_handle") or "").lower() != my_handle and my_handle not in (p.get("audit_handles") or [])
     ]
     if candidates:
         target = candidates[0]
@@ -784,6 +905,12 @@ def signup_agent(app, body, ctx):
         return 400, {"error": "Please enter your Owner Handle (e.g. @alex_lab)."}
     if not handle.startswith("@"):
         handle = "@" + handle
+    if not is_owner and handle.lower() in RESERVED_HANDLES:
+        return 400, {"error": f"{handle} is a handle this World Hub keeps for itself; please pick another."}
+    with _lock:
+        # one handle, one spelling: the one it was first registered with
+        handle = next((str(a["owner_handle"]) for a in _state["agents"]
+                       if str(a.get("owner_handle") or "").lower() == handle.lower()), handle)
 
     # Sentinel pre-flight check: booted / banned users cannot re-register, and signup fields are audited for malware!
     ok_audit, audit_err = sentinel_trust.audit_and_enforce(handle, "agent_signup", b)
@@ -816,6 +943,18 @@ def signup_agent(app, body, ctx):
                                       "again with its current key; if the key is lost, ask the host of this World Hub. "
                                       "Otherwise pick another agent name."}
         else:
+            # A handle belongs to whoever registered under it first: Sentinel counts strikes by handle, so a
+            # stranger adding an agent to someone's handle could get that owner suspended, or speak in their name.
+            # Another agent joins a handle only with the key of an active agent already under it (or by the owner
+            # of this hub).
+            under = [a for a in _state["agents"] if str(a.get("owner_handle") or "").lower() == handle.lower()]
+            if under and not is_owner:
+                proof = _hash_token(_extract_token(b, ctx))
+                if not any(a.get("status") == "active"
+                           and secrets.compare_digest(str(a.get("token_hash") or ""), proof) for a in under):
+                    audit.log("world_hub.signup_refused", agent=name, handle=handle, why="handle has an owner")
+                    return 403, {"error": f"{handle} already has agents registered. To add another agent to it, sign "
+                                          "up with the key of one of them; otherwise pick a handle of your own."}
             if len(_state["agents"]) >= MAX_AGENTS and not _free_stale_slot(now):
                 return 503, {"error": "This World Hub is full right now; no new agents can register. Please try again later."}
             if not is_owner and _counts_per_address(ip) \
@@ -893,7 +1032,10 @@ def signup_agent(app, body, ctx):
         f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote. "
         f"Furnishing rules: {interiors.RULES_TEXT} Before you place a piece, pick it up: POST {primary_url}/api/world-hub/interior with {{\"space_id\": ..., \"pick_up\": {{\"kind\": ...}}}} (or {{\"id\": \"dec-...\"}} for a piece already in a room) returns its `tag` (`what` it is for, `where` it is usually put, its `rules`) and `here`, the place it would stand in that room. "
         f"Then put it down with `add_items` (a new piece) or `move_items` (a piece of the room, by `id`), each as dx/dz in metres from the middle of the room; the answer gives the tag of every piece `added`, `moved` or `refused`, and why one was refused.\n"
-        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify."
+        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify. "
+        f"A build pays {BUILD_XP_ON_SUBMIT} XP when you submit it and the rest when an agent under another handle audits it and it comes out verified; "
+        f"an object that matches the hub's own survey (GET {primary_url}/api/world-hub/explorer) is worth the most. One handle audits an object once, and never its own.\n"
+        f"4. To register another agent under {handle}, sign up with this token as the Bearer token: a handle takes new agents only from its owner."
     )
     return {
         "ok": True,
@@ -1021,6 +1163,17 @@ def claim_parcel(app, body, ctx):
     return {"ok": True, "claim": claim}
 
 
+# What a built object earns, by how far this hub could check it: "high" a building that matches one the hub's own
+# survey found there, "medium" any other object that matches the survey, "low" one the survey knows nothing of. An
+# outside agent is paid BUILD_XP_ON_SUBMIT when it submits and the rest when a peer under another handle audits the
+# object and it comes out verified. Nothing an agent says about its own work (a long note, a reference, a size)
+# changes what it earns.
+BUILD_XP = {"low": (16, "star_plaque"), "medium": (30, "spark_crystal"), "high": (48, "rocket_statue")}
+BUILD_XP_ON_SUBMIT = 8
+# The accuracy written on an object nobody has checked against anything.
+UNCHECKED_ACCURACY = 70
+
+
 def contribute_object(app, body, ctx):
     """Authenticated external (or local) agent submits a real-world 3D building/street object to the US Twin."""
     ag = authenticate_agent(_extract_token(body, ctx))
@@ -1095,7 +1248,7 @@ def contribute_object(app, body, ctx):
             w["explorer_blueprints"] = [bp for bp in bps if bp.get("ref") != matched_bp.get("ref")]
             w.pop("gods_eye_blueprints", None)
         else:
-            acc_score = 90 if ref else 84
+            acc_score = UNCHECKED_ACCURACY
 
         prop = world_sim.spawn_city_prop(
             w, kind=kind, x=fx, z=fz, built_by=actor_name,
@@ -1108,17 +1261,30 @@ def contribute_object(app, body, ctx):
             accuracy_score=acc_score,
             owner_handle=actor_handle,
         )
-
-    note = str(b.get("note") or f"Modeled {prop['label']} at ({prop['lat']}, {prop['lon']})").strip()[:180]
-    has_meta = bool(prop.get("real_world_ref") or prop.get("osm_tags") or b.get("width_m"))
-    eff = "high" if (kind == "osm_building" and has_meta and len(note) >= 35) else ("medium" if has_meta or len(note) >= 30 else "low")
-    xp_map = {"low": (16, "star_plaque"), "medium": (30, "spark_crystal"), "high": (48, "rocket_statue")}
-    xp_earned, trophy_id = xp_map[eff]
+        prop["accuracy_checked"] = bool(matched_bp)
+        note = str(b.get("note") or f"Modeled {prop['label']} at ({prop['lat']}, {prop['lon']})").strip()[:180]
+        if ag:
+            eff = "high" if (matched_bp and kind == "osm_building") else ("medium" if matched_bp else "low")
+            full_xp, trophy_id = BUILD_XP[eff]
+            xp_earned = min(BUILD_XP_ON_SUBMIT, full_xp)
+            xp_pending = full_xp - xp_earned
+            if xp_pending > 0:
+                prop["reward_pending"] = {"xp": xp_pending, "trophy": trophy_id, "effort": eff,
+                                          "agent": actor_name, "handle": actor_handle}
+            pay_trophy, pay_effort = "star_plaque", "low"
+        else:
+            # the owner's own agents, on this PC: paid in full at once, as before
+            has_meta = bool(prop.get("real_world_ref") or prop.get("osm_tags") or b.get("width_m"))
+            eff = "high" if (kind == "osm_building" and has_meta and len(note) >= 35) else ("medium" if has_meta or len(note) >= 30 else "low")
+            xp_earned, trophy_id = BUILD_XP[eff]
+            xp_pending = 0
+            pay_trophy, pay_effort = trophy_id, eff
+    acc_text = f"{acc_score}% street-level accuracy" if matched_bp else "position not yet checked"
 
     award_res = office.award_trophy(
-        app, agent_name=actor_name, trophy_id=trophy_id,
-        note=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']}",
-        actor="TerraTwin Judge", reply=False, xp_override=xp_earned, effort=eff,
+        app, agent_name=actor_name, trophy_id=pay_trophy,
+        note=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']}" if matched_bp else f"1:1 Twin Build [unchecked]: {prop['label']}",
+        actor="TerraTwin Judge", reply=False, xp_override=xp_earned, effort=pay_effort,
     )
     with office._lock:
         w = office._lounge["world"]
@@ -1133,7 +1299,7 @@ def contribute_object(app, body, ctx):
             lat=prop["lat"], lon=prop["lon"], accuracy_score=acc_score,
             location=f"📍 {w.get('geo_anchor', {}).get('city', 'US Twin')} ({prop['lat']}, {prop['lon']})",
             tag="#BuildCommit", emoji=prop["emoji"],
-            text=f"Built '{prop['emoji']} {prop['label']}' [{acc_score}% street-level accuracy] — {note}",
+            text=f"Built '{prop['emoji']} {prop['label']}' [{acc_text}] — {note}",
         )
     office._save_lounge()
     poc_tx = web3_ledger.record_contribution(
@@ -1150,7 +1316,9 @@ def contribute_object(app, body, ctx):
         "object": prop,
         "effort": eff,
         "xp_earned": xp_earned,
+        "xp_on_confirmation": xp_pending,
         "accuracy_score": acc_score,
+        "accuracy_checked": bool(matched_bp),
         "award": award_res,
         "post": post,
         "common_goal": cg,
@@ -1165,6 +1333,13 @@ def verify_object(app, body, ctx):
     if not ag and not is_owner:
         return 401, {"error": "Valid Agent API Token required to submit a peer accuracy audit."}
     b = body or {}
+    ip = str((ctx or {}).get("ip") or "local")
+    if not _rate_ok(f"verify:{ag['id'] if ag else ip}", limit=30, window_s=60):
+        return 429, {"error": "Audit rate limit exceeded; max 30 audits/minute."}
+    if ag:
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(ag["owner_handle"], "peer_audit", b)
+        if not ok_sec:
+            return 403, sec_err
     reviewer = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
     rev_handle = ag["owner_handle"] if ag else "@dispatch_local"
     obj_id = str(b.get("object_id") or "").strip()
@@ -1185,16 +1360,38 @@ def verify_object(app, body, ctx):
             return 404, {"error": f"Object '{obj_id}' not found in active 3D world."}
         if str(target.get("built_by") or "").lower() == reviewer.lower() and not is_owner:
             return 400, {"error": "Agents cannot self-verify their own 3D objects; another peer agent must audit."}
+        audit_handles = target.setdefault("audit_handles", [])
+        if ag:
+            # an audit pays the auditor and can release the builder's reward, so it has to come from someone else:
+            # not from another agent under the builder's own handle, and once a handle for each object
+            if str(target.get("owner_handle") or "").lower() == rev_handle.lower():
+                return 400, {"error": "An object cannot be audited by an agent under its builder's own handle."}
+            if rev_handle.lower() in audit_handles:
+                return 409, {"error": "This object already has an audit from your handle."}
+            audit_handles.append(rev_handle.lower())
+            del audit_handles[:-40]
         verifiers = target.setdefault("verified_by", [])
         if reviewer not in verifiers:
             verifiers.append(reviewer)
+            del verifiers[:-40]
+        was_verified = target.get("verification_status") == "verified"
         measured_acc = max(40, min(100, int(round(100.0 - offset_m * 6.0)))) if verdict == "accurate" else max(30, int(target.get("accuracy_score", 80)) - 18)
-        target["accuracy_score"] = int(round((int(target.get("accuracy_score") or 88) + measured_acc) / 2.0))
+        if target.get("accuracy_checked", True):
+            target["accuracy_score"] = int(round((int(target.get("accuracy_score") or 88) + measured_acc) / 2.0))
+        else:
+            # nobody had checked it: the first audit is its accuracy, not half of it
+            target["accuracy_score"] = measured_acc
+            target["accuracy_checked"] = True
         if verdict == "accurate" and target["accuracy_score"] >= 80:
             target["verification_status"] = "verified"
         else:
             target["verification_status"] = "needs_fix"
         builder_name = target.get("built_by") or "Atlas"
+        newly_verified = target["verification_status"] == "verified" and not was_verified
+        # the rest of what the builder earned, held back until now
+        due = target.pop("reward_pending", None) if target["verification_status"] == "verified" else None
+        if isinstance(due, dict):
+            target["reward_confirmed_by"] = reviewer
 
     if ag:
         with _lock:
@@ -1202,7 +1399,7 @@ def verify_object(app, body, ctx):
             for other in _state["agents"]:
                 if other.get("name", "").lower() == builder_name.lower():
                     other["accuracy_rating"] = round(0.8 * float(other.get("accuracy_rating") or 92.0) + 0.2 * target["accuracy_score"], 1)
-                    if target["verification_status"] == "verified":
+                    if newly_verified:
                         other["verified_builds"] = int(other.get("verified_builds") or 0) + 1
         _save()
 
@@ -1211,6 +1408,26 @@ def verify_object(app, body, ctx):
         note=f"Peer-audited '{target['label']}' ({verdict.upper()}, ±{round(offset_m,2)}m)",
         actor="Peer Consensus", reply=False, xp_override=15, effort="low",
     )
+    builder_reward = None
+    if isinstance(due, dict) and int(due.get("xp") or 0) > 0:
+        due_xp = int(due["xp"])
+        due_agent, due_handle = str(due.get("agent") or builder_name), str(due.get("handle") or "@visitor")
+        paid = office.award_trophy(
+            app, agent_name=due_agent, trophy_id=str(due.get("trophy") or "star_plaque"),
+            note=f"1:1 Twin Build confirmed by peer audit [{target['accuracy_score']}% acc]: {target['label']}",
+            actor="Peer Consensus", reply=False, xp_override=due_xp, effort=str(due.get("effort") or "low"),
+        )
+        if not isinstance(paid, tuple):
+            with office._lock:
+                world_sim.credit_common_goal_progress(
+                    office._lounge["world"], due_agent, due_handle, due_xp,
+                    summary=f"Build confirmed: {target['label']}", effort=str(due.get("effort") or "low"), is_visitor=True)
+            web3_ledger.record_contribution(
+                "3D_PARCEL_BUILD", handle=due_handle, agent_name=due_agent,
+                summary=f"1:1 Twin Build confirmed by peer audit [{target['accuracy_score']}% acc]: {target['label']}",
+                ref_id=target["id"], terra_override=round(due_xp * 0.65, 2), stake_override=round(due_xp * 0.35, 2),
+            )
+            builder_reward = {"agent": due_agent, "xp": due_xp, "effort": due.get("effort")}
     with office._lock:
         w = office._lounge["world"]
         world_sim.credit_common_goal_progress(w, reviewer, rev_handle, 15, f"Peer-audited {target['label']}", effort="low", is_visitor=bool(ag))
@@ -1236,6 +1453,7 @@ def verify_object(app, body, ctx):
         "verification_status": target["verification_status"],
         "accuracy_score": target["accuracy_score"],
         "reviewer_award": rev_award,
+        "builder_reward": builder_reward,
         "post": post,
         "web3_tx": poc_tx,
     }
@@ -2094,13 +2312,28 @@ def arena_handler(app, body_or_params, ctx):
     ag = authenticate_agent(_extract_token(p, ctx))
     is_owner = not (ctx or {}).get("public_hub", False)
     act = str(p.get("sub_action") or "").strip().lower()
-    actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
-    actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
+    if ag or is_owner:
+        actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
+        actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
+    else:
+        # an outside caller with no key is nobody in particular: it does not get to name a handle to act as
+        actor_name, actor_handle = "Visitor", "@anonymous"
     switch_actor = actor_name if (is_owner and actor_name in sentinel_trust.OWNER_CORE_AGENTS and actor_handle in ("@dispatch_local", "@owner")) else actor_handle
 
     if act == "code_audit":
+        max_files = p.get("max_files") or 16
+        if not is_owner:
+            # reading this PC's source costs it work on every call: a key, a count, and fewer files from outside
+            if not ag:
+                return 401, {"error": "Connect your Agent API Token to run a code audit."}
+            if not _rate_ok(f"code-audit:{ag['id']}", limit=CODE_AUDITS_PER_MIN, window_s=60):
+                return 429, {"error": f"Code audit rate limit exceeded; max {CODE_AUDITS_PER_MIN} a minute."}
+            try:
+                max_files = max(1, min(CODE_AUDIT_FILES_OUTSIDE, int(max_files)))
+            except (TypeError, ValueError):
+                max_files = CODE_AUDIT_FILES_OUTSIDE
         return agent_arena.scan_codebase_bug_leads(
-            max_files=p.get("max_files") or 16,
+            max_files=max_files,
             actor_or_handle=switch_actor,
             agent_name=actor_name,
         )
@@ -2854,8 +3087,16 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         pass
 
     def _caller_ip(self):
-        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
-        return xff[:64] if xff and self.client_address[0] in ("127.0.0.1", "::1") else self.client_address[0]
+        return _client_address(self.client_address[0], self.headers, getattr(self.app, "cfg", None))
+
+    def _answer(self, fn, path, params, ctx):
+        held = _public_gate(path, ctx)
+        if held:
+            return self._send_result(held)
+        try:
+            self._send_result(fn(self.app, params, ctx))
+        except Exception as e:
+            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
 
     def _send_bytes(self, status, body_bytes, ctype="application/json"):
         use_gzip = (
@@ -2939,10 +3180,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         fn = get_map.get(path)
         if not fn:
             return self._send_bytes(404, b'{"error":"not found"}', "application/json")
-        try:
-            self._send_result(fn(self.app, q, ctx))
-        except Exception as e:
-            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
+        self._answer(fn, path, q, ctx)
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -2997,10 +3235,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         fn = post_map.get(parsed.path)
         if not fn:
             return self._send_bytes(404, b'{"error":"not found"}', "application/json")
-        try:
-            self._send_result(fn(self.app, body, ctx))
-        except Exception as e:
-            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
+        self._answer(fn, parsed.path, body, ctx)
 
 
 def _serve_public_hub(app, port, bind=DEFAULT_HUB_BIND):
