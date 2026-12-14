@@ -100,7 +100,7 @@ class BlockingHere(unittest.TestCase):
         self.assertIn("device:phone", mine[-1]["reason"])
 
     def test_this_pc_the_home_and_the_tailnet_are_never_blocked(self):
-        for address in ("127.0.0.1", "192.168.1.20", "100.101.188.108", "not an address", ""):
+        for address in ("127.0.0.1", "192.168.1.20", "100.101.200.10", "not an address", ""):
             self.assertEqual(call("POST", "/api/security/ban", {"address": address})[0], 400, address)
 
     def test_only_the_three_logs_can_be_read(self):

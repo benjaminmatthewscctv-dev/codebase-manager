@@ -98,10 +98,10 @@ class RouteFromThePort(unittest.TestCase):
         self.assertEqual(self.ask(self.unknown), (200, {"route": "web"}))
 
     def test_nothing_the_caller_sends_changes_it(self):
-        forged = {"Host": f"127.0.0.1:{self.tail}", "X-Forwarded-For": "100.101.188.108",
+        forged = {"Host": f"127.0.0.1:{self.tail}", "X-Forwarded-For": "100.101.200.10",
                   "X-Forwarded-Port": str(self.tail), "X-Forwarded-Host": f"127.0.0.1:{self.tail}",
-                  "Forwarded": f"for=100.101.188.108;host=127.0.0.1:{self.tail}", "X-Route": "tailscale",
-                  "X-Real-IP": "100.101.188.108", "Route": "local", "Via": "tailscale"}
+                  "Forwarded": f"for=100.101.200.10;host=127.0.0.1:{self.tail}", "X-Route": "tailscale",
+                  "X-Real-IP": "100.101.200.10", "Route": "local", "Via": "tailscale"}
         self.assertEqual(self.ask(self.web, forged), (200, {"route": "web"}))
 
 

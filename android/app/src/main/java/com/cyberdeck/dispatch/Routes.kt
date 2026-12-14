@@ -32,11 +32,11 @@ object Routes {
 
     /**
      * One address of the PC that has passed the checks for its kind. url is where the pages and the API start, with
-     * no slash at the end: "https://192.168.1.32:8768", or "https://example.com/dispatch" for a website that serves
+     * no slash at the end: "https://192.168.1.30:8768", or "https://example.com/dispatch" for a website that serves
      * them under a folder (path is then "/dispatch", otherwise empty).
      */
     class Route internal constructor(val kind: Kind, val scheme: String, val host: String, val port: Int, val path: String) {
-        /** "192.168.1.32:8768", for showing. */
+        /** "192.168.1.30:8768", for showing. */
         val address: String = host + if (port == defaultPort(scheme)) "" else ":$port"
         val url: String = "$scheme://$address$path"
 

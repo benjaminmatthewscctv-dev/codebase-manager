@@ -96,7 +96,7 @@ def wait_for(cond, seconds=5.0):
 class PublicOnly(unittest.TestCase):
     def test_only_the_public_internet_is_an_address(self):
         for url in ("http://127.0.0.1:8765/api/state", "http://localhost/", "http://[::1]/", "http://0.0.0.0/",
-                    "http://192.168.1.1/", "http://10.0.0.5/", "http://100.101.188.108:8766/",
+                    "http://192.168.1.1/", "http://10.0.0.5/", "http://100.101.200.10:8766/",
                     "http://169.254.169.254/latest/meta-data", "http://[::ffff:127.0.0.1]/", "http://router/",
                     "http://printer.local/", "http://nas.lan/", "file:///C:/Users", "ftp://example.com/x",
                     "http://user:pw@example.com/", "", "http://", "https://example.com/" + "a" * 2100,
@@ -107,7 +107,7 @@ class PublicOnly(unittest.TestCase):
             self.assertIsNone(webtools.closed_url(url), url)
 
     def test_the_address_a_connection_really_reached_is_what_counts(self):
-        for ip, closed in (("127.0.0.1", True), ("192.168.1.32", True), ("100.64.0.1", True), ("fe80::1%12", True),
+        for ip, closed in (("127.0.0.1", True), ("192.168.1.30", True), ("100.64.0.1", True), ("fe80::1%12", True),
                            ("224.0.0.1", True), ("93.184.215.14", False), ("2606:4700::1111", False)):
             self.assertEqual(webtools.closed_ip(ip) is not None, closed, ip)
 

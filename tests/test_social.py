@@ -256,7 +256,7 @@ class Reading(_Case):
         self.assertFalse(refused)
         self.assertIn("Somebody wrote a post", text)
         for bad in ("https://x.com/someone/status/1", "https://www.reddit.com/message/inbox",
-                    "https://example.com/", "http://www.reddit.com/r/Ulefone/", "C:/Users/benmr/secrets.txt"):
+                    "https://example.com/", "http://www.reddit.com/r/Ulefone/", "C:/Users/pcowner/secrets.txt"):
             text, refused = self.desk.read(bad)
             self.assertTrue(refused, bad)
             self.assertIn("not opened", text)
