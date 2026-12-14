@@ -186,8 +186,8 @@ class StagingAndLimits(unittest.TestCase):
         self.assertEqual(set(road), {"id", "name", "highway", "width_m", "points"})
         self.assertEqual((road["id"], road["name"], road["width_m"]), ("rd-7", "Elm Street", 7.8))
         self.assertEqual(set(house), {"id", "name", "house_number", "street", "cx", "cz", "span_x", "span_z", "height_m",
-                                      "wall_color", "roof_color", "roof_shape", "is_house", "zone", "kind", "footprint",
-                                      "arch"})
+                                      "height_from", "wall_color", "roof_color", "roof_shape", "is_house", "zone", "kind",
+                                      "footprint", "arch"})
         self.assertEqual((house["id"], house["name"], house["house_number"], house["street"]),
                          ("osm-9", "Corner House", "12", "Elm Street"))
         self.assertEqual((house["height_m"], house["roof_shape"], house["is_house"], house["zone"], house["kind"]),
