@@ -1680,6 +1680,35 @@
     return pose;
   }
 
+  // ---- Stand-in blocks: a made-up block the PC sends while the real streets and buildings of a place have not
+  // come (`stand_in` in a chunk: `cbm/earth_stream.py`). The view says so, and asks again after a wait that grows.
+  const STAND_IN_WAITS_S = [4, 8, 15, 30, 60, 60, 60, 60, 60, 60];
+  function chunkIsStandIn(chunk) {
+    // (a chunk kept in the browser from before the mark was sent is judged by where it came from)
+    if (!chunk) return false;
+    return chunk.stand_in === true || (chunk.stand_in === undefined && String(chunk.source || '').startsWith('us_'));
+  }
+  function standInWaitS(tries) {
+    // how long to wait before asking again, after `tries` asks that still left stand-ins; 0: no more asking
+    return tries >= 0 && tries < STAND_IN_WAITS_S.length ? STAND_IN_WAITS_S[tries] : 0;
+  }
+  function standInNotice(standIns, total, mapReady, tries) {
+    // what the view says while stand-ins are on show; '' when every block is the real place
+    if (!(standIns > 0)) return '';
+    const n = `${standIns} of ${total} block${total === 1 ? '' : 's'} here`;
+    if (!standInWaitS(tries)) {
+      return `⚠ ${n} are stand-ins, not the real place: the map servers gave no answer. Move the view or pick the place again to retry.`;
+    }
+    return mapReady
+      ? `⏳ The real streets and buildings are on their way: ${n} are stand-ins for now.`
+      : `⚠ The map servers are not answering: ${n} are stand-ins, not the real place. Trying again…`;
+  }
+  function footprintRings(b) {
+    // the outline of a building and of its courtyards, as the points of a flat shape (x, -z)
+    const ring = (pts) => (pts || []).filter((p) => Array.isArray(p) && p.length >= 2).map((p) => [Number(p[0]), -Number(p[1])]);
+    return { outer: ring(b && b.footprint), holes: ((b && b.holes) || []).map(ring).filter((r) => r.length >= 3) };
+  }
+
   // ---- Land and street objects read from the map (the manager's list: `cbm/earth_stream.py`, "what is read from the map")
   // kind of land -> [colour, roughness]; a kind not listed here is drawn as a park
   const LAND_LOOKS = {
@@ -4642,10 +4671,16 @@
         b.is_house || b.zone === 'residential' ? lotResMat : lotComMat, false);
       lotApron.receiveShadow = true;
 
+      const rings = footprintRings(b);
       const shape = new THREE.Shape();
-      shape.moveTo(fp[0][0], -fp[0][1]);
-      for (let i = 1; i < fp.length; i++) shape.lineTo(fp[i][0], -fp[i][1]);
+      rings.outer.forEach((p, i) => (i ? shape.lineTo(p[0], p[1]) : shape.moveTo(p[0], p[1])));
       shape.closePath();
+      rings.holes.forEach((hole) => {                           // a courtyard is left open
+        const yard = new THREE.Path();
+        hole.forEach((p, i) => (i ? yard.lineTo(p[0], p[1]) : yard.moveTo(p[0], p[1])));
+        yard.closePath();
+        shape.holes.push(yard);
+      });
 
       const geo = new THREE.ExtrudeGeometry(shape, {
         depth: bh,
@@ -5055,6 +5090,8 @@
     world.trafficNet = { lanes: [], cells: null };
     world.trafficGroup = null;
     world.earthStreamKey = '';
+    clearTimeout(world.standInTimer); world.standInTimer = null;
+    showStandInNotice('');
     if (world.earthGroup) { while (world.earthGroup.children.length) world.earthGroup.remove(world.earthGroup.children[0]); }
     if (world.aerialGroup) { while (world.aerialGroup.children.length) world.aerialGroup.remove(world.aerialGroup.children[0]); }
   }
@@ -5073,6 +5110,35 @@
     return (Number(zoomDist) || 0) >= 150 ? 2 : 1;
   }
 
+  function showStandInNotice(text) {
+    world.standInText = text || '';
+    if (!world.standInEl) return;
+    world.standInEl.textContent = world.standInText;
+    world.standInEl.style.display = world.standInText ? 'block' : 'none';
+  }
+
+  function noteStandIns(place, coords, mapReady, streamKey) {
+    // After a batch: how many of the blocks round the view are stand-ins. While some are, the view says so and asks
+    // the PC again after a wait (the PC goes on fetching the real ones meanwhile, and sends those that have come).
+    if (world.earthStreamKey !== streamKey) return;              // the view has moved on: a later batch does this
+    const standIns = coords.filter((c) => {
+      const grp = world.loadedChunks[`${place}_${c[0]}_${c[1]}`];
+      return grp && chunkIsStandIn(grp.userData && grp.userData.chunkData);
+    }).length;
+    if (world.standInFor !== streamKey) { world.standInFor = streamKey; world.standInTries = 0; }
+    clearTimeout(world.standInTimer); world.standInTimer = null;
+    showStandInNotice(standInNotice(standIns, coords.length, mapReady, world.standInTries));
+    const wait = standIns ? standInWaitS(world.standInTries) : 0;
+    if (wait) {
+      world.standInTimer = setTimeout(() => {
+        world.standInTimer = null;
+        if (world.earthStreamKey !== streamKey) return;
+        world.standInTries += 1;
+        streamEarthAroundCamera(true);
+      }, wait * 1000);
+    }
+  }
+
   async function streamEarthAroundCamera(force) {
     if (!world.earthMode && world.camMode !== 'explorer') return;
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
@@ -5088,6 +5154,13 @@
     const coords = [];
     for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) coords.push([ix + dx, iz + dz]);
     coords.sort((a, b) => (Math.abs(a[0] - ix) + Math.abs(a[1] - iz)) - (Math.abs(b[0] - ix) + Math.abs(b[1] - iz)));
+    // A block farther out that is still on show as a stand-in is asked for with the rest (the PC takes 25 at most),
+    // so that it too becomes the real place, and is counted in what the view says meanwhile.
+    Object.values(world.loadedChunks || {}).forEach((grp) => {
+      const c = grp && grp.userData && grp.userData.chunkData;
+      if (coords.length < 25 && c && chunkIsStandIn(c) && String(c.chunk_key || '').startsWith(`${place}_`)
+          && !coords.some((p) => p[0] === c.ix && p[1] === c.iz)) coords.push([c.ix, c.iz]);
+    });
     const known_digests = {};
 
     // 1. Instant <30ms Cache-First Render from Browser IndexedDB when using Auto Regional default relief
@@ -5135,6 +5208,7 @@
           WorldBrowserCache.putChunk(chk);
         }
         if ((r.chunks || []).length) refreshBrowserCacheStats();
+        noteStandIns(place, coords, r.map_ready !== false, anchorKey);
       }
     } catch (e) {
       // Fallback to single center chunk if batch endpoint is momentarily unavailable
@@ -8633,6 +8707,14 @@
       world.skyCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:0' });
       world.canvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;background:transparent;z-index:1' });
       world.hudCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:2' });
+      // said while made-up blocks stand in for a place whose real streets have not come (`noteStandIns`)
+      world.standInEl = h('div', {
+        role: 'status',
+        style: 'position:absolute;left:50%;top:58px;transform:translateX(-50%);z-index:4;display:none;max-width:min(86%,560px);'
+          + 'padding:7px 12px;border-radius:10px;background:rgba(120,53,15,.92);color:#fef3c7;border:1px solid rgba(251,191,36,.55);'
+          + 'font:600 12px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.35)',
+      });
+      showStandInNotice(world.standInText || '');
 
       // Desktop Mouse Orbit, Tilt, Ground Pan (Right-drag / Middle-drag / Shift+drag / Pan Mode) & Smooth Wheel Zoom
       world.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -9048,6 +9130,7 @@
       world.skyCanvas,
       world.canvas,
       world.hudCanvas,
+      world.standInEl,
       world.decorBarEl,
       world.tagCardEl,
       world.drawerEl,
@@ -9295,6 +9378,11 @@
     const cars = (world.chunkTraffic || []).filter((c) => c.lane && c.mesh);
     return {
       chunks: Object.keys(world.loadedChunks || {}).length,
+      standIns: Object.values(world.loadedChunks || {}).filter((g) => chunkIsStandIn(g && g.userData && g.userData.chunkData)).length,
+      standInNotice: world.standInText || '',
+      chunkSources: Object.values(world.loadedChunks || {}).reduce((n, g) => {
+        const s = String((g && g.userData && g.userData.chunkData && g.userData.chunkData.source) || '?'); n[s] = (n[s] || 0) + 1; return n;
+      }, {}),
       roadsInNetwork: world.trafficNet.lanes.length,
       roadKinds: world.trafficNet.lanes.reduce((n, l) => { n[l.hw] = (n[l.hw] || 0) + 1; return n; }, {}),
       // what one frame costs to draw (as the last one was drawn)

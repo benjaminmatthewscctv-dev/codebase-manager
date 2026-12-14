@@ -1256,41 +1256,346 @@ _live_osm_down_until = 0.0  # after a live map fetch fails, none is tried again 
 
 
 # ---------------------------------------------------------------- True-to-Life 3D Building, Vehicle & Street-Object Chunk Streamer
-def _parse_osm_height(tags, el_id=0):
-    if tags.get("height"):
-        raw_h = str(tags["height"]).lower().replace("m", "").strip().split()[0]
-        try:
-            return round(max(3.4, min(360.0, float(raw_h))), 1)
-        except ValueError:
-            pass
+# The map servers asked for real streets and buildings, in this order. They all hold the same OpenStreetMap data.
+# One that fails is left alone for a while and the next is asked; the one that answered last is asked first.
+# `OPEN_RANGE_MAP_SERVERS` (https addresses, a comma between them) replaces the list.
+MAP_SERVERS = tuple(
+    u.strip() for u in (os.environ.get("OPEN_RANGE_MAP_SERVERS") or "").split(",") if u.strip().startswith("https://")
+) or (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+)
+MAP_ASK_TIMEOUT_S = 10.0      # how long one server is waited for
+MAP_SERVER_REST_S = 300.0     # a server that failed is not asked again for this long
+MAP_SERVER_BUSY_REST_S = 45.0  # ... one that only said "too many requests", for this long
+MAP_ASKS_AT_ONCE = 1          # the public servers turn away an address that asks two things at once
+MAP_ASK_WAIT_S = 45.0         # how long an ask waits for its turn
+MAP_ASK_GAP_S = 1.5           # ... and the pause between one ask and the next
+# The map is asked for a square of this many chunks a side in one go (an odd number: the chunk the place itself is
+# in lies in the middle of its square). The nine blocks round the view are then one ask, not nine.
+MAP_AREA_CHUNKS = 3
+MAP_AREA_KEPT_S = 600.0       # what an ask brought is kept this long, for the other chunks of its square
+MAP_AREAS_KEPT = 6
+# what one answer may hold of each kind, so that a block full of trees still gets all of its buildings
+MAP_MOST = {"buildings": 700, "roads": 320, "land": 220, "nodes": 320}
+STAND_IN_RETRY_S = 45.0       # a block shown as a stand-in is asked for again no sooner than this
+REAL_CHUNK_V = 2              # how a kept real chunk was read from the map: an older one is fetched again when it can be
+FOOTPRINT_POINTS = 96         # the most corners an outline keeps
+ROAD_THROUGH_M = 8.0          # a building is left out when a street runs this far through the inside of its outline
+
+_map_lock = threading.Lock()
+_map_server_rest = {}         # address -> the time before which it is not asked
+_map_server_good = ""         # the one that answered last
+_map_last_ask = 0.0           # when the last ask went out
+_map_slots = threading.BoundedSemaphore(MAP_ASKS_AT_ONCE)
+_map_status = {"asked": 0, "answered": 0, "failed": 0, "last_error": "", "last_server": "", "last_answer": 0.0}
+_stand_in_asked = {}          # chunk key -> when the real streets were last asked for
+_area_kept = {}               # (place, square) -> (when, the elements the map gave for it)
+_area_locks = {}              # (place, square) -> the lock of whoever is asking for it
+_chunk_fetch_locks = {}       # chunk key -> the lock of whoever is fetching it
+
+
+class MapServersDown(Exception):
+    """No map server gave an answer."""
+
+
+class MapBusy(Exception):
+    """Too many asks are already waiting: this one did not get its turn. No server is to blame."""
+
+
+def map_servers_ready(now=None):
+    """Whether asking for real streets can do any good now: some server is not resting after a failure."""
+    now = time.time() if now is None else now
+    with _map_lock:
+        return any(_map_server_rest.get(u, 0.0) <= now for u in MAP_SERVERS)
+
+
+def map_status():
+    """How the asking for real streets is going, for the owner's page and the view: counts and the last error."""
+    now = time.time()
+    with _map_lock:
+        return {**_map_status, "servers": len(MAP_SERVERS),
+                "resting": sum(1 for u in MAP_SERVERS if _map_server_rest.get(u, 0.0) > now)}
+
+
+def _ask_map_servers(query):
+    """The answer (a dict with "elements") of the first map server that gives a whole one. A server that cannot be
+    reached, answers with something that is not a map answer, or ran out of time half way rests and the next is
+    asked. Raises `MapServersDown` when none answered, `MapBusy` when this ask never got its turn."""
+    global _map_server_good, _map_last_ask
+    if not map_servers_ready():
+        raise MapServersDown("every map server failed a short while ago")
+    if not _map_slots.acquire(timeout=MAP_ASK_WAIT_S):
+        raise MapBusy("too many map asks are waiting")
+    try:
+        pause = _map_last_ask + MAP_ASK_GAP_S - time.time()
+        if 0.0 < pause <= MAP_ASK_GAP_S:
+            time.sleep(pause)
+        with _map_lock:
+            order = sorted(MAP_SERVERS, key=lambda u: u != _map_server_good)
+            _map_status["asked"] += 1
+            _map_last_ask = time.time()
+        why = "every map server failed a short while ago"
+        for url in order:
+            with _map_lock:
+                if _map_server_rest.get(url, 0.0) > time.time():
+                    continue
+            rest = MAP_SERVER_REST_S
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=urllib.parse.urlencode({"data": query}).encode("utf-8"),
+                    headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"},
+                )
+                with urllib.request.urlopen(req, timeout=MAP_ASK_TIMEOUT_S) as resp:
+                    raw = json.loads(resp.read().decode("utf-8", "replace"))
+                if not isinstance(raw, dict) or not isinstance(raw.get("elements"), list):
+                    raise ValueError("not a map answer")
+                if "error" in str(raw.get("remark") or "").lower():
+                    raise ValueError("half an answer: " + str(raw.get("remark"))[:80])
+                with _map_lock:
+                    _map_server_good = url
+                    _map_status.update(answered=_map_status["answered"] + 1, last_server=url, last_answer=time.time())
+                return raw
+            except Exception as e:
+                if getattr(e, "code", 0) == 429:
+                    # it says how long to stay away, sometimes: that long, and no less than the usual short rest
+                    try:
+                        asked_for = float((getattr(e, "headers", None) or {}).get("Retry-After") or 0.0)
+                    except (TypeError, ValueError):
+                        asked_for = 0.0
+                    rest = min(900.0, max(MAP_SERVER_BUSY_REST_S, asked_for))
+                why = f"{type(e).__name__}: {str(e)[:120]}"
+                with _map_lock:
+                    _map_server_rest[url] = time.time() + rest
+                    if _map_server_good == url:
+                        _map_server_good = ""
+                    _map_status.update(failed=_map_status["failed"] + 1, last_error=f"{url.split('/')[2]}: {why}")
+        raise MapServersDown(why)
+    finally:
+        _map_slots.release()
+
+
+def _length_m(text):
+    """A length as the map writes it ("12", "12.5 m", "40 ft", "40'") in metres, or None."""
+    m = re.match(r"^\s*(\d+(?:[.,]\d+)?)\s*(m|metres?|meters?|ft|feet|foot|')?", str(text or "").lower())
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", "."))
+    return v * 0.3048 if m.group(2) in ("ft", "feet", "foot", "'") else v
+
+
+HOUSE_KINDS = ("house", "detached", "terrace", "semidetached_house", "bungalow")
+LOW_KINDS = ("garage", "garages", "carport", "shed", "hut", "roof", "kiosk", "greenhouse", "service", "toilets",
+             "cabin", "static_caravan", "farm_auxiliary", "container", "tent", "bunker", "canopy")
+ONE_TALL_FLOOR_KINDS = ("retail", "commercial", "supermarket", "warehouse", "industrial", "manufacture", "hangar",
+                        "barn", "stable", "sports_hall", "sports_centre", "train_station", "transportation")
+FLATS_KINDS = ("apartments", "residential", "condominium", "dormitory")
+PUBLIC_KINDS = ("school", "university", "college", "hospital", "civic", "public", "government", "fire_station")
+WORSHIP_KINDS = ("church", "cathedral", "chapel", "mosque", "temple", "synagogue", "religious")
+
+
+def building_kind(tags):
+    """What kind of building this is. Where the map only says "a building", its other tags often say more (it is
+    a hotel, a courthouse, a shop, a car park)."""
+    tags = tags or {}
+    btype = str(tags.get("building") or "yes").lower()
+    if btype not in ("yes", "", "public", "civic"):
+        return btype
+    amenity = str(tags.get("amenity") or "").lower()
+    if tags.get("tourism") in ("hotel", "motel"):
+        return "hotel"
+    if amenity == "place_of_worship":
+        return "church"
+    if amenity in ("parking", "parking_entrance"):
+        return "parking"
+    if amenity in ("school", "university", "college", "hospital", "townhall", "courthouse", "library", "police",
+                   "fire_station", "community_centre"):
+        return "public"
+    if tags.get("shop"):
+        return "retail"
+    if tags.get("office"):
+        return "office"
+    return btype or "yes"
+
+
+def building_height(tags, el_id=0, area_m2=None):
+    """`(metres, where it comes from)` of a real building: "height" (the map gives it), "levels" (the map gives its
+    floors) or "guess". The map gives neither for most buildings; the guess is then a plain one for its kind and
+    size - the low height that kind most often has - and never a tower: a tower that is not there looks more wrong
+    than a block that is a little too low."""
+    tags = tags or {}
+    for key in ("height", "building:height", "est_height"):
+        v = _length_m(tags.get(key))
+        if v:
+            return round(max(2.6, min(600.0, v)), 1), "height"
     if tags.get("building:levels"):
         try:
-            lvls = max(1, min(95, int(float(str(tags["building:levels"]).split(";")[0]))))
-            return round(lvls * 3.5, 1)
+            lvls = max(1.0, min(160.0, float(str(tags["building:levels"]).split(";")[0].replace(",", "."))))
+            try:
+                roof = max(0.0, min(4.0, float(str(tags.get("roof:levels") or 0).split(";")[0])))
+            except ValueError:
+                roof = 0.0
+            return round(lvls * 3.5 + roof * 2.8, 1), "levels"
         except ValueError:
             pass
-    btype = str(tags.get("building") or "yes").lower()
-    if btype in ("office", "commercial", "hotel"):
-        return round(18.0 + (abs(int(el_id)) % 8) * 5.5, 1)
-    if btype in ("apartments", "residential", "condominium"):
-        return round(11.5 + (abs(int(el_id)) % 5) * 3.5, 1)
-    if btype in ("house", "detached", "terrace", "semidetached_house", "bungalow"):
-        return round(6.2 + (abs(int(el_id)) % 2) * 2.8, 1)
-    return round(8.5 + (abs(int(el_id)) % 4) * 3.2, 1)
+    btype = building_kind(tags)
+    area = float(area_m2) if area_m2 else 0.0
+    odd = abs(int(el_id)) % 2
+    if btype in LOW_KINDS:
+        h = 3.4
+    elif btype in HOUSE_KINDS:
+        h = 6.2 + odd * 2.8
+    elif btype in FLATS_KINDS:
+        h = 10.5 + odd * 3.5
+    elif btype == "hotel":
+        h = 14.0
+    elif btype == "office":
+        h = 7.0 if 0.0 < area < 300.0 else 10.5
+    elif btype in ONE_TALL_FLOOR_KINDS:
+        h = 8.5 if area > 2500.0 else 6.5
+    elif btype in WORSHIP_KINDS:
+        h = 11.0
+    elif btype in PUBLIC_KINDS:
+        h = 10.5
+    elif btype in ("stadium", "grandstand"):
+        h = 18.0
+    elif btype == "parking":
+        h = 12.0
+    elif area and area < 220.0:
+        h = 6.2
+    elif area and area < 1200.0:
+        h = 7.5
+    else:
+        h = 9.0
+    return round(h, 1), "guess"
 
 
-def _facade_and_roof(tags, height_m, el_id=0):
+def _parse_osm_height(tags, el_id=0, area_m2=None):
+    return building_height(tags, el_id, area_m2)[0]
+
+
+def ring_area_m2(pts):
+    """The area inside an outline of `[x, z]` points."""
+    n = len(pts or [])
+    if n < 3:
+        return 0.0
+    return abs(sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))) * 0.5
+
+
+def thin_ring(pts, most=FOOTPRINT_POINTS):
+    """The same outline with no more than `most` corners: the corner that bends it least is left out first, so a
+    round or a many-cornered building keeps its whole shape (cutting the list short kept only one side of it)."""
+    pts = [list(p) for p in (pts or [])]
+    most = max(3, int(most))
+    while len(pts) > most:
+        n = len(pts)
+        least_i, least_a = 0, None
+        for i in range(n):
+            a, b, c = pts[i - 1], pts[i], pts[(i + 1) % n]
+            tri = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+            if least_a is None or tri < least_a:
+                least_i, least_a = i, tri
+        del pts[least_i]
+    return pts
+
+
+def point_in_ring(x, z, ring):
+    """Whether `(x, z)` lies inside the outline `ring` of `[x, z]` points."""
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, zi = ring[i][0], ring[i][1]
+        xj, zj = ring[j][0], ring[j][1]
+        if (zi > z) != (zj > z) and x < (xj - xi) * (z - zi) / ((zj - zi) or 1e-12) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def road_runs_through(b, roads, least_m=ROAD_THROUGH_M):
+    """Whether a street runs through the inside of the building's own outline for `least_m` or more. A driveway
+    into a building (a `service` road), a road in a tunnel or on a bridge and a road that only passes the corner of
+    the box round an L-shaped building do not count: the building is really there. One with no outline is judged
+    by its box, as before."""
+    fp = b.get("footprint") or []
+    if len(fp) < 3:
+        return box_intersects_roads(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.82,
+                                    float(b.get("span_z") or 10) * 0.82, roads, setback_m=0.35)
+    xs = [p[0] for p in fp]
+    zs = [p[1] for p in fp]
+    min_x, max_x, min_z, max_z = min(xs), max(xs), min(zs), max(zs)
+    for rd in (roads or []):
+        if rd.get("tunnel") or rd.get("bridge") or str(rd.get("highway") or "").startswith("service"):
+            continue
+        pts = rd.get("points") or []
+        inside_m = 0.0
+        for i in range(len(pts) - 1):
+            x0, z0 = pts[i][0], pts[i][1]
+            x1, z1 = pts[i + 1][0], pts[i + 1][1]
+            if not segment_intersects_aabb(x0, z0, x1, z1, min_x, max_x, min_z, max_z):
+                continue
+            seg = math.hypot(x1 - x0, z1 - z0)
+            steps = max(1, int(seg / 1.5))
+            for k in range(steps):
+                t = (k + 0.5) / steps
+                if point_in_ring(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t, fp):
+                    inside_m += seg / steps
+            if inside_m >= least_m:
+                return True
+    return False
+
+
+def _same_spot(a, b):
+    return abs(a[0] - b[0]) < 0.08 and abs(a[1] - b[1]) < 0.08
+
+
+def joined_rings(parts):
+    """The closed outlines made by pieces of line that share end points: a big building is often drawn on the map
+    as several ways that only together go round it."""
+    rings = []
+    left = [list(p) for p in parts if len(p) >= 2]
+    while left:
+        ring = left.pop(0)
+        grew = True
+        while grew and not _same_spot(ring[0], ring[-1]):
+            grew = False
+            for i, p in enumerate(left):
+                if _same_spot(ring[-1], p[0]):
+                    ring = ring + p[1:]
+                elif _same_spot(ring[-1], p[-1]):
+                    ring = ring + p[-2::-1]
+                elif _same_spot(ring[0], p[-1]):
+                    ring = p[:-1] + ring
+                elif _same_spot(ring[0], p[0]):
+                    ring = p[:0:-1] + ring
+                else:
+                    continue
+                left.pop(i)
+                grew = True
+                break
+        if len(ring) >= 4 and _same_spot(ring[0], ring[-1]):
+            rings.append(ring[:-1])
+    return rings
+
+
+def _facade_and_roof(tags, height_m, el_id=0, area_m2=None):
     raw_col = str(tags.get("building:colour") or "").strip()
     mat = str(tags.get("building:material") or "").lower()
-    btype = str(tags.get("building") or "").lower()
-    is_house = btype in ("house", "detached", "terrace", "semidetached_house", "bungalow") or (height_m <= 9.2 and btype in ("yes", "residential"))
+    btype = building_kind(tags)
+    # a low building the map only calls "a building" is a house when it is the size of one (a low hall is not)
+    house_sized = area_m2 is None or float(area_m2) <= 320.0
+    is_house = btype in HOUSE_KINDS or (height_m <= 9.2 and btype in ("yes", "residential") and house_sized)
     roof_shape = str(tags.get("roof:shape") or ("gable" if is_house else "flat")).lower()
     if roof_shape not in ("gable", "hip", "flat"):
         roof_shape = "gable" if is_house else "flat"
 
     if raw_col.startswith("#") and len(raw_col) in (4, 7):
         return raw_col, "#27272a", roof_shape, is_house
-    if "glass" in mat or height_m >= 32.0 or btype == "office":
+    if "glass" in mat or height_m >= 32.0 or (btype == "office" and height_m >= 20.0):
         return "#7dd3fc", "#0f172a", "flat", False
     if "brick" in mat or btype in ("retail", "apartments"):
         return "#c26d53", "#27272a", roof_shape, is_house
@@ -1867,27 +2172,151 @@ def _synthesize_street_life(roads, buildings, seed, biome=None):
     return street_objs, flora_objs, guardrails, crosswalks, parked_cars, traffic_lanes
 
 
+def _area_for_box(south, west, north, east, origin_lat, origin_lon):
+    """`(key, (south, west, north, east))` of the square of chunks a box belongs to, when the box is one chunk of
+    the grid; None for any other box, which is asked for alone."""
+    n = int(MAP_AREA_CHUNKS)
+    if n < 3 or n % 2 == 0:
+        return None
+    ox, oz = world_sim.latlon_to_xz(south, west, origin_lat, origin_lon)
+    ex, ez = world_sim.latlon_to_xz(north, east, origin_lat, origin_lon)
+    mid_x, mid_z = (ox + ex) * 0.5, (oz + ez) * 0.5
+    ix, iz = round(mid_x / CHUNK_SIZE_M), round(mid_z / CHUNK_SIZE_M)
+    if max(abs(abs(ex - ox) - CHUNK_SIZE_M), abs(abs(ez - oz) - CHUNK_SIZE_M),
+           abs(mid_x - ix * CHUNK_SIZE_M), abs(mid_z - iz * CHUNK_SIZE_M)) > 2.0:
+        return None
+    ax, az = (ix + n // 2) // n, (iz + n // 2) // n
+    half = n * CHUNK_SIZE_M * 0.5
+    lat_a, lon_a = world_sim.xz_to_latlon(ax * n * CHUNK_SIZE_M - half, az * n * CHUNK_SIZE_M - half, origin_lat, origin_lon)
+    lat_b, lon_b = world_sim.xz_to_latlon(ax * n * CHUNK_SIZE_M + half, az * n * CHUNK_SIZE_M + half, origin_lat, origin_lon)
+    return ((round(float(origin_lat), 4), round(float(origin_lon), 4), ax, az),
+            (min(lat_a, lat_b), min(lon_a, lon_b), max(lat_a, lat_b), max(lon_a, lon_b)))
+
+
+def _touches_box(el, south, west, north, east):
+    """Whether what the map gave lies in or across a box of the map (as a map server itself decides it)."""
+    if el.get("type") == "node":
+        return south <= el.get("lat", 999.0) <= north and west <= el.get("lon", 999.0) <= east
+    bounds = el.get("bounds")
+    if not isinstance(bounds, dict):
+        pts = list(el.get("geometry") or [])
+        for m in (el.get("members") or []):
+            pts += (m.get("geometry") or []) if isinstance(m, dict) else []
+        pts = [p for p in pts if isinstance(p, dict) and "lat" in p and "lon" in p]
+        if not pts:
+            return False
+        bounds = {"minlat": min(p["lat"] for p in pts), "maxlat": max(p["lat"] for p in pts),
+                  "minlon": min(p["lon"] for p in pts), "maxlon": max(p["lon"] for p in pts)}
+    try:
+        return (bounds["minlat"] <= north and bounds["maxlat"] >= south
+                and bounds["minlon"] <= east and bounds["maxlon"] >= west)
+    except (KeyError, TypeError):
+        return False
+
+
+def _map_elements(south, west, north, east, origin_lat, origin_lon):
+    """What the map has in a box. A chunk of the grid is asked for with the chunks round it, once: the others of
+    its square find the answer kept (`_area_kept`), and each takes what lies in or across its own box."""
+    area = _area_for_box(south, west, north, east, origin_lat, origin_lon)
+    if not area:
+        return _ask_map_servers(_map_query(south, west, north, east)).get("elements") or []
+    key, box = area
+    with _map_lock:
+        if len(_area_locks) > 400:
+            _area_locks.clear()
+        lock = _area_locks.setdefault(key, threading.Lock())
+    with lock:
+        with _map_lock:
+            kept = _area_kept.get(key)
+        if not kept or time.time() - kept[0] > MAP_AREA_KEPT_S:
+            n = int(MAP_AREA_CHUNKS)
+            kept = (time.time(), _ask_map_servers(_map_query(*box, scale=n * n)).get("elements") or [])
+            with _map_lock:
+                _area_kept[key] = kept
+                while len(_area_kept) > MAP_AREAS_KEPT:
+                    del _area_kept[min(_area_kept, key=lambda k: _area_kept[k][0])]
+    return [el for el in kept[1] if isinstance(el, dict) and _touches_box(el, south, west, north, east)]
+
+
+def _map_query(south, west, north, east, scale=1):
+    """What a map server is asked for a box (`scale` chunks of it). Each kind has its own "out", so each has its
+    own most: a block full of benches and trees still gets every one of its buildings. A building drawn as a
+    relation (a big one, or one with a courtyard) is asked for as well as one drawn as a single way."""
+    box = f"({south},{west},{north},{east})"
+    most = {k: v * max(1, int(scale)) for k, v in MAP_MOST.items()}
+    land = "".join(f'way["{k}"~"^({"|".join(sorted(v for kk, v in LAND_TAGS if kk == k))})$"]{box};' for k in LAND_KEYS)
+    nodes = "".join(f'node["{k}"~"^({"|".join(sorted(v for kk, v in STREET_OBJECTS if kk == k))})$"]{box};'
+                    for k in STREET_OBJECT_KEYS)
+    return (
+        f"[out:json][timeout:{max(3, int(MAP_ASK_TIMEOUT_S) - 1)}];"
+        f'(way["building"]{box};relation["building"]["type"="multipolygon"]{box};);out geom {most["buildings"]};'
+        f'way["highway"~"^({"|".join(LIVE_ROAD_CLASSES)})(_link)?$"]{box};out geom {most["roads"]};'
+        f'({land}way["waterway"~"^(river|stream|canal)$"]{box};);out geom {most["land"]};'
+        f'({nodes});out {most["nodes"]};'
+    )
+
+
+def _real_building(bid, tags, ring, holes=None, el_num=0):
+    """One real building as a chunk carries it, from its outline `ring` of `(x, z)` points (and the outlines of its
+    courtyards), or None for an outline that is no shape. Its middle is the middle of the box round it, which is
+    what its spans are measured on; `height_from` says whether its height is the map's or a guess."""
+    ring = thin_ring([[p[0], p[1]] for p in ring])
+    if len(ring) < 3:
+        return None
+    holes = [thin_ring([[p[0], p[1]] for p in h], 24) for h in (holes or [])[:4]]
+    holes = [h for h in holes if len(h) >= 3 and ring_area_m2(h) >= 4.0]
+    area = ring_area_m2(ring) - sum(ring_area_m2(h) for h in holes)
+    if area < 2.0:
+        return None
+    xs = [p[0] for p in ring]
+    zs = [p[1] for p in ring]
+    cx = round((min(xs) + max(xs)) * 0.5, 2)
+    cz = round((min(zs) + max(zs)) * 0.5, 2)
+    h_m, h_from = building_height(tags, el_num, area)
+    wall_col, roof_col, roof_shape, is_house = _facade_and_roof(tags, h_m, el_num, area)
+    h_num = str(tags.get("addr:housenumber") or "").strip()[:16]
+    st_nm = str(tags.get("addr:street") or "").strip()[:40]
+    lbl = tags.get("name") or f"{h_num} {st_nm}".strip() or ""
+    out = {
+        "id": bid,
+        "name": str(lbl)[:48],
+        "house_number": h_num,
+        "street": st_nm,
+        "cx": cx,
+        "cz": cz,
+        "span_x": round(max(4.0, max(xs) - min(xs)), 2),
+        "span_z": round(max(4.0, max(zs) - min(zs)), 2),
+        "height_m": h_m,
+        "height_from": h_from,
+        "area_m2": round(area, 1),
+        "wall_color": wall_col,
+        "roof_color": roof_col,
+        "roof_shape": roof_shape,
+        "is_house": is_house,
+        "zone": classify_landuse_zone(cx, cz, tags=tags, is_house=is_house, height_m=h_m),
+        "kind": str(tags.get("building") or "yes")[:20],
+        "footprint": [[round(p[0], 2), round(p[1], 2)] for p in ring],
+    }
+    if holes:
+        out["holes"] = [[[round(p[0], 2), round(p[1], 2)] for p in h] for h in holes]
+    return out
+
+
 def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
-    q = (
-        f"[out:json][timeout:7];("
-        f"way[\"building\"]({south},{west},{north},{east});"
-        f'way["highway"~"^({"|".join(LIVE_ROAD_CLASSES)})(_link)?$"]({south},{west},{north},{east});'
-        + "".join(f'way["{k}"~"^({"|".join(sorted(v for kk, v in LAND_TAGS if kk == k))})$"]({south},{west},{north},{east});'
-                  for k in LAND_KEYS)
-        + f'way["waterway"~"^(river|stream|canal)$"]({south},{west},{north},{east});'
-        + "".join(f'node["{k}"~"^({"|".join(sorted(v for kk, v in STREET_OBJECTS if kk == k))})$"]({south},{west},{north},{east});'
-                  for k in STREET_OBJECT_KEYS)
-        + ");out geom 900;"
-    )
-    req = urllib.request.Request(
-        "https://overpass-api.de/api/interpreter",
-        data=urllib.parse.urlencode({"data": q}).encode("utf-8"),
-        headers={"User-Agent": "Dispatch-TerraTwin-MegaWorld/2.0"},
-    )
-    with urllib.request.urlopen(req, timeout=7.0) as resp:
-        raw = json.loads(resp.read().decode("utf-8", "replace"))
+    """The real streets and buildings of one chunk, asked of the map servers (`_ask_map_servers`). A place where
+    the map has neither is an answer too - open land - and no made-up town is put there."""
+    elements = _map_elements(south, west, north, east, origin_lat, origin_lon)
+    ox, oz = world_sim.latlon_to_xz(south, west, origin_lat, origin_lon)
+    ex, ez = world_sim.latlon_to_xz(north, east, origin_lat, origin_lon)
+    box = (min(ox, ex), min(oz, ez), max(ox, ex), max(oz, ez))
+
+    def to_xz(geom):
+        return [world_sim.latlon_to_xz(pt["lat"], pt["lon"], origin_lat, origin_lon)
+                for pt in (geom or []) if isinstance(pt, dict) and "lat" in pt and "lon" in pt]
+
     buildings, roads, zones, waterways, osm_nodes = [], [], [], [], []
-    for el in (raw.get("elements") or []):
+    seen_buildings = set()
+    for el in elements:
         tags = el.get("tags") or {}
         if el.get("type") == "node" and "lat" in el and "lon" in el:
             found = street_object_kind(tags)
@@ -1897,46 +2326,31 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                                   "_rank": found[1]})
             continue
 
-        geom = el.get("geometry") or []
-        if len(geom) < 2:
+        el_id = el.get("id") or 0
+        if el.get("type") == "relation":
+            if "building" not in tags:
+                continue
+            members = [m for m in (el.get("members") or []) if isinstance(m, dict) and m.get("type") == "way"]
+            outers = joined_rings([to_xz(m.get("geometry")) for m in members if m.get("role") in ("outer", "", None)])
+            inners = joined_rings([to_xz(m.get("geometry")) for m in members if m.get("role") == "inner"])
+            for n, ring in enumerate(outers[:6]):
+                mine = [h for h in inners if point_in_ring(h[0][0], h[0][1], ring)]
+                made = _real_building(f"osm-r{el_id}" + (f"-{n}" if n else ""), tags, ring, mine, el_id)
+                if made and made["id"] not in seen_buildings:
+                    seen_buildings.add(made["id"])
+                    buildings.append(made)
             continue
-        pts = [world_sim.latlon_to_xz(pt["lat"], pt["lon"], origin_lat, origin_lon) for pt in geom if "lat" in pt and "lon" in pt]
+
+        pts = to_xz(el.get("geometry"))
+        if len(pts) < 2:
+            continue
         if "building" in tags and len(pts) >= 3:
             if len(pts) > 3 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 0.08:
                 pts = pts[:-1]
-            if len(pts) < 3:
-                continue
-            cx = round(sum(p[0] for p in pts) / len(pts), 2)
-            cz = round(sum(p[1] for p in pts) / len(pts), 2)
-            el_id = el.get("id") or 0
-            h_m = _parse_osm_height(tags, el_id)
-            wall_col, roof_col, roof_shape, is_house = _facade_and_roof(tags, h_m, el_id)
-            h_num = str(tags.get("addr:housenumber") or "").strip()[:16]
-            st_nm = str(tags.get("addr:street") or "").strip()[:40]
-            lbl = tags.get("name") or f"{h_num} {st_nm}".strip() or ""
-            xs = [p[0] for p in pts]
-            zs = [p[1] for p in pts]
-            span_x = round(max(4.0, max(xs) - min(xs)), 2)
-            span_z = round(max(4.0, max(zs) - min(zs)), 2)
-            bzone = classify_landuse_zone(cx, cz, tags=tags, is_house=is_house, height_m=h_m)
-            buildings.append({
-                "id": f"osm-{el_id}",
-                "name": str(lbl)[:48],
-                "house_number": h_num,
-                "street": st_nm,
-                "cx": cx,
-                "cz": cz,
-                "span_x": span_x,
-                "span_z": span_z,
-                "height_m": h_m,
-                "wall_color": wall_col,
-                "roof_color": roof_col,
-                "roof_shape": roof_shape,
-                "is_house": is_house,
-                "zone": bzone,
-                "kind": str(tags.get("building") or "yes")[:20],
-                "footprint": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
-            })
+            made = _real_building(f"osm-{el_id}", tags, pts, None, el_id) if len(pts) >= 3 else None
+            if made and made["id"] not in seen_buildings:
+                seen_buildings.add(made["id"])
+                buildings.append(made)
         elif "highway" in tags and len(pts) >= 2:
             hw = str(tags.get("highway") or "residential")
             roads.append({
@@ -1961,15 +2375,13 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "kind": land_kind(tags),
                 "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:48]],
             })
-    if not buildings and not roads:
-        return None
     biome = classify_us_biome((south + north) * 0.5, (west + east) * 0.5)
-    # Filter out any malformed OSM footprint that overlaps an active road carriageway so roads never cut through buildings
+    # A building that lies across two chunks is in both answers: it belongs to the chunk its middle is in, and is
+    # drawn once. One a street runs through the inside of is left out (`road_runs_through`): no other real building is.
+    buildings = [b for b in buildings if box[0] <= b["cx"] < box[2] and box[1] <= b["cz"] < box[3]]
     if roads and buildings:
-        buildings = [
-            b for b in buildings
-            if not box_intersects_roads(b["cx"], b["cz"], b["span_x"] * 0.82, b["span_z"] * 0.82, roads, setback_m=0.35)
-        ]
+        buildings = [b for b in buildings if not road_runs_through(b, roads)]
+    buildings.sort(key=lambda b: -b["area_m2"])                 # the biggest are kept, when there are too many
     for bi_idx, b in enumerate(buildings):
         b["arch"] = _building_architecture_details(biome, b.get("zone", "business"), b["height_m"], b["is_house"], bi_idx + len(b.get("id", "")))
     seed = int(abs(round(south * 10000 + west * 10000)))
@@ -1981,14 +2393,12 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
     merged_objs = (clean_nodes + synth_objs)[:lim["objects"] + 60]
     zones.sort(key=lambda zn: LAND_KINDS.get(zn["kind"], 9))
     zones = zones[:lim["zones"]]
-    ox, oz = world_sim.latlon_to_xz(south, west, origin_lat, origin_lon)
-    ex, ez = world_sim.latlon_to_xz(north, east, origin_lat, origin_lon)
-    box = (min(ox, ex), min(oz, ez), max(ox, ex), max(oz, ez))
     wood_trees, lot_parked = land_extras(zones, box, seed, biome, roads, buildings, waterways)
     flora_objs = flora_objs + wood_trees
     parked_cars = parked_cars + lot_parked
     return {
         "source": "openstreetmap_3d_live",
+        "v": REAL_CHUNK_V,
         "biome_id": biome["id"],
         "buildings": buildings[:lim["buildings"]],
         "roads": roads[:lim["roads"]],
@@ -2157,6 +2567,50 @@ def _with_placed_vehicles(world, payload):
     return {**payload, "parked_cars": list(payload.get("parked_cars") or []) + mine}
 
 
+def _is_old_real(loaded):
+    """Whether a kept chunk holds real streets read from the map the way before `REAL_CHUNK_V`."""
+    try:
+        return loaded.get("source") == "openstreetmap_3d_live" and int(loaded.get("v") or 1) < REAL_CHUNK_V
+    except (TypeError, ValueError):
+        return True
+
+
+def _kept_real_chunk(cfile):
+    """The real chunk kept in `cfile`, if it holds one read the present way; None otherwise."""
+    try:
+        if not cfile.is_file():
+            return None
+        loaded = json.loads(cfile.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if isinstance(loaded, dict) and loaded.get("source") == "openstreetmap_3d_live" and not _is_old_real(loaded):
+        return loaded
+    return None
+
+
+def _chunk_fetch_lock(chunk_key):
+    with _map_lock:
+        if len(_chunk_fetch_locks) > 800:
+            _chunk_fetch_locks.clear()
+        return _chunk_fetch_locks.setdefault(chunk_key, threading.Lock())
+
+
+def _note_asked(chunk_key, when=None):
+    with _map_lock:
+        if len(_stand_in_asked) > 4000:
+            _stand_in_asked.clear()
+        _stand_in_asked[chunk_key] = time.time() if when is None else when
+
+
+def _may_ask_again(chunk_key, now=None):
+    """Whether the real streets of a chunk shown as a stand-in may be asked for now: the servers are not all
+    resting, and this chunk was not asked for a moment ago."""
+    now = time.time() if now is None else now
+    with _map_lock:
+        asked = _stand_in_asked.get(chunk_key, 0.0)
+    return now >= _live_osm_down_until and now - asked >= STAND_IN_RETRY_S and map_servers_ready(now)
+
+
 def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     """Stream one `320m x 320m` 1:1 3D chunk `(ix, iz)` backed by Hot-RAM LRU + `D:\\TerraTwinMegaWorld`,
     including US regional biome ground/scenery, W-beam guardrails, crosswalks, native flora, and 3D architecture!"""
@@ -2188,7 +2642,9 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     use_default_vault = (CHUNKS_DIR == megaworld_storage.CHUNKS_VAULT_DIR)
     if use_default_vault:
         hit = megaworld_storage.ram_cache_get_chunk(ram_key)
-        if hit is not None:
+        # A stand-in kept in memory does not stand in the way of the real streets: whoever may ask for them does,
+        # once the wait is over (the simulation and the look-ahead build chunks without asking, and theirs are kept).
+        if hit is not None and not (live_osm and hit["obj"].get("stand_in") and _may_ask_again(chunk_key)):
             return _with_placed_vehicles(world, hit["obj"])
 
     cache_key_hash = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:16]
@@ -2200,6 +2656,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
 
     geom_data = None
     kept_made_up = None
+    kept_old_real = None
     if cfile.is_file():
         try:
             loaded = json.loads(cfile.read_text(encoding="utf-8"))
@@ -2208,6 +2665,10 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                     # A kept chunk of the made-up street grid (the older Colab jobs sent these back). It does not
                     # stand in the way of a pack or of real streets: it is used only if neither can be had.
                     kept_made_up = loaded
+                elif _is_old_real(loaded):
+                    # Real streets read from the map the older way (heights at random, big buildings missing):
+                    # they are fetched again when that can be done, and used as they are when it cannot.
+                    kept_old_real = loaded
                 else:
                     geom_data = loaded
         except Exception:
@@ -2235,20 +2696,35 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         lat_s, lon_e = world_sim.xz_to_latlon(cx + half, cz + half, olat, olon)
         south, north = min(lat_s, lat_n), max(lat_s, lat_n)
         west, east = min(lon_w, lon_e), max(lon_w, lon_e)
-        try:
-            geom_data = _fetch_osm_3d_chunk(south, west, north, east, olat, olon)
-            if geom_data:
-                try:
-                    cfile.write_text(json.dumps(geom_data), encoding="utf-8")
-                    megaworld_storage.mark_dirty()
-                except OSError:
-                    pass
-        except Exception:
-            # The map server is busy or out of reach. Each try costs the whole wait, so the next minute's chunks
-            # go without asking it.
-            _live_osm_down_until = time.time() + 60.0
-            geom_data = None
+        fetch_lock = _chunk_fetch_lock(chunk_key)
+        if fetch_lock.acquire(timeout=MAP_ASK_WAIT_S):          # one ask for a chunk at a time: a second one waits
+            try:
+                geom_data = _kept_real_chunk(cfile)             # ... and finds what the first one fetched
+                if not geom_data:
+                    _note_asked(chunk_key)
+                    try:
+                        geom_data = _fetch_osm_3d_chunk(south, west, north, east, olat, olon)
+                        if geom_data:
+                            if geom_data.get("source") == "openstreetmap_3d_live":
+                                geom_data.setdefault("v", REAL_CHUNK_V)
+                            try:
+                                cfile.write_text(json.dumps(geom_data), encoding="utf-8")
+                                megaworld_storage.mark_dirty()
+                            except OSError:
+                                pass
+                    except MapBusy:
+                        _note_asked(chunk_key, 0.0)             # it never got its turn: the next ask may try
+                        geom_data = None
+                    except Exception:
+                        # No map server could be reached. Each try costs the whole wait, so the next minute's
+                        # chunks go without asking.
+                        _live_osm_down_until = time.time() + 60.0
+                        geom_data = None
+            finally:
+                fetch_lock.release()
 
+    if not geom_data:
+        geom_data = kept_old_real
     if not geom_data:
         geom_data = kept_made_up
     if not geom_data:
@@ -2290,10 +2766,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     roads_list = geom_data.get("roads") or []
     raw_buildings = geom_data.get("buildings") or []
     if roads_list and raw_buildings:
-        raw_buildings = [
-            b for b in raw_buildings
-            if not box_intersects_roads(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.82, float(b.get("span_z") or 10) * 0.82, roads_list, setback_m=0.35)
-        ]
+        raw_buildings = [b for b in raw_buildings if not road_runs_through(b, roads_list)]
 
     # Snap canonical venues & custom agent buildings inside this chunk onto road-cleared, properly zoned street lots!
     occupied_lots = []
@@ -2463,6 +2936,9 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "center": {"x": cx, "z": cz, "lat": clat, "lon": clon},
         "size_m": CHUNK_SIZE_M,
         "source": geom_data.get("source"),
+        # a made-up block shown because the real streets of this place could not be had (yet): the view says so,
+        # and asks again
+        "stand_in": str(geom_data.get("geometry_source") or geom_data.get("source") or "").startswith("us_"),
         "vault_root": str(megaworld_storage.MEGAWORLD_ROOT),
         "biome": biome,
         "terrain_params": terrain_params,
@@ -2486,6 +2962,11 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "enriched_by": enr.get("enriched_by") or [],
     }
     if use_default_vault:
+        if payload["stand_in"]:
+            # a stand-in built meanwhile does not take the place of the real chunk another ask has just kept
+            kept_now = megaworld_storage.ram_cache_get_chunk(ram_key)
+            if kept_now is not None and not kept_now["obj"].get("stand_in"):
+                return _with_placed_vehicles(world, kept_now["obj"])
         entry = megaworld_storage.ram_cache_put_chunk(ram_key, payload)
         payload["digest"] = entry["digest"]
         megaworld_storage.record_chunk_in_manifest(
@@ -2494,6 +2975,9 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     else:
         payload["digest"] = hashlib.sha1(chunk_key.encode("utf-8")).hexdigest()[:12]
     return _with_placed_vehicles(world, payload)
+
+
+BATCH_WAIT_S = 4.5
 
 
 def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, delivery_mode="ultra", prefetch_outer=True):
@@ -2518,9 +3002,12 @@ def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, deliver
     chunks_out = []
     unchanged_keys = []
     active_biome = None
+    # The whole batch waits this long, not each chunk of it. A chunk whose real streets have not come by then goes
+    # out as a stand-in (marked so); its fetch goes on, and the view gets the real one when it asks again.
+    deadline = time.perf_counter() + BATCH_WAIT_S
     for ix_c, iz_c, fut in futures:
         try:
-            chk = fut.result(timeout=4.5)
+            chk = fut.result(timeout=max(0.05, deadline - time.perf_counter()))
         except Exception:
             chk = stream_chunk(world, ix_c, iz_c, live_osm=False, delivery_mode=delivery_mode)
         if not active_biome and chk.get("biome"):
@@ -2543,6 +3030,7 @@ def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, deliver
         def _bg_prefetch():
             for ox, oz in outer:
                 try:
+                    # (built without asking the map: the view asks for their real streets when it gets there)
                     stream_chunk(world, ox, oz, live_osm=False, delivery_mode="ultra")
                     with megaworld_storage._ram_lock:
                         megaworld_storage._ram_stats["prefetched_chunks"] += 1
@@ -2566,6 +3054,8 @@ def stream_chunk_batch(world, coords, known_digests=None, live_osm=True, deliver
         "live_weather": live_wx,
         "chunks": chunks_out,
         "unchanged": unchanged_keys,
+        # whether a map server can be asked now: with stand-ins on show, the view says which of the two it is
+        "map_ready": bool(live_osm) and time.time() >= _live_osm_down_until and map_servers_ready(),
     }
 
 
