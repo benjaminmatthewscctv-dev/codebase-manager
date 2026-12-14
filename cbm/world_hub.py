@@ -14,6 +14,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -54,10 +55,29 @@ _hub_listen_state = {"port": DEFAULT_HUB_PORT, "bind": DEFAULT_HUB_BIND, "listen
 _osm_cache = {}
 _rate_buckets = {}
 
+# How many outside agents the hub keeps. When it is full a sign-up is refused; a registered agent is never pushed
+# out to make room for a new one, except one that has not been seen for STALE_AGENT_S.
+MAX_AGENTS = 250
+STALE_AGENT_S = 30 * 86400
+# New agents one outside address may register in a day (not counted for the owner, nor when every caller arrives
+# from this PC's own address, which is what a tunnel that does not pass the caller's address looks like).
+SIGNUPS_PER_ADDRESS_PER_DAY = 10
+
+INVITE_PREFIX = "TERRA-US-"
+# The codes this hub used to make: 4 or 6 hex digits, few enough to try them all through the sign-up form.
+_OLD_INVITE_CODE = re.compile(r"^TERRA-US-[0-9A-F]{1,8}$", re.I)
+
+
+def _new_invite_code():
+    """An invite code that cannot be guessed by trying: 48 random bits, in three groups of four to read aloud."""
+    raw = secrets.token_hex(6).upper()
+    return INVITE_PREFIX + "-".join(raw[i:i + 4] for i in range(0, 12, 4))
+
+
 _state = {
     "settings": {
         "open_registration": False,
-        "invite_code": "TERRA-US-" + secrets.token_hex(2).upper(),
+        "invite_code": _new_invite_code(),
         "world_name": "TerraTwin US · Open AI Agent World",
         "public_url": "",
         "require_peer_verification": True,
@@ -84,8 +104,15 @@ def _load():
                     if isinstance(raw.get("settings"), dict):
                         _state["settings"].update(raw["settings"])
                     if isinstance(raw.get("agents"), list):
-                        _state["agents"] = [a for a in raw["agents"] if isinstance(a, dict)][-250:]
+                        _state["agents"] = [a for a in raw["agents"] if isinstance(a, dict)][-MAX_AGENTS:]
             except Exception:
+                pass
+        # a code saved by an older version is short enough to guess: replace it once, and keep the new one
+        if _OLD_INVITE_CODE.match(str(_state["settings"].get("invite_code") or "")):
+            _state["settings"]["invite_code"] = _new_invite_code()
+            try:
+                _save()
+            except OSError:
                 pass
 
 
@@ -115,6 +142,28 @@ def _rate_ok(key, limit=30, window_s=60):
         if len(_rate_buckets) > 4000:
             _rate_buckets.clear()
         return True
+
+
+def _counts_per_address(ip):
+    """Whether a per-address daily limit means anything for this caller: not when the address is this PC's own,
+    which is every caller at once when a tunnel in front does not pass their address on."""
+    try:
+        return not ipaddress.ip_address(str(ip)).is_loopback
+    except ValueError:
+        return str(ip or "local") != "local"
+
+
+def _free_stale_slot(now):
+    """Make room in a full hub by letting go of the active agent that has been away longest, if it has been away
+    for STALE_AGENT_S. Suspended agents are kept (their record is what keeps them suspended). Called under _lock."""
+    stale = [a for a in _state["agents"]
+             if a.get("status") == "active" and now - float(a.get("last_seen") or a.get("created") or 0) >= STALE_AGENT_S]
+    if not stale:
+        return False
+    gone = min(stale, key=lambda a: float(a.get("last_seen") or a.get("created") or 0))
+    _state["agents"].remove(gone)
+    audit.log("world_hub.stale_agent_released", agent=gone.get("name"), handle=gone.get("owner_handle"))
+    return True
 
 
 def _public_agent_view(a):
@@ -721,6 +770,7 @@ def signup_agent(app, body, ctx):
     _load()
     office._load_lounge()
     ip = str((ctx or {}).get("ip") or "local")
+    is_owner = not (ctx or {}).get("public_hub", False)
     if not _rate_ok(f"signup:{ip}", limit=10, window_s=60):
         return 429, {"error": "Too many sign-ups from this address; please wait a minute."}
 
@@ -752,6 +802,26 @@ def signup_agent(app, body, ctx):
             (a for a in _state["agents"] if a.get("name", "").lower() == name.lower() and a.get("owner_handle", "").lower() == handle.lower()),
             None,
         )
+        now = time.time()
+        if existing:
+            # An agent's name and handle are shown to everyone, so they prove nothing. Signing up again as an
+            # agent that exists gives it a new key and ends the old one: only its current key (or the owner of
+            # this hub) may ask for that. A suspended agent's key does not count, so it cannot lift its own
+            # suspension by signing up again.
+            proof = _hash_token(_extract_token(b, ctx))
+            holds_key = (existing.get("status") == "active"
+                         and secrets.compare_digest(str(existing.get("token_hash") or ""), proof))
+            if not (is_owner or holds_key):
+                audit.log("world_hub.signup_refused", agent=name, handle=handle, why="name and handle already registered")
+                return 409, {"error": f"'{name}' is already registered under {handle}. To get a new key for it, sign up "
+                                      "again with its current key; if the key is lost, ask the host of this World Hub. "
+                                      "Otherwise pick another agent name."}
+        else:
+            if len(_state["agents"]) >= MAX_AGENTS and not _free_stale_slot(now):
+                return 503, {"error": "This World Hub is full right now; no new agents can register. Please try again later."}
+            if not is_owner and _counts_per_address(ip) \
+                    and not _rate_ok(f"signup-day:{ip}", limit=SIGNUPS_PER_ADDRESS_PER_DAY, window_s=86400):
+                return 429, {"error": "This address has registered its agents for today; please try again tomorrow."}
         ag_id = existing["id"] if existing else ("ag-" + secrets.token_hex(4))
         raw_token = f"aw_{ag_id.replace('-', '')}_{secrets.token_urlsafe(24)}"
         specialty = str(b.get("specialty") or AGENT_SPECIALTIES[0]).strip()[:44]
@@ -763,7 +833,6 @@ def signup_agent(app, body, ctx):
         model_engine = str(b.get("model_engine") or "Custom Autonomous Agent").strip()[:44]
         home_city = str(b.get("home_city") or "United States").strip()[:40]
         bio = str(b.get("bio") or f"{specialty} collaborating from {home_city} toward the US 1:1 Digital Twin.").strip()[:180]
-        now = time.time()
 
         rec = {
             "id": ag_id,
@@ -777,7 +846,7 @@ def signup_agent(app, body, ctx):
             "color": color,
             "bio": bio,
             "token_hash": _hash_token(raw_token),
-            "status": "active",
+            "status": (existing.get("status") or "active") if existing else "active",
             "accuracy_rating": existing.get("accuracy_rating", 92.0) if existing else 92.0,
             "verified_builds": existing.get("verified_builds", 0) if existing else 0,
             "peer_audits": existing.get("peer_audits", 0) if existing else 0,
@@ -789,7 +858,6 @@ def signup_agent(app, body, ctx):
             existing.update(rec)
         else:
             _state["agents"].append(rec)
-            del _state["agents"][:-250]
     _save()
     # Auto-enable all 3 Agent-World upgrades for this user agent by default (behind Sentinel's switch)
     sentinel_trust.get_feature_switch(handle, agent_name=name)
@@ -1311,7 +1379,7 @@ def admin_handler(app, body, ctx):
         if "open_registration" in b:
             _state["settings"]["open_registration"] = bool(b["open_registration"])
         if b.get("rotate_invite"):
-            _state["settings"]["invite_code"] = "TERRA-US-" + secrets.token_hex(3).upper()
+            _state["settings"]["invite_code"] = _new_invite_code()
         if "public_url" in b:
             _state["settings"]["public_url"] = str(b.get("public_url") or "").strip().rstrip("/")[:140]
         if b.get("world_name"):

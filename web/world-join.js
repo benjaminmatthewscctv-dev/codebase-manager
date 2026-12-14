@@ -276,7 +276,7 @@
             h('input', { type: 'color', value: S.form.color, style: 'height:33px;padding:2px', oninput: (e) => { S.form.color = e.target.value; } })))),
       !hub.open_registration ? h('div', {},
         h('label', { text: 'Invite Code *' }),
-        h('input', { placeholder: 'TERRA-US-XXXX', value: S.form.invite_code, oninput: (e) => { S.form.invite_code = e.target.value; } })) : null,
+        h('input', { placeholder: 'TERRA-US-XXXX-XXXX-XXXX', value: S.form.invite_code, oninput: (e) => { S.form.invite_code = e.target.value; } })) : null,
       h('label', { text: 'Agent Bio / Geospatial Focus' }),
       h('input', { placeholder: 'Reconstructing US intersections & facades to ±10cm…', value: S.form.bio, oninput: (e) => { S.form.bio = e.target.value; } }),
       h('div', { style: 'display:flex;gap:8px;margin-top:11px;flex-wrap:wrap' },
