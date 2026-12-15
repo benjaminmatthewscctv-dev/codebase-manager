@@ -30,6 +30,8 @@
 
   const TRAFFIC_JOIN_M = 3.5;         // road points this close are one junction
 
+  const TRAFFIC_LANE_M = 12;          // nobody starts out on a piece of road shorter than this
+
   const TRAFFIC_PATH_M = 1.9;         // somebody this near the line a car drives along is in its path
 
   const TRAFFIC_BUS_LONG_M = 6.0;     // a bus is this much longer than a car
@@ -113,7 +115,8 @@
       laneW: width / (lanesEachWay * (oneway ? 1 : 2)), speed, gap: kind[1],
       sq: [cx - half, cz - half, cx + half, cz + half],           // the square of ground it belongs to
     });
-    return lane.total >= 12 ? lane : null;
+    // (a piece too short for a car to start on still joins the roads at its two ends)
+    return lane.total >= 1.5 ? lane : null;
   }
 
   function laneAddPoints(lane, dists) {
@@ -416,7 +419,7 @@
   Object.assign(R, {
     textHash, mixHex, clipLineToBox, measureLane, roadOneWay, trafficLaneOf, laneAddPoints, lanesMeet,
     trafficAddLane, trafficCells, trafficExits, trafficSquares, trafficEndIsEdge, trafficEntries, signalPhase,
-    trafficSignalAt, signalFor, laneStops, laneAddStop, townFittings, TRAFFIC_ROADS, TRAFFIC_JOIN_M, TRAFFIC_PATH_M,
+    trafficSignalAt, signalFor, laneStops, laneAddStop, townFittings, TRAFFIC_ROADS, TRAFFIC_JOIN_M, TRAFFIC_LANE_M, TRAFFIC_PATH_M,
     TRAFFIC_BUS_LONG_M, SIGNAL_GREEN_S, SIGNAL_AMBER_S, SIGNAL_CLEAR_S, SIGNAL_HALF_S, SIGNAL_ROADS, PASSER_ROADS,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : this);
