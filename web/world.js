@@ -300,44 +300,56 @@
     const ctx = cv.getContext('2d');
     ctx.fillStyle = wh;
     ctx.fillRect(0, 0, 256, 256);
+    // Eight windows across and eight floors up (a house: four and four, `FRONT_CELLS`), so that a wall gets whole ones.
     if (ft === 'curtain_glass') {
-      // Modern structural glass curtain wall with mullions, spandrel bands & subtle interior lighting
+      // Modern structural glass curtain wall with mullions & spandrel bands
       for (let y = 0; y < 256; y += 32) {
         ctx.fillStyle = 'rgba(15,23,42,0.72)';
         ctx.fillRect(0, y, 256, 7);
-        for (let x = 4; x < 252; x += 28) {
-          const lit = ((x * 7 + y * 13) % 5) !== 0;
-          ctx.fillStyle = lit ? 'rgba(125,211,252,0.58)' : 'rgba(30,41,59,0.78)';
-          ctx.fillRect(x, y + 8, 23, 22);
+        for (let x = 0; x < 256; x += 32) {
+          ctx.fillStyle = ((x * 7 + y * 13) / 32) % 5 ? 'rgba(125,211,252,0.58)' : 'rgba(30,41,59,0.78)';
+          ctx.fillRect(x + 3, y + 8, 27, 22);
           ctx.fillStyle = 'rgba(226,232,240,0.32)';
-          ctx.fillRect(x - 2, y, 2, 32);
+          ctx.fillRect(x, y, 2, 32);
         }
       }
     } else if (ft === 'masonry_pilaster') {
       // Classic American brick/limestone masonry piers with recessed window bays, lintels & sills
-      for (let y = 8; y < 248; y += 40) {
+      for (let y = 0; y < 256; y += 32) {
         ctx.fillStyle = 'rgba(0,0,0,0.14)';
-        ctx.fillRect(0, y - 3, 256, 2);
-        for (let x = 10; x < 246; x += 38) {
+        ctx.fillRect(0, y, 256, 2);
+        for (let x = 0; x < 256; x += 32) {
+          ctx.fillStyle = 'rgba(255,255,255,0.75)';
+          ctx.fillRect(x + 6, y + 5, 20, 3);
+          ctx.fillStyle = ((x + y) / 32) % 3 ? 'rgba(71,85,105,0.9)' : 'rgba(30,41,59,0.9)';
+          ctx.fillRect(x + 8, y + 8, 16, 18);
           ctx.fillStyle = 'rgba(241,245,249,0.55)';
-          ctx.fillRect(x - 2, y - 2, 26, 4);
-          const warm = ((x + y) % 4) !== 0;
-          ctx.fillStyle = warm ? 'rgba(254,240,138,0.68)' : 'rgba(30,41,59,0.85)';
-          ctx.fillRect(x, y + 2, 22, 26);
-          ctx.fillStyle = 'rgba(15,23,42,0.55)';
-          ctx.fillRect(x + 10, y + 2, 2, 26);
-          ctx.fillRect(x, y + 14, 22, 2);
+          ctx.fillRect(x + 15, y + 8, 2, 18);
+          ctx.fillRect(x + 8, y + 16, 16, 2);
+        }
+      }
+    } else if (ft === 'house') {
+      // A house: one framed window to a bay, with a sill
+      for (let y = 0; y < 256; y += 64) {
+        for (let x = 0; x < 256; x += 64) {
+          ctx.fillStyle = 'rgba(255,255,255,0.95)';
+          ctx.fillRect(x + 18, y + 14, 28, 34);
+          ctx.fillStyle = ((x + y) / 64) % 3 ? '#334155' : '#475569';
+          ctx.fillRect(x + 21, y + 17, 22, 28);
+          ctx.fillStyle = 'rgba(255,255,255,0.95)';
+          ctx.fillRect(x + 21, y + 30, 22, 2); ctx.fillRect(x + 31, y + 17, 2, 28);
+          ctx.fillStyle = 'rgba(0,0,0,0.22)';
+          ctx.fillRect(x + 16, y + 48, 32, 3);
         }
       }
     } else {
       // Contemporary architectural ribbon windows & spandrel panels
-      for (let y = 10; y < 246; y += 36) {
-        ctx.fillStyle = 'rgba(15,23,42,0.75)';
-        ctx.fillRect(6, y + 6, 244, 20);
-        for (let x = 10; x < 244; x += 32) {
-          const lit = ((x * 3 + y * 9) % 4) !== 0;
-          ctx.fillStyle = lit ? 'rgba(186,230,253,0.65)' : 'rgba(30,41,59,0.85)';
-          ctx.fillRect(x, y + 8, 26, 16);
+      for (let y = 0; y < 256; y += 32) {
+        for (let x = 0; x < 256; x += 32) {
+          ctx.fillStyle = 'rgba(15,23,42,0.62)';
+          ctx.fillRect(x + 4, y + 7, 28, 18);
+          ctx.fillStyle = ((x * 3 + y * 5) / 32) % 4 ? 'rgba(125,160,185,0.75)' : 'rgba(30,41,59,0.85)';
+          ctx.fillRect(x + 6, y + 9, 24, 14);
         }
       }
     }
@@ -366,9 +378,9 @@
       ctx.fillStyle = roll < 0.12 ? '#9fd8ff' : roll < 0.3 ? '#fff4d6' : '#ffd98a';      // a screen, a white lamp, a warm one
       ctx.fillRect(x, y, wide, high);
     };
-    if (ft === 'curtain_glass') { for (let y = 0; y < 256; y += 32) for (let x = 4; x < 252; x += 28) pane(x, y + 8, 23, 22); }
-    else if (ft === 'masonry_pilaster') { for (let y = 8; y < 248; y += 40) for (let x = 10; x < 246; x += 38) pane(x, y + 2, 22, 26); }
-    else { for (let y = 10; y < 246; y += 36) for (let x = 10; x < 244; x += 32) pane(x, y + 8, 26, 16); }
+    const by = ft === 'house' ? 64 : 32;
+    const at = { curtain_glass: [3, 8, 27, 22], masonry_pilaster: [8, 8, 16, 18], house: [21, 17, 22, 28] }[ft] || [6, 9, 24, 14];
+    for (let y = 0; y < 256; y += by) for (let x = 0; x < 256; x += by) pane(x + at[0], y + at[1], at[2], at[3]);
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(1, 1);
@@ -482,7 +494,8 @@
   function addCollider(cx, cz, w, d, bucket, meta) {
     const m = meta || {};
     const box = {
-      shape: 'aabb',
+      shape: m.rings ? 'ring' : 'aabb',                          // 'ring': an outline and its courtyards (`ringHit`)
+      rings: m.rings || null,
       cx, cz,
       minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
       kind: m.kind || 'building',
@@ -541,6 +554,9 @@
             const inv = dist > 0.001 ? 1 / dist : 1;
             return { collider: c, nx: dx * inv, nz: dz * inv, hitX: px, hitZ: pz };
           }
+        } else if (c.shape === 'ring') {
+          const hit = ringHit(x, z, r, c.rings);
+          if (hit) return { collider: c, ...hit };
         } else {
           const cx = Math.max(c.minX, Math.min(c.maxX, x));
           const cz = Math.max(c.minZ, Math.min(c.maxZ, z));
@@ -1703,10 +1719,277 @@
       ? `⏳ The real streets and buildings are on their way: ${n} are stand-ins for now.`
       : `⚠ The map servers are not answering: ${n} are stand-ins, not the real place. Trying again…`;
   }
-  function footprintRings(b) {
-    // the outline of a building and of its courtyards, as the points of a flat shape (x, -z)
-    const ring = (pts) => (pts || []).filter((p) => Array.isArray(p) && p.length >= 2).map((p) => [Number(p[0]), -Number(p[1])]);
-    return { outer: ring(b && b.footprint), holes: ((b && b.holes) || []).map(ring).filter((r) => r.length >= 3) };
+  // ---- The shape of a building. Streets seldom run due north, and neither do the buildings on them, so nothing of a
+  // building is measured on the north-facing box round it (`span_x`, `span_z`): its walls, roof, plinth and lot follow
+  // its outline, and what is put on it (a door, a porch) is placed on the smallest box round it, TURNED as it is.
+  // Points are [x, z]. A turned box is {cx, cz, w, d, yaw, fill}: `yaw` as three.js turns things about the y axis,
+  // `fill` how much of the box the outline fills.
+  function ringArea(ring) {
+    let a = 0;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+    return a / 2;                                                // (the sign says which way round it runs)
+  }
+  function cleanRing(pts) {
+    // an outline that runs the way `wallShape` and `grownRing` want it, without points that lie on one another
+    const out = [];
+    (pts || []).forEach((p) => {
+      if (!Array.isArray(p) || p.length < 2 || !Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) return;
+      const q = [Number(p[0]), Number(p[1])], last = out[out.length - 1];
+      if (!last || Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.02) out.push(q);
+    });
+    while (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 0.02) out.pop();
+    return ringArea(out) < 0 ? out.reverse() : out;
+  }
+  function boxPoint(box, u, v) {
+    // a place in a turned box (u along its width, v along its depth, from its middle) -> [x, z]
+    const c = Math.cos(box.yaw), n = Math.sin(box.yaw);
+    return [box.cx + u * c + v * n, box.cz - u * n + v * c];
+  }
+  function intoBox(box, x, z) {
+    const c = Math.cos(box.yaw), n = Math.sin(box.yaw), dx = x - box.cx, dz = z - box.cz;
+    return [dx * c - dz * n, dx * n + dz * c];
+  }
+  function turnedBox(ring) {
+    // the smallest box round an outline, whichever way it is turned
+    let best = null;
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.4) continue;
+      const yaw = Math.atan2(-(q[1] - p[1]), q[0] - p[0]), at0 = { cx: 0, cz: 0, yaw };
+      let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+      ring.forEach((r) => { const [u, v] = intoBox(at0, r[0], r[1]); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); });
+      const w = u1 - u0, d = v1 - v0;
+      if (!best || w * d < best.w * best.d - 0.01) {
+        const [cx, cz] = boxPoint(at0, (u0 + u1) / 2, (v0 + v1) / 2);
+        best = { cx, cz, w, d, yaw };
+      }
+    }
+    if (best) best.fill = Math.abs(ringArea(ring)) / Math.max(0.01, best.w * best.d);
+    return best;
+  }
+  function grownRing(ring, by) {
+    // the outline `by` metres further out all round. A corner is not drawn out to a spike; where growing would turn
+    // the outline inside out (a narrow notch) it is given back as it was.
+    const n = ring.length, out = [];
+    for (let i = 0; i < n; i++) {
+      const a = ring[(i + n - 1) % n], p = ring[i], b = ring[(i + 1) % n];
+      const la = Math.hypot(p[0] - a[0], p[1] - a[1]) || 1, lb = Math.hypot(b[0] - p[0], b[1] - p[1]) || 1;
+      const n1 = [(p[1] - a[1]) / la, -(p[0] - a[0]) / la], n2 = [(b[1] - p[1]) / lb, -(b[0] - p[0]) / lb];
+      const mx = n1[0] + n2[0], mz = n1[1] + n2[1], long = mx * mx + mz * mz;
+      const k = long > 0.5 ? (2 * by) / long : by;                // (a needle of a corner: no further than `by` along)
+      out.push([p[0] + mx * k, p[1] + mz * k]);
+    }
+    const was = ringArea(ring), now = ringArea(out);
+    let round = 0;
+    for (let i = 0; i < n; i++) round += Math.hypot(ring[i][0] - ring[(i + 1) % n][0], ring[i][1] - ring[(i + 1) % n][1]);
+    return now > was && now < was + round * by * 1.6 + by * by * 8 ? out : ring;
+  }
+  function roofRects(ring, box) {
+    // The oblongs a pitched roof is made of, in the turned box: [[u0, v0, u1, v1]]. One for a plain house; for an L, a T
+    // or a U one for each wing, running into each other, so that the ridges cross. null: no such shape (a round or a
+    // slanted building), it gets a flat roof.
+    if (!box || box.w < 2.5 || box.d < 2.5) return null;
+    const local = ring.map((p) => intoBox(box, p[0], p[1]));
+    // (a roof whose corners would stand out past a slanted or a rounded wall is no roof for it)
+    const fits = (r) => [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].every(([u, v]) => ringHit(u, v, 0.5, [local]));
+    const whole = [-box.w / 2, -box.d / 2, box.w / 2, box.d / 2];
+    if (box.fill >= 0.93 && fits(whole)) return [whole];
+    const marks = (k) => {
+      const out = [];
+      local.map((p) => p[k]).sort((a, b) => a - b).forEach((v) => { if (!out.length || v - out[out.length - 1] > 0.7) out.push(v); });
+      return out;
+    };
+    const us = marks(0), vs = marks(1), nu = us.length - 1, nv = vs.length - 1;
+    if (nu < 1 || nv < 1 || nu > 14 || nv > 14) return null;
+    const cell = [], got = [];
+    for (let i = 0; i < nu; i++) {
+      cell.push([]); got.push([]);
+      for (let j = 0; j < nv; j++) { cell[i].push(pointInRing((us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2, local)); got[i].push(false); }
+    }
+    const rects = [];
+    let covered = 0;
+    for (let turn = 0; turn < 5; turn++) {
+      let best = null;
+      for (let i0 = 0; i0 < nu; i0++) for (let j0 = 0; j0 < nv; j0++) {
+        let most = nv;
+        for (let i1 = i0; i1 < nu && most > j0; i1++) {
+          let j = j0;
+          while (j < most && cell[i1][j]) j++;
+          most = j;
+          for (let j1 = j0; j1 < most; j1++) {
+            const w = us[i1 + 1] - us[i0], d = vs[j1 + 1] - vs[j0];
+            if (w < 2.2 || d < 2.2) continue;
+            let fresh = 0;
+            for (let a = i0; a <= i1; a++) for (let b = j0; b <= j1; b++) if (!got[a][b]) fresh += (us[a + 1] - us[a]) * (vs[b + 1] - vs[b]);
+            // (what is not covered yet counts; between two that cover the same, the one that runs on further into the house)
+            const worth = fresh + w * d * 0.02;
+            if (fresh > 3 && (!best || worth > best.worth)) best = { worth, fresh, i0, i1, j0, j1 };
+          }
+        }
+      }
+      if (!best) break;
+      for (let a = best.i0; a <= best.i1; a++) for (let b = best.j0; b <= best.j1; b++) got[a][b] = true;
+      covered += best.fresh;
+      rects.push([us[best.i0], vs[best.j0], us[best.i1 + 1], vs[best.j1 + 1]]);
+    }
+    const area = Math.abs(ringArea(ring));
+    return rects.length && covered >= area * 0.9 && covered <= area * 1.1 && rects.every(fits) ? rects : null;
+  }
+  function frontBox(ring, box, roads) {
+    // The turned box with its front (the side +v looks to) toward the nearest street; `open` is true where there is a
+    // wall on that side to put a door in (the middle of one side of an L has none).
+    let best = null;
+    for (let k = 0; k < 4; k++) {
+      const b = { cx: box.cx, cz: box.cz, yaw: box.yaw + (k * Math.PI) / 2, w: k % 2 ? box.d : box.w, d: k % 2 ? box.w : box.d, fill: box.fill };
+      const [x, z] = boxPoint(b, 0, b.d / 2), [ix, iz] = boxPoint(b, 0, b.d / 2 - 0.7);
+      let far = 90;
+      (roads || []).forEach((r) => {
+        const pts = r.points || [];
+        for (let i = 1; i < pts.length; i++) {
+          const ax = pts[i - 1][0], az = pts[i - 1][1], vx = pts[i][0] - ax, vz = pts[i][1] - az, l2 = vx * vx + vz * vz;
+          const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / l2)) : 0;
+          far = Math.min(far, Math.hypot(x - ax - vx * t, z - az - vz * t));
+        }
+      });
+      b.open = pointInRing(ix, iz, ring);
+      const cost = far + (b.open ? 0 : 1000);
+      if (!best || cost < best.cost - 0.01) best = { cost, b };
+    }
+    return best.b;
+  }
+  // The pictures of the fronts (`getArchFacadeTex`) hold this many windows across and floors up.
+  const FRONT_CELLS = { house: 4, other: 8 };
+  function wallShape(rings, from, to, cells) {
+    // The walls of a building, outside faces only, as the numbers of a mesh: {pos, nor, uv}. `rings`: the outline, then
+    // its courtyards. With `cells` (windows across and floors up in the picture of its front) every wall gets whole
+    // windows and whole floors, and a wall too short for a window none.
+    const pos = [], nor = [], uv = [];
+    const floors = Math.max(1, Math.round((to - from) / 3.4));
+    rings.forEach((ring, ri) => {
+      for (let i = 0; i < ring.length; i++) {
+        let p = ring[i], q = ring[(i + 1) % ring.length];
+        if (ri) [p, q] = [q, p];                                 // a courtyard is seen from inside it
+        const dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
+        if (len < 0.01) continue;
+        const u = cells && len >= 2.4 ? Math.max(1, Math.round(len / 3.3)) / cells : 0, v = cells ? floors / cells : 0;
+        [[p, 0], [q, 1], [q, 0], [p, 0], [p, 1], [q, 1]].forEach(([at, up]) => {
+          pos.push(at[0], up ? to : from, at[1]); nor.push(dz / len, 0, -dx / len); uv.push(at === q ? u : 0, up ? v : 0);
+        });
+      }
+    });
+    return { pos, nor, uv };
+  }
+  function roofRise(w, d) { return Math.max(1.1, Math.min(4.6, Math.min(w, d) * 0.27)); }
+  function pitchedRoof(rects, box, y, hip) {
+    // a pitched roof on `rects` (see `roofRects`), its eaves at height `y` -> {pos, nor} of the slopes and the gable ends
+    const slopes = { pos: [], nor: [] }, ends = { pos: [], nor: [] };
+    const face = (into, pts) => {
+      const at = pts.map(([u, h, v]) => { const [x, z] = boxPoint(box, u, v); return [x, h, z]; });
+      for (let i = 2; i < at.length; i++) {
+        const a = at[0], b = at[i - 1], c = at[i];
+        const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]], l = Math.hypot(n[0], n[1], n[2]);
+        if (l < 1e-6) continue;
+        [a, b, c].forEach((p) => { into.pos.push(p[0], p[1], p[2]); into.nor.push(n[0] / l, n[1] / l, n[2] / l); });
+      }
+    };
+    rects.forEach(([u0, v0, u1, v1]) => {
+      const w = u1 - u0, d = v1 - v0, rise = roofRise(w, d), over = 0.35, drop = (rise * over) / (Math.min(w, d) / 2);
+      const along = w >= d;                                      // the ridge runs the long way
+      const half = Math.min(w, d) / 2, long = Math.max(w, d) / 2, cu = (u0 + u1) / 2, cv = (v0 + v1) / 2;
+      // (l: along the ridge, s: to its side; an outside face stays one whichever way the ridge runs)
+      const P = (l, h, s) => (along ? [cu + l, h, cv + s] : [cu + s, h, cv - l]);
+      const top = y + rise, low = y - drop, L = long + over, S = half + over, R = hip ? Math.max(0, long - half) : L;
+      face(slopes, [P(-L, low, S), P(L, low, S), P(R, top, 0), P(-R, top, 0)]);
+      face(slopes, [P(L, low, -S), P(-L, low, -S), P(-R, top, 0), P(R, top, 0)]);
+      face(slopes, [P(-L, low, -S), P(L, low, -S), P(L, low, S), P(-L, low, S)]);       // the underside of the eaves
+      if (hip) {
+        face(slopes, [P(L, low, S), P(L, low, -S), P(R, top, 0)]);
+        face(slopes, [P(-L, low, -S), P(-L, low, S), P(-R, top, 0)]);
+      } else {
+        // the gable ends: the wall carried up to the ridge, at the edge of the roof
+        face(ends, [P(L, low, S), P(L, low, -S), P(L, top, 0)]);
+        face(ends, [P(-L, low, -S), P(-L, low, S), P(-L, top, 0)]);
+      }
+    });
+    return { slopes, ends };
+  }
+  // The map seldom says what colour a building is, and the manager then sends this one grey: such a building gets one
+  // of the plain tones walls have, always the same one.
+  const WALL_UNSAID = '#cbd5e1';
+  const WALL_TONES = ['#c9c2b4', '#b9a58c', '#d8d3c8', '#a9785f', '#c3c9cf', '#e3dccb', '#9d6a55'];
+  const FLAT_ROOF_TONES = ['#aeb4ba', '#8f969d', '#c9ccce', '#777e86'];
+  function oneOf(list, key) { return list[Math.min(list.length - 1, Math.floor(textHash(key) * list.length))]; }
+  function wallTone(b) {
+    const said = b.wall_color || WALL_UNSAID;
+    if (said !== WALL_UNSAID || (b.arch || {}).facade_type === 'curtain_glass') return said;
+    return oneOf(WALL_TONES, `wall:${b.id || b.cx}`);
+  }
+  function ringHit(x, z, r, rings) {
+    // whether something `r` metres round at (x, z) touches a building, courtyards left open ->
+    // {nx, nz, hitX, hitZ}: the way out and the nearest place on its walls; null when it is clear
+    const inside = pointInRing(x, z, rings[0]) && !rings.slice(1).some((h) => pointInRing(x, z, h));
+    let near = Infinity, hitX = x, hitZ = z;
+    rings.forEach((ring) => {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const ax = ring[j][0], az = ring[j][1], vx = ring[i][0] - ax, vz = ring[i][1] - az, l2 = vx * vx + vz * vz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / l2)) : 0;
+        const far = Math.hypot(x - ax - vx * t, z - az - vz * t);
+        if (far < near) { near = far; hitX = ax + vx * t; hitZ = az + vz * t; }
+      }
+    });
+    if (!inside && near >= r) return null;
+    const way = inside ? -1 : 1;
+    return near < 0.001 ? { nx: 1, nz: 0, hitX, hitZ } : { nx: (way * (x - hitX)) / near, nz: (way * (z - hitZ)) / near, hitX, hitZ };
+  }
+  function shapeGeo(part, tone) {
+    // the numbers of a shape (`wallShape`, `pitchedRoof`) as a mesh takes them; `tone`: the colour of all its corners
+    const geo = new THREE.BufferGeometry(), n = part.pos.length / 3;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(part.pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(part.nor, 3));
+    if (part.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(part.uv, 2));
+    if (tone) {
+      const c = new THREE.Color(tone), col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    }
+    return geo;
+  }
+  function slabGeo(outer, holes, from, to) {
+    // a flat slab with the outline `outer`, its courtyards left open, from one height to another
+    const path = (P, ring) => { const p = new P(); ring.forEach((q, i) => (i ? p.lineTo(q[0], -q[1]) : p.moveTo(q[0], -q[1]))); p.closePath(); return p; };
+    const shape = path(THREE.Shape, outer);
+    holes.forEach((h) => shape.holes.push(path(THREE.Path, h)));
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: to - from, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2); geo.translate(0, from, 0);
+    return geo;
+  }
+  function buildingShell(b, roads, bh, foundH) {
+    // Everything of a building that follows its outline -> {walls, plinth, lot, roof: [[geometry, 'roof' | 'wall']],
+    // flat, front (`frontBox`), rings, tone}; null for an outline that is no shape
+    const outer = cleanRing(b.footprint);
+    const box = outer.length >= 3 ? turnedBox(outer) : null;
+    if (!box || box.w < 0.5 || box.d < 0.5) return null;
+    const holes = (b.holes || []).map(cleanRing).filter((h) => h.length >= 3);
+    const arch = b.arch || {}, tone = wallTone(b);
+    const pitched = (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') && arch.arch_style !== 'southwest_adobe' && !holes.length;
+    const rects = pitched ? roofRects(outer, box) : null;
+    const roof = [];
+    if (rects) {
+      const up = pitchedRoof(rects, box, bh, b.roof_shape === 'hip');
+      roof.push([shapeGeo(up.slopes), 'roof']);
+      if (up.ends.pos.length) roof.push([shapeGeo(up.ends), 'wall']);
+      roof.push([slabGeo(outer, holes, bh - 0.12, bh - 0.02), 'roof']);     // (closes a bay or a slanted corner the oblongs leave out)
+    } else {
+      // a flat roof: its top is where `dressing.roof_top_m` says, for the plant that stands on it
+      roof.push([slabGeo(grownRing(outer, 0.22), holes, bh - 0.06, bh + (arch.cornice ? 0.5 : 0.15)), 'roof']);
+    }
+    return {
+      rings: [outer, ...holes], tone, flat: !rects, front: frontBox(outer, box, roads), roof,
+      walls: shapeGeo(wallShape([outer, ...holes], 0, bh, b.is_house ? FRONT_CELLS.house : FRONT_CELLS.other), tone),
+      plinth: shapeGeo(wallShape([grownRing(outer, 0.06), ...holes], -foundH, 0.22, 0)),
+      lot: slabGeo(grownRing(outer, b.is_house ? 1.9 : 1.3), [], 0.006, 0.086),
+    };
   }
 
   // ---- Land and street objects read from the map (the manager's list: `cbm/earth_stream.py`, "what is read from the map")
@@ -1902,9 +2185,10 @@
     let total = 0;
     meshes.forEach((o) => { total += o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count; });
     const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), uv = new Float32Array(total * 2);
+    const col = mat.vertexColors ? new Float32Array(total * 3) : null;       // (one picture, each building its own colour)
     let at = 0, shadow = false;
     meshes.forEach((o) => {
-      const geo = o.geometry, p = geo.attributes.position, pn = geo.attributes.normal, pu = geo.attributes.uv, idx = geo.index;
+      const geo = o.geometry, p = geo.attributes.position, pn = geo.attributes.normal, pu = geo.attributes.uv, pc = geo.attributes.color, idx = geo.index;
       m.copy(o.matrixWorld).premultiply(base); nm.getNormalMatrix(m);
       const count = idx ? idx.count : p.count;
       for (let i = 0; i < count; i++, at++) {
@@ -1912,6 +2196,7 @@
         v.fromBufferAttribute(p, k).applyMatrix4(m); pos[at * 3] = v.x; pos[at * 3 + 1] = v.y; pos[at * 3 + 2] = v.z;
         n.fromBufferAttribute(pn, k).applyMatrix3(nm).normalize(); nor[at * 3] = n.x; nor[at * 3 + 1] = n.y; nor[at * 3 + 2] = n.z;
         uv[at * 2] = pu.getX(k); uv[at * 2 + 1] = pu.getY(k);
+        if (col) { col[at * 3] = pc ? pc.getX(k) : 1; col[at * 3 + 1] = pc ? pc.getY(k) : 1; col[at * 3 + 2] = pc ? pc.getZ(k) : 1; }
       }
       if (o.castShadow) shadow = true;
     });
@@ -1919,6 +2204,7 @@
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    if (col) geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = shadow; mesh.receiveShadow = true;
@@ -4659,147 +4945,119 @@
       const bDetailGrp = new THREE.Group();
       bDetailGrp.position.y = bGroundY;
       quarter.detail.add(bDetailGrp);
+      const shell = buildingShell(b, chunk.roads, bh, bFoundH);
+      if (!shell) return;
+      const { walls, front, flat } = shell;
       const arch = b.arch || {};
       const trimMat = getPooledStdMat(arch.trim_color || '#e2e8f0', 0.5, 0.08);
 
-      // Hillside Stone/Concrete Foundation Plinth (prevents downhill corners from ever floating on slopes!)
-      addPooledBox(bGrp, b.cx, -bFoundH * 0.5 + 0.05, b.cz, sx * 0.96, bFoundH, sz * 0.96, foundationMat, false);
+      // The plinth under it (no corner of it hangs in the air on a slope) and the paved or planted edge round it
+      bGrp.add(new THREE.Mesh(shell.plinth, foundationMat));
+      const lot = new THREE.Mesh(shell.lot, b.is_house || b.zone === 'residential' ? lotResMat : lotComMat);
+      lot.receiveShadow = true;
+      bGrp.add(lot);
 
-      // Parcel Ground Lot Apron (pooled unit box scaled in-place!)
-      const lotPad = b.is_house ? 3.8 : 2.6;
-      const lotApron = addPooledBox(bGrp, b.cx, 0.046, b.cz, sx + lotPad, 0.08, sz + lotPad,
-        b.is_house || b.zone === 'residential' ? lotResMat : lotComMat, false);
-      lotApron.receiveShadow = true;
-
-      const rings = footprintRings(b);
-      const shape = new THREE.Shape();
-      rings.outer.forEach((p, i) => (i ? shape.lineTo(p[0], p[1]) : shape.moveTo(p[0], p[1])));
-      shape.closePath();
-      rings.holes.forEach((hole) => {                           // a courtyard is left open
-        const yard = new THREE.Path();
-        hole.forEach((p, i) => (i ? yard.lineTo(p[0], p[1]) : yard.moveTo(p[0], p[1])));
-        yard.closePath();
-        shape.holes.push(yard);
-      });
-
-      const geo = new THREE.ExtrudeGeometry(shape, {
-        depth: bh,
-        bevelEnabled: true,
-        bevelThickness: 0.15,
-        bevelSize: 0.11,
-        bevelSegments: 2,
-      });
-      const facadeTex = !b.is_house && bh >= 9.5 ? getArchFacadeTex(arch.facade_type || 'modern_ribbon', b.wall_color || '#cbd5e1') : null;
-      const frontKey = facadeTex ? `${facadeTex.uuid}|${arch.facade_type === 'curtain_glass' ? 1 : 0}` : '';
-      const frontNew = !!facadeTex && !frontMats.has(frontKey);
-      if (frontNew) frontMats.set(frontKey, new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        map: facadeTex,
-        roughness: arch.facade_type === 'curtain_glass' ? 0.18 : 0.52,
-        metalness: arch.facade_type === 'curtain_glass' ? 0.68 : 0.18,
-        // its windows are lit in the dark (how many of them by the hour: `applyCityLook`)
-        emissive: '#ffffff', emissiveMap: facadeTex.userData.lit, emissiveIntensity: (world.look ? world.look.windows : 0) * 3.4,
-      }));
-      const mat = facadeTex ? frontMats.get(frontKey) : getPooledStdMat(b.wall_color || '#cbd5e1', arch.facade_type === 'curtain_glass' ? 0.22 : 0.56, arch.facade_type === 'curtain_glass' ? 0.62 : 0.16);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.rotation.x = -Math.PI / 2;
+      const glassy = arch.facade_type === 'curtain_glass' && !b.is_house;
+      const frontKey = b.is_house ? 'house' : (arch.facade_type || 'modern_ribbon');
+      if (!frontMats.has(frontKey)) {
+        const facadeTex = getArchFacadeTex(frontKey, '#ffffff');
+        const made = new THREE.MeshStandardMaterial({
+          color: '#ffffff',
+          vertexColors: true,                                    // (the picture is white: each building gives its own colour)
+          map: facadeTex,
+          roughness: glassy ? 0.18 : 0.62,
+          metalness: glassy ? 0.68 : 0.08,
+          // its windows are lit in the dark (how many of them by the hour: `applyCityLook`)
+          emissive: '#ffffff', emissiveMap: facadeTex.userData.lit, emissiveIntensity: (world.look ? world.look.windows : 0) * 3.4,
+        });
+        frontMats.set(frontKey, made);
+        (grp.userData.windowMats = grp.userData.windowMats || []).push(made);
+      }
+      const mesh = new THREE.Mesh(walls, frontMats.get(frontKey));
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       bGrp.add(mesh);
-      if (frontNew) (grp.userData.windowMats = grp.userData.windowMats || []).push(mat);
+      const wallMat = getPooledStdMat(shell.tone, 0.62, 0.08);
+      const roofMat = getPooledStdMat(flat && !b.is_house ? oneOf(FLAT_ROOF_TONES, `roof:${b.id || b.cx}`) : (b.roof_color || '#3f2e21'), 0.82, 0.04);
+      shell.roof.forEach(([geo, part]) => {
+        const r = new THREE.Mesh(geo, part === 'wall' ? wallMat : roofMat);
+        r.castShadow = true; r.receiveShadow = true;
+        bGrp.add(r);
+      });
 
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), edgeMat);
-      edges.rotation.x = -Math.PI / 2;
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(walls, 28), edgeMat);
       bDetailGrp.add(edges);
 
-      if (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') {
-        if (arch.arch_style === 'southwest_adobe') {
-          addPooledBox(bGrp, b.cx, bh + 0.26, b.cz, sx * 0.92, 0.55, sz * 0.92, mat, false);
-          for (const vxOff of [-sx * 0.26, 0, sx * 0.26]) {
-            const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, sz * 0.98, 6), woodTankMat);
-            viga.rotation.x = Math.PI / 2;
-            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); bDetailGrp.add(viga);
-          }
-        } else {
-          const roofCone = new THREE.Mesh(
-            new THREE.ConeGeometry(Math.max(sx, sz) * 0.68, 2.65, 4),
-            getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05)
-          );
-          roofCone.position.set(b.cx, bh + 1.30, b.cz);
-          roofCone.rotation.y = Math.PI / 4;
-          roofCone.castShadow = true;
-          bGrp.add(roofCone);
-        }
-        // Covered Front Porch + Trim Columns + Walkway (LOD0 detailGroup)
-        if (arch.has_porch !== false) {
-          const pw = Math.min(5.2, sx * 0.44), pd = 2.0;
-          const pz = b.cz + sz * 0.44 + pd * 0.42;
-          addPooledBox(bDetailGrp, b.cx, 0.14, pz, pw, 0.22, pd, trimMat, false);
-          addPooledBox(bDetailGrp, b.cx, 2.85, pz, pw + 0.3, 0.18, pd + 0.25, getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05), false);
-          for (const cxOff of [-pw * 0.42, pw * 0.42]) {
-            addPooledBox(bDetailGrp, b.cx + cxOff, 1.48, pz + pd * 0.38, 0.16, 2.65, 0.16, trimMat, false);
+      // What is put on it stands in the turned box, its front (+z) to the street
+      const onIt = new THREE.Group(), onItNear = new THREE.Group();
+      [[bGrp, onIt], [bDetailGrp, onItNear]].forEach(([to, g]) => { g.position.set(front.cx, 0, front.cz); g.rotation.y = front.yaw; to.add(g); });
+      const fw = front.w, fd = front.d, face = fd / 2;
+      const blocky = front.fill >= 0.8;                          // (an L or a ring has no middle to stand things on)
+      if (b.is_house) {
+        if (front.open) {
+          addPooledBox(onItNear, 0, 1.16, face + 0.03, 1.36, 2.32, 0.1, trimMat, false);
+          addPooledBox(onItNear, 0, 1.08, face + 0.07, 1.04, 2.1, 0.1, getPooledStdMat('#33251b', 0.55, 0.1), false);
+          // Covered front porch, its posts and the step
+          if (arch.has_porch !== false && fw >= 5) {
+            const pw = Math.min(5.2, fw * 0.5), pd = 1.7, pz = face + pd / 2;
+            addPooledBox(onItNear, 0, 0.1, pz, pw, 0.2, pd, trimMat, false);
+            addPooledBox(onItNear, 0, 2.75, pz, pw + 0.3, 0.16, pd + 0.25, roofMat, false);
+            for (const side of [-1, 1]) addPooledBox(onItNear, side * pw * 0.45, 1.43, face + pd - 0.14, 0.15, 2.5, 0.15, trimMat, false);
           }
         }
-        if (arch.has_garage) {
-          const gw = Math.min(4.6, sx * 0.38), gd = Math.min(5.4, sz * 0.52);
-          const gx = b.cx + sx * 0.46, gz = b.cz + sz * 0.12;
-          addPooledBox(bGrp, gx, 1.55, gz, gw, 3.1, gd, mat, true);
-          addPooledBox(bDetailGrp, gx, 1.18, gz + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
+        // (a garage and a fence are only put up on a made-up block: on a real one they are on the map or not there)
+        if (chunkIsStandIn(chunk) && blocky) {
+          if (arch.has_garage) {
+            const gw = Math.min(4.6, fw * 0.38), gd = Math.min(5.4, fd * 0.52);
+            addPooledBox(onIt, fw * 0.46, 1.55, fd * 0.12, gw, 3.1, gd, wallMat, true);
+            addPooledBox(onItNear, fw * 0.46, 1.18, fd * 0.12 + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
+          }
+          if (arch.has_fence) addPooledBox(onItNear, 0, 0.75, -fd * 0.46 - 1.4, fw + 2.6, 1.45, 0.12, fenceMat, false);
         }
-        if (arch.has_chimney) {
-          addPooledBox(bDetailGrp, b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15, 0.75, bh + 2.8, 0.75, brickChimMat, false);
-        }
-        if (arch.has_fence) {
-          const fw = sx + 2.6;
-          addPooledBox(bDetailGrp, b.cx, 0.75, b.cz - sz * 0.46 - 1.4, fw, 1.45, 0.12, fenceMat, false);
-        }
+        if (arch.has_chimney && blocky) addPooledBox(onItNear, -fw * 0.3, (bh + 2.8) * 0.5, -fd * 0.12, 0.75, bh + 2.8, 0.75, brickChimMat, false);
       } else {
-        // Commercial / Mixed-Use / High-Rise Multi-Part Architecture!
-        const podM = Number(arch.podium_m) || 0;
-        if (podM > 0.5) {
-          addPooledBox(bGrp, b.cx, podM * 0.5, b.cz, sx * 0.94, podM, sz * 0.94, podiumMat, false);
-          addPooledBox(bDetailGrp, b.cx, 3.35, b.cz + sz * 0.47 + 0.85, Math.min(6.5, sx * 0.48), 0.18, 1.9, glassBalcMat, false);
-        }
-        if (arch.cornice) {
-          addSoftBox(bDetailGrp, b.cx, bh + 0.24, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false, 0.10);
-        }
-        // Street-level soft-beveled concrete greenery planters flanking major commercial facades (LOD0)
-        if (sx >= 11 && bh >= 9) {
-          const plMat = getPooledStdMat('#64748b', 0.68, 0.10);
-          const lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
-          for (const sgn of [-1, 1]) {
-            const px = b.cx + sgn * Math.min(4.2, sx * 0.28), pz = b.cz + sz * 0.48 + 0.72;
-            addSoftBox(bDetailGrp, px, 0.28, pz, 1.35, 0.48, 0.92, plMat, false, 0.08);
-            addSoftBox(bDetailGrp, px, 0.68, pz, 1.15, 0.46, 0.76, lfMat, false, 0.18);
+        if (front.open && fw >= 4) {
+          // the way in: a glazed door under a canopy, and planters beside it where the front is wide enough
+          const dw = Math.min(3.2, fw * 0.36);
+          addPooledBox(onItNear, 0, 1.3, face + 0.04, dw + 0.3, 2.6, 0.1, trimMat, false);
+          addPooledBox(onItNear, 0, 1.22, face + 0.08, dw, 2.4, 0.1, getPooledStdMat('#1e293b', 0.25, 0.5), false);
+          addPooledBox(onItNear, 0, 2.95, face + 0.6, dw + 1.4, 0.16, 1.2, trimMat, false);
+          if (fw >= 14 && bh >= 7) {
+            const plMat = getPooledStdMat('#64748b', 0.68, 0.10), lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
+            for (const side of [-1, 1]) {
+              addSoftBox(onItNear, side * (dw / 2 + 1.8), 0.28, face + 0.6, 1.35, 0.48, 0.8, plMat, false, 0.08);
+              addSoftBox(onItNear, side * (dw / 2 + 1.8), 0.68, face + 0.6, 1.15, 0.46, 0.66, lfMat, false, 0.18);
+            }
+          }
+          if (arch.has_balconies && bh >= 11) {
+            const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
+            for (let bi = 1; bi <= nBalc; bi++) {
+              const by = 3.8 + bi * 3.5;
+              if (by >= bh - 1.2) break;
+              addPooledBox(onItNear, 0, by, face + 0.5, Math.min(5.5, fw * 0.52), 0.92, 1.0, glassBalcMat, false);
+            }
           }
         }
-        if (arch.setback_tier && bh >= 24) {
+        if (blocky && arch.setback_tier && bh >= 24) {
           const th = Math.min(18, bh * 0.28);
-          addPooledBox(bGrp, b.cx, bh + th * 0.5, b.cz, sx * 0.62, th, sz * 0.62, mat, true);
+          addPooledBox(onIt, 0, bh + th * 0.5, 0, fw * 0.62, th, fd * 0.62, wallMat, true);
           const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, th * 0.75, 6), podiumMat);
-          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); bDetailGrp.add(spire);
-        } else if (bh >= 16) {
-          addPooledBox(bDetailGrp, b.cx, bh + 0.8, b.cz, Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
+          spire.position.set(0, bh + th + th * 0.36, 0); onItNear.add(spire);
+        } else if (blocky && bh >= 16) {
+          addPooledBox(onItNear, 0, bh + 1.1, 0, Math.min(6, fw * 0.32), 1.6, Math.min(5, fd * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
         }
-        if (arch.has_balconies && bh >= 11) {
-          const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
-          for (let bi = 1; bi <= nBalc; bi++) {
-            const by = 3.8 + bi * 3.5;
-            if (by >= bh - 1.2) break;
-            addPooledBox(bDetailGrp, b.cx, by, b.cz + sz * 0.45 + 0.45, Math.min(5.5, sx * 0.52), 0.92, 1.15, glassBalcMat, false);
-          }
-        }
-        if (arch.rooftop_water_tank) {
-          const tx = b.cx - sx * 0.24, tz = b.cz - sz * 0.22;
+        if (arch.rooftop_water_tank && blocky) {
+          const tx = -fw * 0.24, tz = -fd * 0.22;
           const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 1.5, 6), podiumMat);
-          legs.position.set(tx, bh + 0.75, tz); bDetailGrp.add(legs);
+          legs.position.set(tx, bh + 0.75, tz); onItNear.add(legs);
           const barrel = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.4, 10), woodTankMat);
-          barrel.position.set(tx, bh + 2.55, tz); bDetailGrp.add(barrel);
+          barrel.position.set(tx, bh + 2.55, tz); onItNear.add(barrel);
           const cap = new THREE.Mesh(new THREE.ConeGeometry(1.28, 0.95, 10), woodTankMat);
-          cap.position.set(tx, bh + 4.2, tz); bDetailGrp.add(cap);
+          cap.position.set(tx, bh + 4.2, tz); onItNear.add(cap);
         }
       }
-      addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth', {
+      addCollider(b.cx, b.cz, sx, sz, 'earth', {
+        rings: shell.rings,
         kind: bh <= 8.5 ? 'house' : 'building',
         label: b.name || (bh <= 8.5 ? 'Residential House' : 'Urban Building'),
         chunkKey: chunk.chunk_key,
