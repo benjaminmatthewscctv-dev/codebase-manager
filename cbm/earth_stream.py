@@ -2804,6 +2804,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
             if snapped.get("adopted_osm_id"):
                 adopted_osm_ids.add(snapped["adopted_osm_id"])
 
+    town_lots, town_adopted = list(occupied_lots), set(adopted_osm_ids)      # what the agents' town stands on
+
     # Project any saved Real-Life Address Homes located inside this 320m chunk onto road-cleared residential lots!
     nearby_homes = megaworld_storage.list_real_homes(near_lat=clat, near_lon=clon, radius_km=0.35)
     chunk_real_homes = []
@@ -2846,13 +2848,17 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         def _sample_y(wx, wz):
             return sample_terrain_elevation(wx, wz, terrain_params)
 
+    home_lots = occupied_lots[len(town_lots):]
+    def _stands_on(b, lots):
+        return _boxes_overlap(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.7, float(b.get("span_z") or 10) * 0.7, lots, pad_m=1.5)
+
     out_buildings = []
+    under_town = []          # the buildings of the place itself that the agents' town stands on: the view draws them when the town is hidden
     for b in raw_buildings:
-        if b.get("id") in adopted_osm_ids:
-            continue
         # Hide generic extruded OSM footprint directly underneath any walk-in Venue, Custom Building, or Real-Life Home!
-        if _boxes_overlap(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.7, float(b.get("span_z") or 10) * 0.7, occupied_lots, pad_m=1.5):
+        if b.get("id") in (adopted_osm_ids - town_adopted) or _stands_on(b, home_lots):
             continue
+        covered = b.get("id") in town_adopted or _stands_on(b, town_lots)
         ov = overrides.get(b["id"])
         if isinstance(ov, dict):
             b = {**b, **{k: ov[k] for k in ("height_m", "wall_color", "roof_color", "name") if k in ov}}
@@ -2864,7 +2870,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         min_corner_y = min((_sample_y(pt[0], pt[1]) for pt in fp[:8]), default=b_gy)
         b["ground_y"] = round(b_gy, 2)
         b["foundation_h"] = round(max(1.2, (b_gy - min_corner_y) + 1.4), 2)
-        out_buildings.append(b)
+        (under_town if covered else out_buildings).append(b)
 
     elevated_roads = []
     for rd in roads_list:
@@ -2911,6 +2917,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
             parked_out = [c for c in parked_out if not real_wet(float(c.get("x") or 0.0), float(c.get("z") or 0.0))]
     if made_up_water:
         out_buildings = [b for b in out_buildings if not _box_in_made_up_water(b, made_up_water)]
+        under_town = [b for b in under_town if not _box_in_made_up_water(b, made_up_water)]
 
     # The dressing of its streets (`cbm/dressing.py`): what a pack brought, or made here for a chunk that has none.
     from . import dressing as street_dress
@@ -2946,6 +2953,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "scenery_presets": list_scenery_presets(),
         "aerial_tiles": tiles,
         "buildings": out_buildings,
+        "under_town": under_town,
         "roads": roads_list,
         "zones": zones_out,
         "waterways": waterways_out,

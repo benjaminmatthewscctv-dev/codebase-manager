@@ -535,7 +535,7 @@
     return _pushColliderBucket(seg, bucket);
   }
   function queryObstacleHit(x, z, r) {
-    const lists = world.earthFlyActive
+    const lists = world.townHidden ? [world.earthColliders, world.colliders] : world.earthFlyActive
       ? [world.earthColliders, world.dynamicColliders, world.colliders]
       : [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders];
     for (let li = 0; li < lists.length; li++) {
@@ -2685,6 +2685,7 @@
   function builtLots() {
     // where the builders have put something up: [[x, z, half width, half depth]]. Nothing of a street's dressing
     // is drawn inside a building of theirs or right by a thing of theirs.
+    if (world.townHidden) return [];
     return (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
       .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
       .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
@@ -4934,6 +4935,83 @@
   }
 
   // True-to-Life 3D Extruded US Regional Architecture + Guardrails + Native Flora + Zoned Parcel Base Layer
+  // ---- The agents' town, shown or hidden.
+  // The town the agents have put up (their venues, buildings and street things) stands on top of the real place.
+  // Hidden, it is not drawn, walked into or bumped into, and the real buildings under it are drawn in its stead
+  // (`under_town` in a chunk). This is a way of looking, kept in this browser: the town itself is not touched.
+  const TOWN_HIDDEN_KEY = 'cbm_world_town_hidden';
+
+  function buildingsToDraw(chunk) {
+    return (chunk.buildings || []).concat(world.townHidden ? (chunk.under_town || []) : []);
+  }
+
+  function showTownGroups() {
+    const on = !world.townHidden;
+    if (world.viceBackdropGroup) world.viceBackdropGroup.visible = on && !world.earthFlyActive;
+    [world.dynamicGroup, world.propsGroup, world.blueprintGroup].forEach((g) => { if (g) g.visible = on; });
+  }
+
+  function chunkHasTown(chunk) {
+    // is any of the town, or a building it stands on, in this block?
+    if ((chunk.under_town || []).length) return true;
+    const cx = (Number(chunk.ix) || 0) * 320, cz = (Number(chunk.iz) || 0) * 320;
+    const onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= 190 && Math.abs((Number(o.z) || 0) - cz) <= 190;
+    return (world.buildings || []).some(onIt) || (world.cityProps || []).some(onIt) || (!world.earthFlyActive && VENUES.some(onIt));
+  }
+
+  function clearSpotNear(x, z, r, blocked) {
+    // -> the nearest place to (x, z) that nothing stands on, looking outwards ring by ring; where it is if there is none
+    if (!blocked(x, z, r)) return [x, z];
+    for (let far = 1; far <= 90; far += far < 12 ? 1 : 3) {
+      const n = Math.max(8, Math.ceil(far * 1.6));
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2, tx = x + Math.sin(a) * far, tz = z + Math.cos(a) * far;
+        if (!blocked(tx, tz, r)) return [tx, tz];
+      }
+    }
+    return [x, z];
+  }
+
+  function stepClearOfWalls() {
+    // whoever stood where a wall now is would be held fast in it
+    const [x, z] = clearSpotNear(world.cam.x, world.cam.z, world.inCarId ? 1.6 : 0.6, isBlocked);
+    world.cam.x = x; world.cam.z = z;
+  }
+
+  function setTownHidden(hide) {
+    world.townHidden = !!hide;
+    writeStored(TOWN_HIDDEN_KEY, world.townHidden);
+    paintTownButton();
+    if (!world.scene) return;
+    showTownGroups();
+    world.decorSig = '';                                        // (the rooms of the town's buildings go with them)
+    rebuildDynamicSceneObjects();
+    // The blocks the town stands on are drawn again, the nearest first and one at a time, so the view does not stop.
+    const pass = world.townPass = (world.townPass || 0) + 1;
+    const off = (g) => Math.hypot(g.userData.centerXZ[0] - world.cam.x, g.userData.centerXZ[1] - world.cam.z);
+    const todo = Object.values(world.loadedChunks || {}).filter((g) => g && g.userData && g.userData.chunkData && chunkHasTown(g.userData.chunkData)).sort((a, b) => off(a) - off(b));
+    const next = () => {
+      if (pass !== world.townPass) return;                      // (pressed again meanwhile: that press sees to it)
+      const g = todo.shift();
+      if (!g) { stepClearOfWalls(); return; }
+      const chunk = g.userData.chunkData;
+      if (world.loadedChunks[chunk.chunk_key] === g) {
+        removeLoadedEarthChunk(chunk.chunk_key);
+        buildExtrudedEarthChunk(chunk);
+      }
+      setTimeout(next, 16);
+    };
+    next();
+  }
+
+  function townButtonText() { return world.townHidden ? '🏘️ Show agents\' town' : '🏘️ Hide agents\' town'; }
+  function townButtonTitle() {
+    return world.townHidden ? 'Draw what the agents have built again' : 'Show the real place without what the agents have built on it. Nothing of theirs is removed.';
+  }
+  function paintTownButton() {
+    if (world.townBtnEl) { world.townBtnEl.textContent = townButtonText(); world.townBtnEl.title = townButtonTitle(); }
+  }
+
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
     if (chunk.terrain_params) world.terrainParams = chunk.terrain_params;
@@ -4991,11 +5069,11 @@
     }
 
     const notDrawn = [];
-    (chunk.buildings || []).forEach((b) => {
+    buildingsToDraw(chunk).forEach((b) => {
       const fp = b.footprint || [];
       if (fp.length < 3) return;
-      if ((!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5))
-        || (world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) {
+      if (!world.townHidden && ((!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5))
+        || (world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0))) {
         // (a venue or a building of the builders' stands here: this one is not drawn, nor what was on its roof)
         notDrawn.push([b.cx, b.cz, (Number(b.span_x) || 12) / 2 + 0.5, (Number(b.span_z) || 11) / 2 + 0.5]);
         return;
@@ -5536,6 +5614,7 @@
         }
         if ((r.chunks || []).length) refreshBrowserCacheStats();
         noteStandIns(place, coords, r.map_ready !== false, anchorKey);
+        if (world.stepClearDue) { world.stepClearDue = false; stepClearOfWalls(); }
       }
     } catch (e) {
       // Fallback to single center chunk if batch endpoint is momentarily unavailable
@@ -5650,11 +5729,12 @@
         world.earthMode = true;
         world.earthFlyActive = true;
         world.inCarId = null;
-        if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
+        showTownGroups();
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
         world.terrainParams = null;
         world.cam.x = 0; world.cam.z = 14; world.cam.yaw = Math.PI; world.cam.speed = 0;
+        world.stepClearDue = true;                             // (a real building may stand right there)
         if (preferAerial) {
           world.earthAlt = 125; world.zoomDist = 125;
           cycleCamMode('explorer');
@@ -5697,7 +5777,7 @@
         world.earthMode = true;
         world.earthFlyActive = true;
         world.inCarId = null;
-        if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
+        showTownGroups();
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
         world.terrainParams = null;
@@ -5987,6 +6067,8 @@
     world.rainPoints = new THREE.Points(rainGeo, new THREE.PointsMaterial({ color: '#bae6fd', size: 0.25, transparent: true, opacity: 0.72 }));
     world.rainPoints.visible = false; scene.add(world.rainPoints);
 
+    showTownGroups();
+    world.stepClearDue = world.townHidden;
     rebuildDynamicSceneObjects();
     applyWeatherLighting();
     streamEarthAroundCamera(true);
@@ -6233,6 +6315,7 @@
     // building is not drawn
     const hm = (world.streamedRealHomes || []).find((x) => x.id === sid);
     if (hm) return hm;
+    if (world.townHidden) return null;
     if (!world.earthFlyActive) {
       const v = VENUES.find((x) => x.id === sid);
       if (v) return v;
@@ -6292,7 +6375,7 @@
       (world.decorSpots || []).forEach((s) => { if (s.sid === world.insideBuilding.id) take(s.it.mesh_kind || s.it.kind, s.x, s.z, { it: s.it }); });
       return out;
     }
-    (world.cityProps || []).forEach((p) => { if (p.kind !== 'osm_building') take(p.kind, Number(p.x), Number(p.z), { label: p.label, by: p.built_by || p.by || '' }); });
+    if (!world.townHidden) (world.cityProps || []).forEach((p) => { if (p.kind !== 'osm_building') take(p.kind, Number(p.x), Number(p.z), { label: p.label, by: p.built_by || p.by || '' }); });
     let lots = null;
     Object.values(world.loadedChunks || {}).forEach((grp) => {
       const u = (grp && grp.userData) || {};
@@ -6368,6 +6451,7 @@
     for (const hm of (world.streamedRealHomes || [])) {
       if (Math.abs(px - hm.x) < hm.w / 2 - 0.4 && Math.abs(pz - hm.z) < hm.d / 2 - 0.4) return hm;
     }
+    if (world.townHidden) return null;
     if (!world.earthFlyActive) {
       for (const v of VENUES) { if (Math.abs(px - v.x) < v.w / 2 - 0.4 && Math.abs(pz - v.z) < v.d / 2 - 0.4) return v; }
     }
@@ -7606,7 +7690,7 @@
             h('button', { class: 'small', onclick: () => flyToUsLocation(flyInp.value, true) }, '🛰️ Aerial Fly-In'),
             world.earthFlyActive ? h('button', { class: 'small', onclick: () => {
               world.earthFlyActive = false;
-              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              if (world.townHidden) setTownHidden(false); else showTownGroups();   // (it is in the town)
               clearEarthCache();
               world.cam.x = -18; world.cam.z = 35; world.cam.y = 1.75; world.cam.yaw = Math.PI;
               streamEarthAroundCamera(true);
@@ -7786,7 +7870,7 @@
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: () => {
               world.earthFlyActive = false;
-              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              if (world.townHidden) setTownHidden(false); else showTownGroups();   // (it is in the town)
               teleportTo(18, -112, '🔒 Sentinel Detention & Integrity Jail');
               toggleDrawer('');
             } }, '📍 Visit 3D Jail Cells'),
@@ -7881,7 +7965,7 @@
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: () => {
               world.earthFlyActive = false;
-              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              if (world.townHidden) setTownHidden(false); else showTownGroups();   // (it is in the town)
               teleportTo(56, -112, '⚖️ Sentinel Court & Log-Proof Hall');
               toggleDrawer('');
             } }, '📍 Visit 3D Court'),
@@ -8340,7 +8424,7 @@
     }
 
     const offDoorV = VENUES.find((v) => v.id === 'office') || { x: -18, z: 22, d: 15 };
-    if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x - offDoorV.x) < 2.2 && Math.abs(cam.z - (offDoorV.z + offDoorV.d * 0.5)) < 1.1) {
+    if (!world.townHidden && world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x - offDoorV.x) < 2.2 && Math.abs(cam.z - (offDoorV.z + offDoorV.d * 0.5)) < 1.1) {
       returnToOfficeDoor(); return;
     }
 
@@ -8348,7 +8432,7 @@
       const ag = world.agents.find((a) => a.name === world.controlWho);
       if (ag && !ag.busy) {
         ag.x = cam.x; ag.z = cam.z; ag.tx = cam.x; ag.tz = cam.z; ag.yaw = world.inCarId ? cam.yaw : world.walker.heading; ag.walking = world.speedMph > 0;
-        const near = VENUES.find((v) => v.id !== 'office' && Math.hypot(v.x - cam.x, v.z - cam.z) < 16);
+        const near = !world.townHidden && VENUES.find((v) => v.id !== 'office' && Math.hypot(v.x - cam.x, v.z - cam.z) < 16);
         if (near && near.id !== world.lastZoneId) {
           world.lastZoneId = near.id;
           CBM.api('/api/office/lounge', { action: 'world_control', agent: ag.name, visit_zone: near.id, activity: `Visited ${near.label}` }).catch(() => {});
@@ -8878,7 +8962,7 @@
         ctx.restore();
       };
       if (!world.insideBuilding) {
-        if (!world.earthFlyActive) {
+        if (!world.earthFlyActive && !world.townHidden) {
           VENUES.forEach((v) => {
             const vLv = getBuildingDetailLevel(v.id, v);
             const lvTag = vLv >= 2 ? ` · Lv.${vLv}` : '';
@@ -8886,13 +8970,13 @@
           });
         }
         (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, getStandHeight(hm.x, hm.z) + (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
-        (world.buildings || []).forEach((b) => {
+        (world.townHidden ? [] : (world.buildings || [])).forEach((b) => {
           const bLv = getBuildingDetailLevel(b.id, b);
           const lvTag = bLv >= 2 ? ` · Lv.${bLv}` : '';
           drawTag(b.x, getStandHeight(b.x, b.z) + (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
         });
         (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, getStandHeight(m.x, m.z + 10) + 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
-        if (world.camMode === 'explorer') {
+        if (world.camMode === 'explorer' && !world.townHidden) {
           (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, getStandHeight(bp.x, bp.z) + (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
           (world.cityProps || []).slice(-18).forEach((p) => {
             const pLv = getBuildingDetailLevel(p.id, p);
@@ -9078,7 +9162,7 @@
       ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1 * dpr; ctx.stroke();
       ctx.clip();
       const mapPt = (wx, wz) => [mx + (wx / 620 + 0.5) * mm, my + (wz / 620 + 0.5) * mm];
-      VENUES.forEach((v) => { const [rx, ry] = mapPt(v.x, v.z); ctx.fillStyle = v.col; ctx.fillRect(rx - 2 * dpr, ry - 2 * dpr, 4 * dpr, 4 * dpr); });
+      if (!world.townHidden) VENUES.forEach((v) => { const [rx, ry] = mapPt(v.x, v.z); ctx.fillStyle = v.col; ctx.fillRect(rx - 2 * dpr, ry - 2 * dpr, 4 * dpr, 4 * dpr); });
       (world.builderSquad || []).forEach((b) => { const [bx, by] = mapPt(b.x || 0, b.z || 0); ctx.fillStyle = b.color || '#38bdf8'; ctx.beginPath(); ctx.arc(bx, by, 2.0 * dpr, 0, Math.PI * 2); ctx.fill(); });
       (world.visitors || []).forEach((v) => { const [vx, vy] = mapPt(v.x || 0, v.z || 140); ctx.fillStyle = '#f472b6'; ctx.beginPath(); ctx.arc(vx, vy, 2.4 * dpr, 0, Math.PI * 2); ctx.fill(); });
       world.agents.forEach((a, i) => { const [ax, ay] = mapPt(a.x, a.z); ctx.fillStyle = AGENT_HEX[i]; ctx.beginPath(); ctx.arc(ax, ay, 2.5 * dpr, 0, Math.PI * 2); ctx.fill(); });
@@ -9325,6 +9409,7 @@
       onkeydown: (e) => { if (e.key === 'Enter' && topJumpInp.value.trim()) flyToUsLocation(topJumpInp.value.trim(), false); },
     });
 
+    world.townHidden = readStored(TOWN_HIDDEN_KEY, false) === true;
     const topControls = h('div', {
       style: 'display:flex;align-items:center;gap:5px;padding:5px 8px;background:rgba(11,15,24,.95);border-bottom:1px solid rgba(255,255,255,.08);overflow-x:auto;white-space:nowrap;flex:none',
     },
@@ -9333,6 +9418,7 @@
       topJumpInp,
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => { if (topJumpInp.value.trim()) flyToUsLocation(topJumpInp.value.trim(), false); else toggleDrawer('earth'); } }, '✈️ Go'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(74,222,128,.5)', onclick: () => toggleDrawer('earth') }, '🏡 Real Home'),
+      (world.townBtnEl = h('button', { class: 'small', style: 'border-radius:999px;color:#fde68a;border-color:rgba(253,230,138,.5)', title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(world.detailEl); } }, townButtonText())),
       h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(56,189,248,.5)', onclick: () => toggleDrawer('devs') }, `🧠 AI Devs (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(245,158,11,.55)', onclick: () => toggleDrawer('jail') }, `🔒 Jail (${((world.sentinelJail && world.sentinelJail.active_detainees) || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#4ade80;border-color:rgba(74,222,128,.45)', onclick: () => toggleDrawer('vault') }, '💾 D:\\ Vault'),
@@ -9778,6 +9864,7 @@
       chunks: Object.keys(world.loadedChunks || {}).length,
       standIns: Object.values(world.loadedChunks || {}).filter((g) => chunkIsStandIn(g && g.userData && g.userData.chunkData)).length,
       standInNotice: world.standInText || '',
+      town: { hidden: !!world.townHidden, standsOn: Object.values(world.loadedChunks || {}).reduce((n, g) => n + (((g && g.userData && g.userData.chunkData) || {}).under_town || []).length, 0) },
       chunkSources: Object.values(world.loadedChunks || {}).reduce((n, g) => {
         const s = String((g && g.userData && g.userData.chunkData && g.userData.chunkData.source) || '?'); n[s] = (n[s] || 0) + 1; return n;
       }, {}),
@@ -10353,6 +10440,7 @@
             h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
             h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'),
+            h('button', { class: 'small' + (world.townHidden ? ' primary' : ''), title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(box); } }, townButtonText()),
             h('button', { class: 'small', title: 'The sounds of the town: engines, footsteps, birds, rain', onclick: () => { setTownSound(!townSoundOn()); paintWorldSidebar(box); } }, townSoundOn() ? '🔊 Sound: ON' : '🔇 Sound: OFF'))),
 
         (() => {
