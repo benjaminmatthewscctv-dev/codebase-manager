@@ -60,7 +60,8 @@ ROAD_RANK = {"motorway": 0, "trunk": 0, "motorway_link": 1, "trunk_link": 1, "pr
              "secondary": 2, "secondary_link": 3, "tertiary": 3, "tertiary_link": 4, "unclassified": 4,
              "residential": 4, "living_street": 5, "service": 6}
 BUILDING_TAGS = ("building", "height", "building:levels", "building:colour", "building:material", "roof:shape",
-                 "name", "addr:housenumber", "addr:street", "landuse", "amenity")
+                 "name", "addr:housenumber", "addr:street", "landuse", "amenity",
+                 "measured_height", "typical_height")        # (these two are no tags of the map: `cbm/structures.py` gives them)
 # The only tags anything is read from. Which values of them are a street object or a kind of land is set out in
 # `earth_stream` ("what is read from the map"), for a live chunk and a cell alike.
 OSM_KEYS = ("highway", "building", "emergency", "natural", "leisure", "waterway", "amenity", "landuse", "power")
@@ -208,9 +209,10 @@ class Staging:
                 "width_m": width_m, "points": pts})
         self.counts["waterways"] += 1
 
-    def add_building(self, way_id, tags, pts_ll, max_points=DEFAULT_LIMITS["footprint_points"]):
+    def add_building(self, way_id, tags, pts_ll, max_points=DEFAULT_LIMITS["footprint_points"], holes_ll=None, fema=False):
         """`tags` is the building's OpenStreetMap tags; those in BUILDING_TAGS are kept, and its height, colours,
-        roof and zone are worked out from them when the cell is put together."""
+        roof and zone are worked out from them when the cell is put together. `holes_ll` are its courtyards; `fema`
+        says it is one of FEMA's structures (`cbm/structures.py`), whose numbers are not OpenStreetMap's."""
         if len(pts_ll) >= 2 and pts_ll[0] == pts_ll[-1]:
             pts_ll = pts_ll[:-1]                               # a closed ring names its first corner twice
         if len(pts_ll) < 3:
@@ -221,9 +223,14 @@ class Staging:
         xs, zs = [p[0] for p in fp], [p[1] for p in fp]
         sx, sz = round(max(4.0, max(xs) - min(xs)), 2), round(max(4.0, max(zs) - min(zs)), 2)
         kept = {k: str(tags[k])[:48] for k in BUILDING_TAGS if tags.get(k)}
-        self._add(gx, gz, KIND_BUILDING, -(sx * sz), {
-            "n": int(way_id), "cx": round(sum(xs) / len(xs), 2), "cz": round(sum(zs) / len(zs), 2),
-            "span_x": sx, "span_z": sz, "tags": kept, "footprint": fp})
+        body = {"n": int(way_id), "cx": round(sum(xs) / len(xs), 2), "cz": round(sum(zs) / len(zs), 2),
+                "span_x": sx, "span_z": sz, "tags": kept, "footprint": fp}
+        holes = [[list(to_local(la, lo, clat, clon)) for la, lo in thin(h, 24)] for h in (holes_ll or [])[:4]]
+        if any(len(h) >= 3 for h in holes):
+            body["holes"] = [h for h in holes if len(h) >= 3]
+        if fema:
+            body["fema"] = 1
+        self._add(gx, gz, KIND_BUILDING, -(sx * sz), body)
         self.counts["buildings"] += 1
 
     def add_zone(self, way_id, kind, pts_ll, max_points=DEFAULT_LIMITS["zone_points"], max_cells=DEFAULT_LIMITS["zone_cells"]):
@@ -578,26 +585,28 @@ def _finish_building(raw):
     of a live chunk. Its `arch` is added by `assemble_pack`, once the cell's buildings are settled."""
     from . import earth_stream
     tags, way_id = raw.get("tags") or {}, int(raw.get("n") or 0)
-    area = earth_stream.ring_area_m2(raw.get("footprint") or []) or None
+    holes = raw.get("holes") or []
+    area = (earth_stream.ring_area_m2(raw.get("footprint") or []) - sum(earth_stream.ring_area_m2(h) for h in holes)) or None
     height, height_from = earth_stream.building_height(tags, way_id, area)
     wall, roof, roof_shape, is_house = earth_stream._facade_and_roof(tags, height, way_id, area)
     number, street = tags.get("addr:housenumber", "")[:16], tags.get("addr:street", "")[:40]
-    return {"id": f"osm-{way_id}", "name": (tags.get("name") or f"{number} {street}".strip())[:48],
+    return {"id": f"fema-{way_id}" if raw.get("fema") else f"osm-{way_id}", "name": (tags.get("name") or f"{number} {street}".strip())[:48],
             "house_number": number, "street": street, "cx": raw["cx"], "cz": raw["cz"],
             "span_x": raw["span_x"], "span_z": raw["span_z"], "height_m": height, "height_from": height_from,
             "wall_color": wall,
             "roof_color": roof, "roof_shape": roof_shape, "is_house": is_house,
             # A cell has no "west side of town": where the tags do not say, a building is business.
             "zone": earth_stream.classify_landuse_zone(0.0, 0.0, tags=tags, is_house=is_house, height_m=height),
-            "kind": tags.get("building", "yes")[:20], "footprint": raw["footprint"]}
+            "kind": tags.get("building", "yes")[:20], "footprint": raw["footprint"], **({"holes": holes} if holes else {})}
 
 
 def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=2048, progress=None, total=None,
-                  keep=None, pack_name=None):
+                  keep=None, pack_name=None, on_cell=None):
     """Put every staged cell into the pack: what is kept of its roads, buildings and objects, the street life the
     manager adds to them, and its elevation grid. -> counts, with how much each limit left out. `keep(gx, gz)`
     says which cells are wanted (all, without it); `pack_name` is the pack's own name when `name` is only that of
-    one part of it (a city of the cities pack)."""
+    one part of it (a city of the cities pack). `on_cell(clat, clon, buildings, roads, tags)` is told what each cell
+    was given, with the tags each building had by its id (`cbm/inventory.py` lists them)."""
     from . import dressing as street_dress, earth_stream
     lim = {**DEFAULT_LIMITS, **(limits or {})}
     stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0, "dressing": 0,
@@ -630,7 +639,9 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
                           ("waterways", raw_water)):
             stats["left_out"][what] += max(0, len(raw) - lim[what])
         roads = [json.loads(b) for b in raw_roads[:lim["roads"]]]
-        buildings = [_finish_building(json.loads(b)) for b in raw_blds[:lim["buildings"]]]
+        staged = [json.loads(b) for b in raw_blds[:lim["buildings"]]]
+        buildings = [_finish_building(b) for b in staged]
+        tags_of = {b["id"]: raw.get("tags") or {} for b, raw in zip(buildings, staged)} if on_cell else {}
         zones = [json.loads(b) for b in raw_zones[:lim["zones"]]]
         waterways = [json.loads(b) for b in raw_water[:lim["waterways"]]]
         # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building a street runs
@@ -655,6 +666,8 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
             earth_stream.with_uniform_roads({"roads": roads})["roads"], buildings, zones=zones, waterways=waterways,
             world_objects=kept_objects, flora=fl, parked_cars=pc, crosswalks=cw, seed=seed, box=(-half, -half, half, half),
             wet=earth_stream.water_test(zones, waterways))
+        if on_cell:
+            on_cell(clat, clon, buildings, roads, tags_of)
         stats["dressing"] += len(dress["at"]) + len(dress["roof"])
         stats["roads"] += len(roads)
         stats["buildings"] += len(buildings)

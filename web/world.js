@@ -1964,6 +1964,17 @@
     geo.rotateX(-Math.PI / 2); geo.translate(0, from, 0);
     return geo;
   }
+  function hasPitchedRoof(b) {
+    return !!(b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') && (b.arch || {}).arch_style !== 'southwest_adobe' && !(b.holes || []).length;
+  }
+  function wallHeight(b) {
+    // how high a building's walls go. A height measured from the air is the mean over its roof: under a pitched roof
+    // the walls end half the roof's own height below that (and so it is with a low guess, made from such heights)
+    const h = Number(b.height_m) || 12.0;
+    if (b.height_from !== 'measured' && !(b.height_from === 'guess' && h < 6.2)) return Math.max(3.5, h);
+    const outer = hasPitchedRoof(b) ? cleanRing(b.footprint || []) : [], box = outer.length >= 3 ? turnedBox(outer) : null;
+    return Math.max(2.7, h - (box ? roofRise(box.w, box.d) / 2 : 0));
+  }
   function buildingShell(b, roads, bh, foundH) {
     // Everything of a building that follows its outline -> {walls, plinth, lot, roof: [[geometry, 'roof' | 'wall']],
     // flat, front (`frontBox`), rings, tone}; null for an outline that is no shape
@@ -1972,7 +1983,7 @@
     if (!box || box.w < 0.5 || box.d < 0.5) return null;
     const holes = (b.holes || []).map(cleanRing).filter((h) => h.length >= 3);
     const arch = b.arch || {}, tone = wallTone(b);
-    const pitched = (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') && arch.arch_style !== 'southwest_adobe' && !holes.length;
+    const pitched = hasPitchedRoof(b);
     const rects = pitched ? roofRects(outer, box) : null;
     const roof = [];
     if (rects) {
@@ -4945,6 +4956,101 @@
     if (world.townBtnEl) { world.townBtnEl.textContent = townButtonText(); world.townBtnEl.title = townButtonTitle(); }
   }
 
+  // ---- The grid, shown or hidden.
+  // The US National Grid names every square of 100 m in the country ("16S ED 379 431"). Shown, each square is drawn
+  // on the ground with its name over its middle, what the inventory has there and who is at work on it
+  // (`cbm/inventory.py`): amber while an agent has it, green once it is done. Asked of the manager only while shown.
+  const GRID_SHOWN_KEY = 'cbm_world_grid_shown';
+  const GRID_COLOURS = { open: '#38bdf8', taken: '#f59e0b', done: '#4ade80', none: '#94a3b8' };
+  const GRID_REFRESH_S = 60;
+  let gridMat = null;
+
+  function squareState(q) { return q.by ? 'taken' : q.done_by !== undefined ? 'done' : q.listed ? 'open' : 'none'; }
+
+  function squareText(q) {
+    const bits = [q.square];
+    if (q.listed) bits.push(`${q.buildings} building${q.buildings === 1 ? '' : 's'}`);
+    if (q.guessed) bits.push(`${q.guessed} height${q.guessed === 1 ? '' : 's'} guessed`);
+    if (q.by) bits.push(`${q.by} is at work`); else if (q.done_by !== undefined) bits.push(`done by ${q.done_by}`);
+    return bits.join(' · ');
+  }
+
+  function gridMesh(squares) {
+    // a ribbon along the inside of each square's edge, lying on the ground -> one mesh for the block
+    const pos = [], col = [], c = new THREE.Color(), STEPS = 10, IN = 0.2, WIDE = 1.1;
+    const on = (x, z) => [x, getTerrainHeight(x, z) + 0.3, z];
+    squares.forEach((q) => {
+      c.set(GRID_COLOURS[squareState(q)]);
+      const inwards = (p, by) => { const dx = q.at[0] - p[0], dz = q.at[1] - p[1], k = (by * Math.SQRT2) / (Math.hypot(dx, dz) || 1); return [p[0] + dx * k, p[1] + dz * k]; };
+      q.corners.forEach((from, i) => {
+        const to = q.corners[(i + 1) % 4];
+        const a0 = inwards(from, IN), b0 = inwards(to, IN), a1 = inwards(from, IN + WIDE), b1 = inwards(to, IN + WIDE);
+        const at = (a, b, t) => on(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        for (let n = 0; n < STEPS; n++) {
+          const t0 = n / STEPS, t1 = (n + 1) / STEPS;
+          const o0 = at(a0, b0, t0), o1 = at(a0, b0, t1), i0 = at(a1, b1, t0), i1 = at(a1, b1, t1);
+          [o0, o1, i1, o0, i1, i0].forEach((v) => { pos.push(v[0], v[1], v[2]); col.push(c.r, c.g, c.b); });
+        }
+      });
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+    geo.computeBoundingSphere();
+    if (!gridMat) gridMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
+    const mesh = new THREE.Mesh(geo, gridMat);
+    mesh.userData.baked = 'grid';                               // (its shape goes with the block: `disposeBaked`)
+    mesh.renderOrder = 3;
+    return mesh;
+  }
+
+  function takeGridOff(grp) {
+    const m = grp.userData.gridMesh;
+    if (m) { grp.remove(m); m.geometry.dispose(); }
+    grp.userData.gridMesh = null; grp.userData.gridSquares = null; grp.userData.gridAt = 0;
+  }
+
+  function tendGrid() {
+    // Called with every frame while the grid is shown: asks for the block that needs it most, one at a time.
+    const now = performance.now() / 1000;
+    if (world.gridAsking || now < (world.gridNext || 0)) return;
+    world.gridNext = now + 0.15;
+    const off = (g) => Math.hypot(g.userData.centerXZ[0] - world.cam.x, g.userData.centerXZ[1] - world.cam.z);
+    const due = Object.values(world.loadedChunks || {}).filter((g) => g && g.userData && g.userData.chunkData
+      && (!g.userData.gridAt || (off(g) < 340 && now - g.userData.gridAt > GRID_REFRESH_S)));
+    if (!due.length) return;
+    due.sort((a, b) => (a.userData.gridAt ? 1 : 0) - (b.userData.gridAt ? 1 : 0) || off(a) - off(b));
+    const grp = due[0], chunk = grp.userData.chunkData;
+    world.gridAsking = true;
+    CBM.api(`/api/world-hub/inventory?ix=${chunk.ix}&iz=${chunk.iz}`).then((r) => {
+      if (!world.gridShown || world.loadedChunks[chunk.chunk_key] !== grp) return;      // (hidden, or left behind, meanwhile)
+      takeGridOff(grp);
+      grp.userData.gridAt = performance.now() / 1000;
+      grp.userData.gridSquares = (r && r.squares) || [];
+      if (grp.userData.gridSquares.length) { grp.userData.gridMesh = gridMesh(grp.userData.gridSquares); grp.add(grp.userData.gridMesh); }
+    }).catch(() => { world.gridNext = performance.now() / 1000 + 10; }).finally(() => { world.gridAsking = false; });
+  }
+
+  function squaresNear(x, z, r) {
+    const out = [];
+    Object.values(world.loadedChunks || {}).forEach((g) => ((g && g.userData && g.userData.gridSquares) || []).forEach((q) => {
+      const d = Math.hypot(q.at[0] - x, q.at[1] - z);
+      if (d <= r) out.push([d, q]);
+    }));
+    return out.sort((a, b) => a[0] - b[0]).map((e) => e[1]);
+  }
+
+  function setGridShown(show) {
+    world.gridShown = !!show;
+    writeStored(GRID_SHOWN_KEY, world.gridShown);
+    if (!world.gridShown) Object.values(world.loadedChunks || {}).forEach((g) => { if (g && g.userData) takeGridOff(g); });
+    world.gridNext = 0;
+    if (world.gridBtnEl) world.gridBtnEl.textContent = gridButtonText();
+  }
+
+  function gridButtonText() { return world.gridShown ? '▦ Hide grid' : '▦ Show grid'; }
+  const GRID_BUTTON_TITLE = 'The US National Grid: each square of 100 m with its name, what is listed in it and who is at work on it';
+
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
     if (chunk.terrain_params) world.terrainParams = chunk.terrain_params;
@@ -5012,7 +5118,7 @@
         return;
       }
       const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
-      const bh = Math.max(3.5, Number(b.height_m) || 12.0);
+      const bh = wallHeight(b);
       const bGroundY = typeof b.ground_y === 'number' ? b.ground_y : getTerrainHeight(b.cx, b.cz);
       const bFoundH = Math.max(2.2, Number(b.foundation_h) || 3.2);
       const quarter = quarterOf(b.cx, b.cz);
@@ -8785,6 +8891,7 @@
       }
     });
 
+    if (world.gridShown) tendGrid();
     drawCarsTogether();
     renderer.render(world.scene, world.camera);
     if (renderer.info && renderer.info.render) {
@@ -8823,6 +8930,19 @@
         ctx.fillStyle = col || '#38bdf8'; ctx.fillText(txt, pt.x, pt.y + Math.round(fpx * 0.34));
         ctx.restore();
       };
+      if (world.gridShown && !world.insideBuilding) {
+        // (read from high up too, so these tags carry further than the others)
+        squaresNear(world.cam.x, world.cam.z, 320).slice(0, 24).forEach((q) => {
+          const pt = proj2d(q.at[0], getTerrainHeight(q.at[0], q.at[1]) + 5, q.at[1]);
+          if (!pt || pt.d > 480 || world.wardrobe) return;
+          const txt = pt.d < 45 ? squareText(q) : q.square.split(' ').slice(-2).join(' ');
+          ctx.font = `700 ${Math.round((pt.d < 160 ? 9 : 7.5) * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
+          const tw = ctx.measureText(txt).width + 8 * dpr, bh = Math.round(13 * dpr);
+          ctx.fillStyle = 'rgba(13,17,23,0.72)'; ctx.fillRect(pt.x - tw / 2, pt.y - bh / 2, tw, bh);
+          ctx.fillStyle = GRID_COLOURS[squareState(q)]; ctx.fillText(txt, pt.x, pt.y + 3 * dpr);
+        });
+        ctx.textAlign = 'left';
+      }
       if (!world.insideBuilding) {
         if (!world.earthFlyActive && !world.townHidden) {
           VENUES.forEach((v) => {
@@ -9007,6 +9127,15 @@
         nextHudY += 17 * dpr;
       }
 
+      const here = world.gridShown && !world.insideBuilding ? squaresNear(world.cam.x, world.cam.z, 75)[0] : null;
+      if (here) {                                               // the square one stands in, with what is known of it
+        const gTxt = `▦ ${squareText(here)}`;
+        ctx.font = `700 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
+        const gw = ctx.measureText(gTxt).width + 12 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.82)'; ctx.fillRect(8 * dpr, nextHudY, gw, 15 * dpr);
+        ctx.fillStyle = GRID_COLOURS[squareState(here)]; ctx.fillText(gTxt, 14 * dpr, nextHudY + 11 * dpr);
+        nextHudY += 17 * dpr;
+      }
       if (!world.insideBuilding && (world.decisions || []).length) {
         const latest = world.decisions[world.decisions.length - 1];
         const dl = `🧠 ${latest.agent}: ${latest.reason || latest.activity}`.slice(0, 46);
@@ -9278,6 +9407,7 @@
     });
 
     world.townHidden = readStored(TOWN_HIDDEN_KEY, false) === true;
+    world.gridShown = readStored(GRID_SHOWN_KEY, false) === true;
     const topControls = h('div', {
       style: 'display:flex;align-items:center;gap:5px;padding:5px 8px;background:rgba(11,15,24,.95);border-bottom:1px solid rgba(255,255,255,.08);overflow-x:auto;white-space:nowrap;flex:none',
     },
@@ -9287,6 +9417,7 @@
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => { if (topJumpInp.value.trim()) flyToUsLocation(topJumpInp.value.trim(), false); else toggleDrawer('earth'); } }, '✈️ Go'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(74,222,128,.5)', onclick: () => toggleDrawer('earth') }, '🏡 Real Home'),
       (world.townBtnEl = h('button', { class: 'small', style: 'border-radius:999px;color:#fde68a;border-color:rgba(253,230,138,.5)', title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(world.detailEl); } }, townButtonText())),
+      (world.gridBtnEl = h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(56,189,248,.5)', title: GRID_BUTTON_TITLE, onclick: () => { setGridShown(!world.gridShown); paintWorldSidebar(world.detailEl); } }, gridButtonText())),
       h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(56,189,248,.5)', onclick: () => toggleDrawer('devs') }, `🧠 AI Devs (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(245,158,11,.55)', onclick: () => toggleDrawer('jail') }, `🔒 Jail (${((world.sentinelJail && world.sentinelJail.active_detainees) || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#4ade80;border-color:rgba(74,222,128,.45)', onclick: () => toggleDrawer('vault') }, '💾 D:\\ Vault'),
@@ -9724,6 +9855,8 @@
       standIns: Object.values(world.loadedChunks || {}).filter((g) => chunkIsStandIn(g && g.userData && g.userData.chunkData)).length,
       standInNotice: world.standInText || '',
       town: { hidden: !!world.townHidden, standsOn: Object.values(world.loadedChunks || {}).reduce((n, g) => n + (((g && g.userData && g.userData.chunkData) || {}).under_town || []).length, 0) },
+      grid: { shown: !!world.gridShown, blocks: Object.values(world.loadedChunks || {}).filter((g) => g && g.userData && g.userData.gridMesh).length,
+        here: ((world.gridShown && squaresNear(world.cam.x, world.cam.z, 75)[0]) || {}).square || '' },
       chunkSources: Object.values(world.loadedChunks || {}).reduce((n, g) => {
         const s = String((g && g.userData && g.userData.chunkData && g.userData.chunkData.source) || '?'); n[s] = (n[s] || 0) + 1; return n;
       }, {}),
@@ -10298,6 +10431,7 @@
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
             h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'),
             h('button', { class: 'small' + (world.townHidden ? ' primary' : ''), title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(box); } }, townButtonText()),
+            h('button', { class: 'small' + (world.gridShown ? ' primary' : ''), title: GRID_BUTTON_TITLE, onclick: () => { setGridShown(!world.gridShown); paintWorldSidebar(box); } }, gridButtonText()),
             h('button', { class: 'small', title: 'The sounds of the town: engines, footsteps, birds, rain', onclick: () => { setTownSound(!townSoundOn()); paintWorldSidebar(box); } }, townSoundOn() ? '🔊 Sound: ON' : '🔇 Sound: OFF'))),
 
         (() => {
