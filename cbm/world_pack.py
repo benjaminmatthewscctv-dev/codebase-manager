@@ -36,11 +36,13 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PACK_VERSION = 6            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
+PACK_VERSION = 7            # 1 was the notebooks' own builder, whose grid kept about one thing in fifty; 2 gave
                             # a cell fewer things than a live chunk has, and without their names, roofs or parks;
                             # 3 had lakes and ponds but no rivers, canals or streams; 4 knew three street objects
                             # and two kinds of land, and nothing of a road's lanes or which way it runs; 5 had no
-                            # dressing for its streets (`cbm/dressing.py`): the manager made it for each chunk
+                            # dressing for its streets (`cbm/dressing.py`): the manager made it for each chunk;
+                            # 6 had no lake or river mapped as more than one outline, and none in a cell out in
+                            # the middle of one (`cbm/water.py`)
 CELL_M = 320.0
 M_PER_DEG_LAT = 111132.0
 M_PER_DEG_LON = 111412.0
@@ -200,7 +202,7 @@ class Staging:
         if len(pts_ll) < 2 or kind not in WATERWAY_RANK:
             return
         from . import earth_stream
-        width_m = earth_stream.waterway_width_m(kind, width)
+        width_m = earth_stream.waterway_width_m(kind, width, name)
         for n, ((gx, gz), run) in enumerate(split_line_by_cell(pts_ll)):
             clat, clon = cell_center(gx, gz)
             pts = [list(to_local(la, lo, clat, clon)) for la, lo in thin(run, max_points)]
@@ -258,6 +260,22 @@ class Staging:
                                                "points": [list(to_local(la, lo, clat, clon)) for la, lo in outline]})
         self.counts["zones"] += 1
 
+    def add_water(self, area_id, outer_ll, holes_ll=None, flows=False):
+        """A lake or a wide river mapped as an area, cut into the part that lies in each cell (`cbm/water.py`).
+        `flows`: it is a river, whose surface falls with its valley; a lake's is level."""
+        from . import water
+        found = False
+        for gx, gz, shapes in water.into_cells(outer_ll, holes_ll):
+            for n, (outline, holes) in enumerate(shapes):
+                body = {"id": f"zn-{area_id}" + (f".{n}" if n else ""), "kind": "water", "area": str(area_id), "points": outline}
+                if holes:
+                    body["holes"] = holes
+                if flows:
+                    body["flows"] = 1
+                self._add(gx, gz, KIND_ZONE, -min(0.99, abs(water.area_of(outline)) / (CELL_M * CELL_M)), body)
+                found = True
+        self.counts["zones"] += bool(found)
+
     def finish(self):
         self.flush()
         self.conn.execute("CREATE INDEX IF NOT EXISTS feat_cell ON feat(bx, bz, gx, gz, kind, rank)")
@@ -313,8 +331,28 @@ def stage_way(staging, way_id, tag, points):
         staging.add_waterway(way_id, tag("waterway"), points(), name=tag("name") or "", width=tag("width"))
     else:
         land = earth_stream.land_kind({**{k: tag(k) for k in earth_stream.LAND_KEYS}, "parking": tag("parking")})
-        if land:
+        if land == "water" or tag("waterway") == "riverbank":
+            pts = points()
+            if len(pts) >= 4 and pts[0] == pts[-1]:             # (one that is not closed is the side of a larger area)
+                staging.add_water(way_id, pts, flows=_flows(tag))
+        elif land:
             staging.add_zone(way_id, land, points())
+
+
+def _flows(tag):
+    from . import water
+    return (tag("water") or "") in water.FLOWS or (tag("waterway") or "") in water.FLOWS
+
+
+def stage_water_area(staging, area_id, tag, outers):
+    """Stage a lake or a river that is mapped as several outlines, or with islands. `outers()` gives each outline
+    with its islands: [(points, [island, ...]), ...]. -> whether it is water at all"""
+    from . import earth_stream
+    if earth_stream.land_kind({k: tag(k) for k in earth_stream.LAND_KEYS}) != "water" and tag("waterway") != "riverbank":
+        return False
+    for n, (outer, holes) in enumerate(outers()):
+        staging.add_water(f"r{area_id}" + (f"-{n}" if n else ""), outer, holes, flows=_flows(tag))
+    return True
 
 
 def read_osm_pbf(pbf_path, staging, idx="flex_mem"):
@@ -328,6 +366,12 @@ def read_osm_pbf(pbf_path, staging, idx="flex_mem"):
 
         def way(self, w):
             stage_way(staging, w.id, w.tags.get, lambda: [(nd.lat, nd.lon) for nd in w.nodes if nd.location.valid()])
+
+        def area(self, a):
+            if not a.from_way():                           # (one closed line is read above, as a way)
+                stage_water_area(staging, a.orig_id(), a.tags.get, lambda: [
+                    ([(nd.lat, nd.lon) for nd in ring], [[(nd.lat, nd.lon) for nd in hole] for hole in a.inner_rings(ring)])
+                    for ring in a.outer_rings()])
 
     reader, filtered = _Reader(), True
     try:
@@ -608,7 +652,9 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
     one part of it (a city of the cities pack). `on_cell(clat, clon, buildings, roads, tags)` is told what each cell
     was given, with the tags each building had by its id (`cbm/inventory.py` lists them)."""
     from . import dressing as street_dress, earth_stream
+    from . import water
     lim = {**DEFAULT_LIMITS, **(limits or {})}
+    levels = _water_levels(staging, sampler, keep)
     stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0, "dressing": 0,
              "left_out": {"roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0}}
     pending = []
@@ -642,8 +688,8 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
         staged = [json.loads(b) for b in raw_blds[:lim["buildings"]]]
         buildings = [_finish_building(b) for b in staged]
         tags_of = {b["id"]: raw.get("tags") or {} for b, raw in zip(buildings, staged)} if on_cell else {}
-        zones = [json.loads(b) for b in raw_zones[:lim["zones"]]]
-        waterways = [json.loads(b) for b in raw_water[:lim["waterways"]]]
+        zones = levels.put_on(gx, gz, [json.loads(b) for b in raw_zones[:lim["zones"]]], biome.get("base_elevation_asl_m", 40.0))
+        waterways = water.off_the_water([json.loads(b) for b in raw_water[:lim["waterways"]]], zones)
         # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building a street runs
         # through, the street life the manager adds, no lamp or tree inside a building.
         if roads and buildings:
@@ -683,6 +729,33 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
             write()
     write()
     return stats
+
+
+def _water_levels(staging, sampler, keep=None, batch=1024):
+    """How high every lake and river lies, from the ground of all the cells they are in (`water.Levels`)."""
+    from . import water
+    levels, waiting = water.Levels(), {}
+
+    def look():
+        cells = list(waiting)
+        for cell, grid in zip(cells, sampler.sample_many([(*cell_center(*c), 0.0) for c in cells])):
+            if grid.get("is_real_dem"):
+                levels.add(*cell, waiting[cell], grid["heights"])
+        waiting.clear()
+
+    for gx, gz, body in staging.conn.execute("SELECT gx, gz, body FROM feat WHERE kind = ? AND rank <= 0 ORDER BY bx, bz, gx, gz", (KIND_ZONE,)):
+        if keep and not keep(gx, gz):
+            continue
+        zone = json.loads(body)
+        if zone.get("kind") != "water" or "area" not in zone:
+            continue
+        if (gx, gz) not in waiting and len(waiting) >= batch:
+            look()
+        waiting.setdefault((gx, gz), []).append(zone)
+    if waiting:
+        look()
+    levels.finish()
+    return levels
 
 
 def build_state_pack(pbf_path, name, db_path, sampler, work_dir=None, limits=None, progress=None):

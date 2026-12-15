@@ -56,6 +56,28 @@ function car(id, lane, d, dir, more) {
 const pointAt = (lane, x, z) => lane.pts.findIndex((p) => Math.hypot(p[0] - x, p[1] - z) < 0.5);
 const straight = () => 0.9;                                          // (dice that never turn off at a side road)
 
+// ---- one-way streets that stop, and pieces of road too short to start a car on
+{
+  const bits = { chunk_key: 't', source: 'world_pack:t' };
+  const way = (id, oneway, pts) => api.trafficLaneOf(bits, { id, highway: 'secondary', width_m: 7.6, oneway, points: pts });
+  const out1 = way('out1', 1, [[-100, 0], [0, 0], [160, 0]]), cross = way('cross', 0, [[0, -100], [0, 100]]);
+  const net = netOf([out1, cross]);
+  const c = car('c1', out1, 250, 1, { speed: 8 });
+  let jump = 0, was = [c.px, c.pz];
+  for (let i = 0; i < 90 && !c.off; i++) { api.trafficDrive(net, c, [c], 1 / 30, straight, [], {}); jump = Math.max(jump, Math.hypot(c.px - was[0], c.pz - was[1])); was = [c.px, c.pz]; }
+  // a side street that only runs a little way and stops, one way: nobody turns into it
+  const main = way('main', 0, [[-100, 50], [0, 50], [100, 50]]), stub = way('stub', 1, [[0, 50], [0, 90]]);
+  const net2 = netOf([main, stub]);
+  let into = 0;
+  for (let k = 0; k < 40; k++) { const d = car('d' + k, main, 60, 1, {}); const rand = dice(k + 1); for (let i = 0; i < 240; i++) api.trafficDrive(net2, d, [d], 1 / 30, rand, [], {}); if (d.lane === stub) into++; }
+  // two streets joined by a piece nine metres long
+  const a1 = way('a1', 0, [[-100, 0], [0, 0]]), tiny = way('tiny', 0, [[0, 0], [9, 0]]), b1 = way('b1', 0, [[9, 0], [109, 0]]);
+  const net3 = netOf([a1, tiny, b1]), e = car('e', a1, 60, 1, { speed: 8 });
+  for (let i = 0; i < 360 && e.lane !== b1; i++) api.trafficDrive(net3, e, [e], 1 / 30, straight, [], {});
+  out.ends = { off: !!c.off, left: c.leftTown || 0, jump: r2(jump), into, over: e.lane === b1, turnsBack: e.turnsBack || 0,
+    started: api.startChunkTraffic(net3, [tiny], 50, { rand: dice(3) }).length, feet: api.planChunkPassers([tiny], 50).length };
+}
+
 // ---- the lights themselves
 {
   const seen = { bothGo: 0, a: {}, b: {}, heldWrong: 0, flipIsOther: true };
@@ -636,6 +658,19 @@ class TheRulesOfTheRoad(unittest.TestCase):
 
     def setUp(self):
         self.assertIsNotNone(self.got, self.err)
+
+    def test_nobody_is_put_back_at_the_start_of_a_street_that_stops(self):
+        # (they were, and a street that begins at a junction then had cars appearing on top of one another in it)
+        got = self.got["ends"]
+        self.assertTrue(got["off"])                                  # it drove out of the town
+        self.assertEqual(got["left"], 1)
+        self.assertLess(got["jump"], 1.0)                            # and was never seen to jump
+        self.assertEqual(got["into"], 0)                             # no one turns into a one-way street that goes nowhere
+
+    def test_a_short_piece_of_road_joins_the_two_it_lies_between(self):
+        got = self.got["ends"]
+        self.assertTrue(got["over"])
+        self.assertEqual((got["turnsBack"], got["started"], got["feet"]), (0, 0, 0))
 
     def test_the_lights_go_by_the_clock_and_never_show_green_both_ways(self):
         s = self.got["lights"]

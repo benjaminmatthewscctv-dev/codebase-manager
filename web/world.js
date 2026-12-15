@@ -3240,6 +3240,10 @@
   // The rules of water (the manager keeps the same ones, `cbm/earth_stream.py` above `waterway_width_m`):
   //  * a lake, pond or pool is an outline (a zone of kind "water"); a river, canal or stream is a line with a width;
   //  * water lies level, in a bed: the ground under it is lowered and the surface is drawn at the shore's height;
+  //  * a pack's lakes and wide rivers (`cbm/water.py`) come cut to the chunk, with their islands (`holes`) and the
+  //    height of the surface: `level` for a lake, `levels` for a river, which falls (one for each point of its
+  //    outline, then of each island). The ground just outside the bank is brought down to the surface, so that the
+  //    water is seen as wide as it is mapped;
   //  * where the ground and the streets are both made up, the floor of each valley holds water (a pond or a
   //    creek): a level sheet just over the floor, which roads cross as causeways. Never within 230 m of the
   //    anchor: the plaza and the built core.
@@ -3282,18 +3286,61 @@
     // -> a function saying how far the ground is lowered at a point because it is under a lake or a river, or null
     //    when the chunk has neither. A point on the chunk's edge keeps its height, so that the ground of two
     //    chunks always meets.
-    const lakes = (chunk.zones || []).filter((z) => z.kind === 'water' && (z.points || []).length >= 3)
-      .map((z) => ({ pts: z.points, box: boxOf(z.points, 0) }));
+    const areas = (chunk.zones || []).filter((z) => z.kind === 'water' && (z.points || []).length >= 3);
+    const lakes = areas.filter((z) => !waterHasLevel(z)).map((z) => ({ pts: z.points, box: boxOf(z.points, 0) }));
+    const measured = areas.filter(waterHasLevel).map((z) => ({ zn: z, box: boxOf(z.points, WATER_BANK_M), rings: [z.points].concat(z.holes || []) }));
+    const size = Number(chunk.size_m) || 320, grid = chunk.elevation || {};
+    const midX = typeof grid.cx === 'number' ? grid.cx : (Number(chunk.center && chunk.center.x) || 0), midZ = typeof grid.cz === 'number' ? grid.cz : (Number(chunk.center && chunk.center.z) || 0);
+    // (a point on the edge is looked at from half a metre inside: its neighbour does the same from the other side)
+    const inward = (v, mid) => (Math.abs(v - mid) >= size / 2 - 0.02 ? v - Math.sign(v - mid) * 0.5 : v);
     const rivers = (chunk.waterways || []).filter((w) => (w.points || []).length >= 2 && (Number(w.width_m) || 4) >= 14)
       .map((w) => { const half = (Number(w.width_m) || 4) / 2 - 2; return { pts: w.points, half, box: boxOf(w.points, half) }; });
-    if (!lakes.length && !rivers.length) return null;
+    if (!lakes.length && !rivers.length && !measured.length) return null;
     const within = (b, x, z) => x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3];
     return (wx, wz, groundY, onEdge) => {
+      const ix = onEdge ? inward(wx, midX) : wx, iz = onEdge ? inward(wz, midZ) : wz;
+      let bank = 0;
+      for (let i = 0; i < measured.length; i++) {
+        const m = measured[i];
+        if (!within(m.box, ix, iz)) continue;
+        if (inWaterArea(ix, iz, m.zn)) return Math.max(0, groundY - (waterLevelAt(m.zn, wx, wz) - 1.0));
+        if (!onEdge && m.rings.some((r) => distToLine(wx, wz, r.concat([r[0]])) <= WATER_BANK_M)) {
+          bank = Math.max(bank, Math.min(WATER_BANK_DROP_M, groundY - (waterLevelAt(m.zn, wx, wz) - 0.05)));
+        }
+      }
       if (onEdge) return 0;
+      if (bank > 0) return bank;
       for (let i = 0; i < lakes.length; i++) if (within(lakes[i].box, wx, wz) && pointInRing(wx, wz, lakes[i].pts)) return 1.0;
       for (let i = 0; i < rivers.length; i++) if (within(rivers[i].box, wx, wz) && distToLine(wx, wz, rivers[i].pts) <= rivers[i].half) return 0.7;
       return 0;
     };
+  }
+
+  const WATER_BANK_M = 16, WATER_BANK_DROP_M = 5;            // how far out, and by how much at most, a bank is brought down
+
+  function waterHasLevel(zn) { return typeof zn.level === 'number' || (Array.isArray(zn.levels) && zn.levels.length > 0); }
+
+  function inWaterArea(x, z, zn) {
+    return pointInRing(x, z, zn.points) && !(zn.holes || []).some((h) => pointInRing(x, z, h));
+  }
+
+  function waterLevelAt(zn, x, z) {
+    // how high the surface of a pack's water lies near a point
+    if (typeof zn.level === 'number') return zn.level;
+    let sum = 0, all = 0;
+    zn.points.forEach((q, i) => { const w = 1 / (1 + (q[0] - x) * (q[0] - x) + (q[1] - z) * (q[1] - z)); sum += (Number(zn.levels[0][i]) || 0) * w; all += w; });
+    return sum / all;
+  }
+
+  function layWater(geo, zn) {
+    // a river's surface, flat as it was cut out, put at the height it has at each point of its banks
+    const at = new Map(), p = geo.attributes.position;
+    [zn.points].concat(zn.holes || []).forEach((ring, r) => ring.forEach((q, i) => at.set(`${q[0].toFixed(2)},${q[1].toFixed(2)}`, Number((zn.levels[r] || [])[i]))));
+    for (let i = 0; i < p.count; i++) {
+      const y = at.get(`${p.getX(i).toFixed(2)},${p.getZ(i).toFixed(2)}`);
+      p.setY(i, Number.isFinite(y) ? y : waterLevelAt(zn, p.getX(i), p.getZ(i)));
+    }
+    return geo;
   }
 
   function waterMaterial() {
@@ -3307,6 +3354,7 @@
   function lakeLevel(chunk, zn) {
     // The height a lake's surface lies at: the lowest point of its shore in this chunk. Every chunk that draws the
     // same lake uses the level the first one found, so the surface is one level sheet.
+    if (typeof zn.level === 'number') return zn.level;
     if (!world.waterLevels) world.waterLevels = {};
     if (typeof world.waterLevels[zn.id] === 'number') return world.waterLevels[zn.id];
     const size = Number(chunk.size_m) || 320, half = size / 2;
@@ -3322,7 +3370,7 @@
     // A river, canal or stream: a ribbon of water along its line, lying on the ground it runs over.
     const pts = (ww.points || []).filter((q) => Array.isArray(q) && Number.isFinite(Number(q[0])) && Number.isFinite(Number(q[1])));
     if (pts.length < 2) return null;
-    const half = Math.max(1.2, (Number(ww.width_m) || 4) / 2);
+    const half = Math.max(0.5, (Number(ww.width_m) || 4) / 2);
     const line = [];                                      // a point at least every 10 m, so the ribbon follows the ground
     for (let i = 0; i + 1 < pts.length; i++) {
       const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
@@ -5423,7 +5471,7 @@
     Object.values(quarters).forEach((q) => { bakeGroup(q.main, true); bakeGroup(q.detail, true); mergeEdges(q.detail); });
 
     // Land of each kind (a park, a wood, a beach, a car park...) and water, at the height of the ground it lies on
-    const landCount = {};
+    const landCount = {}, waterBed = chunkWaterBed(chunk);
     (chunk.zones || []).forEach((zn) => {
       const pts = zn.points || [];
       if (pts.length < 3) return;
@@ -5433,8 +5481,17 @@
       zShape.moveTo(pts[0][0], -pts[0][1]);
       for (let i = 1; i < pts.length; i++) zShape.lineTo(pts[i][0], -pts[i][1]);
       zShape.closePath();
+      (zn.holes || []).forEach((h) => {
+        if (h.length < 3) return;
+        const hole = new THREE.Path();
+        h.forEach((q, i) => (i ? hole.lineTo(q[0], -q[1]) : hole.moveTo(q[0], -q[1])));
+        hole.closePath();
+        zShape.holes.push(hole);
+      });
       let zGeo = new THREE.ShapeGeometry(zShape);
-      if (zn.kind === 'water') {
+      if (zn.kind === 'water' && Array.isArray(zn.levels)) {
+        zGeo.rotateX(-Math.PI / 2); layWater(zGeo, zn);
+      } else if (zn.kind === 'water') {
         zGeo.rotateX(-Math.PI / 2); zGeo.translate(0, lakeLevel(chunk, zn), 0);      // water lies level
       } else {
         // land lies on the ground: cut along the net the ground of this chunk is drawn on (`buildChunkTerrainMesh`)
@@ -5445,7 +5502,11 @@
         const p = zGeo.attributes.position, ix = zGeo.index, tris = [];
         for (let i = 0; i < ix.count; i += 3) tris.push([0, 1, 2].map((k) => [p.getX(ix.getX(i + k)), -p.getY(ix.getX(i + k))]));
         const wide = Math.max(...pts.map((q) => q[0])) - Math.min(...pts.map((q) => q[0])), deep = Math.max(...pts.map((q) => q[1])) - Math.min(...pts.map((q) => q[1]));
-        const laid = drapeOn(tris, wide * deep > 1.5e6 ? net * 4 : net, midX - size / 2, midZ - size / 2, (x, z) => getTerrainHeight(x, z) + 0.08);
+        const laid = drapeOn(tris, wide * deep > 1.5e6 ? net * 4 : net, midX - size / 2, midZ - size / 2, (x, z) => {
+          // (in the bed of a lake or a river it lies on the bed, under the water)
+          const y = getTerrainHeight(x, z), onEdge = Math.abs(x - midX) >= size / 2 - 0.01 || Math.abs(z - midZ) >= size / 2 - 0.01;
+          return y - (waterBed ? waterBed(x, z, y, onEdge) : 0) + 0.08;
+        });
         zGeo.dispose();
         zGeo = new THREE.BufferGeometry();
         zGeo.setAttribute('position', new THREE.Float32BufferAttribute(laid.pos, 3));

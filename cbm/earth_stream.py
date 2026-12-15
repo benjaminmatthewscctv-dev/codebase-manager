@@ -1227,6 +1227,21 @@ def _ground_from_anchor(grid, anchor_asl_m):
             "base_asl_m": round(float(anchor_asl_m), 1)}
 
 
+def _water_with_ground(zones, was, now):
+    """The surfaces of a pack's lakes and rivers (`cbm/water.py`), moved up or down as its ground has been."""
+    if was is now or not any("level" in z or "levels" in z for z in zones):
+        return zones
+    off = float(now["heights"][0][0]) - float(was["heights"][0][0])
+    out = []
+    for z in zones:
+        if "level" in z:
+            z = {**z, "level": round(z["level"] + off, 2)}
+        elif "levels" in z:
+            z = {**z, "levels": [[round(v + off, 2) for v in ring] for ring in z["levels"]]}
+        out.append(z)
+    return out
+
+
 _anchor_asl_memo = {}       # (packs folder, anchor) -> (height or None, when it was read)
 
 
@@ -1954,11 +1969,14 @@ def land_extras(zones, box, seed, biome, roads, buildings, waterways=None):
 #    its own line, as a bridge; a building mapped at the water's edge stays where it was mapped);
 #  * where the ground is made up, the floor of each valley holds water (a pond or a creek), and no made-up
 #    building is put there. Never within MADE_UP_WATER_CLEAR_M of the anchor: the plaza and the built core.
+#    (A pack has the mapped banks of every lake and wide river instead of a line with a width: `cbm/water.py`.)
 WATERWAY_WIDTH_M = {"river": 24.0, "canal": 12.0, "stream": 4.0}
+CREEK_WIDTH_M = 10.0         # a "river" the map has no banks or width for, and whose name says it is a creek
+CREEK_NAMES = ("creek", "branch", "run", "brook", "ditch", "slough", "bayou")
 MADE_UP_WATER_CLEAR_M = 230.0
 
 
-def waterway_width_m(kind, tagged=None):
+def waterway_width_m(kind, tagged=None, name=""):
     """The width a river, canal or stream is drawn with: the mapped one when it has a sensible one."""
     try:
         w = float(str(tagged).split()[0])
@@ -1966,6 +1984,8 @@ def waterway_width_m(kind, tagged=None):
             return round(w, 1)
     except (TypeError, ValueError, IndexError):
         pass
+    if kind == "river" and str(name or "").strip().lower().endswith(CREEK_NAMES):
+        return CREEK_WIDTH_M
     return WATERWAY_WIDTH_M.get(kind, 4.0)
 
 
@@ -1998,7 +2018,7 @@ def water_test(zones, waterways, made_up_terrain=None, pad_m=1.0):
         pts = zn.get("points") or []
         if zn.get("kind") == "water" and len(pts) >= 3:
             xs, zs = [p[0] for p in pts], [p[1] for p in pts]
-            lakes.append((min(xs), min(zs), max(xs), max(zs), pts))
+            lakes.append((min(xs), min(zs), max(xs), max(zs), pts, zn.get("holes") or []))
     for ww in (waterways or []):
         pts = ww.get("points") or []
         if len(pts) >= 2:
@@ -2009,8 +2029,9 @@ def water_test(zones, waterways, made_up_terrain=None, pad_m=1.0):
         return None
 
     def wet(x, z):
-        for x0, z0, x1, z1, pts in lakes:
-            if x0 <= x <= x1 and z0 <= z <= z1 and _point_in_ring(x, z, pts):
+        for x0, z0, x1, z1, pts, islands in lakes:
+            if (x0 <= x <= x1 and z0 <= z <= z1 and _point_in_ring(x, z, pts)
+                    and not any(_point_in_ring(x, z, h) for h in islands)):
                 return True
         for x0, z0, x1, z1, pts, half in lines:
             if not (x0 <= x <= x1 and z0 <= z <= z1):
@@ -2372,7 +2393,7 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "id": f"ww-{el.get('id')}",
                 "kind": wkind,
                 "name": str(tags.get("name") or "")[:40],
-                "width_m": waterway_width_m(wkind, tags.get("width")),
+                "width_m": waterway_width_m(wkind, tags.get("width"), tags.get("name")),
                 "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
             })
         elif land_kind(tags) and len(pts) >= 3:
@@ -2837,6 +2858,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     if pre_elev:
         anchor_asl = _pack_anchor_asl(olat, olon) if pre_elev.get("is_real_dem") else None
         elev_grid = _ground_from_anchor(pre_elev, terrain_params.get("base_asl_m", base_asl) if anchor_asl is None else anchor_asl)
+        if geom_data.get("zones"):
+            geom_data = {**geom_data, "zones": _water_with_ground(geom_data["zones"], pre_elev, elev_grid)}
         def _sample_y(wx, wz):
             heights = elev_grid["heights"]
             subs = max(1, int(elev_grid.get("subdivisions") or (len(heights) - 1)))

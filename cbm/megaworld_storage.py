@@ -582,6 +582,8 @@ def _shift_chunk_geom(geom, dx, dz):
         nzn = dict(zn)
         if nzn.get("points"):
             nzn["points"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nzn["points"]]
+        if nzn.get("holes"):
+            nzn["holes"] = [[[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in hole] for hole in nzn["holes"]]
         zones.append(nzn)
     out["zones"] = zones
     if geom.get("waterways"):
