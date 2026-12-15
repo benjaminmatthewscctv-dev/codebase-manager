@@ -497,6 +497,7 @@
     const box = {
       shape: m.rings ? 'ring' : 'aabb',                          // 'ring': an outline and its courtyards (`ringHit`)
       rings: m.rings || null,
+      top: Number.isFinite(m.top) ? m.top : null,                // the height its roof ends at (`eyeReach`)
       cx, cz,
       minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
       kind: m.kind || 'building',
@@ -1999,6 +2000,104 @@
     const way = inside ? -1 : 1;
     return near < 0.001 ? { nx: 1, nz: 0, hitX, hitZ } : { nx: (way * (x - hitX)) / near, nz: (way * (z - hitZ)) / near, hitX, hitZ };
   }
+  // ---- The eye and the walls.
+  // The view from behind somebody must not go through the wall at their back: close by, the eye comes nearer until it
+  // is clear of every building, and indoors it stays in the room. From further off (a map's view) it is only kept out
+  // of the buildings themselves: above a roof, not under it. A building here is {x, z, w, d, top} (a box) or
+  // {rings, top}, with `room` when it can be walked into; `top` is the height its roof ends at and
+  // `ceiling` how high the eye may go inside.
+  const EYE_CLEAR_M = 0.4, EYE_LEAST_M = 0.45, EYE_CLOSE_VIEW_M = 26, EYE_STEP_M = 0.25;
+  function inBuilding(v, x, z, r) {
+    if (v.rings) return !!ringHit(x, z, r, v.rings);
+    return Math.abs(x - v.x) < v.w / 2 + r && Math.abs(z - v.z) < v.d / 2 + r;
+  }
+  function eyeReach(from, to, buildings, walker) {
+    // how many metres from `from` ([x, y, z]) towards `to` the eye can go; `walker`: [x, z] of who is being followed
+    const far = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    const room = buildings.find((v) => v.room && from[1] < v.top && inBuilding(v, from[0], from[2], -EYE_CLEAR_M) && inBuilding(v, walker[0], walker[1], 0));
+    // (a doorway, or a place inside a solid building, holds nobody's view fast)
+    const walls = buildings.filter((v) => v !== room && !(from[1] < v.top + EYE_CLEAR_M && inBuilding(v, from[0], from[2], EYE_CLEAR_M)));
+    const at = (m) => [0, 1, 2].map((i) => from[i] + ((to[i] - from[i]) * m) / (far || 1));
+    for (let m = EYE_STEP_M; ; m += EYE_STEP_M) {
+      const here = Math.min(m, far), [x, y, z] = at(here);
+      const stopped = (room && (y > room.ceiling || !inBuilding(room, x, z, -EYE_CLEAR_M)))
+        || walls.some((v) => y < v.top + EYE_CLEAR_M && inBuilding(v, x, z, EYE_CLEAR_M));
+      if (stopped) return Math.max(Math.min(EYE_LEAST_M, far), here - EYE_STEP_M);
+      if (here >= far) return far;
+    }
+  }
+  function roofUnder(x, z, buildings, walker) {
+    // the height of the highest roof over a place, not counting a building the one being followed is in; null: none
+    let top = null;
+    buildings.forEach((v) => {
+      if ((top === null || v.top > top) && inBuilding(v, x, z, EYE_CLEAR_M) && !(walker && inBuilding(v, walker[0], walker[1], 0))) top = v.top;
+    });
+    return top;
+  }
+  function backdropLevel(valleyY, grounds) {
+    // The wide plane round the loaded land lies under all of it: real ground can fall well below where the world
+    // begins, and whatever lies under the plane (roads, people) is not seen from above.
+    let low = Number.isFinite(Number(valleyY)) ? Number(valleyY) : -1.5;
+    Object.values(grounds || {}).forEach((g) => { if (g && Number.isFinite(g.low) && g.low < low) low = g.low; });
+    return low - 2.4;
+  }
+  function drapeOn(tris, step, ox, oz, heightAt) {
+    // Flat triangles ([[x, z], [x, z], [x, z]] each) laid on the ground as it is drawn: the ground is a net of squares
+    // `step` wide, a corner at (ox, oz), each square two triangles with the fold from its lower left to its upper
+    // right. Every triangle is cut along that net, so that what lies on the ground neither sinks into it nor spans
+    // a dip. -> {pos, nor}, three corners a triangle, facing up.
+    const kept = new Map();
+    const at = (i, j) => {
+      const key = `${i},${j}`;
+      let y = kept.get(key);
+      if (y === undefined) { y = heightAt(ox + i * step, oz + j * step); kept.set(key, y); }
+      return y;
+    };
+    const slope = (i, j) => [(at(i + 1, j) - at(i - 1, j)) / (2 * step), (at(i, j + 1) - at(i, j - 1)) / (2 * step)];
+    const cut = (poly, a, b, c) => {                         // what of a convex shape lies where a*x + b*z <= c
+      const out = [];
+      for (let i = 0; i < poly.length; i++) {
+        const p = poly[i], q = poly[(i + 1) % poly.length], dp = a * p[0] + b * p[1] - c, dq = a * q[0] + b * q[1] - c;
+        if (dp <= 0) out.push(p);
+        if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) { const t = dp / (dp - dq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+      }
+      return out;
+    };
+    const pos = [], nor = [];
+    tris.forEach((tri) => {
+      // in squares of the net from here on
+      let t = tri.map(([x, z]) => [(x - ox) / step, (z - oz) / step]);
+      const turn = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]);
+      if (Math.abs(turn) < 1e-9) return;
+      if (turn > 0) t = [t[0], t[2], t[1]];                  // (this way round it faces up)
+      const j0 = Math.floor(Math.min(t[0][1], t[1][1], t[2][1])), j1 = Math.ceil(Math.max(t[0][1], t[1][1], t[2][1]));
+      for (let j = j0; j < j1; j++) {
+        const row = cut(cut(t, 0, -1, -j), 0, 1, j + 1);
+        if (row.length < 3) continue;
+        const i0 = Math.floor(Math.min(...row.map((q) => q[0]))), i1 = Math.ceil(Math.max(...row.map((q) => q[0])));
+        for (let i = i0; i < i1; i++) {
+          const cell = cut(cut(row, -1, 0, -i), 1, 0, i + 1);
+          if (cell.length < 3) continue;
+          for (const upper of [false, true]) {
+            const bit = upper ? cut(cell, -1, -1, -(i + j + 1)) : cut(cell, 1, 1, i + j + 1);
+            if (bit.length < 3) continue;
+            const far = upper ? [i + 1, j + 1] : [i, j], yf = at(far[0], far[1]), yx = at(i + 1, j), yz = at(i, j + 1);
+            const sf = slope(far[0], far[1]), sx = slope(i + 1, j), sz = slope(i, j + 1);
+            const corner = ([u, v]) => {
+              // its share of each of the net triangle's three corners
+              const wx = upper ? j + 1 - v : u - i, wz = upper ? i + 1 - u : v - j, wf = 1 - wx - wz;
+              const gx = sf[0] * wf + sx[0] * wx + sz[0] * wz, gz = sf[1] * wf + sx[1] * wx + sz[1] * wz, l = Math.hypot(gx, 1, gz);
+              pos.push(ox + u * step, yf * wf + yx * wx + yz * wz, oz + v * step);
+              nor.push(-gx / l, 1 / l, -gz / l);
+            };
+            for (let k = 1; k + 1 < bit.length; k++) { corner(bit[0]); corner(bit[k]); corner(bit[k + 1]); }
+          }
+        }
+      }
+    });
+    return { pos, nor };
+  }
+  // ---- (end of the eye and the walls)
   function shapeGeo(part, tone) {
     // the numbers of a shape (`wallShape`, `pitchedRoof`) as a mesh takes them; `tone`: the colour of all its corners
     const geo = new THREE.BufferGeometry(), n = part.pos.length / 3;
@@ -3267,6 +3366,7 @@
         cx, cz, size,
         subs: chunk.elevation.heights.length - 1,
         heights: chunk.elevation.heights,
+        low: chunk.elevation.heights.reduce((m, row) => row.reduce((n, y) => Math.min(n, Number(y) || 0), m), Infinity),
       };
       world.demEpoch = (world.demEpoch || 0) + 1;
       // The ground here has just changed to the real one: props and agent buildings standing on it were set
@@ -5235,6 +5335,9 @@
         bGrp.add(r);
       });
 
+      let roofEnd = bh;
+      shell.roof.forEach(([geo]) => { geo.computeBoundingBox(); roofEnd = Math.max(roofEnd, geo.boundingBox.max.y); });
+
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(walls, 28), edgeMat);
       bDetailGrp.add(edges);
 
@@ -5291,6 +5394,7 @@
         if (blocky && arch.setback_tier && bh >= 24) {
           const th = Math.min(18, bh * 0.28);
           addPooledBox(onIt, 0, bh + th * 0.5, 0, fw * 0.62, th, fd * 0.62, wallMat, true);
+          roofEnd = Math.max(roofEnd, bh + th);
           const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, th * 0.75, 6), podiumMat);
           spire.position.set(0, bh + th + th * 0.36, 0); onItNear.add(spire);
         } else if (blocky && bh >= 16) {
@@ -5308,6 +5412,7 @@
       }
       addCollider(b.cx, b.cz, sx, sz, 'earth', {
         rings: shell.rings,
+        top: bGroundY + roofEnd,
         kind: bh <= 8.5 ? 'house' : 'building',
         label: b.name || (bh <= 8.5 ? 'Residential House' : 'Urban Building'),
         chunkKey: chunk.chunk_key,
@@ -5324,16 +5429,30 @@
       if (pts.length < 3) return;
       landCount[zn.kind || 'park'] = (landCount[zn.kind || 'park'] || 0) + 1;
       const look = LAND_LOOKS[zn.kind];
-      let avgX = 0, avgZ = 0;
-      pts.forEach((p) => { avgX += p[0]; avgZ += p[1]; });
-      avgX /= pts.length; avgZ /= pts.length;
-      const zy = zn.kind === 'water' ? lakeLevel(chunk, zn) : (getTerrainHeight(avgX, avgZ) + 0.08);
       const zShape = new THREE.Shape();
       zShape.moveTo(pts[0][0], -pts[0][1]);
       for (let i = 1; i < pts.length; i++) zShape.lineTo(pts[i][0], -pts[i][1]);
       zShape.closePath();
+      let zGeo = new THREE.ShapeGeometry(zShape);
+      if (zn.kind === 'water') {
+        zGeo.rotateX(-Math.PI / 2); zGeo.translate(0, lakeLevel(chunk, zn), 0);      // water lies level
+      } else {
+        // land lies on the ground: cut along the net the ground of this chunk is drawn on (`buildChunkTerrainMesh`)
+        const size = Number(chunk.size_m) || 320, net = size / (world.deliveryMode === 'fast' ? 20 : 32);
+        const ground = chunk.elevation || {}, packMid = typeof ground.cx === 'number' && typeof ground.cz === 'number';
+        const midX = packMid ? ground.cx : (Number(chunk.center && chunk.center.x) || ((Number(chunk.ix) || 0) * size));
+        const midZ = packMid ? ground.cz : (Number(chunk.center && chunk.center.z) || ((Number(chunk.iz) || 0) * size));
+        const p = zGeo.attributes.position, ix = zGeo.index, tris = [];
+        for (let i = 0; i < ix.count; i += 3) tris.push([0, 1, 2].map((k) => [p.getX(ix.getX(i + k)), -p.getY(ix.getX(i + k))]));
+        const wide = Math.max(...pts.map((q) => q[0])) - Math.min(...pts.map((q) => q[0])), deep = Math.max(...pts.map((q) => q[1])) - Math.min(...pts.map((q) => q[1]));
+        const laid = drapeOn(tris, wide * deep > 1.5e6 ? net * 4 : net, midX - size / 2, midZ - size / 2, (x, z) => getTerrainHeight(x, z) + 0.08);
+        zGeo.dispose();
+        zGeo = new THREE.BufferGeometry();
+        zGeo.setAttribute('position', new THREE.Float32BufferAttribute(laid.pos, 3));
+        zGeo.setAttribute('normal', new THREE.Float32BufferAttribute(laid.nor, 3));
+      }
       const zMesh = new THREE.Mesh(
-        new THREE.ShapeGeometry(zShape),
+        zGeo,
         new THREE.MeshStandardMaterial({
           color: zn.kind === 'water' ? WATER_COLOR : (look ? look[0] : (biome.ground_secondary || '#2f853a')),
           roughness: zn.kind === 'water' ? 0.14 : (look ? look[1] : 0.88),
@@ -5341,8 +5460,6 @@
           polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: zn.kind === 'parking' ? -3 : -1,
         })
       );
-      zMesh.rotation.x = -Math.PI / 2;
-      zMesh.position.y = zy;
       zMesh.receiveShadow = true;
       grp.add(zMesh);
     });
@@ -5500,6 +5617,7 @@
         x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: hmDoor,
         wall: hm.wall_color || '#e2d5c3', col: hm.trim_color || '#38bdf8', style: 'home',
       }, false);
+      (grp.userData.homes = grp.userData.homes || []).push({ x: hm.x, z: hm.z, w: hw, d: hd, top: hmGy + hh + (hm.roof_style !== 'flat_modern' ? 3.2 : 0.75), ceiling: hmGy + hh - 0.45, room: true });
       addCollider(hm.x - hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
       addCollider(hm.x + hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
       addCollider(hm.x, hm.z - hd / 2, hw, 0.6, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
@@ -6955,6 +7073,27 @@
         CBM.toast(`🧭 Explorer: ${r.intersection} · ${r.parcel_coverage_pct}% modeled · ${r.missing_count} street blueprints marked!`);
       }
     } catch (e) { CBM.toast(e.message || 'Explorer scan failed'); }
+  }
+  function buildingsBetween(x0, z0, x1, z1) {
+    // the buildings the eye can meet between two places, as `eyeReach` takes them
+    const a = Math.min(x0, x1) - 1.5, b = Math.max(x0, x1) + 1.5, c = Math.min(z0, z1) - 1.5, d = Math.max(z0, z1) + 1.5;
+    const out = [];
+    const room = (v, roof) => {
+      if (v.x + v.w / 2 < a || v.x - v.w / 2 > b || v.z + v.d / 2 < c || v.z - v.d / 2 > d) return;
+      if (v.room) { out.push(v); return; }
+      const ground = getTerrainHeight(v.x, v.z);
+      out.push({ x: v.x, z: v.z, w: v.w, d: v.d, top: ground + v.h + (roof || 0.75), ceiling: ground + v.h - 0.45, room: true });
+    };
+    (world.earthColliders || []).forEach((v) => {
+      if (v.top === null || v.top === undefined || v.maxX < a || v.minX > b || v.maxZ < c || v.minZ > d) return;
+      out.push(v.rings ? { rings: v.rings, top: v.top } : { x: v.cx, z: v.cz, w: v.maxX - v.minX, d: v.maxZ - v.minZ, top: v.top });
+    });
+    Object.values(world.loadedChunks || {}).forEach((g) => { ((g && g.userData && g.userData.homes) || []).forEach((v) => room(v)); });
+    if (!world.townHidden) {
+      if (!world.earthFlyActive) VENUES.forEach((v) => room(v));
+      (world.buildings || []).forEach((v) => room({ x: Number(v.x) || 0, z: Number(v.z) || 0, w: v.w || 14, d: v.d || 12, h: v.h || 6.6 }, v.zone === 'residential' || v.owner ? 2.9 : 0.75));
+    }
+    return out;
   }
   function getFocusXZ() {
     return [
@@ -8497,7 +8636,7 @@
     const [focusGX, focusGZ] = getFocusXZ();
     if (world.groundMesh) {
       const tpSkirt = getEffectiveTerrainParams();
-      const skirtY = (Number(tpSkirt.min_y_m) ?? -1.5) - 2.4;
+      const skirtY = backdropLevel(tpSkirt.min_y_m, world.demChunks);
       world.groundMesh.position.set(Math.round(focusGX / 64) * 64, skirtY, Math.round(focusGZ / 64) * 64);
     }
     if (world.horizonGroup) {
@@ -8980,14 +9119,33 @@
     if (isOrbitCamera) {
       const ward = world.wardrobe;
       const dist = ward ? ward.dist : Math.max(1.6, world.zoomDist || (world.camMode === 'explorer' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
-      const targetY = ward ? focusGy + ward.y : focusGy + (world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45));
+      let targetY = ward ? focusGy + ward.y : focusGy + (world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45));
       const elevAngle = Math.max(-ORBIT_PITCH_MAX, Math.min(-ORBIT_PITCH_MIN, -world.cam.pitch));
-      const horiz = dist * Math.cos(elevAngle);
-      eyeX = focusX - Math.sin(world.cam.yaw) * horiz + shkX;
+      let horiz = dist * Math.cos(elevAngle), upBy = dist * Math.sin(elevAngle);
+      eyeX = focusX - Math.sin(world.cam.yaw) * horiz;
       eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
+      // kept clear of the buildings (see "The eye and the walls")
+      const walkerAt = [world.cam.x, world.cam.z], stood = buildingsBetween(focusX, focusZ, eyeX, eyeZ);
+      if (dist <= EYE_CLOSE_VIEW_M) {
+        const roof = roofUnder(focusX, focusZ, stood, walkerAt);              // (the map was dragged onto a building)
+        if (roof !== null) targetY = Math.max(targetY, roof + 1.0);
+        const share = eyeReach([focusX, targetY, focusZ], [eyeX, targetY + upBy, eyeZ], stood, walkerAt) / dist;
+        // it comes in at once and goes out again gently
+        world.eyeShare = share < (world.eyeShare ?? 1) ? share : Math.min(share, (world.eyeShare ?? 1) + (share - (world.eyeShare ?? 1)) * Math.min(1, dt * 6) + 0.002);
+        horiz *= world.eyeShare; upBy *= world.eyeShare;
+        eyeX = focusX - Math.sin(world.cam.yaw) * horiz;
+        eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
+      } else {
+        world.eyeShare = 1;
+        const roof = roofUnder(eyeX, eyeZ, stood, null);
+        if (roof !== null) upBy = Math.max(upBy, roof + 1.2 - targetY);
+      }
+      eyeX += shkX;
+      // (who is being followed is not drawn while the eye is as good as in their head)
+      if (world.ownerMesh && !ward && Math.hypot(horiz, upBy) < 1.0) world.ownerMesh.visible = false;
       const eyeGroundFloor = getStandHeight(eyeX, eyeZ) + 0.65;
-      eyeY = Math.max(eyeGroundFloor, targetY + dist * Math.sin(elevAngle) + shkY);
-      const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
+      eyeY = Math.max(eyeGroundFloor, targetY + upBy + shkY);
+      const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 * (world.eyeShare ?? 1) : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
       world.camera.lookAt(focusX, targetY + lookUpOffset, focusZ);
       // where the camera is, for working out what ground lies under the pointer (zoom and pan)
@@ -10154,6 +10312,8 @@
       streetObjects: Object.values(world.streetObjectCounts || {}).reduce((all, one) => {
         Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
       }, {}),
+      backdropY: world.groundMesh ? Math.round(world.groundMesh.position.y * 10) / 10 : null,
+      lowestGroundY: Math.round(Math.min(0, ...Object.values(world.demChunks || {}).map((g) => g.low)) * 10) / 10,
       land: Object.values(world.landCounts || {}).reduce((all, one) => {
         Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
       }, {}),
@@ -10161,6 +10321,10 @@
         x: Math.round(world.cam.x), z: Math.round(world.cam.z), focus: getFocusXZ().map((v) => Math.round(v * 10) / 10),
         yaw: Math.round(world.cam.yaw * 1000) / 1000, pitch: Math.round(world.cam.pitch * 1000) / 1000,
         zoom: Math.round((world.zoomDist || 0) * 100) / 100, mode: world.camMode, drag: world.navMode, earth: !!world.earthMode,
+        eyeShare: Math.round((world.eyeShare ?? 1) * 100) / 100,
+        // whether the eye is inside a building nobody being followed is in
+        eyeInWall: !!(world.camera && buildingsBetween(world.camera.position.x, world.camera.position.z, world.cam.x, world.cam.z)
+          .some((v) => world.camera.position.y < v.top && inBuilding(v, world.camera.position.x, world.camera.position.z, 0) && !inBuilding(v, world.cam.x, world.cam.z, 0))),
         eye: world.camera ? world.camera.position.toArray().map((v) => Math.round(v * 10) / 10) : null,
       },
     };
