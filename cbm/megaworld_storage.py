@@ -562,6 +562,8 @@ def _shift_chunk_geom(geom, dx, dz):
         nb["cz"] = round(float(nb.get("cz") or 0.0) + dz, 2)
         if nb.get("footprint"):
             nb["footprint"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nb["footprint"]]
+        if nb.get("holes"):
+            nb["holes"] = [[[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in hole] for hole in nb["holes"]]
         bldgs.append(nb)
     out["buildings"] = bldgs
 

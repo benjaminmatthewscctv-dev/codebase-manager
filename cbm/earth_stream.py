@@ -1423,7 +1423,7 @@ def building_kind(tags):
 
 def building_height(tags, el_id=0, area_m2=None):
     """`(metres, where it comes from)` of a real building: "height" (the map gives it), "levels" (the map gives its
-    floors) or "guess". The map gives neither for most buildings; the guess is then a plain one for its kind and
+    floors), "measured" (from the air, the mean over its roof: `cbm/structures.py`) or "guess". The map gives neither for most buildings; the guess is then a plain one for its kind and
     size - the low height that kind most often has - and never a tower: a tower that is not there looks more wrong
     than a block that is a little too low."""
     tags = tags or {}
@@ -1441,6 +1441,12 @@ def building_height(tags, el_id=0, area_m2=None):
             return round(lvls * 3.5 + roof * 2.8, 1), "levels"
         except ValueError:
             pass
+    v = _length_m(tags.get("measured_height"))
+    if v:
+        return round(max(2.6, min(600.0, v)), 1), "measured"
+    v = _length_m(tags.get("typical_height"))                   # what its like was measured at round there
+    if v:
+        return round(max(2.6, min(600.0, v)), 1), "guess"
     btype = building_kind(tags)
     area = float(area_m2) if area_m2 else 0.0
     odd = abs(int(el_id)) % 2
@@ -2767,6 +2773,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     raw_buildings = geom_data.get("buildings") or []
     if roads_list and raw_buildings:
         raw_buildings = [b for b in raw_buildings if not road_runs_through(b, roads_list)]
+    from . import inventory
+    raw_buildings = inventory.with_details(raw_buildings)       # what agents found out about the real ones
 
     # Snap canonical venues & custom agent buildings inside this chunk onto road-cleared, properly zoned street lots!
     occupied_lots = []
