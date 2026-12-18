@@ -244,6 +244,17 @@ function redAt(sig, hx, hz) {
     lane: r2(Math.abs(c.pz)), along: r2(Math.abs(c.hx)), rightOfTheWay: r2((c.pz - 0) * c.hx) };
 }
 
+// ---- the stops the town makes up: some streets have them, no bridge has
+{
+  const made = (bridge) => Array.from({ length: 30 }, (_v, n) => {
+    const lane = road('st' + n, 'secondary', 10, [[-160, 0], [160, 0]]);
+    lane.apart = bridge;
+    return api.laneStops(netOf([lane]), lane).length;
+  }).reduce((x, y) => x + y, 0);
+  out.madeUpStops = { streets: made(false), bridges: made(true),
+    marked: api.trafficLaneOf({ chunk_key: 'k', ix: 0, iz: 0 }, { id: 'b', highway: 'secondary', bridge: true, points: [[0, 0], [50, 0]] }).apart };
+}
+
 // ---- a bus at its stop, and the car behind it
 function busRoad(width) {
   const lane = road('bus', 'secondary', width || 10, [[-160, 0], [160, 0]]);
@@ -756,6 +767,11 @@ class TheRulesOfTheRoad(unittest.TestCase):
         self.assertGreater(c["cutsTheCorner"], 1.0)                         # a curve, not two straight lines
         self.assertEqual(c["along"], 1)
         self.assertGreater(c["rightOfTheWay"], 0.9)                         # in the right-hand lane of the road it joined
+
+    def test_nobody_waits_for_a_bus_on_a_bridge(self):
+        made = self.got["madeUpStops"]
+        self.assertGreater(made["streets"], 0)
+        self.assertEqual((made["bridges"], made["marked"]), (0, True))
 
     def test_a_bus_calls_at_its_stop_and_the_car_behind_goes_round(self):
         b = self.got["bus"]

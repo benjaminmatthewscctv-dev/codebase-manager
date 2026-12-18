@@ -712,6 +712,10 @@ def _with_clean_ground(geom):
                                   "relief_span_m": round(hi - lo, 2), "despiked": changed}}
 
 
+def _ring_m2(pts):
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2.0 if pts else 0.0
+
+
 def _empty_pack_cell(pack_name, near, near_x, near_z, clat, clon, olat, olon):
     """The cell a pack does not hold because nothing is mapped there (open water, bare land): level ground with
     nothing on it, where that cell lies in the pack's grid, at the height of the nearest cell's nearest edge. It
@@ -736,6 +740,12 @@ def _empty_pack_cell(pack_name, near, near_x, near_z, clat, clon, olat, olon):
     out = {"source": f"world_pack:{pack_name}", "empty_cell": True, "biome_id": near.get("biome_id"),
            "buildings": [], "roads": [], "zones": [], "waterways": [], "world_objects": [], "flora": [],
            "guardrails": [], "crosswalks": [], "parked_cars": [], "traffic_lanes": []}
+    seas = [z for z in near.get("zones") or [] if str(z.get("id") or "").startswith("zn-sea")]
+    if seas and not near.get("roads") and not near.get("buildings") and sum(_ring_m2(z.get("points")) for z in seas) > 0.98 * PACK_CELL_M ** 2:
+        sea = seas[0]
+        half = PACK_CELL_M / 2.0                               # beyond the last cell of open sea there is more of it
+        out["zones"] = [{**{k: v for k, v in sea.items() if k != "holes"}, "id": f"zn-sea-{_gx}.{_gz}",
+                         "points": [[round(mid_x + x, 2), round(mid_z + z, 2)] for x, z in ((-half, half), (half, half), (half, -half), (-half, -half))]}]
     if rows:
         out["elevation"] = {**{k: v for k, v in grid.items() if k != "heights"},
                             "subdivisions": 1, "step_m": PACK_CELL_M, "heights": [[level, level], [level, level]],
@@ -754,19 +764,23 @@ def lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon, packs_dir=None):
     reach = PACK_EMPTY_REACH_DEG
     cos_lat = max(0.25, math.cos(math.radians(float(olat))))
     empty = None
+    from . import world_pack
+    _gx, _gz, own_lat, own_lon = world_pack.cell_of(float(clat), float(clon))
     for db_file in sorted(pdir.glob("*.sqlite")):
         try:
             conn = _get_pack_conn(db_file)
             row = None
-            # close by first (the cell itself, or the one next door); only when there is none, the wider look that
-            # tells a place the pack has nothing for from a place the pack does not reach
-            for lat_pad, lon_pad in ((0.0022, 0.0026), (reach, reach)):
+            # The cell the point lies in, by its own middle: near a corner of it the middle of a cell next door is
+            # closer by, as the rows are not in step. Then what is close by (a pack on another grid); only when there
+            # is none, the wider look that tells a place the pack has nothing for from a place it does not reach.
+            for at_lat, at_lon, lat_pad, lon_pad in ((own_lat, own_lon, 0.00002, 0.00002), (clat, clon, 0.0022, 0.0026),
+                                                     (clat, clon, reach, reach)):
                 with _pack_lock:
                     row = conn.execute(
                         "SELECT lat, lon, payload_zlib FROM chunks "
                         "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
                         "ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC LIMIT 1",
-                        (clat - lat_pad, clat + lat_pad, clon - lon_pad, clon + lon_pad, clat, clat, clon, clon),
+                        (at_lat - lat_pad, at_lat + lat_pad, at_lon - lon_pad, at_lon + lon_pad, clat, clat, clon, clon),
                     ).fetchone()
                 if row:
                     break

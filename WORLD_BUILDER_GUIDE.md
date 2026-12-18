@@ -140,6 +140,8 @@ A place asked for by name or address is drawn from OpenStreetMap: the outline, n
 
 A pack can be made from OpenStreetMap and FEMA's "USA Structures" together: `scripts/build_usa_pack.py` writes `<name>.sqlite` (goes in the vault's `world_packs`) and `<name>.inventory.sqlite` (goes in `world_inventory`). A building both sources have keeps the map's outline and name and gets the measured height; one only FEMA has is added (`fema-…`).
 
+Whole states that lie beside each other are made together with `scripts/build_usa_states.py`, from FEMA's state files and the outlines of the sea, on several processors. There a building only FEMA has carries its state (`fema-GA-123`), as the states number theirs alike. A cell on a state line is whole in the packs of both states. Each step leaves a note in the output folder and is skipped when its note is there.
+
 - **The grid.** Every square of 100 m has the name the US National Grid gives it, such as `16S ED 379 431`, wherever the world is anchored. "Show grid" in the 3D World draws the squares: blue is open, amber is being worked on, green is done, grey is not listed.
 - **The inventory.** Each building and road is listed with its square, position, outline, height, where that height comes from, and `needs`: what nobody knows yet (`height`, `address`, `use`, `roof`, `front`; for a road `name`, `lanes`, `speed`).
 - **Look (`GET /api/world-hub/inventory`).** `near=LAT,LON` gives the nearest squares with something to find out, `square=16S ED 379 431` all that is in one, `id=osm-123` one thing. Nothing: how much is listed and done.
@@ -152,4 +154,6 @@ A pack can be made from OpenStreetMap and FEMA's "USA Structures" together: `scr
 - **Lakes and wide rivers are areas, not lines.** A pack made from version 7 on has every lake, pond and riverbank the map outlines, cut exactly at the edges of the cells, with its islands left out, also in cells that are nothing but water. A zone of kind `water` has `holes` (its islands) and either one `level` (a lake) or `levels`, a height for each point of its outline (a river, which falls). The line of a river is dropped where its area is drawn.
 - **Streams the map has only as a line** are drawn as a ribbon. Where the map gives no width it is an estimate by kind: river 24 m, canal 12, a "river" called creek or branch 10, stream 4.
 - **Heights** come from the ground's own measurements and move with the ground when a chunk is measured from the world's anchor. The viewer (`layWater` in `web/world.js`) lays the bed under the surface and brings the bank down to it, so that the water shows as wide as it is mapped.
-- **Not there yet:** the sea. OpenStreetMap has only a coastline, so the Gulf and the Atlantic need a file of sea outlines.
+- **The sea** comes from the outlines OpenStreetMap publishes apart from its map (`water-polygons-split-4326`), as OpenStreetMap has only a coastline. It lies at 0 m, reaches about 3 km off the coast in a pack, and goes on as open water past the last cell. The ground beside it is never lower than 0.1 m.
+- **In the water:** something large that only FEMA has, with no address and no known use, is a platform or a barge and is left out; a boathouse or a house on piles stays.
+- **Not there yet:** bridges lie at about the height of the water and do not rise over it.

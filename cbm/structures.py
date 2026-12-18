@@ -13,10 +13,15 @@ and puts it together with the buildings a pack already has (`world_pack.Staging`
 A measured height is the mean over the building's roof, so a tower with a low wing reads lower than its top.
 Where there is no measured height the guess is what buildings of that kind and size were measured at round there, and
 the building still says it is a guess (`height_from`).
+
+A place is read from FEMA's service (`fetch_box`), a whole state from the file FEMA has of it (`read_gdb`,
+`combine_state`). A structure's number is its own only within its state: Georgia and Tennessee have 1.9 million
+numbers in common. So a building of a state's file is called by both, `fema-GA-123`.
 """
 import gzip
 import json
 import math
+import struct
 import time
 import urllib.parse
 import urllib.request
@@ -30,6 +35,7 @@ MIN_AREA_M2 = 12.0                                              # smaller than t
 SAME_SHARE = 0.10                                               # an outline this much covered is not a building of its own
 GIVES_HEIGHT_SHARE = 0.25                                       # how much of a building a measured outline must cover
 MARGIN_CELLS = 1
+TILE_CELLS = 48                                                 # a state is done a square of this many cells (15 km) at a time
 
 # What FEMA says a building is used for, as the tag OpenStreetMap would have (what a guess of its height, its roof and
 # its windows go by). What is not here is "yes": a building, and no more is known.
@@ -108,6 +114,27 @@ def _inside(x, z, ring):
     return hit
 
 
+try:
+    import numpy as _np
+    _STEPS = _np.arange(64, dtype=float)
+except ImportError:                                             # (only slower without it)
+    _np = None
+
+
+def _spread(values, n, inner):
+    return _np.tile(values, n) if inner else _np.repeat(values, n)
+
+
+def _inside_many(px, pz, ring):
+    """`_inside` for many points at once."""
+    r = _np.asarray(ring, dtype=float)
+    ax, az = r[:, 0:1], r[:, 1:2]
+    bx, bz = _np.roll(ax, 1, axis=0), _np.roll(az, 1, axis=0)
+    over = (az > pz) != (bz > pz)
+    rise = _np.where(bz == az, 1.0, bz - az)
+    return (_np.logical_and(over, px < (bx - ax) * (pz - az) / rise + ax).sum(axis=0) & 1).astype(bool)
+
+
 def _box(ring):
     xs, zs = [p[0] for p in ring], [p[1] for p in ring]
     return min(xs), min(zs), max(xs), max(zs)
@@ -122,6 +149,11 @@ def common_area(a, b, steps=14):
     if x1 - x0 <= 0.2 or z1 - z0 <= 0.2:
         return 0.0
     dx, dz, n = (x1 - x0) / steps, (z1 - z0) / steps, 0
+    if _np is not None:
+        px = _spread(x0 + (_STEPS[:steps] + 0.5) * dx, steps, False)
+        pz = _spread(z0 + (_STEPS[:steps] + 0.5) * dz, steps, True)
+        both = _inside_many(px, pz, a)
+        return int((both & _inside_many(px, pz, b)).sum()) * dx * dz if both.any() else 0.0
     for i in range(steps):
         x = x0 + (i + 0.5) * dx
         for j in range(steps):
@@ -159,8 +191,22 @@ def combine(staging, records, progress=None):
     the cells round it, since a building and its double may have their middles in neighbouring cells."""
     from . import world_pack as wp
     staging.finish()
-    stats = {"structures": 0, "too_small": 0, "both": 0, "added": 0, "on_top_of_several": 0, "partly": 0,
-             "osm": 0, "osm_given_height": 0, "osm_given_address": 0, "added_with_height": 0}
+    stats = dict.fromkeys(COUNTED, 0)
+    by_cell = _put_together(staging, records, stats, progress)
+    staging.finish()
+    stats["guessed_by_those_round_it"] = _typical(staging, by_cell)
+    staging.finish()
+    stats["osm"] = staging.conn.execute("SELECT COUNT(*) FROM feat WHERE kind = ?", (wp.KIND_BUILDING,)).fetchone()[0] - stats["added"]
+    return stats
+
+
+COUNTED = ("structures", "too_small", "both", "added", "on_top_of_several", "partly", "osm", "osm_given_height",
+           "osm_given_address", "added_with_height")
+
+
+def _put_together(staging, records, stats, progress=None, ours=None):
+    """The work of `combine`, for the structures whose middle is in a cell that is `ours(gx, gz)` -> them by cell"""
+    from . import world_pack as wp
     by_cell, seen = {}, set()
     for rec in records:
         if rec.get("BUILD_ID") in seen:
@@ -169,9 +215,11 @@ def combine(staging, records, progress=None):
         ring, holes = outer_ring(rec.get("rings"))
         if not ring:
             continue
-        stats["structures"] += 1
         lat, lon = wp.ring_centroid([(p[1], p[0]) for p in ring])
         gx, gz, _clat, _clon = wp.cell_of(lat, lon)
+        if ours and not ours(gx, gz):
+            continue
+        stats["structures"] += 1
         by_cell.setdefault((gx, gz), []).append((rec, ring, holes))
     updates, n = [], 0
     for (gx, gz), recs in by_cell.items():
@@ -212,18 +260,14 @@ def combine(staging, records, progress=None):
                 continue
             tags = as_tags(rec)
             staging.add_building(rec.get("BUILD_ID") or rec.get("OBJECTID") or 0, tags, [(p[1], p[0]) for p in ring],
-                                 holes_ll=[[(p[1], p[0]) for p in h] for h in holes], fema=True)
+                                 holes_ll=[[(p[1], p[0]) for p in h] for h in holes], fema=rec.get("STATE") or True)
             stats["added"] += 1
             stats["added_with_height"] += "measured_height" in tags
         n += 1
         if progress and n % 500 == 0:
             progress(n, len(by_cell))
     _give(staging, updates, stats)
-    staging.finish()
-    stats["guessed_by_those_round_it"] = _typical(staging, by_cell)
-    staging.finish()
-    stats["osm"] = staging.conn.execute("SELECT COUNT(*) FROM feat WHERE kind = ?", (wp.KIND_BUILDING,)).fetchone()[0] - stats["added"]
-    return stats
+    return by_cell
 
 
 def _give(staging, updates, stats):
@@ -258,31 +302,183 @@ def _size(area):
     return 0 if area < 100.0 else 1 if area < 220.0 else 2 if area < 1200.0 else 3
 
 
-def _typical(staging, by_cell, enough=20):
-    """Give the buildings nobody measured the middle height of the measured ones of their kind and size, as what they
-    are guessed at (`typical_height`) -> how many"""
+def _heights_of(by_cell, heights):
+    """Note the measured heights of these structures in `heights`, by kind and size."""
     from . import world_pack as wp
-    heights = {}
     for recs in by_cell.values():
         for rec, ring, _holes in recs:
             if (rec.get("HEIGHT") or 0) > 0:
                 lat = math.radians(ring[0][1])
                 area = _area([(p[0] * wp.M_PER_DEG_LON * math.cos(lat), p[1] * wp.M_PER_DEG_LAT) for p in ring])
                 heights.setdefault((as_tags(rec)["building"], _size(area)), []).append(float(rec["HEIGHT"]))
-    middle = {k: sorted(v)[len(v) // 2] for k, v in heights.items() if len(v) >= enough}
+
+
+def _middles(heights, enough):
+    return {k: sorted(v)[len(v) // 2] for k, v in heights.items() if len(v) >= enough}
+
+
+def _with_usual(text, *middles):
+    """A staged building nobody measured, with the usual height of its kind (from the first of `middles` that has
+    one); None when it needs none or none is known."""
+    body = json.loads(text)
+    tags = body["tags"]
+    if tags.get("height") or tags.get("building:levels") or tags.get("measured_height"):
+        return None
+    key = (tags.get("building", "yes"), _size(_area(body["footprint"])))
+    usual = next((m[key] for m in middles if key in m), None)
+    if not usual:
+        return None
+    tags["typical_height"] = f"{usual:.1f}"
+    return json.dumps(body, separators=(",", ":"))
+
+
+def _typical(staging, by_cell, enough=20):
+    """Give the buildings nobody measured the middle height of the measured ones of their kind and size, as what they
+    are guessed at (`typical_height`) -> how many"""
+    from . import world_pack as wp
+    heights = {}
+    _heights_of(by_cell, heights)
+    middle = _middles(heights, enough)
     changes = []
     for gx, gz in by_cell:
         for rowid, text in staging.conn.execute("SELECT rowid, body FROM feat WHERE bx = ? AND bz = ? AND gx = ? AND gz = ? AND kind = ?",
                                                 (gx // wp.BLOCK_CELLS, gz // wp.BLOCK_CELLS, gx, gz, wp.KIND_BUILDING)):
-            body = json.loads(text)
-            tags = body["tags"]
-            usual = middle.get((tags.get("building", "yes"), _size(_area(body["footprint"]))))
-            if usual and not (tags.get("height") or tags.get("building:levels") or tags.get("measured_height")):
-                tags["typical_height"] = f"{usual:.1f}"
-                changes.append((json.dumps(body, separators=(",", ":")), rowid))
+            body = _with_usual(text, middle)
+            if body:
+                changes.append((body, rowid))
     staging.conn.executemany("UPDATE feat SET body = ? WHERE rowid = ?", changes)
     staging.conn.commit()
     return len(changes)
+
+
+# ---------------------------------------------------------------- a whole state
+def _rings_of_wkb(buf):
+    """The rings of a polygon or of several, as a database file gives them (little-endian WKB, no heights)."""
+    kind, rings, at, todo = struct.unpack_from("<I", buf, 1)[0], [], 5, 1
+    if kind == 6:
+        todo, at = struct.unpack_from("<I", buf, 5)[0], 9 + 5
+    elif kind != 3:
+        return []
+    for part in range(todo):
+        if part:
+            at += 5
+        n, at = struct.unpack_from("<I", buf, at)[0], at + 4
+        for _ in range(n):
+            m, at = struct.unpack_from("<I", buf, at)[0], at + 4
+            flat = struct.unpack_from(f"<{2 * m}d", buf, at)
+            rings.append(list(zip(flat[0::2], flat[1::2])))
+            at += 16 * m
+    return rings
+
+
+def read_gdb(path, state, box):
+    """The structures of FEMA's file of a state that touch a box (south, west, north, east), as the service gives
+    them. Needs `pyogrio`."""
+    import pyogrio
+    south, west, north, east = box
+    meta, _fid, shapes, cols = pyogrio.raw.read(str(path), columns=["BUILD_ID", "PRIM_OCC", "PROP_ADDR", "OUTBLDG", "HEIGHT"],
+                                                bbox=(west, south, east, north))
+    names = list(meta["fields"])
+    cols = {n: c.tolist() for n, c in zip(names, cols)}
+    for i, shape in enumerate(shapes):
+        if shape is None:
+            continue
+        tall = cols["HEIGHT"][i]
+        yield {"BUILD_ID": cols["BUILD_ID"][i], "PRIM_OCC": cols["PRIM_OCC"][i], "PROP_ADDR": cols["PROP_ADDR"][i],
+               "OUTBLDG": cols["OUTBLDG"][i], "HEIGHT": tall if tall and tall > 0 else None,      # (none is "not a number")
+               "STATE": state, "rings": _rings_of_wkb(shape)}
+
+
+def _tile_box(tx, tz):
+    """-> (south, west, north, east) round all the cells of a tile, with room for a building that sticks out"""
+    from . import world_pack as wp
+    corners = [wp.cell_center(gx, gz) for gx in (tx * TILE_CELLS - 1, (tx + 1) * TILE_CELLS)
+               for gz in (tz * TILE_CELLS - 1, (tz + 1) * TILE_CELLS)]
+    lats, lons = [c[0] for c in corners], [c[1] for c in corners]
+    return min(lats), min(lons), max(lats), max(lons)
+
+
+def combine_state(staging, read, bounds, progress=None, enough=20):
+    """`combine` for a whole state, a tile at a time so that it need not all be held at once. `read(box)` gives the
+    structures in a box, `bounds` is (south, west, north, east) of the state -> counts. The usual height of a kind
+    of building is that of those measured in the same tile, or else in the state."""
+    from . import world_pack as wp
+    staging.finish()
+    stats = dict.fromkeys(COUNTED, 0)
+    stats["osm"] = staging.conn.execute("SELECT COUNT(*) FROM feat WHERE kind = ?", (wp.KIND_BUILDING,)).fetchone()[0]
+    south, west, north, east = bounds
+    ends = [wp.cell_of(la, lo)[:2] for la in (south, north) for lo in (west, east)]
+    txs, tzs = [g[0] // TILE_CELLS for g in ends], [g[1] // TILE_CELLS for g in ends]
+    tiles = [(tx, tz) for tz in range(min(tzs), max(tzs) + 1) for tx in range(min(txs), max(txs) + 1)]
+    everywhere, here = {}, {}
+    for n, (tx, tz) in enumerate(tiles):
+        by_cell = _put_together(staging, read(_tile_box(tx, tz)), stats,
+                                ours=lambda gx, gz: gx // TILE_CELLS == tx and gz // TILE_CELLS == tz)
+        staging.flush()
+        heights = {}
+        _heights_of(by_cell, heights)
+        here[(tx, tz)] = _middles(heights, enough)
+        for k, v in heights.items():
+            everywhere.setdefault(k, []).extend(v)
+        if progress:
+            progress(n + 1, len(tiles), stats)
+    everywhere, guessed, last = _middles(everywhere, enough), 0, 0
+    while True:
+        rows = staging.conn.execute("SELECT rowid, gx, gz, kind, body FROM feat WHERE rowid > ? ORDER BY rowid LIMIT 50000", (last,)).fetchall()
+        if not rows:
+            break
+        last = rows[-1][0]
+        changes = []
+        for rowid, gx, gz, kind, text in rows:
+            if kind == wp.KIND_BUILDING:
+                body = _with_usual(text, here.get((gx // TILE_CELLS, gz // TILE_CELLS)) or {}, everywhere)
+                if body:
+                    changes.append((body, rowid))
+        staging.conn.executemany("UPDATE feat SET body = ? WHERE rowid = ?", changes)
+        staging.conn.commit()
+        guessed += len(changes)
+    stats["guessed_by_those_round_it"] = guessed
+    staging.finish()
+    return stats
+
+
+def share_border(one, other):
+    """Where two states meet, a cell has what either of them has of it. Each state's file stops at its border, and
+    both packs have the cells the border runs through; whichever is asked must give the whole cell -> how many cells
+    and how many things each was given. A building both files have under two names is kept once."""
+    from . import world_pack as wp
+    both = [s.finish() or {tuple(r) for r in s.conn.execute("SELECT DISTINCT gx, gz FROM feat")} for s in (one, other)]
+    cells, given = both[0] & both[1], [0, 0]
+
+    def had(staging, gx, gz):
+        out = {}
+        for rowid, kind, rank, text in staging.conn.execute(
+                "SELECT rowid, kind, rank, body FROM feat WHERE bx = ? AND bz = ? AND gx = ? AND gz = ?",
+                (gx // wp.BLOCK_CELLS, gz // wp.BLOCK_CELLS, gx, gz)):
+            body = json.loads(text)
+            out[(kind, body.get("id") or (body.get("fema"), body.get("n")))] = (rowid, rank, body)
+        return out
+
+    for gx, gz in sorted(cells):
+        have = [had(one, gx, gz), had(other, gx, gz)]
+        for n, staging in enumerate((one, other)):
+            mine, theirs = have[n], have[1 - n]
+            shapes = [b["footprint"] for (k, _i), (_r, _rk, b) in mine.items() if k == wp.KIND_BUILDING]
+            for key, (_rowid, rank, body) in theirs.items():
+                if key in mine:
+                    extra = {k: v for k, v in (body.get("tags") or {}).items() if k not in mine[key][2]["tags"]} if key[0] == wp.KIND_BUILDING else {}
+                    if extra:                                    # (the one that met its structure knows more)
+                        merged = {**mine[key][2], "tags": {**mine[key][2]["tags"], **extra}}
+                        staging.conn.execute("UPDATE feat SET body = ? WHERE rowid = ?", (json.dumps(merged, separators=(",", ":")), mine[key][0]))
+                    continue
+                if key[0] == wp.KIND_BUILDING and any(
+                        common_area(body["footprint"], s) >= SAME_SHARE * min(_area(body["footprint"]), _area(s)) for s in shapes):
+                    continue
+                staging._add(gx, gz, key[0], rank, body)
+                given[n] += 1
+    for staging in (one, other):
+        staging.finish()
+    return {"cells": len(cells), "given": given}
 
 
 def box_round(lat, lon, half_km):

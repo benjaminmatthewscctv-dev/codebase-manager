@@ -67,6 +67,7 @@ BUILDING_TAGS = ("building", "height", "building:levels", "building:colour", "bu
 # The only tags anything is read from. Which values of them are a street object or a kind of land is set out in
 # `earth_stream` ("what is read from the map"), for a live chunk and a cell alike.
 OSM_KEYS = ("highway", "building", "emergency", "natural", "leisure", "waterway", "amenity", "landuse", "power")
+AFLOAT_M2 = 150.0           # a larger thing than this in the water is no boathouse (`_afloat`)
 BLOCK_CELLS = 24            # a block of 24 x 24 cells is about one elevation tile at zoom 12
 
 
@@ -214,7 +215,8 @@ class Staging:
     def add_building(self, way_id, tags, pts_ll, max_points=DEFAULT_LIMITS["footprint_points"], holes_ll=None, fema=False):
         """`tags` is the building's OpenStreetMap tags; those in BUILDING_TAGS are kept, and its height, colours,
         roof and zone are worked out from them when the cell is put together. `holes_ll` are its courtyards; `fema`
-        says it is one of FEMA's structures (`cbm/structures.py`), whose numbers are not OpenStreetMap's."""
+        says it is one of FEMA's structures (`cbm/structures.py`), whose numbers are not OpenStreetMap's, and
+        may be the state whose number it is."""
         if len(pts_ll) >= 2 and pts_ll[0] == pts_ll[-1]:
             pts_ll = pts_ll[:-1]                               # a closed ring names its first corner twice
         if len(pts_ll) < 3:
@@ -231,7 +233,7 @@ class Staging:
         if any(len(h) >= 3 for h in holes):
             body["holes"] = [h for h in holes if len(h) >= 3]
         if fema:
-            body["fema"] = 1
+            body["fema"] = 1 if fema is True else str(fema)
         self._add(gx, gz, KIND_BUILDING, -(sx * sz), body)
         self.counts["buildings"] += 1
 
@@ -260,14 +262,15 @@ class Staging:
                                                "points": [list(to_local(la, lo, clat, clon)) for la, lo in outline]})
         self.counts["zones"] += 1
 
-    def add_water(self, area_id, outer_ll, holes_ll=None, flows=False):
+    def add_water(self, area_id, outer_ll, holes_ll=None, flows=False, keep=None, part=None):
         """A lake or a wide river mapped as an area, cut into the part that lies in each cell (`cbm/water.py`).
-        `flows`: it is a river, whose surface falls with its valley; a lake's is level."""
+        `flows`: it is a river, whose surface falls with its valley; a lake's is level. `keep(gx, gz)` says which cells
+        are wanted; `part` is this piece's own name when several make up one area."""
         from . import water
         found = False
-        for gx, gz, shapes in water.into_cells(outer_ll, holes_ll):
+        for gx, gz, shapes in water.into_cells(outer_ll, holes_ll, keep):
             for n, (outline, holes) in enumerate(shapes):
-                body = {"id": f"zn-{area_id}" + (f".{n}" if n else ""), "kind": "water", "area": str(area_id), "points": outline}
+                body = {"id": f"zn-{part or area_id}" + (f".{n}" if n else ""), "kind": "water", "area": str(area_id), "points": outline}
                 if holes:
                     body["holes"] = holes
                 if flows:
@@ -423,7 +426,7 @@ class DemSampler:
     """Ground heights for cells, from Terrarium elevation tiles kept in a folder. `fallback(clat, clon)` gives the
     grid for a cell no tile could be had for (the sea far out, or no network)."""
 
-    def __init__(self, cache_dir, zoom=12, device=None, offline=False, workers=16, fallback=None, max_tiles=1024):
+    def __init__(self, cache_dir, zoom=12, device=None, offline=False, workers=16, fallback=None, max_tiles=1024, floor_m=None):
         import torch
         self.torch = torch
         self.dir = Path(cache_dir)
@@ -431,6 +434,7 @@ class DemSampler:
         self.zoom = int(zoom)
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.offline, self.workers, self.fallback, self.max_tiles = bool(offline), int(workers), fallback, int(max_tiles)
+        self.floor_m = floor_m                                  # ground below this is raised to it (the bed of the sea)
         self._tiles = {}
         self.stats = {"tiles_fetched": 0, "tiles_missing": 0, "tiles_read": 0, "cells_real": 0, "cells_fallback": 0,
                       "cells_across_tiles": 0, "sample_calls": 0}
@@ -529,6 +533,8 @@ class DemSampler:
             for lo in range(0, len(members), 4096):
                 part = members[lo:lo + 4096]
                 sampled = self._sample(image, [m[1] for m in part])
+                if self.floor_m is not None:
+                    sampled = sampled.clamp(min=float(self.floor_m))
                 datums = [cells[m[0]][2] for m in part]
                 own_min = sampled.amin(dim=(1, 2))
                 base = torch.tensor([float("nan") if d is None else float(d) for d in datums], device=self.device)
@@ -634,7 +640,8 @@ def _finish_building(raw):
     height, height_from = earth_stream.building_height(tags, way_id, area)
     wall, roof, roof_shape, is_house = earth_stream._facade_and_roof(tags, height, way_id, area)
     number, street = tags.get("addr:housenumber", "")[:16], tags.get("addr:street", "")[:40]
-    return {"id": f"fema-{way_id}" if raw.get("fema") else f"osm-{way_id}", "name": (tags.get("name") or f"{number} {street}".strip())[:48],
+    whose = raw.get("fema")
+    return {"id": f"osm-{way_id}" if not whose else f"fema-{way_id}" if whose == 1 else f"fema-{whose}-{way_id}", "name": (tags.get("name") or f"{number} {street}".strip())[:48],
             "house_number": number, "street": street, "cx": raw["cx"], "cz": raw["cz"],
             "span_x": raw["span_x"], "span_z": raw["span_z"], "height_m": height, "height_from": height_from,
             "wall_color": wall,
@@ -645,19 +652,16 @@ def _finish_building(raw):
 
 
 def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=2048, progress=None, total=None,
-                  keep=None, pack_name=None, on_cell=None):
+                  keep=None, pack_name=None, on_cell=None, levels=None):
     """Put every staged cell into the pack: what is kept of its roads, buildings and objects, the street life the
     manager adds to them, and its elevation grid. -> counts, with how much each limit left out. `keep(gx, gz)`
     says which cells are wanted (all, without it); `pack_name` is the pack's own name when `name` is only that of
     one part of it (a city of the cities pack). `on_cell(clat, clon, buildings, roads, tags)` is told what each cell
-    was given, with the tags each building had by its id (`cbm/inventory.py` lists them)."""
-    from . import dressing as street_dress, earth_stream
-    from . import water
+    was given, with the tags each building had by its id (`cbm/inventory.py` lists them). `levels` is how high the
+    water lies, when that is known already."""
     lim = {**DEFAULT_LIMITS, **(limits or {})}
-    levels = _water_levels(staging, sampler, keep)
-    stats = {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0, "dressing": 0,
-             "left_out": {"roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0}}
-    pending = []
+    levels = levels or _water_levels(staging, sampler, keep)
+    stats, pending = _no_stats(total), []
 
     def write():
         if not pending:
@@ -677,64 +681,160 @@ def assemble_pack(staging, pack_conn, name, sampler, limits=None, batch_cells=20
     for gx, gz, got in staging.cells():
         if keep and not keep(gx, gz):
             continue
-        clat, clon = cell_center(gx, gz)
-        biome = earth_stream.classify_us_biome(clat, clon)
-        raw_roads, raw_blds, raw_objs, raw_zones = got[KIND_ROAD], got[KIND_BUILDING], got[KIND_OBJECT], got[KIND_ZONE]
-        raw_water = got.get(KIND_WATERWAY) or []
-        for what, raw in (("roads", raw_roads), ("buildings", raw_blds), ("objects", raw_objs), ("zones", raw_zones),
-                          ("waterways", raw_water)):
-            stats["left_out"][what] += max(0, len(raw) - lim[what])
-        roads = [json.loads(b) for b in raw_roads[:lim["roads"]]]
-        staged = [json.loads(b) for b in raw_blds[:lim["buildings"]]]
-        buildings = [_finish_building(b) for b in staged]
-        tags_of = {b["id"]: raw.get("tags") or {} for b, raw in zip(buildings, staged)} if on_cell else {}
-        zones = levels.put_on(gx, gz, [json.loads(b) for b in raw_zones[:lim["zones"]]], biome.get("base_elevation_asl_m", 40.0))
-        waterways = water.off_the_water([json.loads(b) for b in raw_water[:lim["waterways"]]], zones)
-        # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building a street runs
-        # through, the street life the manager adds, no lamp or tree inside a building.
-        if roads and buildings:
-            buildings = [b for b in buildings if not earth_stream.road_runs_through(b, roads)]
-        for n, b in enumerate(buildings):
-            b["arch"] = earth_stream._building_architecture_details(biome, b["zone"], b["height_m"], b["is_house"],
-                                                                    n + len(b["id"]))
-        seed = abs(gx * 31 + gz * 17)
-        so, fl, gr, cw, pc, tl = earth_stream._synthesize_street_life(roads, buildings, seed, biome=biome)
-        half = CELL_M / 2.0                                     # the woods are planted and the car parks filled
-        wood_trees, lot_parked = earth_stream.land_extras(zones, (-half, -half, half, half), seed, biome, roads,
-                                                          buildings, waterways)
-        fl, pc = fl + wood_trees, pc + lot_parked
-        boxes = earth_stream._building_boxes(buildings)
-        objects = [o for o in (json.loads(b) for b in raw_objs[:lim["objects"]])
-                   if not earth_stream._point_inside_buildings(o["x"], o["z"], boxes, pad_m=0.8)]
-        # The dressing of its streets, by the widths the viewer draws its roads at and clear of all the above.
-        kept_objects = (objects + so)[:lim["objects"] + 60]
-        dress = street_dress.street_dressing(
-            earth_stream.with_uniform_roads({"roads": roads})["roads"], buildings, zones=zones, waterways=waterways,
-            world_objects=kept_objects, flora=fl, parked_cars=pc, crosswalks=cw, seed=seed, box=(-half, -half, half, half),
-            wet=earth_stream.water_test(zones, waterways))
+        row, told = _cell_payload(gx, gz, got, name, pack_name, lim, levels, stats, bool(on_cell))
         if on_cell:
-            on_cell(clat, clon, buildings, roads, tags_of)
-        stats["dressing"] += len(dress["at"]) + len(dress["roof"])
-        stats["roads"] += len(roads)
-        stats["buildings"] += len(buildings)
-        stats["objects"] += len(objects)
-        stats["zones"] += len(zones)
-        stats["waterways"] += len(waterways)
-        pending.append((f"{name}:{gx}:{gz}", clat, clon, biome.get("base_elevation_asl_m", 40.0), {
-            "source": f"world_pack:{pack_name or name}", "biome_id": biome["id"], "buildings": buildings, "roads": roads,
-            "zones": zones, "waterways": waterways, "world_objects": kept_objects, "flora": fl,
-            "guardrails": gr,
-            "crosswalks": cw, "parked_cars": pc, "traffic_lanes": tl, "dressing": dress}))
+            on_cell(*told)
+        pending.append(row)
         if len(pending) >= batch_cells:
             write()
     write()
     return stats
 
 
-def _water_levels(staging, sampler, keep=None, batch=1024):
-    """How high every lake and river lies, from the ground of all the cells they are in (`water.Levels`)."""
+def _no_stats(total=None):
+    return {"cells": 0, "of": total, "roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0, "dressing": 0,
+            "left_out": {"roads": 0, "buildings": 0, "objects": 0, "zones": 0, "waterways": 0}}
+
+
+def _afloat(b, wet):
+    """Whether a structure is none of a town's: something large in the water of which FEMA only has the outline, seen
+    from the air, or anything at all where there is only sea. It is a gas platform, a barge, a ship. A boathouse
+    or a house on piles stays."""
+    from . import earth_stream, water
+    if not b["id"].startswith("fema-") or b["kind"] != "yes" or b["house_number"]:
+        return False
+    sea = sum(earth_stream.ring_area_m2(z["points"]) for z in wet if z["id"].startswith("zn-sea") and not z.get("holes"))
+    return ((sea > 0.98 * CELL_M ** 2 or earth_stream.ring_area_m2(b["footprint"]) > AFLOAT_M2)
+            and any(water.in_water(b["cx"], b["cz"], z) for z in wet))
+
+
+def _cell_payload(gx, gz, got, name, pack_name, lim, levels, stats, want_tags):
+    """One staged cell as the pack has it, but for its ground -> ((its key, middle latitude and longitude, the height
+    its ground is measured from, the cell), what `on_cell` is told). What it holds is counted in `stats`."""
+    from . import dressing as street_dress, earth_stream, water
+    clat, clon = cell_center(gx, gz)
+    biome = earth_stream.classify_us_biome(clat, clon)
+    raw_roads, raw_blds, raw_objs, raw_zones = got[KIND_ROAD], got[KIND_BUILDING], got[KIND_OBJECT], got[KIND_ZONE]
+    raw_water = got.get(KIND_WATERWAY) or []
+    for what, raw in (("roads", raw_roads), ("buildings", raw_blds), ("objects", raw_objs), ("zones", raw_zones),
+                      ("waterways", raw_water)):
+        stats["left_out"][what] += max(0, len(raw) - lim[what])
+    roads = [json.loads(b) for b in raw_roads[:lim["roads"]]]
+    staged = [json.loads(b) for b in raw_blds[:lim["buildings"]]]
+    buildings = [_finish_building(b) for b in staged]
+    tags_of = {b["id"]: raw.get("tags") or {} for b, raw in zip(buildings, staged)} if want_tags else {}
+    zones = levels.put_on(gx, gz, [json.loads(b) for b in raw_zones[:lim["zones"]]], biome.get("base_elevation_asl_m", 40.0))
+    waterways = water.off_the_water([json.loads(b) for b in raw_water[:lim["waterways"]]], zones)
+    wet = [z for z in zones if z.get("kind") == "water"]
+    if wet:
+        buildings = [b for b in buildings if not _afloat(b, wet)]
+    # From here on, what `earth_stream._fetch_osm_3d_chunk` does with a live chunk: no building a street runs
+    # through, the street life the manager adds, no lamp or tree inside a building.
+    if roads and buildings:
+        buildings = [b for b in buildings if not earth_stream.road_runs_through(b, roads)]
+    for n, b in enumerate(buildings):
+        b["arch"] = earth_stream._building_architecture_details(biome, b["zone"], b["height_m"], b["is_house"],
+                                                                n + len(b["id"]))
+    seed = abs(gx * 31 + gz * 17)
+    so, fl, gr, cw, pc, tl = earth_stream._synthesize_street_life(roads, buildings, seed, biome=biome)
+    half = CELL_M / 2.0                                     # the woods are planted and the car parks filled
+    wood_trees, lot_parked = earth_stream.land_extras(zones, (-half, -half, half, half), seed, biome, roads,
+                                                      buildings, waterways)
+    fl, pc = fl + wood_trees, pc + lot_parked
+    boxes = earth_stream._building_boxes(buildings)
+    objects = [o for o in (json.loads(b) for b in raw_objs[:lim["objects"]])
+               if not earth_stream._point_inside_buildings(o["x"], o["z"], boxes, pad_m=0.8)]
+    # The dressing of its streets, by the widths the viewer draws its roads at and clear of all the above.
+    kept_objects = (objects + so)[:lim["objects"] + 60]
+    dress = street_dress.street_dressing(
+        earth_stream.with_uniform_roads({"roads": roads})["roads"], buildings, zones=zones, waterways=waterways,
+        world_objects=kept_objects, flora=fl, parked_cars=pc, crosswalks=cw, seed=seed, box=(-half, -half, half, half),
+        wet=earth_stream.water_test(zones, waterways))
+    stats["dressing"] += len(dress["at"]) + len(dress["roof"])
+    stats["roads"] += len(roads)
+    stats["buildings"] += len(buildings)
+    stats["objects"] += len(objects)
+    stats["zones"] += len(zones)
+    stats["waterways"] += len(waterways)
+    row = (f"{name}:{gx}:{gz}", clat, clon, biome.get("base_elevation_asl_m", 40.0), {
+        "source": f"world_pack:{pack_name or name}", "biome_id": biome["id"], "buildings": buildings, "roads": roads,
+        "zones": zones, "waterways": waterways, "world_objects": kept_objects, "flora": fl,
+        "guardrails": gr,
+        "crosswalks": cw, "parked_cars": pc, "traffic_lanes": tl, "dressing": dress})
+    return row, (clat, clon, buildings, roads, tags_of)
+
+
+# ---------------------------------------------------------------- the same, on several processors
+_worker = {}
+
+
+def _worker_start(staging_path, levels_path, tiles_dir, name, floor_m):
+    import pickle
+    import torch
+    torch.set_num_threads(1)
+    with open(levels_path, "rb") as f:
+        levels = pickle.load(f)
+    _worker.update(conn=sqlite3.connect(f"file:{Path(staging_path).as_posix()}?mode=ro", uri=True), levels=levels, name=name,
+                   sampler=DemSampler(tiles_dir, zoom=12, device="cpu", offline=True, fallback=synthetic_grid, max_tiles=24, floor_m=floor_m))
+
+
+def _worker_block(block):
+    """All the cells of one block -> (rows for the pack, what `on_cell` is told of each, the counts)"""
+    stats, rows, told = _no_stats(), [], []
+    cells = {}
+    for gx, gz, kind, body in _worker["conn"].execute(
+            "SELECT gx, gz, kind, body FROM feat WHERE bx = ? AND bz = ? ORDER BY gx, gz, kind, rank", block):
+        cells.setdefault((gx, gz), {k: [] for k in (KIND_OBJECT, KIND_ROAD, KIND_BUILDING, KIND_ZONE, KIND_WATERWAY)})[kind].append(body)
+    for (gx, gz), got in cells.items():
+        row, say = _cell_payload(gx, gz, got, _worker["name"], None, DEFAULT_LIMITS, _worker["levels"], stats, True)
+        rows.append(row)
+        told.append(say)
+    grids = _worker["sampler"].sample_many([r[1:4] for r in rows])
+    out = []
+    for (key, clat, clon, _datum, payload), grid in zip(rows, grids):
+        payload["elevation"] = grid
+        out.append((key, clat, clon, pack_blob(payload)))
+    stats["cells"] = len(out)
+    stats["made_up_ground"] = sum(not g.get("is_real_dem") for g in grids)
+    return out, told, stats
+
+
+def assemble_parallel(staging_path, pack_conn, name, levels, tiles_dir, workers=8, on_cell=None, progress=None, floor_m=None):
+    """`assemble_pack` with a block of cells to each of several processes; only this one writes. The elevation tiles
+    must be in `tiles_dir` already."""
+    import multiprocessing
+    import pickle
+    with sqlite3.connect(str(staging_path)) as conn:
+        blocks = conn.execute("SELECT DISTINCT bx, bz FROM feat").fetchall()
+    levels_path = Path(f"{staging_path}.levels")
+    levels_path.write_bytes(pickle.dumps(levels))
+    stats = {**_no_stats(), "made_up_ground": 0}
+    try:
+        with multiprocessing.get_context("spawn").Pool(workers, _worker_start, (str(staging_path), str(levels_path), str(tiles_dir), name, floor_m)) as pool:
+            for n, (rows, told, got) in enumerate(pool.imap_unordered(_worker_block, blocks)):
+                pack_conn.executemany("INSERT OR REPLACE INTO chunks(cell_key, lat, lon, payload_zlib) VALUES (?, ?, ?, ?)", rows)
+                pack_conn.commit()
+                for say in told if on_cell else ():
+                    on_cell(*say)
+                for k, v in got.items():
+                    if k == "left_out":
+                        for kk, vv in v.items():
+                            stats[k][kk] += vv
+                    elif v:
+                        stats[k] += v
+                if progress:
+                    progress(n + 1, len(blocks), stats)
+    finally:
+        levels_path.unlink(missing_ok=True)
+    stats["of"] = stats["cells"]
+    return stats
+
+
+def _water_levels(staging, sampler, keep=None, batch=1024, levels=None, finish=True):
+    """How high every lake and river lies, from the ground of all the cells they are in (`water.Levels`). For a lake
+    in two states, give the `levels` of the one to the other and `finish` with the last."""
     from . import water
-    levels, waiting = water.Levels(), {}
+    levels, waiting = levels or water.Levels(), {}
 
     def look():
         cells = list(waiting)
@@ -754,7 +854,8 @@ def _water_levels(staging, sampler, keep=None, batch=1024):
         waiting.setdefault((gx, gz), []).append(zone)
     if waiting:
         look()
-    levels.finish()
+    if finish:
+        levels.finish()
     return levels
 
 

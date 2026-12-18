@@ -112,6 +112,7 @@
     const speed = limit >= 2 ? Math.max(3, Math.min(31, limit)) * (0.9 + 0.12 * textHash(way + 'v')) : kind[0] * (0.88 + 0.24 * textHash(way + 'v'));
     const lane = measureLane({
       id: `${chunk.chunk_key}_${road.id}`, chunkKey: chunk.chunk_key, pts: kept, hw, width, lanesEachWay, oneway,
+      apart: !!(road.bridge || road.tunnel),                   // there is no ground beside it
       laneW: width / (lanesEachWay * (oneway ? 1 : 2)), speed, gap: kind[1],
       sq: [cx - half, cz - half, cx + half, cz + half],           // the square of ground it belongs to
     });
@@ -346,8 +347,8 @@
     trafficCells(net);
     if (lane.stops) return lane.stops;
     const stops = (lane.given || []).map((s) => ({ d: s.d, dir: s.dir, id: `${lane.id}@${Math.round(s.d)}`, given: true }));
-    // (the town makes up a stop on four in ten of the stretches a bus route has)
-    if ((lane.hw === 'primary' || lane.hw === 'secondary' || lane.hw === 'tertiary') && lane.total >= 110 && textHash(`${lane.id}route`) < 0.4) {
+    // (the town makes up a stop on four in ten of the stretches a bus route has; nobody waits on a bridge)
+    if (!lane.apart && (lane.hw === 'primary' || lane.hw === 'secondary' || lane.hw === 'tertiary') && lane.total >= 110 && textHash(`${lane.id}route`) < 0.4) {
       const joins = lane.pts.map((p, i) => (trafficExits(net, lane, i).length ? lane.cum[i] : -1)).filter((d) => d >= 0);
       const clear = (d) => d > 30 && d < lane.total - 30 && joins.every((j) => Math.abs(j - d) > 28) && stops.every((s) => Math.abs(s.d - d) > 40);
       [1, -1].forEach((dir) => {
