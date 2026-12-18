@@ -9,15 +9,22 @@ such an area into the cells of a pack's grid, so that
 * the surface has a height, from the measured ground under it: one for the whole of a lake, and for a river one
   that falls with its valley and is the same on both sides of a cell's edge.
 
+The sea is not in a state's map file, which has only the line of the coast. It comes from a file of sea outlines
+made from that line (`stage_sea`), and lies at 0 m, as far out as `SEA_REACH_DEG` from anything on land.
+
 A river is mapped as a line as well. The line is drawn, as a ribbon with a width, only where there is no area.
 Standard library only."""
 import math
+import zlib
 
 from . import earth_stream, world_pack
 
 SIMPLIFY_M = 1.0                 # an outline is kept to within this of where it is mapped
 SMALLEST_M2 = 6.0                # a scrap of water smaller than this is not worth a shape
 LEVEL_REACH_M = 960.0            # a river's surface at a point is worked out from the cells this near
+SEA = "sea"                      # the name of the sea as an area of water: it has one level everywhere
+SEA_REACH_DEG = 0.03             # 3 km: the sea is laid in squares this size that have land in them, and in those round them
+COAST_FLOOR_M = 0.1              # no ground is lower than this: what the height data has under the sea is the sea's bed
 FLOWS = {"river", "riverbank", "stream", "canal", "oxbow_stream", "ditch", "rapids", "stream_pool"}
 
 
@@ -123,9 +130,9 @@ def shapes_of(rings):
     return shapes
 
 
-def into_cells(outer_ll, holes_ll):
+def into_cells(outer_ll, holes_ll, keep=None):
     """An area cut into cells. `outer_ll`: its outline, `holes_ll`: its islands, as (lat, lon) -> rows of
-    (gx, gz, [(outline, [holes])]), in metres east and south of the middle of the cell."""
+    (gx, gz, [(outline, [holes])]), in metres east and south of the middle of the cell. `keep(gx, gz)`: which are wanted."""
     def ring_of(pts, anticlockwise):
         pts = [(float(lo), float(la)) for la, lo in pts]         # east to the right, north up
         if len(pts) >= 2 and pts[0] == pts[-1]:
@@ -164,6 +171,8 @@ def into_cells(outer_ll, holes_ll):
         clat = (gz + 0.5) * lat_step
         lon_step = world_pack.CELL_M / (world_pack.M_PER_DEG_LON * world_pack._cos(clat))
         for gx, cell in strips(row, 0, lon_step, *span(row, 0, lon_step)):
+            if keep and not keep(gx, gz):
+                continue
             clon = (gx + 0.5) * lon_step
             found = []
             for outline, holes in shapes_of(cell):
@@ -191,6 +200,31 @@ def in_water(x, z, zone):
             and not any(earth_stream._point_in_ring(x, z, h) for h in zone.get("holes") or []))
 
 
+# ---------------------------------------------------------------- the sea
+def stage_sea(staging, pieces):
+    """The sea, from its outlines [(outline, [island, ...]), ...] as (lat, lon), in the cells round the land that is
+    staged already -> how many cells have some of it."""
+    staging.finish()
+    near = set()
+    for gx, gz in staging.conn.execute("SELECT DISTINCT gx, gz FROM feat"):
+        lat, lon = world_pack.cell_center(gx, gz)
+        a, b = math.floor(lat / SEA_REACH_DEG), math.floor(lon / SEA_REACH_DEG)
+        if (a, b, 0) not in near:
+            near.add((a, b, 0))
+            near.update((a + i, b + j) for i in (-1, 0, 1) for j in (-1, 0, 1))
+
+    def keep(gx, gz):
+        lat, lon = world_pack.cell_center(gx, gz)
+        return (math.floor(lat / SEA_REACH_DEG), math.floor(lon / SEA_REACH_DEG)) in near
+
+    for outer, holes in pieces:                                # (a piece has the same name in every state)
+        name = zlib.crc32(repr([(round(la, 6), round(lo, 6)) for la, lo in outer]).encode())
+        staging.add_water(SEA, outer, holes, keep=keep, part=f"{SEA}-{name:08x}")
+    staging.finish()
+    return staging.conn.execute("SELECT COUNT(*) FROM (SELECT DISTINCT gx, gz FROM feat WHERE kind = ? AND rank <= 0 "
+                                "AND body LIKE '%\"area\":\"sea\"%')", (world_pack.KIND_ZONE,)).fetchone()[0]
+
+
 # ---------------------------------------------------------------- how high the surface lies
 class Levels:
     """The height of the water's surface, worked out from the ground of the cells that have water. Give it every
@@ -203,6 +237,8 @@ class Levels:
         n, half = len(heights) - 1, world_pack.CELL_M / 2
         step = world_pack.CELL_M / n
         for zone in zones:
+            if zone["area"] == SEA:
+                continue
             got = [heights[j][i] for j in range(n + 1) for i in range(n + 1)
                    if in_water(min(half - 0.5, max(0.5 - half, i * step - half)), min(half - 0.5, max(0.5 - half, j * step - half)), zone)]
             for x, z in zone["points"]:                        # (narrow water may have none of the ground's points in it)
@@ -218,6 +254,7 @@ class Levels:
 
     def finish(self):
         self.lakes = {k: sorted(v)[len(v) // 2] for k, v in self.lakes.items()}
+        self.lakes[SEA] = 0.0
 
     def river_at(self, gx, gz, x, z):
         """The height of a river's surface at a point of a cell: the same whichever cell it is asked of."""
