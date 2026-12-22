@@ -471,6 +471,7 @@
     renderStats: { drawCalls: 0, triangles: 0, lod0Chunks: 0, lod1Chunks: 0, culledChunks: 0 },
     streamInFlight: false,
     viceColliders: [], earthColliders: [], dynamicColliders: [],
+    roomColliders: [], groundNets: {}, landShared: {}, viceFloors: [], earthFloors: [], dynamicFloors: [],
     impactGroup: null, impactPool: [], impactBanner: null,
     camShake: 0, impactFlash: 0, playerKnockTimer: 0, playerKnockVx: 0, playerKnockVz: 0,
     collisionLog: [], damageMap: {}, lastCollisionSyncMs: 0,
@@ -539,6 +540,7 @@
     if (bucket === 'earth') world.earthColliders.push(box);
     else if (bucket === 'vice') world.viceColliders.push(box);
     else if (bucket === 'dynamic') world.dynamicColliders.push(box);
+    else if (bucket === 'room') world.roomColliders.push(box);
     else world.colliders.push(box);
     return box;
   }
@@ -585,16 +587,14 @@
     };
     return _pushColliderBucket(seg, bucket);
   }
-  function queryObstacleHit(x, z, r) {
-    const lists = world.townHidden ? [world.earthColliders, world.colliders] : world.earthFlyActive
-      ? [world.earthColliders, world.dynamicColliders, world.colliders]
-      : [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders];
+  function queryObstacleHit(x, z, r, but) {
+    // -> what solid thing is within `r` of a place (`but`: kinds that are not looked at), or null
+    const lists = world.townHidden ? [world.earthColliders, world.colliders, world.roomColliders] : world.earthFlyActive
+      ? [world.earthColliders, world.dynamicColliders, world.colliders, world.roomColliders]
+      : [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders, world.roomColliders];
     for (let li = 0; li < lists.length; li++) {
-      const arr = lists[li] || [];
-      for (let i = 0; i < arr.length; i++) {
-        const c = arr[i];
-        if (c.destroyed && c.passWhenDestroyed) continue;
-        if (x + r <= c.minX || x - r >= c.maxX || z + r <= c.minZ || z - r >= c.maxZ) continue;
+      const hit = solidsNear(lists[li] || [], x, z, r, (c) => {
+        if ((c.destroyed && c.passWhenDestroyed) || (but && but[c.kind])) return null;
         if (c.shape === 'segment') {
           const vx = c.x1 - c.x0, vz = c.z1 - c.z0;
           const len2 = vx * vx + vz * vz;
@@ -607,8 +607,8 @@
             return { collider: c, nx: dx * inv, nz: dz * inv, hitX: px, hitZ: pz };
           }
         } else if (c.shape === 'ring') {
-          const hit = ringHit(x, z, r, c.rings);
-          if (hit) return { collider: c, ...hit };
+          const on = ringHit(x, z, r, c.rings);
+          if (on) return { collider: c, ...on };
         } else {
           const cx = Math.max(c.minX, Math.min(c.maxX, x));
           const cz = Math.max(c.minZ, Math.min(c.maxZ, z));
@@ -620,12 +620,30 @@
           }
           return { collider: c, nx: dx / dist, nz: dz / dist, hitX: cx, hitZ: cz };
         }
-      }
+        return null;
+      });
+      if (hit) return hit;
     }
     return null;
   }
   function isBlocked(x, z, r) {
     return Boolean(queryObstacleHit(x, z, r));
+  }
+  function carsBy(x, z, reach) {
+    // the cars that stand about within `reach` metres (not the one being driven)
+    const out = [];
+    [world.cars, world.streamedCars].forEach((list) => (list || []).forEach((c) => {
+      if (Math.abs(c.x - x) < reach && Math.abs(c.z - z) < reach && c.id !== world.inCarId) out.push(c);
+    }));
+    return out;
+  }
+  function mayStep(x, z, fromX, fromZ, r, up, cars) {
+    // Whether somebody `r` metres round can go from one place to the next: no wall there, no floor or ramp higher than
+    // a step above where they stand (`up`: how high they have jumped), and no car they are not in already.
+    if (isBlocked(x, z, r)) return false;
+    const floor = floorHeight(floorLists(), x, z);
+    if (floor !== null && floor - getStandHeight(fromX, fromZ) > STEP_UP_M + (up || 0)) return false;
+    return !(cars || []).some((c) => inCarBox(c, x, z, 0.25) && !inCarBox(c, fromX, fromZ, 0.25));
   }
 
   function spawnImpactParticles(wx, wy, wz, hexColor, count, upwardBias) {
@@ -737,7 +755,7 @@
     (world.chunkTraffic || []).forEach((c) => { c.health = 100; applyVehicleDamageVisuals(c); });
     world.agents.forEach((a) => { a.health = 100; a.knockdownTimer = 0; a.knockY = 0; });
     (world.visitors || []).forEach((v) => { v.health = 100; v.knockdownTimer = 0; v.knockY = 0; });
-    [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders].forEach((arr) => {
+    [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders, world.roomColliders].forEach((arr) => {
       (arr || []).forEach((c) => { c.hp = c.maxHp || 100; c.damage = 0; c.destroyed = false; });
     });
     world.damageMap = {};
@@ -760,7 +778,8 @@
   //    down, and looks for anybody crossing the street it is turning into;
   //  * it stops for anybody on the road in front of it and waits for them (see "A town that keeps going").
   // ---- The rules of the town: its roads (world-roads.js), its traffic (world-traffic.js), its people on foot
-  // (world-people.js) and the town as a whole, its hour, weather, sound and how screens share it (world-town.js).
+  // (world-people.js), the town as a whole, its hour, weather, sound and how screens share it (world-town.js), and
+  // what people stand on and what stops them (world-ground.js).
   // Those files are loaded before this one and put what they define in CBMRules; the viewer takes it from there.
   const {
     textHash, mixHex, clipLineToBox, measureLane, roadOneWay, trafficLaneOf, laneAddPoints, lanesMeet,
@@ -777,6 +796,8 @@
     cityDaylight, cityLook, cityRollCall, townSoundMix, townSnapshot, townApply, townRemember,
     cityCatchUp, CITY_CARS_BY_HOUR,
     CITY_FEET_BY_HOUR, CITY_CATCH_UP_S, CITY_SKY, r1, r2,
+    netHeight, netsHeight, groundUnder, walkInWalls, buildingSite, doorRamp, floorsOf, floorHeight, solidsNear, slideStep,
+    inCarBox, roomAt, doorPoint, findWay, goAlong, DOOR_WIDE_M, GROUND_COVER_M, STEP_UP_M,
   } = globalThis.CBMRules;
 
   // ---- Roads as they are drawn: one unbroken ribbon a road, its bends mitred, so that a road has no notch at a
@@ -2091,11 +2112,12 @@
     Object.values(grounds || {}).forEach((g) => { if (g && Number.isFinite(g.low) && g.low < low) low = g.low; });
     return low - 2.4;
   }
-  function drapeOn(tris, step, ox, oz, heightAt) {
+  function drapeOn(tris, step, ox, oz, heightAt, n) {
     // Flat triangles ([[x, z], [x, z], [x, z]] each) laid on the ground as it is drawn: the ground is a net of squares
     // `step` wide, a corner at (ox, oz), each square two triangles with the fold from its lower left to its upper
     // right. Every triangle is cut along that net, so that what lies on the ground neither sinks into it nor spans
-    // a dip. -> {pos, nor}, three corners a triangle, facing up.
+    // a dip. `n`: the net is so many squares a side, and what lies beyond it is left out.
+    // -> {pos, nor}, three corners a triangle, facing up.
     const kept = new Map();
     const at = (i, j) => {
       const key = `${i},${j}`;
@@ -2120,11 +2142,12 @@
       const turn = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]);
       if (Math.abs(turn) < 1e-9) return;
       if (turn > 0) t = [t[0], t[2], t[1]];                  // (this way round it faces up)
-      const j0 = Math.floor(Math.min(t[0][1], t[1][1], t[2][1])), j1 = Math.ceil(Math.max(t[0][1], t[1][1], t[2][1]));
+      const from = (v) => Math.max(n ? 0 : -Infinity, Math.floor(v)), to = (v) => Math.min(n || Infinity, Math.ceil(v));
+      const j0 = from(Math.min(t[0][1], t[1][1], t[2][1])), j1 = to(Math.max(t[0][1], t[1][1], t[2][1]));
       for (let j = j0; j < j1; j++) {
         const row = cut(cut(t, 0, -1, -j), 0, 1, j + 1);
         if (row.length < 3) continue;
-        const i0 = Math.floor(Math.min(...row.map((q) => q[0]))), i1 = Math.ceil(Math.max(...row.map((q) => q[0])));
+        const i0 = from(Math.min(...row.map((q) => q[0]))), i1 = to(Math.max(...row.map((q) => q[0])));
         for (let i = i0; i < i1; i++) {
           const cell = cut(cut(row, -1, 0, -i), 1, 0, i + 1);
           if (cell.length < 3) continue;
@@ -2211,7 +2234,7 @@
       rings: [outer, ...holes], tone, flat: !rects, front: frontBox(outer, box, roads), roof,
       walls: shapeGeo(wallShape([outer, ...holes], 0, bh, b.is_house ? FRONT_CELLS.house : FRONT_CELLS.other), tone),
       plinth: shapeGeo(wallShape([grownRing(outer, 0.06), ...holes], -foundH, 0.22, 0)),
-      lot: slabGeo(grownRing(outer, b.is_house ? 1.9 : 1.3), [], 0.006, 0.086),
+      lot: grownRing(outer, b.is_house ? 1.9 : 1.3),           // (the outline of the paved or planted edge round it)
     };
   }
 
@@ -2267,6 +2290,10 @@
         });
         inst.instanceMatrix.needsUpdate = true;
         grp.add(inst);
+      });
+      if (kind === 'bike_rack') list.forEach((o) => {
+        const x = Number(o.x), z = Number(o.z), yaw = streetObjectYaw(o), ux = Math.cos(yaw) * 0.8, uz = -Math.sin(yaw) * 0.8;
+        addSegmentCollider(x - ux, z - uz, x + ux, z + uz, 0.25, 'earth', { kind, label: 'Bike Rack', chunkKey: chunk.chunk_key, hp: 35, passWhenDestroyed: true });
       });
       const solid = STREET_OBJECT_SOLID[kind];
       if (solid) list.forEach((o) => addCollider(Number(o.x), Number(o.z), solid[0], solid[0], 'earth', { kind, label: solid[1], chunkKey: chunk.chunk_key, hp: solid[2], passWhenDestroyed: true }));
@@ -3317,8 +3344,158 @@
     return Math.max(Number(tp.min_y_m) ?? -1.5, y);
   }
 
+  function getGroundHeight(wx, wz) {
+    // the bare ground at a point as it is drawn: the net of triangles of the block there (`buildChunkTerrainMesh`),
+    // lowered under water and along its banks; where no block is drawn yet, the ground it will be made from
+    const x = Number(wx) || 0, z = Number(wz) || 0, y = netsHeight(world.groundNets, x, z);
+    return y === null ? getTerrainHeight(x, z) : y;
+  }
+
+  function floorLists() {
+    // the floors and ramps of the buildings that are there now (as `queryObstacleHit` takes their walls)
+    if (world.townHidden) return [world.earthFloors];
+    return world.earthFlyActive ? [world.earthFloors, world.dynamicFloors] : [world.earthFloors, world.dynamicFloors, world.viceFloors];
+  }
+
   function getStandHeight(wx, wz) {
-    // What stands at a point stands on this: the road's top where there is a road, else the ground. Roads stand
+    // What stands at a point stands on this: a floor or a ramp where there is one, else the street or the ground.
+    const x = Number(wx) || 0, z = Number(wz) || 0, street = getStreetHeight(x, z), floor = floorHeight(floorLists(), x, z);
+    return floor !== null && floor > street ? floor : street;
+  }
+
+  function siteOf(b) {
+    // -> how a building that can be walked into stands on the ground (`buildingSite`), kept until the ground changes
+    const rev = world.groundRev || 0;
+    if (!world.sites || world.sitesRev !== rev) { world.sites = new Map(); world.sitesRev = rev; }
+    const w = b.w || 14, d = b.d || 12, key = `${b.x}|${b.z}|${w}|${d}`;
+    let site = world.sites.get(key);
+    if (!site) { site = buildingSite({ x: b.x, z: b.z, w, d }, getStreetHeight); world.sites.set(key, site); }
+    return site;
+  }
+
+  const PIER = { w: 8.5, d: 38 };                                // the marina's, from its door outwards
+  function pierOf(b) { return { x: b.x, z: b.z + PIER.d / 2 + b.d / 2, w: PIER.w, d: PIER.d, door: 'south' }; }
+  function rampOf(b) { return doorRamp(b.style === 'marina' ? pierOf(b) : b, siteOf(b).floor, getStreetHeight); }
+
+  function standWalkIn(b, bucket, meta) {
+    // Puts up what of a walk-in building is felt: its walls, solid but for the doorway, and the floor and the ramp
+    // that are stood on.
+    const at = { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, door: b.door || 'south', style: b.style }, floor = siteOf(at).floor, ramp = rampOf(at);
+    walkInWalls(at).forEach(([x, z, w, d]) => addCollider(x, z, w, d, bucket, meta));
+    if (at.style !== 'none') (FITTED[at.style] || FITTED.other).forEach(([dx, dz, w, d]) => {
+      if (clearOfDoor(at, at.x + dx, at.z + dz, Math.min(w, d) / 2)) addCollider(at.x + dx, at.z + dz, w, d, bucket, { kind: 'furniture', label: 'Furniture', chunkKey: (meta && meta.chunkKey) || '', hp: 80 });
+    });
+    doorPlanters(b).forEach(([x, z]) => addCollider(x, z, 1.45, 1.1, bucket, { kind: 'planter', label: 'Planter', chunkKey: (meta && meta.chunkKey) || '', hp: 60 }));
+    const floors = world[`${bucket}Floors`], extra = { chunkKey: (meta && meta.chunkKey) || '' };
+    if (at.style === 'marina') floors.push(...floorsOf(at, floor, null, extra), ...floorsOf(pierOf(at), floor, ramp, extra));
+    else floors.push(...floorsOf(at, floor, ramp, extra));
+  }
+
+  // What a building of each style is fitted with (`addWalkInBuilding` draws it): [x, z, width, depth] from its middle.
+  const FITTED = {
+    office: [[-4.2, -2.8, 2.6, 1.3], [4.2, -2.8, 2.6, 1.3], [-4.2, 2.8, 2.6, 1.3], [4.2, 2.8, 2.6, 1.3]],
+    social: [[0, 3.5, 7.0, 1.6], [-6.0, -1.5, 3.6, 1.4], [6.0, -1.5, 3.6, 1.4]], marina: [], observatory: [],
+    home: [[-3.4, -2.4, 2.8, 2.1], [3.0, -2.0, 3.0, 1.1], [3.0, -4.8, 2.6, 0.16]],
+    data_center: [[-5.2, -2.8, 1.2, 1.6], [-1.8, -2.8, 1.2, 1.6], [1.8, -2.8, 1.2, 1.6], [5.2, -2.8, 1.2, 1.6]],
+    emergency: [[-4.2, -1.5, 3.0, 5.8]],
+    court: [[0, 3.8, 5.4, 1.5], [0, 0.6, 1.6, 1.0], [-4.8, -2.3, 3.2, 0.85], [0, -2.3, 3.2, 0.85], [4.8, -2.3, 3.2, 0.85], [-4.8, 0, 3.2, 0.85], [4.8, 0, 3.2, 0.85]],
+    jail: [[0, 0, 2.8, 1.2]].concat(...[-5.4, 0, 5.4].map((x) => [[x, -4.6, 3.8, 0.1], [x, 4.6, 3.8, 0.1]])),
+    other: [[0, -2.2, 4.2, 1.3]],
+  };
+  function clearOfDoor(b, x, z, reach) {
+    // whether something `reach` metres round leaves the way in at the door free
+    const [dx, dz] = { north: [0, -1], east: [1, 0], west: [-1, 0] }[b.door] || [0, 1];
+    const inside = (dx ? b.w : b.d) / 2 - ((x - b.x) * dx + (z - b.z) * dz), aside = Math.abs(dx ? z - b.z : x - b.x);
+    return inside - reach > 2.1 || aside - reach > 1.6;
+  }
+  // (what lies flat, or hangs on a wall, stops nobody)
+  const NOT_IN_THE_WAY = { persian_rug: 1, rug: 1, neon_wall_art: 1 };
+  function solidPiece(room, it, x, z) {
+    // a piece of furniture is solid where it stands, unless it stands in the doorway
+    const cat = (world.interiorCatalog || {})[it.kind] || {}, w = Number(it.w || cat.w) || 1, d = Number(it.d || cat.d) || 1, h = Number(it.h || cat.h) || 1;
+    if (NOT_IN_THE_WAY[it.mesh_kind || it.kind] || h < 0.3 || !clearOfDoor({ door: 'south', ...room }, x, z, Math.max(w, d) / 2)) return;
+    const turn = ((Number(it.rot_deg) || 0) * Math.PI) / 180, ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => boxPoint({ cx: x, cz: z, yaw: turn }, (u * w) / 2, (v * d) / 2)), at = boxOf(ring, 0);
+    addCollider(x, z, at[2] - at[0], at[3] - at[1], 'room', { rings: [ring], kind: 'furniture', label: it.label || cat.label || 'Furniture', hp: 60 });
+  }
+
+  function flatTris(ring, holes) {
+    // a flat shape as triangles [[x, z], [x, z], [x, z]]
+    const v = (q) => new THREE.Vector2(q[0], q[1]), all = ring.concat(...(holes || []));
+    return THREE.ShapeUtils.triangulateShape(ring.map(v), (holes || []).map((h) => h.map(v))).map((t) => t.map((i) => all[i]));
+  }
+
+  function layOnGround(ring, holes, lift, only) {
+    // -> the shape of something flat (a park, a drive, the edge round a house) laid on the ground as it is drawn,
+    // `lift` metres over it; `only`: on the ground of this one block. null where there is no such ground.
+    const tris = flatTris(ring, holes), box = boxOf(ring, 0), pos = [], nor = [];
+    const lay = (net) => {
+      const half = net.size / 2;
+      if (box[2] < net.cx - half || box[0] > net.cx + half || box[3] < net.cz - half || box[1] > net.cz + half) return;
+      const laid = drapeOn(tris, net.size / net.subs, net.cx - half, net.cz - half, (x, z) => netHeight(net, x, z, true) + lift, net.subs);
+      laid.pos.forEach((p) => pos.push(p)); laid.nor.forEach((n) => nor.push(n));
+    };
+    if (only) lay(only); else Object.values(world.groundNets || {}).forEach(lay);
+    if (!pos.length && !only) {
+      const laid = drapeOn(tris, 10, box[0], box[1], (x, z) => getGroundHeight(x, z) + lift);
+      laid.pos.forEach((p) => pos.push(p)); laid.nor.forEach((n) => nor.push(n));
+    }
+    if (!pos.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return geo;
+  }
+  const PAVING_M = 0.05;                                         // (over the grass of a park, which lies at GROUND_COVER_M)
+
+  function pavedOblong(x, z, w, d, mat) {
+    // a drive or a forecourt, on the ground as it lies
+    const geo = layOnGround([[x - w / 2, z - d / 2], [x + w / 2, z - d / 2], [x + w / 2, z + d / 2], [x - w / 2, z + d / 2]], [], PAVING_M);
+    const p = geo.attributes.position, uv = [];
+    for (let i = 0; i < p.count; i++) uv.push((p.getX(i) - x) / 20, (p.getZ(i) - z) / 20);
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const m = new THREE.Mesh(geo, mat);
+    m.receiveShadow = true;
+    return m;
+  }
+
+  function rampGeo(ramp, base, low) {
+    // the ramp up to a door as a solid block, its heights measured from `base`; it goes down to the ground under it
+    const { ax, az, dx, dz, long, half } = ramp, foot = Math.min(ramp.y1, low) - 0.6 - base, top = ramp.y0 - base, end = ramp.y1 - base;
+    const at = (out, side, y) => new THREE.Vector3(ax + dx * out - dz * side, y, az + dz * out + dx * side);
+    const [t0, t1, t2, t3] = [at(-0.1, -half, top), at(-0.1, half, top), at(long, half, end), at(long, -half, end)];
+    const [b0, b1, b2, b3] = [at(-0.1, -half, foot), at(-0.1, half, foot), at(long, half, foot), at(long, -half, foot)];
+    const mid = at(long / 2, 0, (foot + Math.min(top, end)) / 2), pos = [], nor = [];
+    [[t0, t1, t2, t3], [t0, t3, b3, b0], [t1, t2, b2, b1], [t2, t3, b3, b2], [t0, t1, b1, b0]].forEach((q) => {
+      const n = q[1].clone().sub(q[0]).cross(q[3].clone().sub(q[0])).normalize(), c = q[0].clone().add(q[2]).multiplyScalar(0.5);
+      let [a, b, e, f] = q;
+      if (n.dot(c.sub(mid)) < 0) { n.negate(); [b, f] = [f, b]; }
+      [a, b, e, a, e, f].forEach((p) => { pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); });
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return geo;
+  }
+
+  function groundChangedAt(cx, cz, size) {
+    // The ground of a block has just been drawn: the town's buildings and the things on it were set on the ground as
+    // it was before, so they are set again (once, after the blocks that arrive together).
+    const half = size * 0.5 + 12, onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= half && Math.abs((Number(o.z) || 0) - cz) <= half;
+    const venues = !world.earthFlyActive && VENUES.some(onIt);
+    if (venues) world._venuesOffGround = true;
+    if (!venues && !(world.cityProps || []).some(onIt) && !(world.buildings || []).some(onIt)) return;
+    clearTimeout(world._groundReseatTimer);
+    world._groundReseatTimer = setTimeout(() => {
+      if (world._venuesOffGround) { world._venuesOffGround = false; rebuildCanonicalVenues(); }
+      world.dynamicSig = '';
+      world.propsSig = '';
+      world.decorSig = '';
+      rebuildDynamicSceneObjects();
+    }, 500);
+  }
+
+  function getStreetHeight(wx, wz) {
+    // Outdoors: the road's top where there is a road, else the ground and what is laid on it. Roads stand
     // above the ground wherever it slopes across them, so whatever is put at the height of the ground there is
     // seen sunk into the road.
     if (!world.roadTops) {
@@ -3326,7 +3503,7 @@
       if (world.roadTopsNew && !world.roadTops.includes(world.roadTopsNew)) world.roadTops.push(world.roadTopsNew);
       world.roadTops = world.roadTops.filter((t) => t && t.parts.length);
     }
-    return standHeight(getTerrainHeight(wx, wz), world.roadTops, Number(wx) || 0, Number(wz) || 0);
+    return standHeight(getGroundHeight(wx, wz) + GROUND_COVER_M, world.roadTops, Number(wx) || 0, Number(wz) || 0);
   }
 
   function seatCar(rec, x, z, yaw, eye) {
@@ -3543,18 +3720,6 @@
       };
       world.demEpoch = (world.demEpoch || 0) + 1;
       world.groundRev = (world.groundRev || 0) + 1;
-      // The ground here has just changed to the real one: props and agent buildings standing on it were set
-      // on the old ground, so they are built again (once, after the chunks that arrive together).
-      const half = size * 0.5;
-      const onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= half && Math.abs((Number(o.z) || 0) - cz) <= half;
-      if ((world.cityProps || []).some(onIt) || (world.buildings || []).some(onIt)) {
-        clearTimeout(world._groundReseatTimer);
-        world._groundReseatTimer = setTimeout(() => {
-          world.dynamicSig = '';
-          world.propsSig = '';
-          rebuildDynamicSceneObjects();
-        }, 500);
-      }
     }
     const geo = new THREE.PlaneGeometry(size, size, subs, subs);
     geo.rotateX(-Math.PI / 2);
@@ -3614,6 +3779,12 @@
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
+    // (whoever stands here stands on these triangles: `getGroundHeight`)
+    const ys = new Float32Array(count);
+    for (let i = 0; i < count; i++) ys[i] = pos.getY(i);
+    world.groundNets[chunk.chunk_key] = { cx, cz, size, subs, ys };
+    world.groundRev = (world.groundRev || 0) + 1;
+    groundChangedAt(cx, cz, size);
 
     const mat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
@@ -3828,7 +3999,7 @@
     const g = new THREE.Group();
     const k = it.mesh_kind || it.kind || 'sectional_sofa';
     const col = it.color || '#38bdf8';
-    const baseY = getTerrainHeight(it.x || 0, it.z || 0) + 0.22;
+    const baseY = getStandHeight(it.x || 0, it.z || 0) + 0.02;
     g.position.set(it.x || 0, baseY, it.z || 0);
     if (it.rot_deg) g.rotation.y = (Number(it.rot_deg) * Math.PI) / 180;
 
@@ -4265,7 +4436,7 @@
       let fi = 0;
       palms.forEach((p, i) => {
         const sc = Number(p.scale) || 1.0;
-        const gy = getTerrainHeight(p.x, p.z);
+        const gy = getGroundHeight(p.x, p.z);
         dummy.position.set(p.x, gy + 2.65 * sc, p.z);
         dummy.rotation.set(0.05, p.rot || 0, 0.04);
         dummy.scale.set(sc, sc, sc);
@@ -4316,7 +4487,7 @@
       const tier3 = new THREE.InstancedMesh(new THREE.ConeGeometry(0.88, 2.3, 7), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }), conifers.length);
       conifers.forEach((c, i) => {
         const sc = Number(c.scale) || 1.0;
-        const gy = getTerrainHeight(c.x, c.z);
+        const gy = getGroundHeight(c.x, c.z);
         const hex = c.species === 'ponderosa_pine' ? '#2d5a34' : c.species === 'red_cedar' ? '#1f4d2e' : '#1b4332';
         col.set(hex);
         dummy.rotation.set(0, c.rot || 0, 0);
@@ -4353,7 +4524,7 @@
       const crSub = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.25, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 }), deciduous.length);
       deciduous.forEach((t, i) => {
         const sc = Number(t.scale) || 1.0;
-        const gy = getTerrainHeight(t.x, t.z);
+        const gy = getGroundHeight(t.x, t.z);
         const sp = t.species || 'live_oak';
         const barkHex = sp === 'quaking_aspen' ? '#e2e8f0' : sp === 'palo_verde' ? '#657a3b' : '#5c432c';
         const leafHex = sp === 'red_maple' ? (i % 3 === 0 ? '#c2410c' : '#3a7d34')
@@ -4406,7 +4577,7 @@
       const armR = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.17, 1.35, 7), cacMat, saguaros.length);
       saguaros.forEach((s, i) => {
         const sc = Number(s.scale) || 1.0;
-        const gy = getTerrainHeight(s.x, s.z);
+        const gy = getGroundHeight(s.x, s.z);
         const r = s.rot || 0;
         dummy.position.set(s.x, gy + 2.2 * sc, s.z);
         dummy.rotation.set(0, r, 0);
@@ -4433,7 +4604,7 @@
       const shMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.75, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.84 }), shrubs.length);
       shrubs.forEach((sh, i) => {
         const sc = Number(sh.scale) || 0.9;
-        const gy = getTerrainHeight(sh.x, sh.z);
+        const gy = getGroundHeight(sh.x, sh.z);
         const sp = sh.species || 'boxwood_hedge';
         const hex = sp === 'agave_cluster' ? '#4d7c6f' : sp === 'prairie_grass' ? '#849b45' : sp === 'hibiscus_hedge' ? '#2f7a38' : '#285e2e';
         dummy.position.set(sh.x, gy + 0.42 * sc, sh.z);
@@ -4452,7 +4623,7 @@
       const rkMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.94 }), boulders.length);
       boulders.forEach((rk, i) => {
         const sc = Number(rk.scale) || 1.0;
-        const gy = getTerrainHeight(rk.x, rk.z);
+        const gy = getGroundHeight(rk.x, rk.z);
         const sp = rk.species || 'alpine_boulder';
         const hex = sp === 'desert_boulder' ? '#b45d38' : sp === 'limestone_outcrop' ? '#d6cfc2' : sp === 'moss_boulder' ? '#4b5e4d' : '#787f87';
         dummy.position.set(rk.x, gy + 0.42 * sc, rk.z);
@@ -4582,7 +4753,10 @@
     delete world.loadedChunks[chunkKey];
     if (world.loadedChunkDigests) delete world.loadedChunkDigests[chunkKey];    // (or the PC would say it has not changed, and not send it)
     if (world.demChunks) delete world.demChunks[chunkKey];
+    if (world.groundNets) delete world.groundNets[chunkKey];
+    Object.entries(world.landShared || {}).forEach(([id, land]) => { land.from.delete(chunkKey); if (!land.from.size) delete world.landShared[id]; });
     world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
+    world.earthFloors = (world.earthFloors || []).filter((f) => f.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
     if (world.madeUpWaterSquares) delete world.madeUpWaterSquares[chunkKey];
     delete world.streetObjectCounts[chunkKey];
@@ -4952,7 +5126,7 @@
         const a = textHash(`flock${f}:${Math.floor(t / 60)}`) * Math.PI * 2;
         flock.cx = eye.x + Math.sin(a) * (70 + f * 55); flock.cz = eye.z + Math.cos(a) * (70 + f * 55); flock.placed = true;
       }
-      const ground = getTerrainHeight(flock.cx, flock.cz);
+      const ground = getGroundHeight(flock.cx, flock.cz);
       flock.birds.forEach((b) => {
         const a = t * flock.turn - b.lag * Math.sign(flock.turn), r = flock.r + b.out;
         b.body.position.set(flock.cx + Math.sin(a) * r, ground + flock.high + b.up + Math.sin(t * 0.7 + b.lag * 9) * 1.5, flock.cz + Math.cos(a) * r);
@@ -4972,8 +5146,9 @@
       if (p.off) { if (p.mesh) p.mesh.visible = false; return; }
       const pose = passerStep(world.trafficNet, p, dt, Math.random, world.chunkTraffic, townNow());
       const near = Math.hypot(pose.x - eye.x, pose.z - eye.z) < PASSER_SEEN_M;
-      // (somebody who has gone in at a door, or is on a bus, is out of sight)
-      if (!near || p.inside) { if (p.mesh) p.mesh.visible = false; if (p.mesh2) p.mesh2.visible = false; return; }
+      // (somebody who has gone in at a door, or is on a bus, is out of sight; so is one whose pavement a building of the
+      // town stands on, for as long as they are in it: nobody is seen to come through a wall)
+      if (!near || p.inside || isBlocked(pose.x, pose.z, 0.12)) { if (p.mesh) p.mesh.visible = false; if (p.mesh2) p.mesh2.visible = false; return; }
       if (!p.mesh) {
         if (made >= 1 || !world.trafficGroup) return;           // one new figure a frame, so nothing stutters
         made++;
@@ -4991,7 +5166,7 @@
       poseFigure(p.mesh, p.sitting ? sitPose() : walkerPose(selfMover(p.mesh.userData, pose.x, pose.z, dt), nowSec + i));
       const wet = cityWet(world.weather) > 0;
       figureBrolly(p.mesh, p.id, wet && !!p.brolly);
-      if (pose.pal) {
+      if (pose.pal && isBlocked(pose.pal.x, pose.pal.z, 0.12)) { if (p.mesh2) p.mesh2.visible = false; } else if (pose.pal) {
         // whoever walks with them: a second figure beside them, in step
         if (!p.mesh2) {
           if (made >= 1) return;
@@ -5115,6 +5290,13 @@
     const upLvl = Number((upRec && upRec.detail_level) || 0);
     return Math.max(1, Math.min(5, Math.max(direct, upLvl, 1)));
   }
+  function doorPlanters(b) {
+    // -> [x, z] of the two planters beside the door of a building of level 3 and up
+    if (getBuildingDetailLevel(b.id, b) < 3) return [];
+    const w = b.w || 14, d = b.d || 12, door = b.door || 'south';
+    const dz = door === 'north' ? -1 : door === 'south' ? 1 : 0, dx = door === 'west' ? -1 : door === 'east' ? 1 : 0;
+    return [-1, 1].map((sgn) => (dz ? [(b.x || 0) + sgn * 3.35, (b.z || 0) + dz * (d * 0.5 + 1.05)] : [(b.x || 0) + dx * (w * 0.5 + 1.05), (b.z || 0) + sgn * 3.35]));
+  }
   function renderBuildingUpgradeDetails(parent, b, level) {
     const lv = Math.max(1, Math.min(5, Number(level) || 1));
     if (lv < 2) return;
@@ -5152,14 +5334,14 @@
         } else {
           addSoftBox(parent, bx, winY, bz + sgn * (bd * 0.5 + 0.06), Math.max(2.2, bw * 0.46), Math.min(2.6, bh * 0.42), 0.14, glassMat, false, 0.04);
         }
-        // Soft-beveled concrete curb planter + manicured greenery shrubs flanking doorway
-        const px = dirZ !== 0 ? doorX + sgn * 3.35 : doorX + dirX * 0.7;
-        const pz = dirX !== 0 ? doorZ + sgn * 3.35 : doorZ + dirZ * 0.7;
-        addSoftBox(parent, px, 0.34, pz, 1.45, 0.58, 1.10, planterMat, true, 0.10);
-        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 1), leafMat);
-        bush.position.set(px, 0.92, pz); bush.scale.set(1.15, 0.88, 0.95); bush.castShadow = true;
-        parent.add(bush);
       }
+      doorPlanters(b).forEach(([px, pz]) => {
+        const py = getStreetHeight(px, pz) - parent.position.y;
+        addSoftBox(parent, px, py + 0.24, pz, 1.45, 0.78, 1.10, planterMat, true, 0.10);
+        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 1), leafMat);
+        bush.position.set(px, py + 0.92, pz); bush.scale.set(1.15, 0.88, 0.95); bush.castShadow = true;
+        parent.add(bush);
+      });
       if (bh >= 5.6) {
         addSoftBox(parent, doorX + dirX * 0.65, Math.min(bh - 0.85, 4.85), doorZ + dirZ * 0.65,
           dirZ !== 0 ? Math.min(7.2, bw * 0.52) : 1.5, 0.88, dirX !== 0 ? Math.min(7.2, bd * 0.52) : 1.5, glassMat, false, 0.06);
@@ -5343,7 +5525,7 @@
   function gridMesh(squares) {
     // a ribbon along the inside of each square's edge, lying on the ground -> one mesh for the block
     const pos = [], col = [], c = new THREE.Color(), STEPS = 10, IN = 0.2, WIDE = 1.1;
-    const on = (x, z) => [x, getTerrainHeight(x, z) + 0.3, z];
+    const on = (x, z) => [x, getGroundHeight(x, z) + 0.3, z];
     squares.forEach((q) => {
       c.set(GRID_COLOURS[squareState(q)]);
       const inwards = (p, by) => { const dx = q.at[0] - p[0], dz = q.at[1] - p[1], k = (by * Math.SQRT2) / (Math.hypot(dx, dz) || 1); return [p[0] + dx * k, p[1] + dz * k]; };
@@ -5416,6 +5598,45 @@
   function gridButtonText() { return world.gridShown ? '▦ Hide grid' : '▦ Show grid'; }
   const GRID_BUTTON_TITLE = 'The US National Grid: each square of 100 m with its name, what is listed in it and who is at work on it';
 
+  // ---- Land on the ground.
+  // Every block draws the land that lies on its own ground, cut along the net that ground is drawn on, and none of the
+  // ground beside it. A block is only told of the parks and woods whose edge runs through it: of one that covers it
+  // whole it hears from the blocks round about (`world.landShared`).
+  function landMesh(zn, net, biome) {
+    const geo = layOnGround(zn.points, (zn.holes || []).filter((h) => h.length >= 3), GROUND_COVER_M, net);
+    if (!geo) return null;
+    const look = LAND_LOOKS[zn.kind];
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: look ? look[0] : ((biome && biome.ground_secondary) || '#2f853a'), roughness: look ? look[1] : 0.88, metalness: 0.04,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: zn.kind === 'parking' ? -3 : -1,
+    }));
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  function layLandOf(chunk, grp, biome) {
+    const net = world.groundNets[chunk.chunk_key], key = chunk.chunk_key, own = new Set();
+    const lay = (zn, on, to, look) => { const m = landMesh(zn, on, look); if (m) to.add(m); };
+    (chunk.zones || []).forEach((zn) => {
+      if (zn.kind === 'water' || (zn.points || []).length < 3) return;
+      const id = String(zn.id || JSON.stringify(zn.points[0]));
+      own.add(id);
+      lay(zn, net, grp, biome);
+      const box = boxOf(zn.points, 0), half = net.size / 2;
+      if (box[0] >= net.cx - half && box[2] <= net.cx + half && box[1] >= net.cz - half && box[3] <= net.cz + half) return;
+      const land = world.landShared[id] || (world.landShared[id] = { zn, biome, from: new Set() });
+      land.from.add(key);
+      Object.entries(world.loadedChunks || {}).forEach(([k, g]) => {
+        const u = g && g.userData;
+        if (k === key || !u || !u.land || u.land.has(id) || !world.groundNets[k]) return;
+        u.land.add(id);
+        lay(zn, world.groundNets[k], g, biome);
+      });
+    });
+    Object.entries(world.landShared).forEach(([id, land]) => { if (!own.has(id)) { own.add(id); lay(land.zn, net, grp, land.biome); } });
+    grp.userData.land = own;
+  }
+
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
     if (chunk.terrain_params) world.terrainParams = chunk.terrain_params;
@@ -5482,7 +5703,6 @@
         notDrawn.push([b.cx, b.cz, (Number(b.span_x) || 12) / 2 + 0.5, (Number(b.span_z) || 11) / 2 + 0.5]);
         return;
       }
-      const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
       const bh = wallHeight(b);
       const bGroundY = typeof b.ground_y === 'number' ? b.ground_y : getTerrainHeight(b.cx, b.cz);
       const bFoundH = Math.max(2.2, Number(b.foundation_h) || 3.2);
@@ -5501,9 +5721,12 @@
 
       // The plinth under it (no corner of it hangs in the air on a slope) and the paved or planted edge round it
       bGrp.add(new THREE.Mesh(shell.plinth, foundationMat));
-      const lot = new THREE.Mesh(shell.lot, b.is_house || b.zone === 'residential' ? lotResMat : lotComMat);
-      lot.receiveShadow = true;
-      bGrp.add(lot);
+      const onGround = (ring, mat) => {
+        const laid = new THREE.Mesh(layOnGround(ring, [], PAVING_M), mat);
+        laid.position.y = -bGroundY; laid.receiveShadow = true;
+        return laid;
+      };
+      bGrp.add(onGround(shell.lot, b.is_house || b.zone === 'residential' ? lotResMat : lotComMat));
 
       const glassy = arch.facade_type === 'curtain_glass' && !b.is_house;
       const frontKey = b.is_house ? 'house' : (arch.facade_type || 'modern_ribbon');
@@ -5544,16 +5767,28 @@
       [[bGrp, onIt], [bDetailGrp, onItNear]].forEach(([to, g]) => { g.position.set(front.cx, 0, front.cz); g.rotation.y = front.yaw; to.add(g); });
       const fw = front.w, fd = front.d, face = fd / 2;
       const blocky = front.fill >= 0.8;                          // (an L or a ring has no middle to stand things on)
+      // (its door is at the height of the ground before it, which on a slope is not that under its middle)
+      const atDoor = new THREE.Group();
+      atDoor.position.y = Math.max(0.3 - bFoundH, Math.min(Math.max(0, bh - 3.1), getStreetHeight(...boxPoint(front, 0, face + 0.7)) - bGroundY));
+      onItNear.add(atDoor);
+      const solidOn = (u, v, w, d, label) => {                  // something solid on it, turned as it is
+        const ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => boxPoint(front, u + (i * w) / 2, v + (j * d) / 2)), at = boxOf(ring, 0);
+        addCollider((at[0] + at[2]) / 2, (at[1] + at[3]) / 2, at[2] - at[0], at[3] - at[1], 'earth', { rings: [ring], kind: 'house', label, chunkKey: chunk.chunk_key, hp: 140 });
+      };
       if (b.is_house) {
         if (front.open) {
-          addPooledBox(onItNear, 0, 1.16, face + 0.03, 1.36, 2.32, 0.1, trimMat, false);
-          addPooledBox(onItNear, 0, 1.08, face + 0.07, 1.04, 2.1, 0.1, getPooledStdMat('#33251b', 0.55, 0.1), false);
+          addPooledBox(atDoor, 0, 1.16, face + 0.03, 1.36, 2.32, 0.1, trimMat, false);
+          addPooledBox(atDoor, 0, 1.08, face + 0.07, 1.04, 2.1, 0.1, getPooledStdMat('#33251b', 0.55, 0.1), false);
+          solidOn(0, face, 1.36, 0.3, 'Door');
           // Covered front porch, its posts and the step
           if (arch.has_porch !== false && fw >= 5) {
             const pw = Math.min(5.2, fw * 0.5), pd = 1.7, pz = face + pd / 2;
-            addPooledBox(onItNear, 0, 0.1, pz, pw, 0.2, pd, trimMat, false);
-            addPooledBox(onItNear, 0, 2.75, pz, pw + 0.3, 0.16, pd + 0.25, roofMat, false);
-            for (const side of [-1, 1]) addPooledBox(onItNear, side * pw * 0.45, 1.43, face + pd - 0.14, 0.15, 2.5, 0.15, trimMat, false);
+            bDetailGrp.add(onGround([[-1, 0], [1, 0], [1, 1], [-1, 1]].map(([u, v]) => boxPoint(front, (u * pw) / 2, face + v * pd)), trimMat));
+            addPooledBox(atDoor, 0, 2.75, pz, pw + 0.3, 0.16, pd + 0.25, roofMat, false);
+            for (const side of [-1, 1]) {
+              addPooledBox(atDoor, side * pw * 0.45, 1.33, face + pd - 0.14, 0.15, 2.7, 0.15, trimMat, false);
+              solidOn(side * pw * 0.45, face + pd - 0.14, 0.15, 0.15, 'Porch Post');
+            }
           }
         }
         // (a garage and a fence are only put up on a made-up block: on a real one they are on the map or not there)
@@ -5561,23 +5796,29 @@
           if (arch.has_garage) {
             const gw = Math.min(4.6, fw * 0.38), gd = Math.min(5.4, fd * 0.52);
             addPooledBox(onIt, fw * 0.46, 1.55, fd * 0.12, gw, 3.1, gd, wallMat, true);
-            addPooledBox(onItNear, fw * 0.46, 1.18, fd * 0.12 + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
+            solidOn(fw * 0.46, fd * 0.12, gw, gd, 'Garage');
           }
-          if (arch.has_fence) addPooledBox(onItNear, 0, 0.75, -fd * 0.46 - 1.4, fw + 2.6, 1.45, 0.12, fenceMat, false);
+          if (arch.has_fence) {
+            addPooledBox(onItNear, 0, 0.75, -fd * 0.46 - 1.4, fw + 2.6, 1.45, 0.12, fenceMat, false);
+            const [p, q] = [-1, 1].map((u) => boxPoint(front, u * (fw / 2 + 1.05), -fd * 0.46 - 1.4));
+            addSegmentCollider(p[0], p[1], q[0], q[1], 0.25, 'earth', { kind: 'fence', label: 'Garden Fence', chunkKey: chunk.chunk_key, hp: 40 });
+          }
         }
         if (arch.has_chimney && blocky) addPooledBox(onItNear, -fw * 0.3, (bh + 2.8) * 0.5, -fd * 0.12, 0.75, bh + 2.8, 0.75, brickChimMat, false);
       } else {
         if (front.open && fw >= 4) {
           // the way in: a glazed door under a canopy, and planters beside it where the front is wide enough
           const dw = Math.min(3.2, fw * 0.36);
-          addPooledBox(onItNear, 0, 1.3, face + 0.04, dw + 0.3, 2.6, 0.1, trimMat, false);
-          addPooledBox(onItNear, 0, 1.22, face + 0.08, dw, 2.4, 0.1, getPooledStdMat('#1e293b', 0.25, 0.5), false);
-          addPooledBox(onItNear, 0, 2.95, face + 0.6, dw + 1.4, 0.16, 1.2, trimMat, false);
+          addPooledBox(atDoor, 0, 1.3, face + 0.04, dw + 0.3, 2.6, 0.1, trimMat, false);
+          addPooledBox(atDoor, 0, 1.22, face + 0.08, dw, 2.4, 0.1, getPooledStdMat('#1e293b', 0.25, 0.5), false);
+          addPooledBox(atDoor, 0, 2.95, face + 0.6, dw + 1.4, 0.16, 1.2, trimMat, false);
+          solidOn(0, face, dw + 0.3, 0.3, 'Door');                  // (it can stand forward of an uneven front)
           if (fw >= 14 && bh >= 7) {
             const plMat = getPooledStdMat('#64748b', 0.68, 0.10), lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
             for (const side of [-1, 1]) {
-              addSoftBox(onItNear, side * (dw / 2 + 1.8), 0.28, face + 0.6, 1.35, 0.48, 0.8, plMat, false, 0.08);
-              addSoftBox(onItNear, side * (dw / 2 + 1.8), 0.68, face + 0.6, 1.15, 0.46, 0.66, lfMat, false, 0.18);
+              addSoftBox(atDoor, side * (dw / 2 + 1.8), 0.28, face + 0.6, 1.35, 0.48, 0.8, plMat, false, 0.08);
+              solidOn(side * (dw / 2 + 1.8), face + 0.6, 1.35, 0.8, 'Planter');
+              addSoftBox(atDoor, side * (dw / 2 + 1.8), 0.68, face + 0.6, 1.15, 0.46, 0.66, lfMat, false, 0.18);
             }
           }
           if (arch.has_balconies && bh >= 11) {
@@ -5608,7 +5849,8 @@
           cap.position.set(tx, bh + 4.2, tz); onItNear.add(cap);
         }
       }
-      addCollider(b.cx, b.cz, sx, sz, 'earth', {
+      const all = boxOf(shell.rings[0], 0);                       // (its middle is not always half way across it)
+      addCollider((all[0] + all[2]) / 2, (all[1] + all[3]) / 2, all[2] - all[0], all[3] - all[1], 'earth', {
         rings: shell.rings,
         top: bGroundY + roofEnd,
         kind: bh <= 8.5 ? 'house' : 'building',
@@ -5621,12 +5863,12 @@
     Object.values(quarters).forEach((q) => { bakeGroup(q.main, true); bakeGroup(q.detail, true); mergeEdges(q.detail); });
 
     // Land of each kind (a park, a wood, a beach, a car park...) and water, at the height of the ground it lies on
-    const landCount = {}, waterBed = chunkWaterBed(chunk);
+    const landCount = {};
     (chunk.zones || []).forEach((zn) => {
       const pts = zn.points || [];
       if (pts.length < 3) return;
       landCount[zn.kind || 'park'] = (landCount[zn.kind || 'park'] || 0) + 1;
-      const look = LAND_LOOKS[zn.kind];
+      if (zn.kind !== 'water') return;                            // (`layLandOf`)
       const zShape = new THREE.Shape();
       zShape.moveTo(pts[0][0], -pts[0][1]);
       for (let i = 1; i < pts.length; i++) zShape.lineTo(pts[i][0], -pts[i][1]);
@@ -5638,42 +5880,17 @@
         hole.closePath();
         zShape.holes.push(hole);
       });
-      let zGeo = new THREE.ShapeGeometry(zShape);
-      if (zn.kind === 'water' && Array.isArray(zn.levels)) {
-        zGeo.rotateX(-Math.PI / 2); layWater(zGeo, zn);
-      } else if (zn.kind === 'water') {
-        zGeo.rotateX(-Math.PI / 2); zGeo.translate(0, lakeLevel(chunk, zn), 0);      // water lies level
-      } else {
-        // land lies on the ground: cut along the net the ground of this chunk is drawn on (`buildChunkTerrainMesh`)
-        const size = Number(chunk.size_m) || 320, net = size / (world.deliveryMode === 'fast' ? 20 : 32);
-        const ground = chunk.elevation || {}, packMid = typeof ground.cx === 'number' && typeof ground.cz === 'number';
-        const midX = packMid ? ground.cx : (Number(chunk.center && chunk.center.x) || ((Number(chunk.ix) || 0) * size));
-        const midZ = packMid ? ground.cz : (Number(chunk.center && chunk.center.z) || ((Number(chunk.iz) || 0) * size));
-        const p = zGeo.attributes.position, ix = zGeo.index, tris = [];
-        for (let i = 0; i < ix.count; i += 3) tris.push([0, 1, 2].map((k) => [p.getX(ix.getX(i + k)), -p.getY(ix.getX(i + k))]));
-        const wide = Math.max(...pts.map((q) => q[0])) - Math.min(...pts.map((q) => q[0])), deep = Math.max(...pts.map((q) => q[1])) - Math.min(...pts.map((q) => q[1]));
-        const laid = drapeOn(tris, wide * deep > 1.5e6 ? net * 4 : net, midX - size / 2, midZ - size / 2, (x, z) => {
-          // (in the bed of a lake or a river it lies on the bed, under the water)
-          const y = getTerrainHeight(x, z), onEdge = Math.abs(x - midX) >= size / 2 - 0.01 || Math.abs(z - midZ) >= size / 2 - 0.01;
-          return y - (waterBed ? waterBed(x, z, y, onEdge) : 0) + 0.08;
-        });
-        zGeo.dispose();
-        zGeo = new THREE.BufferGeometry();
-        zGeo.setAttribute('position', new THREE.Float32BufferAttribute(laid.pos, 3));
-        zGeo.setAttribute('normal', new THREE.Float32BufferAttribute(laid.nor, 3));
-      }
-      const zMesh = new THREE.Mesh(
-        zGeo,
-        new THREE.MeshStandardMaterial({
-          color: zn.kind === 'water' ? WATER_COLOR : (look ? look[0] : (biome.ground_secondary || '#2f853a')),
-          roughness: zn.kind === 'water' ? 0.14 : (look ? look[1] : 0.88),
-          metalness: zn.kind === 'water' ? 0.58 : 0.04,
-          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: zn.kind === 'parking' ? -3 : -1,
-        })
-      );
+      const zGeo = new THREE.ShapeGeometry(zShape);
+      zGeo.rotateX(-Math.PI / 2);
+      if (Array.isArray(zn.levels)) layWater(zGeo, zn);
+      else zGeo.translate(0, lakeLevel(chunk, zn), 0);            // water lies level
+      const zMesh = new THREE.Mesh(zGeo, new THREE.MeshStandardMaterial({
+        color: WATER_COLOR, roughness: 0.14, metalness: 0.58, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      }));
       zMesh.receiveShadow = true;
       grp.add(zMesh);
     });
+    layLandOf(chunk, grp, biome);
     world.landCounts[chunk.chunk_key] = landCount;
 
     // Rivers, canals & streams (the rules of water are set out above `pointInRing`)
@@ -5823,15 +6040,13 @@
     (chunk.real_homes || []).forEach((hm) => {
       const hw = Number(hm.width_m) || 15.0, hd = Number(hm.depth_m) || 12.5, hh = Number(hm.height_m) || 6.7;
       const hmDoor = hm.door || 'south';
-      const hmGy = getTerrainHeight(hm.x, hm.z);
+      const hmGy = siteOf({ x: hm.x, z: hm.z, w: hw, d: hd }).base;
       addWalkInBuilding(grp, {
         x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: hmDoor,
         wall: hm.wall_color || '#e2d5c3', col: hm.trim_color || '#38bdf8', style: 'home',
-      }, false);
+      });
       (grp.userData.homes = grp.userData.homes || []).push({ x: hm.x, z: hm.z, w: hw, d: hd, top: hmGy + hh + (hm.roof_style !== 'flat_modern' ? 3.2 : 0.75), ceiling: hmGy + hh - 0.45, room: true });
-      addCollider(hm.x - hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
-      addCollider(hm.x + hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
-      addCollider(hm.x, hm.z - hd / 2, hw, 0.6, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
+      standWalkIn({ x: hm.x, z: hm.z, w: hw, d: hd, door: hmDoor, style: 'home' }, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
       if (hm.roof_style !== 'flat_modern') {
         const rCone = new THREE.Mesh(
           new THREE.ConeGeometry(Math.max(hw, hd) * 0.72, 2.9, 4),
@@ -5840,18 +6055,14 @@
         rCone.position.set(hm.x, hmGy + hh + 1.8, hm.z); rCone.rotation.y = Math.PI / 4; rCone.castShadow = true; grp.add(rCone);
       }
       const driveX = hm.x + hw * 0.34, driveZ = hm.z + hd * 0.5 + 4.4;
-      const drvGy = getTerrainHeight(driveX, driveZ);
-      const drv = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.22, 8.2), new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 }));
-      drv.rotation.order = 'YXZ';
-      drv.rotation.x = getTerrainSlopePitch(driveX, driveZ, 0, 3.8);
-      drv.position.set(driveX, drvGy + 0.08, driveZ); grp.add(drv);
+      grp.add(pavedOblong(driveX, driveZ, 4.4, 8.2, new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 })));
       if (hm.driveway_vehicle) {
         const dv = hm.driveway_vehicle;
         const dcid = `homecar_${hm.id}`;
         if (!world.streamedCars.some((c) => c.id === dcid)) {
           const dcm = buildVehicleMesh(dv.color || '#38bdf8', dv.class_id === 'police_cruiser', dv.class_id);
           dcm.rotation.order = 'YXZ';
-          dcm.position.set(driveX, getTerrainHeight(driveX, driveZ + 0.6) + 0.12, driveZ + 0.6);
+          dcm.position.set(driveX, getStandHeight(driveX, driveZ + 0.6) + 0.10, driveZ + 0.6);
           dcm.rotation.x = getTerrainSlopePitch(driveX, driveZ + 0.6, 0, 2.1);
           grp.add(dcm);
           world.streamedCars.push({ id: dcid, label: `${dv.label} (${hm.short_address})`, color: dv.color, x: driveX, z: driveZ + 0.6, yaw: 0, class_id: dv.class_id, mesh: dcm });
@@ -5859,13 +6070,15 @@
       }
       if (hm.has_pool) {
         const plZ = hm.z - hd * 0.5 - 4.2;
-        const pl = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.24, 4.5), new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.12 }));
-        pl.position.set(hm.x, getTerrainHeight(hm.x, plZ) + 0.14, plZ); grp.add(pl);
+        const [low, high] = groundUnder(hm.x, plZ, 7.5, 4.5, getStreetHeight), deep = high - low + 0.5;
+        const pl = new THREE.Mesh(new THREE.BoxGeometry(7.5, deep, 4.5), new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.12 }));
+        pl.position.set(hm.x, high + 0.12 - deep / 2, plZ); grp.add(pl);
+        addCollider(hm.x, plZ, 7.5, 4.5, 'earth', { kind: 'pool', label: 'Swimming Pool', chunkKey: chunk.chunk_key, hp: 200 });
       }
       if (!world.streamedRealHomes.some((x) => x.id === hm.space_id)) {
         world.streamedRealHomes.push({
           id: hm.space_id, home_id: hm.id, label: hm.label, short: hm.short_address,
-          x: hm.x, z: hm.z, w: hw, d: hd, h: hh, owner: (hm.resident_agents && hm.resident_agents[0]) || 'Owner',
+          x: hm.x, z: hm.z, w: hw, d: hd, h: hh, door: hmDoor, owner: (hm.resident_agents && hm.resident_agents[0]) || 'Owner',
         });
       }
     });
@@ -5920,7 +6133,10 @@
     world.loadedChunkDigests = {};
     world.loadedAerials = {};
     world.demChunks = {};
+    world.groundNets = {};
+    world.landShared = {};
     world.earthColliders = [];
+    world.earthFloors = [];
     world.streamedRealHomes = [];
     world.streamedCars = [];
     world.chunkTraffic = [];
@@ -6200,7 +6416,7 @@
           buildExtrudedEarthChunk(r.landing_chunk);
           WorldBrowserCache.putChunk(r.landing_chunk).then(() => refreshBrowserCacheStats());
         }
-        world.cam.y = getTerrainHeight(world.cam.x, world.cam.z) + 1.75;
+        world.cam.y = getStandHeight(world.cam.x, world.cam.z) + 1.75;
         streamEarthAroundCamera(true);
         runExplorerHere();
         paintWorldSidebar(world.detailEl);
@@ -6234,7 +6450,7 @@
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
         world.terrainParams = null;
-        world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = getTerrainHeight(0, (r.home.depth_m || 12) * 0.5 + 6.5) + 1.75; world.cam.yaw = Math.PI;
+        world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = getStandHeight(0, (r.home.depth_m || 12) * 0.5 + 6.5) + 1.75; world.cam.yaw = Math.PI;
         if (world.camMode === 'explorer') cycleCamMode('third');
         streamEarthAroundCamera(true);
         await refreshStandaloneWorld();
@@ -6257,9 +6473,10 @@
     } catch (e) { CBM.toast(e.message || 'Backup failed'); }
   }
 
-  function addWalkInBuilding(outerParent, b, registerColliders) {
+  function addWalkInBuilding(outerParent, b) {
+    // Draws a building that can be walked into. What of it is felt is put up apart (`standWalkIn`).
     const { x, z, w, h: bh, d, door, wall, col, style } = b;
-    const baseGy = getTerrainHeight(x, z);
+    const site = siteOf(b), baseGy = site.base, ramp = rampOf(b);
     const parent = new THREE.Group();
     parent.position.y = baseGy;
     outerParent.add(parent);
@@ -6269,18 +6486,25 @@
     const floorMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 3, 3), roughness: 0.72 });
     const accMat = new THREE.MeshStandardMaterial({ color: col || '#38bdf8', emissive: col || '#38bdf8', emissiveIntensity: 0.85 });
 
-    const addPart = (px, py, pz, sx, sy, sz, mat, collide, bevelR) => {
+    const addPart = (px, py, pz, sx, sy, sz, mat, _solid, bevelR) => {
       const r = bevelR !== undefined ? bevelR : Math.min(0.11, Math.min(sx, sy, sz) * 0.22);
       const m = new THREE.Mesh(getSoftBoxGeo(sx, sy, sz, r), mat);
       m.position.set(px, py, pz); m.castShadow = true; m.receiveShadow = true;
       parent.add(m);
-      if (collide && registerColliders) addCollider(px, pz, sx, sz);
       return m;
     };
 
     // Hillside Stone/Concrete Foundation Plinth so downhill edges anchor cleanly into sloped ground!
     const fndMat = getPooledStdMat('#475569', 0.85, 0.08);
-    addPart(x, -1.85, z, w + 0.4, 3.8, d + 0.4, fndMat, false, 0.04);
+    const deep = Math.max(3.8, baseGy - site.low + 0.7);           // (down to the lowest ground under it)
+    addPart(x, 0.05 - deep / 2, z, w + 0.4, deep, d + 0.4, fndMat, false, 0.04);
+    // The threshold, and where the ground lies lower than the floor a ramp up to it
+    const [doorDx, doorDz] = door === 'north' ? [0, -1] : door === 'east' ? [1, 0] : door === 'west' ? [-1, 0] : [0, 1];
+    addPart(x + doorDx * (w / 2), 0.1, z + doorDz * (d / 2), doorDx ? 0.4 : dw, 0.2, doorDz ? 0.4 : dw, fndMat, false, 0.01);
+    if (ramp) {
+      const up = new THREE.Mesh(rampGeo(ramp, baseGy, site.low), getPooledStdMat('#8b929c', 0.9, 0.02));
+      up.receiveShadow = true; parent.add(up);
+    }
     addPart(x, 0.1, z, w - 0.1, 0.2, d - 0.1, floorMat, false, 0.04);
     addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14);
     addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false, 0.03);
@@ -6325,7 +6549,8 @@
       addPart(x - 6.0, 0.45, z - 1.5, 3.6, 0.65, 1.4, new THREE.MeshStandardMaterial({ color: '#38bdf8' }), false);
       addPart(x + 6.0, 0.45, z - 1.5, 3.6, 0.65, 1.4, new THREE.MeshStandardMaterial({ color: '#a855f7' }), false);
     } else if (style === 'marina') {
-      addPart(x, 0.45, z + 26, 8.5, 0.35, 38, new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 2, 10) }), false);
+      const pier = pierOf(b);                                      // (its boards level with the floor inside)
+      addPart(pier.x, 0.025, pier.z, pier.w, 0.35, pier.d, new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 2, 10) }), false);
     } else if (style === 'home') {
       addPart(x - 3.4, 0.45, z - 2.4, 2.8, 0.65, 2.1, new THREE.MeshStandardMaterial({ color: col || '#6366f1' }), false);
       addPart(x + 3.0, 0.5, z - 2.0, 3.0, 0.85, 1.1, new THREE.MeshStandardMaterial({ color: '#3b82f6' }), false);
@@ -6401,39 +6626,27 @@
   function rebuildCanonicalVenues() {
     if (!world.viceBackdropGroup) return;
     clearBaked(world.viceBackdropGroup);
-    world.viceColliders = [];
+    world.viceColliders = []; world.viceFloors = [];
     const roofTileMat = new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 });
     const driveMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.86 });
     const plazaMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('sidewalk', 4, 4), roughness: 0.8 });
     VENUES.forEach((v) => {
-      addWalkInBuilding(world.viceBackdropGroup, v, false);
-      // Register outer wall colliders with open doorway gap so characters walk smoothly in & out
-      const hw = v.w / 2, hd = v.d / 2;
-      const vMeta = { kind: (v.zone === 'residential' || v.style === 'home') ? 'house' : 'building', label: v.short || v.label, hp: 220 };
-      if (v.door !== 'west') addCollider(v.x - hw, v.z, 0.6, v.d, 'vice', vMeta);
-      if (v.door !== 'east') addCollider(v.x + hw, v.z, 0.6, v.d, 'vice', vMeta);
-      if (v.door !== 'north') addCollider(v.x, v.z - hd, v.w, 0.6, 'vice', vMeta);
-      if (v.door !== 'south') addCollider(v.x, v.z + hd, v.w, 0.6, 'vice', vMeta);
+      addWalkInBuilding(world.viceBackdropGroup, v);
+      const hd = v.d / 2;
+      standWalkIn(v, 'vice', { kind: (v.zone === 'residential' || v.style === 'home') ? 'house' : 'building', label: v.short || v.label, hp: 220 });
 
       if (v.zone === 'residential' || v.style === 'home') {
-        const vGy = getTerrainHeight(v.x, v.z);
+        const vGy = siteOf(v).base;
         // True-to-life Residential Neighborhood pitched roof & concrete driveway connecting to the residential street
         const cone = new THREE.Mesh(new THREE.ConeGeometry(Math.max(v.w, v.d) * 0.72, 2.7, 4), roofTileMat);
         cone.position.set(v.x, vGy + v.h + 1.7, v.z); cone.rotation.y = Math.PI / 4; cone.castShadow = true;
         world.viceBackdropGroup.add(cone);
         const dirZ = v.door === 'north' ? -1 : 1;
         const drvX = v.x + 3.2, drvZ = v.z + dirZ * (hd + 5.2);
-        const drv = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.24, 10.5), driveMat);
-        drv.rotation.order = 'YXZ';
-        drv.rotation.x = getTerrainSlopePitch(drvX, drvZ, 0, 4.5);
-        drv.position.set(drvX, getTerrainHeight(drvX, drvZ) + 0.06, drvZ);
-        world.viceBackdropGroup.add(drv);
+        world.viceBackdropGroup.add(pavedOblong(drvX, drvZ, 3.8, 10.5, driveMat));
       } else {
         // Business / Civic District paved forecourt plaza connecting building entrance to street sidewalk
-        const pPlz = new THREE.Mesh(new THREE.BoxGeometry(v.w + 3.2, 0.36, v.d + 3.2), plazaMat);
-        pPlz.position.set(v.x, getTerrainHeight(v.x, v.z) - 0.06, v.z);
-        pPlz.receiveShadow = true;
-        world.viceBackdropGroup.add(pPlz);
+        world.viceBackdropGroup.add(pavedOblong(v.x, v.z, v.w + 3.2, v.d + 3.2, plazaMat));
       }
     });
   }
@@ -6501,13 +6714,13 @@
     world.cars.forEach((c) => {
       c.mesh = buildVehicleMesh(c.color, c.police);
       c.mesh.rotation.order = 'YXZ';
-      c.mesh.position.set(c.x, getTerrainHeight(c.x, c.z) + 0.10, c.z);
+      c.mesh.position.set(c.x, getStandHeight(c.x, c.z) + 0.10, c.z);
       c.mesh.rotation.set(getTerrainSlopePitch(c.x, c.z, c.yaw, 2.1), c.yaw, 0);
       scene.add(c.mesh);
     });
     const defaultRide = { Atlas: 'offroad_suv', Nova: 'electric_sedan', Koda: 'gt_coupe', Vega: 'pickup_truck' };
     world.agents.forEach((a) => {
-      a.mesh = buildHumanoidMesh(a.color, false, lookFor(a.name, a.color)); a.mesh.position.set(a.x, getTerrainHeight(a.x, a.z), a.z); scene.add(a.mesh);
+      a.mesh = buildHumanoidMesh(a.color, false, lookFor(a.name, a.color)); a.mesh.position.set(a.x, getStandHeight(a.x, a.z), a.z); scene.add(a.mesh);
       a.carMesh = buildVehicleMesh(a.color, a.name === 'Atlas', defaultRide[a.name] || 'electric_sedan');
       a.carMesh.rotation.order = 'YXZ';
       a.carMesh.visible = false; scene.add(a.carMesh);
@@ -6531,6 +6744,9 @@
     return renderer;
   }
 
+  function townStyle(b) {
+    return b.zone === 'residential' || b.owner ? 'home' : b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom';
+  }
   function rebuildDynamicSceneObjects() {
     if (!world.scene) return;
     // (only the level of each is drawn: what was done to it, by whom and when is not)
@@ -6553,14 +6769,14 @@
           id: b.id, detail_level: b.detail_level || 1,
           x: b.x, z: b.z, w: bw, h: bh, d: bd, door: b.door || 'south',
           wall: b.color || (isRes ? '#e2d5c3' : '#273142'), col: b.accent || '#38bdf8',
-          style: isRes ? 'home' : b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom',
-        }, false);
+          style: townStyle(b),
+        });
         if (isRes) {
           const cone = new THREE.Mesh(
             new THREE.ConeGeometry(Math.max(bw, bd) * 0.72, 2.5, 4),
             new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 })
           );
-          cone.position.set(b.x, getTerrainHeight(b.x, b.z) + bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
+          cone.position.set(b.x, siteOf({ x: b.x, z: b.z, w: bw, d: bd }).base + bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
           world.dynamicGroup.add(cone);
         }
       });
@@ -6570,15 +6786,11 @@
       rebuildCityProps();
     }
     if (needDynColliders) {
-      world.dynamicColliders = [];
+      world.dynamicColliders = []; world.dynamicFloors = [];
       (world.buildings || []).forEach((b) => {
-        const bw = b.w || 14, bd = b.d || 12, door = b.door || 'south';
         const isRes = b.zone === 'residential' || Boolean(b.owner);
         const bm = { kind: isRes ? 'house' : 'building', label: b.label || 'Building', id: b.id || b.label, hp: 190 };
-        if (door !== 'west') addCollider(b.x - bw / 2, b.z, 0.6, bd, 'dynamic', bm);
-        if (door !== 'east') addCollider(b.x + bw / 2, b.z, 0.6, bd, 'dynamic', bm);
-        if (door !== 'north') addCollider(b.x, b.z - bd / 2, bw, 0.6, 'dynamic', bm);
-        if (door !== 'south') addCollider(b.x, b.z + bd / 2, bw, 0.6, 'dynamic', bm);
+        standWalkIn({ id: b.id, detail_level: b.detail_level, x: b.x, z: b.z, w: b.w, d: b.d, door: b.door, style: townStyle(b) }, 'dynamic', bm);
       });
       (world.cityProps || []).forEach((p) => {
         const k = p.kind || 'osm_building';
@@ -6598,7 +6810,7 @@
       (world.explorerBlueprints || []).forEach((bp) => {
         const bw = Math.max(1.0, Number(bp.width_m) || 2.0), bd = Math.max(1.0, Number(bp.depth_m) || 2.0), bh = Math.max(1.4, Number(bp.height_m) || 3.0);
         const ghost = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), wfMat);
-        ghost.position.set(bp.x || 0, bh / 2, bp.z || 0);
+        ghost.position.set(bp.x || 0, getStandHeight(bp.x || 0, bp.z || 0) + bh / 2, bp.z || 0);
         world.blueprintGroup.add(ghost);
       });
     }
@@ -6611,7 +6823,7 @@
           new THREE.CylinderGeometry(1.3, 1.3, 18, 16, 1, true),
           new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.28, side: THREE.DoubleSide })
         );
-        beam.position.set(m.x, getTerrainHeight(m.x, m.z + 10) + 9, m.z + 10);
+        beam.position.set(m.x, getGroundHeight(m.x, m.z + 10) + 9, m.z + 10);
         world.missionGroup.add(beam);
       });
     }
@@ -6627,7 +6839,7 @@
           bm.userData.plumbMat.emissive.set('#38bdf8');
         }
         const bx = Number(b.x) || 0, bz = Number(b.z) || 24;
-        bm.position.set(bx, getTerrainHeight(bx, bz), bz);
+        bm.position.set(bx, getStandHeight(bx, bz), bz);
         world.builderGroup.add(bm);
         const cm = buildVehicleMesh(b.color || '#38bdf8', false, b.vehicle_class || 'pickup_truck');
         cm.rotation.order = 'YXZ';
@@ -6668,7 +6880,7 @@
             dm.userData.plumbMat.color.set('#ef4444');
             dm.userData.plumbMat.emissive.set('#ef4444');
           }
-          dm.position.set(dt.x || 18, 0, dt.z || -96);
+          dm.position.set(dt.x || 18, getStandHeight(dt.x || 18, dt.z || -96), dt.z || -96);
           world.visitorGroup.add(dm);
           world.visitorMeshes['jail_' + dt.handle] = dm;
         }
@@ -6698,11 +6910,11 @@
       Object.entries(world.interiorStyles || {}).forEach(([sid, st]) => {
         const meta = interiorSpaceDrawn(sid);
         if (!meta || !st) return;
-        const mGy = getTerrainHeight(meta.x, meta.z);
+        const mGy = siteOf(meta).base;
         const fw = (meta.w || 13) - 0.6, fd = (meta.d || 11) - 0.6;
         const flMat = new THREE.MeshStandardMaterial({ color: st.floor_color || '#334155', roughness: st.floor_style === 'carrara_marble' ? 0.18 : 0.65, metalness: 0.15 });
         const fl = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.06, fd), flMat);
-        fl.position.set(meta.x, mGy + 0.21, meta.z); fl.receiveShadow = true;
+        fl.position.set(meta.x, mGy + 0.19, meta.z); fl.receiveShadow = true;
         roomGroup(sid, meta).add(fl);
         if (st.lighting_color) {
           const coveMat = new THREE.MeshBasicMaterial({ color: st.lighting_color });
@@ -6713,6 +6925,7 @@
       });
       let shown = 0, hidden = 0;
       const spots = [];
+      world.roomColliders = [];
       Object.entries(world.interiors || {}).forEach(([sid, items]) => {
         if (!Array.isArray(items)) return;
         const room = interiorSpaceDrawn(sid);
@@ -6723,6 +6936,7 @@
           mesh.userData.piece = it;                       // (the piece a mesh is, for whoever looks into the scene)
           roomGroup(sid, room).add(mesh);
           spots.push({ x: at[0], z: at[1], it, sid });
+          solidPiece(room, it, at[0], at[1]);
           shown++;
         });
       });
@@ -6848,7 +7062,7 @@
       if (v) return v;
     }
     const b = (world.buildings || []).find((x) => (x.id || x.kind) === sid);
-    return b ? { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, h: b.h } : null;
+    return b ? { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, h: b.h, door: b.door || 'south' } : null;
   }
 
   function showObjectTag(spot) {
@@ -7022,7 +7236,7 @@
         (world.builderSquad || []).forEach((ob) => { if (ob && ob.id) prevById[ob.id] = ob; });
         world.builderSquad = wData.builder_squad.map((nb) => {
           const old = prevById[nb.id];
-          return old ? { ...nb, x: old.x, z: old.z, yaw: old.yaw || nb.yaw || 0, walking: old.walking || false } : { ...nb };
+          return old ? { ...nb, x: old.x, z: old.z, yaw: old.yaw || nb.yaw || 0, walking: old.walking || false, aim: old.aim, trail: old.trail, trailFor: old.trailFor } : { ...nb };
         });
       }
       if (wData.world_build_stats) world.worldBuildStats = wData.world_build_stats;
@@ -7192,17 +7406,17 @@
   function teleportTo(x, z, label) {
     world.inCarId = null; world.cam.speed = 0;
     world.panOffset.x = 0; world.panOffset.z = 0;
-    world.cam.x = x; world.cam.z = z; world.cam.y = getTerrainHeight(x, z) + 1.75; world.cam.yaw = Math.PI;
+    world.cam.x = x; world.cam.z = z; world.cam.y = getStandHeight(x, z) + 1.75; world.cam.yaw = Math.PI;
     CBM.toast(`📍 Teleported to ${label}`);
   }
   function toggleCar() {
     if (world.wardrobe) closeWardrobe();
-    if (world.inCarId) { world.inCarId = null; world.cam.y = getTerrainHeight(world.cam.x, world.cam.z) + 1.75; world.cam.speed = 0; CBM.toast('Exited vehicle'); return; }
+    if (world.inCarId) { world.inCarId = null; world.cam.y = getStandHeight(world.cam.x, world.cam.z) + 1.75; world.cam.speed = 0; CBM.toast('Exited vehicle'); return; }
     const allCars = [...world.cars, ...(world.streamedCars || [])];
     let best = allCars[0], bestD = 9999;
     allCars.forEach((c) => { const d = Math.hypot(c.x - world.cam.x, c.z - world.cam.z); if (d < bestD) { bestD = d; best = c; } });
     if (bestD > 18) { best.x = world.cam.x + 3.2; best.z = world.cam.z + 2.0; }
-    world.inCarId = best.id; world.cam.x = best.x; world.cam.z = best.z; world.cam.y = getTerrainHeight(best.x, best.z) + 1.5; world.cam.speed = 0;
+    world.inCarId = best.id; world.cam.x = best.x; world.cam.z = best.z; world.cam.y = getStandHeight(best.x, best.z) + 1.5; world.cam.speed = 0;
     CBM.toast(`🚗 Driving ${best.label}!`);
   }
   async function buildNewStructure(kind) {
@@ -7384,7 +7598,7 @@
     const room = (v, roof) => {
       if (v.x + v.w / 2 < a || v.x - v.w / 2 > b || v.z + v.d / 2 < c || v.z - v.d / 2 > d) return;
       if (v.room) { out.push(v); return; }
-      const ground = getTerrainHeight(v.x, v.z);
+      const ground = siteOf(v).base;
       out.push({ x: v.x, z: v.z, w: v.w, d: v.d, top: ground + v.h + (roof || 0.75), ceiling: ground + v.h - 0.45, room: true });
     };
     (world.earthColliders || []).forEach((v) => {
@@ -8645,6 +8859,136 @@
     }
   }
 
+  // ---- Everybody who moves keeps out of the walls (the rules are in world-ground.js).
+  const WALKER_R = 0.35;
+
+  function walkInRooms() {
+    // the buildings that can be walked into and are there now, each with `out`, how far outside its door the foot of its ramp is
+    const key = `${world.groundRev || 0}|${world.dynamicSig ? world.dynamicSig.length : 0}|${!!world.townHidden}|${!!world.earthFlyActive}|${(world.streamedRealHomes || []).length}|${(world.earthColliders || []).length}`;
+    if (world.rooms && world.roomsKey === key && world.roomsOf === world.dynamicFloors) return world.rooms;
+    const list = (world.streamedRealHomes || []).slice();
+    if (!world.townHidden) list.push(...(world.buildings || []), ...(world.earthFlyActive ? [] : VENUES));
+    world.roomsKey = key; world.roomsOf = world.dynamicFloors;
+    world.rooms = list.map((b) => {
+      const at = { x: Number(b.x) || 0, z: Number(b.z) || 0, w: b.w || 14, d: b.d || 12, door: b.door || 'south' }, ramp = doorRamp(at, siteOf(at).floor, getStreetHeight);
+      // (a rail or a post can stand there: then it is as near the door as is clear)
+      const outs = [ramp ? ramp.long + 0.9 : 1.6, 1.2, 0.85, 2.4];
+      return { ...at, out: outs.find((o) => !isBlocked(...doorPoint(at, o), WALKER_R)) || outs[0] };
+    });
+    return world.rooms;
+  }
+
+  function aimOf(rec, gx, gz) {
+    // -> where somebody can stand who wants to be at (gx, gz): there, or by the nearest clear place when a wall is there
+    const was = rec.aim, walls = world.earthColliders, n = walls.length;
+    if (was && was.gx === gx && was.gz === gz && was.walls === walls && was.n === n && was.town === world.dynamicColliders && was.rooms === world.roomColliders) return was;
+    const [x, z] = clearSpotNear(gx, gz, WALKER_R, isBlocked);
+    rec.trail = null;
+    rec.aim = { gx, gz, walls, n, town: world.dynamicColliders, rooms: world.roomColliders, x, z, gone: 0 };
+    return rec.aim;
+  }
+
+  const PLANS_A_STEP = 1;                                        // ways looked for in one step of the world, by all of them together
+  // (what somebody hemmed in gets over or squeezes past: never a wall)
+  const LOW_THINGS = { furniture: 1, planter: 1, guardrail: 1, bench: 1, bike_rack: 1 };
+  function onlyWalls(x, z) {
+    return !queryObstacleHit(x, z, 0.25, LOW_THINGS);
+  }
+  function planWay(rec, aim, from, to, rooms, r) {
+    // The way by the doors as they should be; and failing that (two buildings stand in one another, a rail runs across
+    // a doorway) by whatever opening there is.
+    return doorWay(rec, aim, from, to, rooms, r)
+      || findWay(rec.x, rec.z, aim.x, aim.z, 0.4, 26, onlyWalls, (x, z, fx, fz) => { const up = floorHeight(floorLists(), x, z); return up === null || up - getStandHeight(fx, fz) <= STEP_UP_M; });
+  }
+  function doorWay(rec, aim, from, to, rooms, r) {
+    // -> the places to go by, one after another, to get from where somebody stands on towards `aim`; null when they are
+    // shut in. Out of a building and into one it is by the door; inside, round the furniture.
+    const lists = floorLists(), cars = carsBy(rec.x, rec.z, 34);
+    const step = (x, z, fx, fz) => { const up = floorHeight(lists, x, z); return up === null || up - getStandHeight(fx, fz) <= STEP_UP_M; };
+    if (from) {
+      const [sx, sz] = { north: [0, -1], east: [1, 0], west: [-1, 0] }[from.door] || [0, 1], leaves = from !== to;
+      const goal = leaves ? doorPoint(from, from.out) : [aim.x, aim.z];
+      const isIn = (x, z) => roomAt([from], x, z) || (Math.abs(sx ? z - from.z : x - from.x) < DOOR_WIDE_M / 2 && (x - from.x) * sx + (z - from.z) * sz > 0);
+      const half = Math.max(Math.abs(goal[0] - rec.x), Math.abs(goal[1] - rec.z), leaves ? 0 : 6) + 6;
+      // (nobody is held in a room by a sofa)
+      for (const open of [(x, z) => !isBlocked(x, z, r), (x, z) => !isBlocked(x, z, 0.25), onlyWalls]) {
+        const way = findWay(rec.x, rec.z, goal[0], goal[1], 0.3, half, (x, z) => isIn(x, z) && open(x, z), step);
+        if (way) return way;
+      }
+      return null;
+    }
+    const goal = to ? doorPoint(to, to.out) : [aim.x, aim.z];
+    if (to && Math.hypot(goal[0] - rec.x, goal[1] - rec.z) < 1.2) {              // (at the door: in, as straight as it is wide)
+      for (const [x, z] of [doorPoint(to, 0), doorPoint(to, -1.2)]) if (isBlocked(x, z, 0.3)) return null;
+      return [goal, doorPoint(to, -1.2)];
+    }
+    // (nobody cuts through a building they have no business in)
+    const open = (wide) => (x, z) => !isBlocked(x, z, wide) && !roomAt(rooms, x, z) && !cars.some((c) => inCarBox(c, x, z, 0.25) && !inCarBox(c, rec.x, rec.z, 0.25));
+    // (no nearer than the last time: something wider than that stands there, and it is looked for much farther about)
+    const left = Math.hypot(goal[0] - rec.x, goal[1] - rec.z), wide = aim.nearest !== undefined && left > aim.nearest - 4 && left > 20;
+    aim.nearest = Math.min(left, aim.nearest ?? left);
+    return (wide && findWay(rec.x, rec.z, goal[0], goal[1], 1.5, 120, open(r), step)) || findWay(rec.x, rec.z, goal[0], goal[1], 0.7, 32, open(r), step) || findWay(rec.x, rec.z, goal[0], goal[1], 0.4, 16, open(0.25), step);
+  }
+
+  function goTowards(rec, gx, gz, metres, drives) {
+    // Moves somebody who goes by themselves (an agent, a builder) on towards a place: by the doors, and round what
+    // stands in the way. -> true while they are on their way.
+    const aim = aimOf(rec, gx, gz), left = Math.hypot(aim.x - rec.x, aim.z - rec.z);
+    if (left <= 0.45) return false;
+    const r = drives ? 0.7 : WALKER_R;
+    if (isBlocked(rec.x, rec.z, 0.15)) {                         // (a wall came up where they stood)
+      const at = clearSpotNear(rec.x, rec.z, r, isBlocked);
+      rec.x = at[0]; rec.z = at[1]; rec.trail = null;
+    }
+    if (rec.trailFor !== aim) { rec.trail = null; rec.trailFor = aim; aim.shut = 0; }
+    if (!rec.trail || !rec.trail.length) {
+      const rooms = walkInRooms(), from = roomAt(rooms, rec.x, rec.z), to = roomAt(rooms, aim.x, aim.z);
+      if (aim.shut > 0) aim.shut -= metres;
+      if (aim.shut > 0 || world.plansLeft <= 0) return false;
+      world.plansLeft -= 1;
+      rec.trail = planWay(rec, aim, from, to, rooms, r);
+      if (!rec.trail || !rec.trail.length) {
+        // Shut in, or no way there: they are there once nobody is looking; until then they stand, and look again now and then.
+        const eye = world.camera ? world.camera.position : world.cam;
+        if (Math.hypot(eye.x - rec.x, eye.z - rec.z) > 60 && Math.hypot(eye.x - aim.x, eye.z - aim.z) > 60) { rec.x = aim.x; rec.z = aim.z; }
+        rec.trail = null; aim.tries = (aim.tries || 0) + 1; aim.shut = Math.min(200, 12 * aim.tries * aim.tries);
+        return false;
+      }
+    }
+    const fx = rec.x, fz = rec.z, way = goAlong(rec, rec.trail, metres);
+    if (way !== null) rec.yaw = way;
+    aim.gone += Math.hypot(rec.x - fx, rec.z - fz);
+    if (aim.gone > left * 6 + 400) { rec.trail = null; aim.gone = 0; aim.shut = 40; }     // (going to and fro: a rest)
+    return true;
+  }
+
+  function driveOn(cam, nx, nz) {
+    // Takes the car being driven to (nx, nz) in steps shorter than a wall is thick -> what it ran into
+    // (`queryObstacleHit`, and `held` when it was in it already), or null.
+    const held = queryObstacleHit(cam.x, cam.z, CAR_R);
+    if (held) {
+      if (queryObstacleHit(nx, nz, CAR_R)) return { ...held, held: true };
+      cam.x = nx; cam.z = nz;                                   // (on its way out)
+      return null;
+    }
+    const dx = nx - cam.x, dz = nz - cam.z, n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.6));
+    for (let i = 0; i < n; i++) {
+      const x = cam.x + dx / n, z = cam.z + dz / n, hit = queryObstacleHit(x, z, CAR_R);
+      if (hit) return hit;
+      const floor = floorHeight(floorLists(), x, z);
+      if (floor !== null && floor - getStandHeight(cam.x, cam.z) > STEP_UP_M + 0.3) { cam.speed *= -0.2; return null; }    // the side of a ramp
+      cam.x = x; cam.z = z;
+    }
+    return null;
+  }
+  const CAR_R = 1.42;
+
+  function shoveCar(cam, dx, dz) {
+    // the car being driven is pushed by another: along a wall, not through it
+    const got = slideStep(cam, dx, dz, (x, z) => !isBlocked(x, z, CAR_R - 0.1), 0.5);
+    cam.x = got.x; cam.z = got.z;
+  }
+
   function stepWorld(dt, nowSec) {
     const cam = world.cam;
     // Combine Keyboard WASD + Mobile Analog Thumbstick seamlessly!
@@ -8691,10 +9035,8 @@
       const fwdX = Math.sin(cam.yaw), fwdZ = Math.cos(cam.yaw);
       const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + fwdX * cam.speed * dt));
       const nz = Math.max(-roamBound, Math.min((world.earthFlyActive || world.earthMode) ? roamBound : 350, cam.z + fwdZ * cam.speed * dt));
-      const obsHit = queryObstacleHit(nx, nz, 1.42);
-      if (!obsHit) {
-        cam.x = nx; cam.z = nz;
-      } else {
+      const obsHit = driveOn(cam, nx, nz);
+      if (obsHit) {
         const impMph = Math.round(Math.abs(cam.speed) * 2.23);
         const colObj = obsHit.collider;
         if (impMph >= 4) {
@@ -8733,11 +9075,10 @@
           });
         }
         if (colObj.destroyed && colObj.passWhenDestroyed) {
-          cam.x = nx; cam.z = nz;
-          cam.speed *= 0.58;
+          cam.speed *= 0.58;                                     // (it is down: the next step goes over it)
         } else {
-          cam.x += obsHit.nx * 0.36;
-          cam.z += obsHit.nz * 0.36;
+          const bx = cam.x + obsHit.nx * 0.36, bz = cam.z + obsHit.nz * 0.36;
+          if (obsHit.held || !isBlocked(bx, bz, CAR_R - 0.1)) { cam.x = bx; cam.z = bz; }
           cam.speed *= -0.34;
         }
       }
@@ -8754,7 +9095,7 @@
           const nxC = dxC / distC, nzC = dzC / distC;
           const relMph = Math.max(5, Math.round(Math.abs(cam.speed) * 2.23));
           const overlap = 2.68 - distC;
-          cam.x += nxC * overlap * 0.55; cam.z += nzC * overlap * 0.55;
+          shoveCar(cam, nxC * overlap * 0.55, nzC * overlap * 0.55);
           oc.knockVx = (oc.knockVx || 0) - nxC * Math.min(16, 3.5 + Math.abs(cam.speed) * 0.65);
           oc.knockVz = (oc.knockVz || 0) - nzC * Math.min(16, 3.5 + Math.abs(cam.speed) * 0.65);
           if (relMph >= 6) {
@@ -8791,7 +9132,7 @@
         if (distT < 2.75 && distT > 0.001) {
           const nxT = dxT / distT, nzT = dzT / distT;
           const relMph = Math.round((Math.abs(cam.speed) + (tc.speed || 8)) * 2.23);
-          cam.x += nxT * (2.8 - distT); cam.z += nzT * (2.8 - distT);
+          shoveCar(cam, nxT * (2.8 - distT), nzT * (2.8 - distT));
           tc.knockTimer = 1.6;
           tc.mesh.position.x -= nxT * 1.4; tc.mesh.position.z -= nzT * 1.4;
           tc.health = Math.max(0, Number(tc.health ?? 100) - Math.round(relMph * 0.45));
@@ -8849,8 +9190,9 @@
     } else if (world.playerKnockTimer > 0) {
       // On-foot player / piloted agent knocked down by moving street traffic!
       world.playerKnockTimer = Math.max(0, world.playerKnockTimer - dt);
-      cam.x = Math.max(-roamBound, Math.min(roamBound, cam.x + world.playerKnockVx * dt));
-      cam.z = Math.max(-roamBound, Math.min(roamBound, cam.z + world.playerKnockVz * dt));
+      const thrown = slideStep(cam, world.playerKnockVx * dt, world.playerKnockVz * dt, (x, z, fx, fz) => mayStep(x, z, fx, fz, 0.45, 0, null));
+      cam.x = Math.max(-roamBound, Math.min(roamBound, thrown.x));
+      cam.z = Math.max(-roamBound, Math.min(roamBound, thrown.z));
       const drag = Math.pow(0.06, dt);
       world.playerKnockVx *= drag; world.playerKnockVz *= drag;
       const kdGy = getStandHeight(cam.x, cam.z);
@@ -8870,8 +9212,14 @@
       }, dt);
       const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + w.vx * dt));
       const nz = Math.max(-roamBound, Math.min((world.earthFlyActive || world.earthMode) ? roamBound : 360, cam.z + w.vz * dt));
-      if (!isBlocked(nx, cam.z, 0.45)) cam.x = nx; else w.vx = 0;
-      if (!isBlocked(cam.x, nz, 0.45)) cam.z = nz; else w.vz = 0;
+      if (isBlocked(cam.x, cam.z, 0.3)) stepClearOfWalls();        // (a wall came up where they stood)
+      else {
+        const about = carsBy(cam.x, cam.z, 6), high = w.y || 0;
+        const got = slideStep(cam, nx - cam.x, nz - cam.z, (x, z, fx, fz) => mayStep(x, z, fx, fz, 0.45, high, about));
+        cam.x = got.x; cam.z = got.z;
+        if (got.hitX) w.vx = 0;
+        if (got.hitZ) w.vz = 0;
+      }
       w.speed = Math.hypot(w.vx, w.vz);
       world.speedMph = Math.round(w.speed * 2.237);
       const fig = figureOf(world.controlWho);
@@ -9116,11 +9464,12 @@
       }).catch(() => {});
     }
 
+    world.plansLeft = PLANS_A_STEP;
     world.agents.forEach((a) => {
       if ((a.knockdownTimer || 0) > 0) {
         a.knockdownTimer = Math.max(0, a.knockdownTimer - dt);
-        const kx = a.x + (a.knockVx || 0) * dt, kz = a.z + (a.knockVz || 0) * dt;
-        if (!isBlocked(kx, kz, 0.55)) { a.x = kx; a.z = kz; }
+        const got = slideStep(a, (a.knockVx || 0) * dt, (a.knockVz || 0) * dt, (x, z, fx, fz) => mayStep(x, z, fx, fz, WALKER_R, 0, null));
+        a.x = got.x; a.z = got.z;
         const drag = Math.pow(0.05, dt);
         a.knockVx = (a.knockVx || 0) * drag;
         a.knockVz = (a.knockVz || 0) * drag;
@@ -9134,14 +9483,11 @@
       let gx = a.tx, gz = a.tz;
       if (a.route && a.route.length) {
         gx = a.route[0][0]; gz = a.route[0][1];
-        if (Math.hypot(gx - a.x, gz - a.z) < 2.4) a.route.shift();
+        const by = aimOf(a, gx, gz);
+        if (Math.hypot(by.x - a.x, by.z - a.z) < 2.4) a.route.shift();
       }
-      const dx = gx - a.x, dz = gz - a.z, dist = Math.hypot(dx, dz);
-      if (dist > 0.45) {
-        const sp = a.busy ? 32.0 : (a.in_car ? 24.0 : 6.2);
-        a.x += (dx / dist) * Math.min(dist, sp * dt);
-        a.z += (dz / dist) * Math.min(dist, sp * dt);
-        a.yaw = Math.atan2(dx, dz); a.walking = true;
+      if (goTowards(a, gx, gz, (a.busy ? 32.0 : (a.in_car ? 24.0 : 6.2)) * dt, a.in_car && !a.busy)) {
+        a.walking = true;
         // Autonomous driving agent can knock down other walking agents in its path
         if (a.in_car && !a.busy) {
           world.agents.forEach((other) => {
@@ -9155,8 +9501,8 @@
     (world.visitors || []).forEach((v) => {
       if ((v.knockdownTimer || 0) > 0) {
         v.knockdownTimer = Math.max(0, v.knockdownTimer - dt);
-        const kx = (v.x || 0) + (v.knockVx || 0) * dt, kz = (v.z || 140) + (v.knockVz || 0) * dt;
-        if (!isBlocked(kx, kz, 0.55)) { v.x = kx; v.z = kz; }
+        const got = slideStep({ x: v.x || 0, z: v.z || 140 }, (v.knockVx || 0) * dt, (v.knockVz || 0) * dt, (x, z, fx, fz) => mayStep(x, z, fx, fz, WALKER_R, 0, null));
+        v.x = got.x; v.z = got.z;
         const drag = Math.pow(0.05, dt);
         v.knockVx = (v.knockVx || 0) * drag;
         v.knockVz = (v.knockVz || 0) * drag;
@@ -9166,18 +9512,8 @@
     });
     // Smoothly step all 12 Specialist 3D World Builder Corps agents toward active build parcels!
     (world.builderSquad || []).forEach((b) => {
-      const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
-      const gx = Number(b.tx ?? bx), gz = Number(b.tz ?? bz);
-      const dx = gx - bx, dz = gz - bz, dist = Math.hypot(dx, dz);
-      if (dist > 0.45) {
-        const sp = b.in_car ? 20.0 : 6.8;
-        b.x = bx + (dx / dist) * Math.min(dist, sp * dt);
-        b.z = bz + (dz / dist) * Math.min(dist, sp * dt);
-        b.yaw = Math.atan2(dx, dz);
-        b.walking = true;
-      } else {
-        b.walking = false;
-      }
+      b.x = Number(b.x) || 0; b.z = Number(b.z) || 0;
+      b.walking = goTowards(b, Number(b.tx ?? b.x), Number(b.tz ?? b.z), (b.in_car ? 20.0 : 6.8) * dt, b.in_car);
     });
 
     world.pollTimer += dt;
@@ -9536,7 +9872,7 @@
       if (world.gridShown && !world.insideBuilding) {
         // (read from high up too, so these tags carry further than the others)
         squaresNear(world.cam.x, world.cam.z, 320).slice(0, 24).forEach((q) => {
-          const pt = proj2d(q.at[0], getTerrainHeight(q.at[0], q.at[1]) + 5, q.at[1]);
+          const pt = proj2d(q.at[0], getGroundHeight(q.at[0], q.at[1]) + 5, q.at[1]);
           if (!pt || pt.d > 480 || world.wardrobe) return;
           const txt = pt.d < 45 ? squareText(q) : q.square.split(' ').slice(-2).join(' ');
           ctx.font = `700 ${Math.round((pt.d < 160 ? 9 : 7.5) * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';

@@ -120,7 +120,7 @@ class EyeAndGroundTests(unittest.TestCase):
         self.assertIn("const skirtY = backdropLevel(tpSkirt.min_y_m, world.demChunks);", src)
         self.assertIn("eyeReach([focusX, targetY, focusZ]", src)
         self.assertIn("top: bGroundY + roofEnd,", src)
-        self.assertIn("const laid = drapeOn(tris,", src)
+        self.assertIn("const laid = drapeOn(tris, net.size / net.subs,", src)
 
 
 if __name__ == "__main__":

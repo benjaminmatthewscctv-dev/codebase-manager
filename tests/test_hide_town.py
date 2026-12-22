@@ -102,15 +102,15 @@ const world = { scene: {}, cam: { x: 0, z: 0 }, buildings: [{ id: 'lab', x: 5, z
   viceBackdropGroup: group(), dynamicGroup: group(), propsGroup: group(), blueprintGroup: group(),
   loadedChunks: { B: held(chunkB), A: held(chunkA) }, streamedRealHomes: [{ id: 'mine', x: 60, z: 60, w: 10, d: 10 }],
   dynamicColliders: [{ shape: 'aabb', minX: -2, maxX: 12, minZ: -1, maxZ: 11, cx: 5, cz: 5 }], viceColliders: [], colliders: [], earthColliders: [] };
-const api = new Function('world', 'VENUES', 'writeStored', 'rebuildDynamicSceneObjects', 'removeLoadedEarthChunk', 'buildExtrudedEarthChunk', 'setTimeout', 'ringHit', `
-  ${cut('  function queryObstacleHit(x, z, r) {', '\n  function isBlocked')}
+const api = new Function('world', 'VENUES', 'writeStored', 'rebuildDynamicSceneObjects', 'removeLoadedEarthChunk', 'buildExtrudedEarthChunk', 'setTimeout', 'ringHit', 'solidsNear', `
+  ${cut('  function queryObstacleHit(x, z, r, but) {', '\n  function isBlocked')}
   ${cut('  function isBlocked', '\n  }\n')}\n  }
   ${cut("  // ---- The agents' town, shown or hidden.", '  function buildExtrudedEarthChunk(chunk) {')}
   ${cut('  function interiorSpaceDrawn(sid) {', '\n  }\n')}\n  }
   ${cut('  function detectInsideBuilding(px, pz) {', '\n  }\n')}\n  }
   return { queryObstacleHit, buildingsToDraw, setTownHidden, clearSpotNear, interiorSpaceDrawn, detectInsideBuilding, townButtonText, showTownGroups, chunkHasTown };`)(
   world, VENUES, (k, v) => { stored[k] = v; }, () => log.push('town'), (k) => { log.push('-' + k); delete world.loadedChunks[k]; },
-  (c) => { log.push('+' + c.chunk_key + ':' + api.buildingsToDraw(c).map((b) => b.id).join(',')); world.loadedChunks[c.chunk_key] = held(c); }, (fn) => fn(), () => null);
+  (c) => { log.push('+' + c.chunk_key + ':' + api.buildingsToDraw(c).map((b) => b.id).join(',')); world.loadedChunks[c.chunk_key] = held(c); }, (fn) => fn(), () => null, require(require('path').join(require('path').dirname(process.argv[2]), 'world-ground.js')) && globalThis.CBMRules.solidsNear);
 const state = () => ({
   groups: ['viceBackdropGroup', 'dynamicGroup', 'propsGroup', 'blueprintGroup'].map((g) => world[g].visible), button: api.townButtonText(),
   hit: !!api.queryObstacleHit(5, 5, 0.5), inside: (api.detectInsideBuilding(5, 5) || {}).id || null, room: !!api.interiorSpaceDrawn('lab'),

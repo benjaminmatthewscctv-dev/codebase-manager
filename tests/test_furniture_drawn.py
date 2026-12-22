@@ -25,7 +25,7 @@ const THREE = require(threePath);
 const src = fs.readFileSync(worldPath, 'utf8');
 const a = src.indexOf('  function buildDetailedInteriorMesh(it) {');
 const b = src.indexOf('\n  }\n', a) + 5;
-const build = new Function('THREE', 'getTerrainHeight', 'getSoftBoxGeo', 'world',
+const build = new Function('THREE', 'getStandHeight', 'getSoftBoxGeo', 'world',
   src.slice(a, b) + '; return buildDetailedInteriorMesh;')(THREE, () => 0, (w, h, d) => new THREE.BoxGeometry(w, h, d), {});
 const cat = JSON.parse(fs.readFileSync(catPath, 'utf8'));
 const out = {}, r = (v) => Math.round(v * 100) / 100;

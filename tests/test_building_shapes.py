@@ -64,12 +64,12 @@ Object.entries(cases).forEach(([key, c]) => {
   }
   const top = Math.max(...all.map((g) => { g.computeBoundingBox(); return g.boundingBox.max.y; }));
   out[key] = {
-    walls: beyond(s.walls, ring), roof: Math.max(...all.map((g) => beyond(g, ring))), lot: beyond(s.lot, ring), plinth: beyond(s.plinth, ring),
+    walls: beyond(s.walls, ring), roof: Math.max(...all.map((g) => beyond(g, ring))), lot: beyond({ attributes: { position: { count: s.lot.length, getX: (i) => s.lot[i][0], getZ: (i) => s.lot[i][1] } } }, ring), plinth: beyond(s.plinth, ring),
     covered: all.reduce((m, g) => Math.max(m, flatArea(g, 1)), 0), area: Math.abs(api.ringArea(ring)) - (b.holes || []).reduce((m, h) => m + Math.abs(api.ringArea(h)), 0),
     flat: s.flat, top, wrongWay, tone: s.tone, parts: s.roof.map((r) => r[1]),
     cells: [...new Set([...Array(uv.count).keys()].map((i) => uv.getX(i) * (b.is_house ? 4 : 8)).concat([...Array(uv.count).keys()].map((i) => uv.getY(i) * (b.is_house ? 4 : 8))))].every((v) => Math.abs(v - Math.round(v)) < 1e-4),
     front: s.front, door: api.boxPoint(s.front, 0, s.front.d / 2), hits: (c.hits || []).map(([x, z, r]) => api.ringHit(x, z, r, s.rings)),
-    nan: [s.walls, s.lot, s.plinth, ...all].some((g) => [...g.attributes.position.array].some((v) => !Number.isFinite(v))),
+    nan: [s.walls, s.plinth, ...all].some((g) => [...g.attributes.position.array].some((v) => !Number.isFinite(v))),
   };
 });
 out.tones = api.WALL_TONES;

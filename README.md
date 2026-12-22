@@ -797,12 +797,17 @@ Where roads meet is worked out before they are drawn (`roadJunctions` in `web/wo
   where the town is, so the roads of two towns are never drawn on one another.
 
 **A town that keeps going.** The streets run by the clock, not by how long the 3D view has been open. The rules
-are plain numbers and lists in four files of their own, loaded before the viewer (`web/world.js`) and run by the
+are plain numbers and lists in files of their own, loaded before the viewer (`web/world.js`) and run by the
 tests in Node: `web/world-roads.js` (lanes, junctions, the edge of the town, signals, bus stops),
 `web/world-traffic.js` (cars), `web/world-people.js` (people on foot) and `web/world-town.js` (the hour, the
 weather, sound, and sharing the town between screens). `tests/test_live_city.py`, `tests/test_viewer_traffic.py`
 and `tests/test_town_traffic.py` hold them:
 
+- What is stood on and what is solid is in `web/world-ground.js` (`tests/test_ground_and_walls.py`). Feet are on the
+  ground as it is drawn, or on a floor or ramp. A walk-in building has a level floor above the highest ground under it
+  and, on a slope, a ramp to its door. Walls, furniture, planters and parked cars stop everybody; agents and builders
+  look for a way by the doors and round the furniture, one of them in each step of the world. Somebody with no way
+  out (another building stands before the door) is put where they were going once nobody is looking.
 - Opening the view is not a starting line. Cars and people on foot are first seen already on their way, each
   somewhere it could have got to by then, and no two openings find them in the same places.
 - Time nobody was looking (another tab, the screen off) is made up when the view comes back, up to 90 seconds'
@@ -1188,7 +1193,7 @@ started); revoking the device in Dispatcher → Settings ends it.
 - `cbm/studio.py`: studio proxy. `cbm/server.py`: web server; feature modules plug in (see its docstring).
 - `web/`: `app.js` (shell and map), `glob.js` (the globs), one script and stylesheet per tab, and `talk.js`
   (microphone capture and speech playback for the dispatcher). The 3D world is `world.js` (the viewer) with its rules in
-  `world-roads.js`, `world-traffic.js`, `world-people.js` and `world-town.js`, loaded before it.
+  `world-roads.js`, `world-traffic.js`, `world-people.js`, `world-town.js` and `world-ground.js`, loaded before it.
 - `config.json`: roots, containers (folders whose children are projects), ignored projects, remote access.
 - `data/`: generated index, notes, dispatcher tasks, audit log, `talk/` (voice recordings, what was
   learned, bundles) and `persona/` (the character, what it knows about you, the conversation log, packs).
