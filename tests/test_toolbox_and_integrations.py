@@ -1,4 +1,5 @@
 """Toolbox Agent, Permission Broker, Working Memory, and Integrations/MCP tests."""
+import json
 import shutil
 import sys
 import tempfile
@@ -6,11 +7,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
-from cbm import config, integrations, toolbox  # noqa: E402
+from cbm import config, dpapi, integrations, toolbox  # noqa: E402
 from cbm.workroom import Refused  # noqa: E402
 
 _real_data = config.DATA
@@ -115,6 +117,39 @@ class IntegrationsHubTests(unittest.TestCase):
         msg, refused = self.h.http_request({}, "t-1", "local", "GET", "http://127.0.0.1:8765/api/state", why="probe")
         self.assertTrue(refused)
         self.assertIn("SSRF", msg)
+
+    def _file(self):
+        return config.DATA / "integrations" / "secrets.json"
+
+    @unittest.skipUnless(dpapi.available(), "Windows' data protection is not here")
+    def test_a_saved_key_is_encrypted_in_its_file_and_read_back_after_a_restart(self):
+        self.h.set_secret({"key": "github_token", "value": "ghp_supersecret123"}, PC)
+        text = self._file().read_text(encoding="utf-8")
+        self.assertNotIn("ghp_supersecret123", text)
+        self.assertNotIn("github_token", text)
+        again = integrations._Hub()
+        self.assertTrue(again.view(PC)["github_token_set"])
+        self.assertEqual(again.secrets["github_token"], "ghp_supersecret123")
+
+    @unittest.skipUnless(dpapi.available(), "Windows' data protection is not here")
+    def test_a_file_from_before_is_encrypted_when_it_is_read(self):
+        self._file().parent.mkdir(parents=True, exist_ok=True)
+        self._file().write_text('{"github_token": "ghp_supersecret123"}', encoding="utf-8")
+        self.assertTrue(self.h.view(PC)["github_token_set"])
+        self.assertNotIn("ghp_supersecret123", self._file().read_text(encoding="utf-8"))
+        self.assertTrue(integrations._Hub().view(PC)["github_token_set"])
+
+    def test_a_file_that_cannot_be_opened_is_no_key_and_no_crash(self):
+        self._file().parent.mkdir(parents=True, exist_ok=True)
+        for sealed in ("bm90IHNlYWxlZA==", "%%%", None):
+            self._file().write_text(json.dumps({"v": 1, "sealed": sealed}), encoding="utf-8")
+            self.assertFalse(integrations._Hub().view(PC)["github_token_set"])
+
+    def test_without_windows_a_key_is_never_written_down(self):
+        with mock.patch.object(dpapi, "available", return_value=False):
+            self.h.set_secret({"key": "github_token", "value": "ghp_supersecret123"}, PC)
+            self.assertTrue(self.h.view(PC)["github_token_set"])
+            self.assertFalse(self._file().exists())
 
     def test_mcp_stdio_discovery_against_own_codemap_server(self):
         self.h.toggle({"mcp_client": True}, PC)
