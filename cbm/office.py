@@ -1361,6 +1361,30 @@ def _lounge_path():
     return config.DATA / "office_lounge.json"
 
 
+def _load_what_grew(saved, world):
+    """What the town has become by being lived in: how the agents get on and why, how far the builders have come, and
+    the sky, the hour and the region it was left with. All of it began again at every start (until December 2026).
+    What can be worked out again (who can build now) or is a fixed setting (how many may) is left out on purpose."""
+    table = saved.get("relationships")
+    if isinstance(table, dict):
+        world["relationships"] = {
+            str(a): {str(b): int(max(0, min(100, v))) for b, v in row.items() if isinstance(v, (int, float)) and v == v}
+            for a, row in table.items() if isinstance(row, dict)
+        }
+    if isinstance(saved.get("relationship_meta"), dict):        # when they last met, and what a day has already moved
+        world["relationship_meta"] = {str(k): v for k, v in saved["relationship_meta"].items() if isinstance(v, dict)}
+    for kept, cap in (("relationship_log", relationships.LOG_KEEP), ("builder_squad", 64)):
+        if isinstance(saved.get(kept), list):
+            world[kept] = [x for x in saved[kept] if isinstance(x, dict)][-cap:]
+    for kept in ("world_build_stats", "active_biome"):
+        if isinstance(saved.get(kept), dict) and saved[kept]:
+            world[kept] = saved[kept]
+    if saved.get("weather") in world_sim.WEATHER_MODES:
+        world["weather"] = saved["weather"]
+    if isinstance(saved.get("city_hour"), (int, float)) and 0 <= saved["city_hour"] < 24:
+        world["city_hour"] = saved["city_hour"]
+
+
 def _load_lounge():
     global _lounge_loaded
     with _lock:
@@ -1418,7 +1442,7 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
-                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40),
+                        for lk, cap in (("city_props", world_sim.CITY_PROPS_MAX), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40),
                                         ("placed_vehicles", world_sim.PLACED_VEHICLES_MAX)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)]
@@ -1453,6 +1477,7 @@ def _load_lounge():
                                 base_w[mark] = raw["world"][mark]
                         if isinstance(raw["world"].get("agent_item_packs"), list):     # items built in Colab
                             base_w["agent_item_packs"] = [it for it in raw["world"]["agent_item_packs"] if isinstance(it, dict)][-120:]
+                        _load_what_grew(raw["world"], base_w)
                         if raw["world"].get("shader_preset"):
                             base_w["shader_preset"] = str(raw["world"]["shader_preset"])
                         if isinstance(raw["world"].get("graphics"), dict):

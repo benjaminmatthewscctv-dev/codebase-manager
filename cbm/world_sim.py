@@ -2069,6 +2069,9 @@ def register_visitor(world, payload):
 
 
 
+CITY_PROPS_MAX = 220        # how many the town keeps while it runs, and so how many it is given back at a start
+
+
 def keep_newest_props(props, cap):
     """Drops the oldest props beyond `cap`, in place. An item that came from an item pack (it carries its own
     parts) is never dropped for its age: agents build several props a minute, and it would be gone within the hour."""
@@ -2142,7 +2145,7 @@ def spawn_city_prop(
         if not found and settle == "street":
             return None
     props.append(rec)
-    keep_newest_props(props, 220)
+    keep_newest_props(props, CITY_PROPS_MAX)
     world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100
     return rec
 
