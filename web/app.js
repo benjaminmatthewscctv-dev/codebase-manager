@@ -1331,10 +1331,13 @@ function projSig() {
   return p ? [p.generated, p.fresh, p.stale, p.unmapped].join('|') : '';
 }
 
+let polling = false;
 async function poll() {
+  if (polling) return;                    // the PC is slow to answer: asked again when it has, not on top of it
+  polling = true;
   try {
     S.ws = await api('/api/state');
-  } catch (e) { return; }
+  } catch (e) { return; } finally { polling = false; }
   const sig = projSig();
   if (S.P && sig && S.sig && sig !== S.sig) {
     S.sig = sig;
@@ -1377,10 +1380,20 @@ function hasNativeOffline() {
   return nativeOffline === true;
 }
 
+let tabsSig = null, closeMore = null;
+document.addEventListener('click', () => { if (closeMore) closeMore(); });
 function renderTabs() {
   if (nativeApp === null) detectNative();
   const box = $('#tabs');
   if (!box) return;
+  // Called at every look at the PC: the tabs are only made again when something on them has changed.
+  const sig = JSON.stringify([S.route.m || '', !!S.ws, hasNativeOffline(), Object.keys(Modes).map((id) => {
+    let n = 0;
+    try { n = Modes[id].badge ? Modes[id].badge(S.ws) : 0; } catch (e) { n = 0; }
+    return [id, Modes[id].label, n];
+  })]);
+  if (sig === tabsSig && box.firstChild) return;
+  tabsSig = sig;
   const ids = Object.keys(Modes).sort((a, b) => (MODE_ORDER.indexOf(a) + 99) % 99 - (MODE_ORDER.indexOf(b) + 99) % 99);
   if (!ids.length) { box.replaceChildren(); return; }
   const tab = (id, label, on, badge) => h('button', { class: 'tab' + (on ? ' on' : ''), onclick: () => (id ? CBM.setMode(id) : go({ w: S.ws ? '1' : '' })) },
@@ -1407,7 +1420,7 @@ function renderTabs() {
     moreMenu.hidden = !moreMenu.hidden;
   } }, '⋯ More');
   const moreWrap = h('div', { class: 'nav-more' }, moreBtn, moreMenu);
-  document.addEventListener('click', () => { moreMenu.hidden = true; }, { once: true });
+  closeMore = () => { moreMenu.hidden = true; };
 
   box.replaceChildren(...primary, moreWrap);
 }
@@ -1417,7 +1430,8 @@ function afterPoll() {
     if (Modes[id].always) { try { Modes[id].always(S.ws); } catch (e) { console.error(e); } }
   }
   const cur = S.route.m ? Modes[S.route.m] : null;
-  if (cur && cur.poll) { try { cur.poll(S.ws); } catch (e) { console.error(e); } }
+  // (a drawing nobody is looking at is not fetched and drawn again: see `restWhenHidden` where a mode is registered)
+  if (cur && cur.poll && !(cur.restWhenHidden && document.hidden)) { try { cur.poll(S.ws); } catch (e) { console.error(e); } }
   if (S.live && $('#main svg')) { S.live.ctl.setActive(S.live.compute()); if (S.live.alerts) S.live.ctl.setAlert(S.live.alerts()); }
   renderTabs();
 }
@@ -1482,4 +1496,5 @@ window.addEventListener('resize', () => {
 });
 wireSearch();
 if (window.CBMGlob) window.CBMGlob.onColor(() => { if (!S.route.m) render(); });
-(async () => { await poll(); await loadModules(); if (!location.hash && Modes.office) location.hash = '#m=office'; await onRoute(); S.sig = projSig(); afterPoll(); setInterval(poll, 3000); })();
+(async () => { await poll(); await loadModules(); if (!location.hash && Modes.office) location.hash = '#m=office'; await onRoute(); S.sig = projSig(); afterPoll(); setInterval(poll, 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); }); })();

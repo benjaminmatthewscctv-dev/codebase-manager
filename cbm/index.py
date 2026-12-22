@@ -48,8 +48,9 @@ def _write_json(path, obj):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.tmp")
+    text = json.dumps(obj, separators=(",", ":"))   # (in one go: `json.dump` writes it piece by piece, ten times slower)
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, separators=(",", ":"))
+        f.write(text)
     for attempt in range(20):  # on Windows a reader can briefly hold the target open
         try:
             os.replace(tmp, path)
@@ -510,14 +511,15 @@ def _connect(files):
     for r, owners in routes.items():
         real = {o for o in owners if not is_test(files[o]["p"])}
         routes[r] = real or owners
-    http = set()
+    http, answers = set(), {}
     for i, f in enumerate(files):
         for c in f["ht"]["c"]:
-            for r, owners in routes.items():
-                if _path_match(c, r):
-                    for o in owners:
-                        if o != i:
-                            http.add((i, o, r))
+            if c not in answers:                    # many files call the same address: it is looked up once
+                answers[c] = [r for r in routes if _path_match(c, r)]
+            for r in answers[c]:
+                for o in routes[r]:
+                    if o != i:
+                        http.add((i, o, r))
 
     return {"imports": sorted((i, j) for i, d in enumerate(deps) for j in d),
             "calls": sorted(calls), "http": sorted(http)}
@@ -626,6 +628,47 @@ def section_status(proj, cards):
 _BUILD_LOCK = threading.Lock()
 
 
+# What the last pass of this process found of each project: {name: (what its files looked like, the index file's own
+# time, its stats, when it was indexed)}. The manager looks for changed files every minute. Reading, linking and
+# writing all the projects again took seconds of work and tens of megabytes of writing a minute with nothing changed.
+_SEEN = {}
+_COUNTS = {}                # {name: (index file's time, notes file's time, fresh/stale/unmapped)}
+
+
+def _mtime(path):
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _look(root, cfg):
+    """What the source files of a project look like from outside: names, sizes, times. The same again: no change."""
+    h = hashlib.sha1(json.dumps([str(root), sorted(cfg.get("ignore_dirs") or ())]).encode())
+    rows = []
+    for rel, entry in _scan(str(root), set(cfg.get("ignore_dirs") or ())):
+        st = entry.stat()
+        rows.append(f"{rel}|{st.st_size}|{st.st_mtime_ns}")
+    for row in sorted(rows):
+        h.update(row.encode("utf-8", "surrogatepass"))
+    return h.hexdigest()
+
+
+def _counts(name, proj=None):
+    """How many of a project's sections have fresh, stale or no notes; worked out again only when the index or the
+    notes have been written since."""
+    key = (_mtime(config.INDEX_DIR / f"{name}.json"), _mtime(config.CARDS_DIR / f"{name}.json"))
+    hit = _COUNTS.get(name)
+    if hit and hit[0] == key and key[0] is not None:
+        return hit[1]
+    proj = proj or load_project(name)
+    counts = {"fresh": 0, "stale": 0, "unmapped": 0}
+    for s in section_status(proj, load_cards(name)).values():
+        counts[s["state"]] += 1
+    _COUNTS[name] = (key, counts)
+    return counts
+
+
 def build_all(cfg, only=None, force=False):
     """Index every project (or just `only`). -> (workspace summary, change log)"""
     with _BUILD_LOCK, file_lock("index"):
@@ -644,15 +687,18 @@ def _build_all(cfg, only, force):
             else:
                 changed = None
         else:
+            look, was = _look(paths[name], cfg), _SEEN.get(name)
+            if not force and was and was[0] == look and was[1] is not None and was[1] == _mtime(config.INDEX_DIR / f"{name}.json"):
+                summary.append({"name": name, **was[2], "generated": was[3], **_counts(name)})
+                continue
             proj, changed = build_project(name, paths[name], cfg, force)
+            _SEEN[name] = (look, _mtime(config.INDEX_DIR / f"{name}.json"), proj["stats"], proj["generated"])
         if changed and any(changed.values()):
             log.append({"t": time.time(), "project": name, **changed})
-        status = section_status(proj, load_cards(name))
-        counts = defaultdict(int)
-        for s in status.values():
-            counts[s["state"]] += 1
-        summary.append({"name": name, **proj["stats"], "generated": proj["generated"],
-                        "fresh": counts["fresh"], "stale": counts["stale"], "unmapped": counts["unmapped"]})
+        summary.append({"name": name, **proj["stats"], "generated": proj["generated"], **_counts(name, proj)})
+    for gone in set(_SEEN) - set(names):
+        _SEEN.pop(gone, None)
+        _COUNTS.pop(gone, None)
     for stale in set(p.stem for p in config.INDEX_DIR.glob("*.json")) - set(names):
         (config.INDEX_DIR / f"{stale}.json").unlink(missing_ok=True)
     ws = {"root": cfg["root"], "generated": time.time(), "projects": summary}

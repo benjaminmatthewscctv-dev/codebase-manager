@@ -307,12 +307,22 @@ def sync_world_state_to_d_drive(world_dict, canonical_venues=None, force=False):
     }
 
 
+DIRS_SEEN_S = 20.0
+_dirs_seen = ((), 0.0)          # the folders made sure of last, and until when that holds
+
+
 def ensure_vault_dirs():
     """Ensure `D:\\TerraTwinMegaWorld` directories exist and migrate any legacy `data/dispatch/earth_cache` files."""
-    global _initialized, _last_backup_at, _last_backup_file
+    global _initialized, _last_backup_at, _last_backup_file, _dirs_seen
+    dirs = (WORLD_DB_DIR, CHUNKS_VAULT_DIR, TILES_VAULT_DIR, MESHES_VAULT_DIR, HOMES_FILE.parent, LOBBY_FILE.parent, BACKUPS_DIR)
+    # One step of the town asks for this over a thousand times, each time seven looks at the disk: made sure of
+    # once every so often instead.
+    if _initialized and _dirs_seen[0] == dirs and time.monotonic() < _dirs_seen[1]:
+        return
     with _lock:
-        for d in (WORLD_DB_DIR, CHUNKS_VAULT_DIR, TILES_VAULT_DIR, MESHES_VAULT_DIR, HOMES_FILE.parent, LOBBY_FILE.parent, BACKUPS_DIR):
+        for d in dirs:
             d.mkdir(parents=True, exist_ok=True)
+        _dirs_seen = (dirs, time.monotonic() + DIRS_SEEN_S)
         if _initialized:
             return
         _initialized = True
@@ -654,6 +664,16 @@ def _tower_posts(rows, least_m):
     return towers, mid
 
 
+def _window_ends(rows, reach):
+    """-> (the lowest, the highest) of the posts within `reach` of each post, each way"""
+    out = []
+    for pick in (min, max):
+        across = [[pick(r[max(0, x - reach):x + reach + 1]) for x in range(len(r))] for r in ([float(v) for v in q] for q in rows)]
+        down = [[pick(c[max(0, z - reach):z + reach + 1]) for z in range(len(c))] for c in zip(*across)]
+        out.append([list(r) for r in zip(*down)])
+    return out[0], out[1]
+
+
 def despike_heights(rows, reach=3, least_m=3.0):
     """A grid of ground heights with its spikes taken out. The elevation tiles a pack is built from have towers
     left in them in a city centre: posts standing 50 or 200 m over flat streets, with a dip round the foot, and
@@ -683,8 +703,11 @@ def despike_heights(rows, reach=3, least_m=3.0):
         rows, touched = out, set(towers)
     for _ in range(4):                 # what is left of a tower's flanks shows only once its top is out of the way
         out, again = [list(r) for r in rows], False
+        lows, highs = _window_ends(rows, reach)
         for z in range(n):
             for x in range(m):
+                if highs[z][x] - lows[z][x] <= least_m:
+                    continue           # nothing round here is `least_m` from anything else: no spike
                 around = sorted(float(rows[j][i]) for j in range(max(0, z - reach), min(n, z + reach + 1))
                                 for i in range(max(0, x - reach), min(m, x + reach + 1)))
                 mid = around[len(around) // 2]

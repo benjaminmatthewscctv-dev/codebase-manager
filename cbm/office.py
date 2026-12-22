@@ -1448,7 +1448,7 @@ def _load_lounge():
                             base_w.setdefault("common_goal", {}).update(raw["world"]["common_goal"])
                         # The marks of the one-time world changes, without which they run again at every start
                         # (the zoning one puts the props and the cars back to the starting set).
-                        for mark in ("zoning_version", "mission_schema_version"):
+                        for mark in ("zoning_version", "mission_schema_version", "upgrades_of_gone"):
                             if isinstance(raw["world"].get(mark), int):
                                 base_w[mark] = raw["world"][mark]
                         if isinstance(raw["world"].get("agent_item_packs"), list):     # items built in Colab
@@ -1502,8 +1502,29 @@ def _load_lounge():
             pass
 
 
+# One writer of the file at a time. Whoever holds `_saving` never asks for `_lock`: many callers save while they hold
+# `_lock`, and the two would wait for each other for ever.
+_saving = threading.Lock()
+_saved = {"path": None, "text": None, "n": 0}   # what was written last, and which save that was
+_save_n = 0
+
+
+def _keep_gone_upgrades(gone):
+    """The improvement records taken out of the town's file go to one of their own beside it: nothing is lost."""
+    if not gone:
+        return
+    try:
+        with open(_lounge_path().with_name("office_upgrades_of_gone.jsonl"), "a", encoding="utf-8") as f:
+            f.writelines(json.dumps(rec) + "\n" for rec in gone)
+    except OSError:
+        pass
+
+
 def _save_lounge():
+    global _save_n
     with _lock:
+        if isinstance(_lounge.get("world"), dict):
+            _keep_gone_upgrades(world_sim.drop_upgrades_of_gone(_lounge["world"]))
         data = {
             "enabled": _lounge["enabled"],
             "free_will": bool(_lounge.get("free_will", True)),
@@ -1523,12 +1544,22 @@ def _save_lounge():
             "layout": _lounge["layout"],
             "pets": _lounge["pets"],
         }
+        # (written out while nothing can change it, and in one line: the indents were a third of the file)
+        text = json.dumps(data, separators=(",", ":"))
+        _save_n += 1
+        n = _save_n
     p = _lounge_path()
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        with _saving:
+            if _saved["path"] == p and n < _saved["n"]:
+                return                                          # a later save got here first
+            if _saved["path"] == p and _saved["text"] == text and p.is_file():
+                return                                          # nothing has changed since it was last written
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, p)
+            _saved.update(path=p, text=text, n=n)
         if p == (config.DATA / "office_lounge.json"):
             try:
                 from . import megaworld_storage
@@ -3684,7 +3715,7 @@ def snapshot(app, ctx):
             _dispatcher_visit["active"] = False
         w_cur = _lounge.setdefault("world", _default_world())
         world_sim.ensure_sim_state(w_cur, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
-        w_snap = json.loads(json.dumps(w_cur))
+        w_snap = json.loads(json.dumps({**w_cur, "building_upgrades": world_sim.upgrades_for_view(w_cur)}))
         # Enforce automatic return to Office HQ whenever an agent has an active Dispatch job!
         for idx, s in enumerate(slots):
             nm = s.get("name")

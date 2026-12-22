@@ -48,7 +48,10 @@
     { id: 'home_vega', zone: 'residential', address: '425 Shenandoah Way', label: "🏡 Vega's Residence", short: '🏡 Vega Home', x: -348, z: 64, w: 13, h: 5.2, d: 11, door: 'north', col: '#d97757', wall: '#d8d2cb', style: 'home', owner: 'Vega' },
   ];
 
+  const canvasTexCache = {};
   function makeCanvasTex(kind, rx, ry) {
+    const key = `${kind}_${rx || 1}_${ry || 1}`;          // (each building used to paint a floor picture of its own)
+    if (canvasTexCache[key]) return canvasTexCache[key];
     const cv = document.createElement('canvas');
     cv.width = 256; cv.height = 256;
     const ctx = cv.getContext('2d');
@@ -105,7 +108,8 @@
     }
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(rx || 1, ry || 1); tex.anisotropy = 4;
+    tex.repeat.set(rx || 1, ry || 1); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
+    canvasTexCache[key] = tex;
     return tex;
   }
 
@@ -284,8 +288,53 @@
     ctx.globalAlpha = 1.0;
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(rx || 420, ry || 420); tex.anisotropy = 4;
+    tex.repeat.set(rx || 420, ry || 420); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
     biomeGroundTexCache[key] = tex;
+    return tex;
+  }
+
+  let groundGrainPic = null;
+  function groundGrain() {
+    // The light and dark of open ground, without its colour: 0.5 on the whole (as light is reckoned). The colours,
+    // which change from the shore to the hilltops, are laid on it as they are. One picture does for every region;
+    // it meets itself at its edges. (Worked out by hand: the soft patches a canvas paints are dithered, and showed.)
+    if (groundGrainPic) return groundGrainPic;
+    const N = 512, v = new Float32Array(N * N).fill(1);
+    let seed = 7;
+    const roll = () => {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    [[4, 0.16], [11, 0.13], [37, 0.12], [128, 0.12]].forEach(([cells, much]) => {
+      const net = Float32Array.from({ length: cells * cells }, () => roll() * 2 - 1);
+      const ease = (t) => t * t * (3 - 2 * t);
+      for (let y = 0; y < N; y++) {
+        const fy = (y / N) * cells, y0 = Math.floor(fy), ty = ease(fy - y0), r0 = y0 * cells, r1 = ((y0 + 1) % cells) * cells;
+        for (let x = 0; x < N; x++) {
+          const fx = (x / N) * cells, x0 = Math.floor(fx), tx = ease(fx - x0), x1 = (x0 + 1) % cells;
+          const top = net[r0 + x0] + (net[r0 + x1] - net[r0 + x0]) * tx, low = net[r1 + x0] + (net[r1 + x1] - net[r1 + x0]) * tx;
+          v[y * N + x] += (top + (low - top) * ty) * much;
+        }
+      }
+    });
+    for (let i = 0; i < 9000; i++) {                         // blades and grit
+      const x = Math.floor(roll() * N), y = Math.floor(roll() * N), long = 1 + Math.floor(roll() * 4), lit = (roll() - 0.45) * 0.42;
+      for (let k = 0; k < long; k++) v[((y + k) % N) * N + ((x + (k >> 1)) % N)] += lit;
+    }
+    const cv = document.createElement('canvas');
+    cv.width = N; cv.height = N;
+    const ctx = cv.getContext('2d'), got = ctx.createImageData(N, N);
+    for (let i = 0; i < v.length; i++) {
+      got.data[i * 4] = got.data[i * 4 + 1] = got.data[i * 4 + 2] = 255 * Math.pow(Math.max(0.02, Math.min(1, v[i] * 0.5)), 1 / 2.2);
+      got.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(got, 0, 0);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(18, 18); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
+    groundGrainPic = tex;
     return tex;
   }
 
@@ -296,8 +345,9 @@
     const key = `${ft}_${wh}`;
     if (archFacadeTexCache[key]) return archFacadeTexCache[key];
     const cv = document.createElement('canvas');
-    cv.width = 256; cv.height = 256;
+    cv.width = 512; cv.height = 512;                 // (drawn as if 256 across, twice as sharp)
     const ctx = cv.getContext('2d');
+    ctx.scale(2, 2);
     ctx.fillStyle = wh;
     ctx.fillRect(0, 0, 256, 256);
     // Eight windows across and eight floors up (a house: four and four, `FRONT_CELLS`), so that a wall gets whole ones.
@@ -355,7 +405,7 @@
     }
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 1); tex.anisotropy = 4;
+    tex.repeat.set(1, 1); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
     tex.userData = { lit: facadeLitTex(ft) };
     archFacadeTexCache[key] = tex;
     return tex;
@@ -383,7 +433,7 @@
     for (let y = 0; y < 256; y += by) for (let x = 0; x < 256; x += by) pane(x + at[0], y + at[1], at[2], at[3]);
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 1);
+    tex.repeat.set(1, 1); tex.encoding = THREE.sRGBEncoding;
     facadeLitTexCache[ft] = tex;
     return tex;
   }
@@ -2106,7 +2156,13 @@
     if (part.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(part.uv, 2));
     if (tone) {
       const c = new THREE.Color(tone), col = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+      // (a wall is a little darker at its foot, where the ground and what stands about keep the sky from it)
+      let low = Infinity, high = -Infinity;
+      for (let i = 1; i < part.pos.length; i += 3) { low = Math.min(low, part.pos[i]); high = Math.max(high, part.pos[i]); }
+      for (let i = 0; i < n; i++) {
+        const lit = high > low ? 0.72 + 0.28 * ((part.pos[i * 3 + 1] - low) / (high - low)) : 1;
+        col[i * 3] = c.r * lit; col[i * 3 + 1] = c.g * lit; col[i * 3 + 2] = c.b * lit;
+      }
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     }
     return geo;
@@ -2404,6 +2460,15 @@
     root.add(all);
   }
 
+  function paler(hex, least) {
+    // a very dark colour, lifted to a shade a thing out of doors has in daylight; any other as it is
+    if (!/^#[0-9a-f]{6}$/i.test(String(hex || ''))) return hex;
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)), lum = (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 255;
+    if (lum >= least) return hex;
+    const t = Math.min(0.75, (least - lum) / (0.65 - lum));
+    return '#' + c.map((v, i) => Math.round(v + ([163, 166, 168][i] - v) * t).toString(16).padStart(2, '0')).join('');
+  }
+
   function bakeGroup(root, withPictures) {
     // Merges what can be merged under `root`, where it stands -> root (as it was, when there is nothing to gain).
     // `withPictures`: meshes that share one pictured material are merged too (they keep that material).
@@ -2456,13 +2521,43 @@
   }
 
   function carDrawnTogether(g, kind, parts) {
-    // parts: {paint: mesh, glass: mesh, ...}
+    // parts: {paint: mesh, glass: mesh, ...}. They are taken out of the car's group: eight hundred cars with ten
+    // parts each were eight thousand things for the view to go through, twice a frame, and draw none of.
     if (DRAW_APART) return;
     g.userData.carParts = Object.keys(parts).map((part) => {
       parts[part].layers.set(CAR_PART_LAYER);
+      g.remove(parts[part]);
       return { mesh: parts[part], part, key: `${kind}|${part}` };
     });
+    g.matrixWorldAutoUpdate = false;        // where it is, is worked out by `drawCarsTogether`, and only when it has moved
     (world.carsDrawn || (world.carsDrawn = new Set())).add(g);
+  }
+
+  function carHasMoved(g) {
+    // whether a car stands, leans or sags otherwise than when this was last asked
+    const u = g.userData, p = g.position, r = g.rotation, b = u.body;
+    const was = u.carAt || (u.carAt = new Float64Array(9).fill(NaN));
+    const bx = b ? b.rotation.x : 0, bz = b ? b.rotation.z : 0, bs = b ? b.scale.z : 1;
+    if (was[0] === p.x && was[1] === p.y && was[2] === p.z && was[3] === r.x && was[4] === r.y && was[5] === r.z
+      && was[6] === bx && was[7] === bz && was[8] === bs && u.carIn === g.parent) return false;
+    was[0] = p.x; was[1] = p.y; was[2] = p.z; was[3] = r.x; was[4] = r.y; was[5] = r.z; was[6] = bx; was[7] = bz; was[8] = bs;
+    u.carIn = g.parent;
+    return true;
+  }
+
+  function holdStill(group) {
+    // For a group that stands where the world begins and is never moved. The view would work out its place again
+    // every frame and, because it had, that of everything in it.
+    group.updateMatrix(); group.matrixAutoUpdate = false; group.matrixWorldNeedsUpdate = true;
+    return group;
+  }
+
+  function holdChunkStill(grp) {
+    // The things of a block that have been made stay where they were put: their places are worked out once. (What
+    // is added to the block later, and its cars, are seen to as before.)
+    grp.updateMatrixWorld(true);
+    holdStill(grp); grp.matrixWorldNeedsUpdate = false;
+    grp.children.forEach((c) => { if (!(c.userData && c.userData.carParts)) c.matrixWorldAutoUpdate = false; });
   }
 
   function carSet(draw, cp, room) {
@@ -2490,7 +2585,7 @@
     }
     draw.sets.forEach((s) => { s.n = 0; });
     let shown = 0;
-    const cam = world.camera, at = new THREE.Vector3();
+    const cam = world.camera, at = draw.at || (draw.at = new THREE.Vector3());
     let frustum = null;
     const ball = draw.ball || (draw.ball = new THREE.Sphere(new THREE.Vector3(), CAR_ROUND_M));
     if (cam) {
@@ -2503,22 +2598,36 @@
       for (let p = g; p; p = p.parent) { if (!p.visible) seen = false; top = p; }
       if (top !== world.scene) {
         // it has left the world: forgotten here (and should it ever be put back, its parts draw themselves)
-        g.userData.carParts.forEach((cp) => cp.mesh.layers.set(0));
+        g.userData.carParts.forEach((cp) => { cp.mesh.layers.set(0); g.add(cp.mesh); });
         g.userData.carParts = null;
+        g.matrixWorldAutoUpdate = true;
         cars.delete(g);
         return;
       }
       if (!seen) return;
-      g.updateWorldMatrix(true, false);
+      const u = g.userData;
+      if (carHasMoved(g)) {
+        g.updateWorldMatrix(true, true);          // (with what it draws itself: a police car's bar of lights)
+        u.partsDue = true;
+      }
       at.setFromMatrixPosition(g.matrixWorld);
       const how = carInView(frustum, cam && cam.position, ball, at.x, at.y, at.z);
       if (!how) return;
       shown++;
-      g.updateWorldMatrix(false, true);
-      const dull = Math.abs(g.userData.paint.roughness - CAR_PAINT_ROUGH) > 0.02;     // a dented car's dull paint is its own
-      g.userData.carParts.forEach((cp) => {
+      if (u.partsDue) {
+        u.partsDue = false;
+        u.carParts.forEach((cp) => { cp.mesh.updateMatrix(); cp.mesh.matrixWorld.multiplyMatrices(g.matrixWorld, cp.mesh.matrix); });
+      }
+      const dull = Math.abs(u.paint.roughness - CAR_PAINT_ROUGH) > 0.02;     // a dented car's dull paint is its own
+      u.carParts.forEach((cp) => {
         const mesh = cp.mesh;
-        if (cp.part === 'paint') { mesh.layers.set(dull ? 0 : CAR_PART_LAYER); if (dull) return; }
+        if (cp.part === 'paint') {
+          if (dull !== (mesh.parent === g)) {
+            mesh.layers.set(dull ? 0 : CAR_PART_LAYER);
+            if (dull) { g.add(mesh); mesh.updateWorldMatrix(false, false); } else g.remove(mesh);
+          }
+          if (dull) return;
+        }
         if (!mesh.visible || (how === 1 && CAR_SMALL[cp.part])) return;
         let s = draw.sets.get(cp.key);
         if (!s) { s = carSet(draw, cp, 16); draw.sets.set(cp.key, s); }
@@ -3032,7 +3141,8 @@
     fig.parts.forEach((part) => {
       const box = figureBox(part.s[0], part.s[1], part.s[2]);
       const heap = heaps[part.j] || (heaps[part.j] = { pos: [], nor: [], col: [] });
-      tint.set(part.c).convertSRGBToLinear();          // so what they wear is the colour that was picked
+      tint.set(part.c);
+      if (!THREE.ColorManagement || THREE.ColorManagement.legacyMode) tint.convertSRGBToLinear();     // so what they wear is the colour that was picked
       for (let i = 0; i < box.pos.length; i += 3) {
         heap.pos.push(box.pos[i] + part.p[0], box.pos[i + 1] + part.p[1], box.pos[i + 2] + part.p[2]);
         heap.nor.push(box.nor[i], box.nor[i + 1], box.nor[i + 2]);
@@ -3218,6 +3328,21 @@
     }
     return standHeight(getTerrainHeight(wx, wz), world.roadTops, Number(wx) || 0, Number(wz) || 0);
   }
+
+  function seatCar(rec, x, z, yaw, eye) {
+    // -> {y, tip}: how high a car's wheels stand and how it is tipped front to back, for `rec` (the car's own record,
+    // which keeps the answer). Looking the ground up takes three looks through every road near by: a car that has
+    // not moved is not looked up again, and one far from the eye only every metre and a half it goes.
+    const was = rec.seat || (rec.seat = { x: NaN, z: NaN, yaw: 0, rev: -1, y: 0, tip: 0 });
+    const far = eye && Math.hypot(eye.x - x, eye.z - z) > SEAT_FAR_M;
+    const gone = Math.abs(x - was.x) + Math.abs(z - was.z), turned = Math.abs(yaw - was.yaw);
+    if (was.rev !== (world.groundRev || 0) || !(gone <= (far ? 1.5 : 0.004)) || turned > (far ? 0.2 : 0.004)) {
+      was.x = x; was.z = z; was.yaw = yaw; was.rev = world.groundRev || 0;
+      was.y = getStandHeight(x, z); was.tip = getTerrainSlopePitch(x, z, yaw, 2.1);
+    }
+    return was;
+  }
+  const SEAT_FAR_M = 110;
 
   function getTerrainSlopePitch(wx, wz, yawRad, spanM) {
     // how something that stands there is tipped, front to back
@@ -3417,6 +3542,7 @@
         low: chunk.elevation.heights.reduce((m, row) => row.reduce((n, y) => Math.min(n, Number(y) || 0), m), Infinity),
       };
       world.demEpoch = (world.demEpoch || 0) + 1;
+      world.groundRev = (world.groundRev || 0) + 1;
       // The ground here has just changed to the real one: props and agent buildings standing on it were set
       // on the old ground, so they are built again (once, after the chunks that arrive together).
       const half = size * 0.5;
@@ -3481,17 +3607,17 @@
         work.lerp(cSnow, sBlend);
       }
       if (drop > 0) work.copy(bedCol);
-      // Subtle brightening so multiplied biome detail texture stays vibrant
-      colors[i * 3] = Math.min(1, work.r * 1.32);
-      colors[i * 3 + 1] = Math.min(1, work.g * 1.32);
-      colors[i * 3 + 2] = Math.min(1, work.b * 1.32);
+      // (the picture on the ground is grey, one half on the whole: it gives the grain, and this the colour)
+      colors[i * 3] = work.r * 2;
+      colors[i * 3 + 1] = work.g * 2;
+      colors[i * 3 + 2] = work.b * 2;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
     const mat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      map: makeBiomeGroundTex(biome, 18, 18),
+      map: groundGrain(),
       vertexColors: true,
       roughness: 0.91,
       metalness: 0.03,
@@ -4346,7 +4472,7 @@
 
   function roadMaterialsFor(biome) {
     // one set of road materials for each pair of colours, shared by every chunk
-    const tarCol = biome.asphalt_color || '#1e2430', bedCol = biome.sidewalk_color || '#94a3b8';
+    const tarCol = paler(biome.asphalt_color || '#1e2430', 0.33), bedCol = biome.sidewalk_color || '#94a3b8';
     const key = tarCol + '|' + bedCol;
     if (!world.roadMatSets) world.roadMatSets = {};
     if (!world.roadMatSets[key]) {
@@ -4393,6 +4519,7 @@
     chunkGrp.userData.roadGroup = rg;
     chunkGrp.userData.roadTops = roadTopIndex(arr.tops);
     world.roadTopsNew = chunkGrp.userData.roadTops;      // asked from now on, though the chunk is not among the loaded ones yet
+    world.groundRev = (world.groundRev || 0) + 1;
     world.roadTops = null;
     chunkGrp.userData.roadsDrawn = arr.drawn;
     // some of it stood on ground that is not here yet: it is set down again when more ground arrives
@@ -4419,14 +4546,41 @@
     }, 350);
   }
 
+  function freeChunkShapes(grp) {
+    // Gives the graphics card back what a block's own shapes took. (A shape some other block also uses is simply
+    // sent again when it is next drawn; the shapes of the cars are everybody's and are left alone.)
+    const walk = (o) => {
+      if (o.userData && o.userData.carParts) return;
+      if (o.isInstancedMesh) o.dispose();
+      if (o.geometry && !(o.userData && o.userData.shared) && o.geometry !== world.lampPoolGeo) o.geometry.dispose();
+      o.children.forEach(walk);
+    };
+    walk(grp);
+  }
+
+  // Blocks this many squares from the one under the view, and more, are taken down again: they are out of sight
+  // (`lodCut1`), and a long walk or drive would otherwise go on adding to what is held and stepped for ever.
+  const CHUNKS_KEPT_BEYOND = 2;
+  function dropFarChunks(ix, iz, ring) {
+    const gone = Object.keys(world.loadedChunks || {}).filter((k) => {
+      const g = world.loadedChunks[k], c = g && g.userData && g.userData.centerXZ;
+      return c && Math.max(Math.abs(c[0] / 320 - ix), Math.abs(c[1] / 320 - iz)) > ring + CHUNKS_KEPT_BEYOND;
+    });
+    gone.forEach(removeLoadedEarthChunk);
+    return gone.length;
+  }
+
   function removeLoadedEarthChunk(chunkKey) {
     world.roadTopsNew = null; world.roadTops = null;
+    world.groundRev = (world.groundRev || 0) + 1;
     const oldGrp = world.loadedChunks[chunkKey];
     if (oldGrp && world.earthGroup) {
       world.earthGroup.remove(oldGrp);
       disposeBaked(oldGrp);
+      freeChunkShapes(oldGrp);
     }
     delete world.loadedChunks[chunkKey];
+    if (world.loadedChunkDigests) delete world.loadedChunkDigests[chunkKey];    // (or the PC would say it has not changed, and not send it)
     if (world.demChunks) delete world.demChunks[chunkKey];
     world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
@@ -4871,7 +5025,7 @@
           if (!world.orthoOverlay || !world.aerialGroup) return;
           const tex = new THREE.Texture(img);
           tex.needsUpdate = true;
-          tex.anisotropy = 4;
+          tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
           const plane = new THREE.Mesh(
             new THREE.PlaneGeometry(tl.width_m, tl.depth_m),
             new THREE.MeshStandardMaterial({ map: tex, roughness: 0.90, metalness: 0.04 })
@@ -5062,32 +5216,28 @@
     parent.add(m);
     return m;
   }
-  function buildProceduralSkyEnvMap(renderer) {
+  function buildProceduralSkyEnvMap(renderer, look) {
+    // -> the render target of a small picture of the sky all round, or null
     if (!THREE.PMREMGenerator) return null;
     try {
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envScene = new THREE.Scene();
-      const skyDome = new THREE.Mesh(
-        new THREE.SphereGeometry(40, 16, 12),
-        new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.BackSide })
-      );
-      envScene.add(skyDome);
-      const warmHorizon = new THREE.Mesh(
-        new THREE.CylinderGeometry(38, 38, 14, 16, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.BackSide })
-      );
-      warmHorizon.position.y = 2;
-      envScene.add(warmHorizon);
-      const groundBounce = new THREE.Mesh(
-        new THREE.CircleGeometry(39, 16),
-        new THREE.MeshBasicMaterial({ color: 0x334155 })
-      );
-      groundBounce.rotation.x = -Math.PI / 2;
-      groundBounce.position.y = -4;
-      envScene.add(groundBounce);
+      // the sky's own colours from overhead to the horizon, and the dim ground below it
+      const dome = new THREE.SphereGeometry(40, 24, 24), at = dome.attributes.position, col = new Float32Array(at.count * 3);
+      const stops = [[1, look.sky[0]], [0.42, look.sky[1]], [0.14, look.sky[2]], [0.01, mixHex(look.sky[3], look.fog.color, 0.3)], [-0.06, '#4a4f49'], [-1, '#3a3f3a']]
+        .map(([up, hex], i) => [up, new THREE.Color(hex).multiplyScalar(i > 3 ? 0.35 + 0.65 * look.day : 1)]);
+      const c = new THREE.Color();
+      for (let i = 0; i < at.count; i++) {
+        const up = at.getY(i) / 40, k = Math.max(1, stops.findIndex((s) => s[0] <= up + 1e-6)), hi = stops[k - 1], lo = stops[k];
+        c.copy(lo[1]).lerp(hi[1], Math.max(0, Math.min(1, (up - lo[0]) / (hi[0] - lo[0]))));
+        col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+      }
+      dome.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const paint = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+      envScene.add(new THREE.Mesh(dome, paint));
       const rt = pmrem.fromScene(envScene, 0.04);
-      pmrem.dispose();
-      return rt.texture;
+      pmrem.dispose(); dome.dispose(); paint.dispose();
+      return rt;
     } catch (e) {
       return null;
     }
@@ -5649,7 +5799,7 @@
     // Live moving traffic on the chunk's roads (the rules these cars keep are set out above `textHash`)
     if (!world.trafficNet.lanes.some((l) => l.chunkKey === chunk.chunk_key)) {
       if (!world.trafficGroup || world.trafficGroup.parent !== world.earthGroup) {
-        world.trafficGroup = new THREE.Group();
+        world.trafficGroup = holdStill(new THREE.Group());
         world.earthGroup.add(world.trafficGroup);
       }
       const lanes = (chunk.roads || []).map((rd) => trafficLaneOf(chunk, rd)).filter(Boolean);
@@ -5725,6 +5875,7 @@
     grp.userData.detailGroup = detailGrp;
     grp.userData.centerXZ = [(Number(chunk.ix) || 0) * 320, (Number(chunk.iz) || 0) * 320];
     world.earthGroup.add(grp);
+    holdChunkStill(grp);
     world.loadedChunks[chunk.chunk_key] = grp;
     world.roadTopsNew = null; world.roadTops = null;
     world.loadedChunkDigests[chunk.chunk_key] = chunk.digest || '';
@@ -5763,6 +5914,8 @@
 
   function clearEarthCache() {
     world.roadTopsNew = null; world.roadTops = null;
+    world.groundRev = (world.groundRev || 0) + 1;
+    Object.values(world.loadedChunks || {}).forEach((g) => { if (g && g.traverse) { disposeBaked(g); freeChunkShapes(g); } });
     world.loadedChunks = {};
     world.loadedChunkDigests = {};
     world.loadedAerials = {};
@@ -5829,6 +5982,15 @@
     }
   }
 
+  function letTheViewDraw() {
+    // a frame is drawn, then on with the work; a page nobody is looking at draws none, and is not waited for
+    return new Promise((go) => {
+      if (typeof document !== 'undefined' && document.hidden) { setTimeout(go, 0); return; }
+      const late = setTimeout(go, 60);
+      requestAnimationFrame(() => { clearTimeout(late); setTimeout(go, 0); });
+    });
+  }
+
   async function streamEarthAroundCamera(force) {
     if (!world.earthMode && world.camMode !== 'explorer') return;
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
@@ -5840,6 +6002,7 @@
     const anchorKey = `${place}:${ix}:${iz}:${world.deliveryMode}:${scKey}:${ring}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
+    dropFarChunks(ix, iz, ring);
 
     const coords = [];
     for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) coords.push([ix + dx, iz + dz]);
@@ -5855,6 +6018,7 @@
 
     // 1. Instant <30ms Cache-First Render from Browser IndexedDB when using Auto Regional default relief
     if (scKey === 'auto_regional_1.00') {
+      let cachedTurn = Promise.resolve();
       await Promise.all(coords.map(async ([cx, cz]) => {
         const ck = `${place}_${cx}_${cz}`;
         if (world.loadedChunkDigests[ck]) {
@@ -5865,7 +6029,10 @@
         if (place !== anchorTag(world.geoAnchor)) return;      // the PC said the town is elsewhere meanwhile
         if (cachedRec && cachedRec.chunk && cachedRec.chunk.terrain_params) {
           world.browserCacheStats.hits += 1;
-          buildExtrudedEarthChunk(cachedRec.chunk);
+          const turn = cachedTurn; let done;
+          cachedTurn = new Promise((ok) => { done = ok; });    // one block a frame, in the order they are asked for
+          await turn;
+          try { if (place === anchorTag(world.geoAnchor)) buildExtrudedEarthChunk(cachedRec.chunk); await letTheViewDraw(); } finally { done(); }
           if (cachedRec.digest) known_digests[ck] = cachedRec.digest;
         }
       }));
@@ -5896,6 +6063,7 @@
           if (!chunkIsForHere(chk)) continue;
           buildExtrudedEarthChunk(chk);
           WorldBrowserCache.putChunk(chk);
+          await letTheViewDraw();                              // (25 blocks in one go stood the view still for seconds)
         }
         if ((r.chunks || []).length) refreshBrowserCacheStats();
         noteStandIns(place, coords, r.map_ready !== false, anchorKey);
@@ -6096,8 +6264,8 @@
     parent.position.y = baseGy;
     outerParent.add(parent);
     const wt = 0.5, dw = 4.0, dh = 3.2;
-    const wallMat = new THREE.MeshStandardMaterial({ color: wall || '#2a3242', roughness: 0.68, metalness: 0.16 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: '#161c28', roughness: 0.6 });
+    const wallMat = new THREE.MeshStandardMaterial({ color: paler(wall || '#2a3242', 0.36), roughness: 0.68, metalness: 0.16 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#3b424d', roughness: 0.6 });
     const floorMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 3, 3), roughness: 0.72 });
     const accMat = new THREE.MeshStandardMaterial({ color: col || '#38bdf8', emissive: col || '#38bdf8', emissiveIntensity: 0.85 });
 
@@ -6117,7 +6285,7 @@
     addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14);
     addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false, 0.03);
     // Soft-beveled architectural corner pilasters for richer baseline depth
-    const pilMat = getPooledStdMat('#334155', 0.52, 0.28);
+    const pilMat = getPooledStdMat('#5a6676', 0.52, 0.18);
     for (const cxS of [-1, 1]) {
       for (const czS of [-1, 1]) {
         addPart(x + cxS * (w * 0.5 + 0.06), bh * 0.5, z + czS * (d * 0.5 + 0.06), 0.46, bh + 0.15, 0.46, pilMat, false, 0.09);
@@ -6271,17 +6439,19 @@
   }
 
   function initThreeScene(cv) {
+    // A colour written '#8a9b7c' is how it looks on a screen; the light is reckoned in linear numbers. Without this
+    // three.js (r147) took the one for the other, and the whole town came out bleached.
+    if (THREE.ColorManagement) THREE.ColorManagement.legacyMode = false;
     const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;           // (`aimShadows` says when)
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.14;
 
     const scene = new THREE.Scene();
-    const envTex = buildProceduralSkyEnvMap(renderer);
-    if (envTex) scene.environment = envTex;
     scene.fog = new THREE.FogExp2(0xd98462, 0.0014);
     const camera = new THREE.PerspectiveCamera(68, 1.6, 0.2, 3400);
 
@@ -6311,13 +6481,14 @@
     applyBiomeScenery(world.activeBiome);
 
     // Canonical Zoned Walk-In Venues ONLY (zero synthetic grid roads or fake high-rise blocks — 100% real streamed map roads & parcels!)
-    const viceBg = new THREE.Group();
+    holdStill(scene);
+    const viceBg = holdStill(new THREE.Group());
     viceBg.visible = !world.earthFlyActive;
     scene.add(viceBg);
     world.viceBackdropGroup = viceBg;
     rebuildCanonicalVenues();
 
-    world.earthGroup = new THREE.Group(); scene.add(world.earthGroup);
+    world.earthGroup = holdStill(new THREE.Group()); scene.add(world.earthGroup);
     world.aerialGroup = new THREE.Group(); scene.add(world.aerialGroup);
     world.dynamicGroup = new THREE.Group(); scene.add(world.dynamicGroup);
     world.propsGroup = new THREE.Group(); scene.add(world.propsGroup);
@@ -6362,14 +6533,15 @@
 
   function rebuildDynamicSceneObjects() {
     if (!world.scene) return;
-    const upSig = JSON.stringify(world.buildingUpgrades || {});
+    // (only the level of each is drawn: what was done to it, by whom and when is not)
+    const upSig = VENUES.map((v) => getBuildingDetailLevel(v.id, v)).join('');
     if (upSig !== world._venueUpgradeSig) {
       const hadPrev = world._venueUpgradeSig !== undefined;
       world._venueUpgradeSig = upSig;
       if (hadPrev) rebuildCanonicalVenues();
     }
-    const bSig = JSON.stringify([(world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door, b.detail_level || 1]), upSig]);
-    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, p.detail_level || 1, p.detail || 0, p.heading_deg || 0]), upSig]);
+    const bSig = JSON.stringify([(world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door, getBuildingDetailLevel(b.id, b)])]);
+    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, getBuildingDetailLevel(p.id, p), p.detail || 0, p.heading_deg || 0])]);
     const needDynColliders = (bSig !== world.dynamicSig) || (pSig !== world.propsSig);
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
@@ -6569,6 +6741,75 @@
     if (world.rainPoints) world.rainPoints.visible = (w === 'rain');
   }
 
+  // The town's colours were picked while they came out bleached (see `initThreeScene`). In their true colours the
+  // light has to be fuller for the same town: more of it from the sky all round, and a brighter picture.
+  const SKY_FILL = 1.7, PICTURE_LIFT = 1.32;
+
+  function skyWay() {
+    // which way the picture is taken: {turn, tilt}, as the camera stands (it looks down on the one being played)
+    if (!world.camera) return { turn: world.cam.yaw || 0, tilt: world.cam.pitch || 0 };
+    const d = world.camera.getWorldDirection(world.skyDir || (world.skyDir = new THREE.Vector3()));
+    return { turn: Math.atan2(d.x, d.z), tilt: Math.asin(Math.max(-1, Math.min(1, d.y))) };
+  }
+  function skyRows(tilt, high) {
+    // -> the row of the screen each of the four colours of the sky is at: overhead, half way, low down, the horizon
+    const tanV = Math.tan((CAMERA_FOV_DEG * Math.PI) / 360);
+    return [0.95, 0.42, 0.14, 0].map((up) => (high / 2) * (1 - Math.tan(Math.max(-1.45, Math.min(1.45, up - tilt))) / tanV));
+  }
+
+  function lightFromSky(look) {
+    // What shines things reflect, and the light that comes from all round, is the sky as it is now: made again when
+    // the sky has changed enough to tell.
+    if (!world.renderer || !world.scene) return;
+    const key = [look.day, look.glow, look.dull].map((v) => Math.round((v || 0) * 8)).join('|');
+    if (world.skyLightKey === key) return;
+    const made = buildProceduralSkyEnvMap(world.renderer, look);
+    if (!made) return;
+    if (world.skyLight) world.skyLight.dispose();
+    world.skyLight = made; world.skyLightKey = key;
+    world.scene.environment = made.texture;
+  }
+
+  // How far round the view shadows fall, in metres to each side: as little as the view needs, for the same picture
+  // of them is spread over it. From the street they are twice as sharp as they were; from high up they reach further.
+  const SHADOW_REACH = [[25, 80], [70, 120], [150, 180], [1e9, 280]];
+  function shadowReach(zoom) { return SHADOW_REACH.find((s) => zoom <= s[0])[1]; }
+
+  function aimShadows(x, y, z) {
+    const sun = world.sunLight, cam = sun.shadow.camera, dir = (world.look || applyCityLook(false)).sun.dir;
+    const third = world.camPose || world.camMode === 'explorer', reach = shadowReach(third ? (world.zoomDist || 0) : 0);
+    const texel = (reach * 2) / sun.shadow.mapSize.x, back = reach + 170;
+    if (world.shadowReach !== reach) {
+      world.shadowReach = reach;
+      cam.left = -reach; cam.right = reach; cam.top = reach; cam.bottom = -reach;
+      cam.near = 10; cam.far = back * 2 + 60;
+      cam.updateProjectionMatrix();
+      sun.shadow.normalBias = 0.03 + texel * 0.9;
+      world.shadowAt = '';
+    }
+    // most of what is seen lies ahead: the middle of the shadows does too
+    const way = skyWay(), ahead = reach * 0.55 * Math.cos(way.tilt);
+    x += Math.sin(way.turn) * ahead; z += Math.cos(way.turn) * ahead;
+    // It is moved by whole dots of the picture only (across it and up it, as the sun looks at it), so that the edges
+    // of the shadows do not crawl as one walks.
+    const rl = Math.hypot(dir[2], dir[0]) || 1, r = [dir[2] / rl, 0, -dir[0] / rl];
+    const u = [dir[1] * r[2] - dir[2] * r[1], dir[2] * r[0] - dir[0] * r[2], dir[0] * r[1] - dir[1] * r[0]];
+    const snap = (v, step) => Math.round(v / step) * step, step = texel * 8;
+    const a = snap(x * r[0] + z * r[2], step), b = snap(x * u[0] + y * u[1] + z * u[2], step), c = snap(x * dir[0] + y * dir[1] + z * dir[2], 8);
+    const at = `${a}|${b}|${c}|${dir}`, tx = r[0] * a + u[0] * b + dir[0] * c, ty = r[1] * a + u[1] * b + dir[1] * c, tz = r[2] * a + u[2] * b + dir[2] * c;
+    // What casts them is drawn a second time for it, so that is done every other frame (less often on a machine that
+    // is falling behind), and at once when the picture has moved.
+    world.shadowAge = (world.shadowAge || 0) + 1;
+    const every = 2 + Math.min(2, (world.sharp && world.sharp.step) || 0);
+    if (at !== world.shadowAt || world.shadowAge >= every) {
+      world.shadowAt = at; world.shadowAge = 0;
+      sun.position.set(tx + dir[0] * back, ty + dir[1] * back, tz + dir[2] * back);
+      sun.target.position.set(tx, ty, tz);
+      sun.target.updateMatrixWorld();
+      world.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   function applyCityLook(force) {
     // The light on the town, by its own hour and its weather (`cityLook`): the sun or the moon, the sky's light,
     // the haze, the street lamps and the windows. Worked out afresh a few times a minute; -> the look.
@@ -6578,10 +6819,11 @@
     world.look = look; world.lookStamp = stamp;
     if (world.sunLight && world.hemiLight && world.scene && world.scene.fog) {
       world.sunLight.color.set(look.sun.color); world.sunLight.intensity = look.sun.intensity;
-      world.hemiLight.intensity = look.hemi;
+      world.hemiLight.intensity = look.hemi * SKY_FILL;
       world.scene.fog.color.set(look.fog.color); world.scene.fog.density = look.fog.density;
+      lightFromSky(look);
     }
-    if (world.renderer) world.renderer.toneMappingExposure = ((world.graphics && Number(world.graphics.exposure)) || 1.14) * look.exposure;
+    if (world.renderer) world.renderer.toneMappingExposure = ((world.graphics && Number(world.graphics.exposure)) || 1.14) * look.exposure * PICTURE_LIFT;
     if (world.lampBulbMat) {
       world.lampBulbMat.color.set(look.lamps ? '#fff3b0' : '#8b8f86');
     }
@@ -8683,10 +8925,10 @@
         vc.knockVx *= damp; vc.knockVz *= damp;
       }
       if (vc.mesh) {
-        const vYaw = vc.yaw || 0;
+        const vYaw = vc.yaw || 0, seat = seatCar(vc, vc.x, vc.z, vYaw, null);
         vc.mesh.rotation.order = 'YXZ';
-        vc.mesh.position.set(vc.x, getStandHeight(vc.x, vc.z) + 0.10, vc.z);
-        vc.mesh.rotation.set(getTerrainSlopePitch(vc.x, vc.z, vYaw, 2.1), vYaw, 0);
+        vc.mesh.position.set(vc.x, seat.y + 0.10, vc.z);
+        vc.mesh.rotation.set(seat.tip, vYaw, 0);
       }
     });
     if ((Math.abs(inFwd) > 0.04 || Math.abs(inRight) > 0.04) && (Math.abs(world.panOffset.x) > 0.05 || Math.abs(world.panOffset.z) > 0.05)) {
@@ -8813,9 +9055,10 @@
         ct.knockTimer = Math.max(0, ct.knockTimer - dt);
         ct.mesh.position.y = getStandHeight(ct.mesh.position.x, ct.mesh.position.z) + 0.10;
       } else {
+        const seat = seatCar(ct, tx, tz, tyaw, eyeAt);
         ct.mesh.rotation.order = 'YXZ';
-        ct.mesh.position.set(tx, getStandHeight(tx, tz) + 0.10, tz);
-        ct.mesh.rotation.set(getTerrainSlopePitch(tx, tz, tyaw, 2.1), tyaw, 0);
+        ct.mesh.position.set(tx, seat.y + 0.10, tz);
+        ct.mesh.rotation.set(seat.tip, tyaw, 0);
       }
       (ct.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += ct.speed * dt * 2.2; });
       const tMph = Math.round((ct.speed || 0) * 2.23);
@@ -8990,12 +9233,19 @@
     if (scv) {
       const sctx = scv.getContext('2d'), SW = scv.width, SH = scv.height;
       const look = applyCityLook(false);
-      const g = sctx.createLinearGradient(0, 0, 0, SH);
-      [0, 0.38, 0.72, 1].forEach((at, i) => g.addColorStop(at, look.sky[i]));
-      sctx.fillStyle = g; sctx.fillRect(0, 0, SW, SH);
+      const eyeWay = skyWay();
+      const skySig = `${SW}|${SH}|${world.lookStamp}|${eyeWay.tilt.toFixed(4)}|${look.dull < 0.6 ? eyeWay.turn.toFixed(4) : ''}`;
+      if (skySig !== world.skySig || world.skyLook !== look) {       // (it is the whole screen, painted by hand)
+      world.skySig = skySig; world.skyLook = look;
+      // the sky goes from the horizon up, wherever on the screen the horizon is; below it lies the haze
+      const rows = skyRows(eyeWay.tilt, SH);
+      const g = sctx.createLinearGradient(0, rows[0], 0, rows[3]);
+      rows.forEach((row, i) => g.addColorStop(Math.max(0, Math.min(1, (row - rows[0]) / (rows[3] - rows[0]))), i === 3 ? mixHex(look.sky[3], look.fog.color, 0.55) : look.sky[i]));
+      sctx.fillStyle = look.fog.color; sctx.fillRect(0, 0, SW, SH);
+      sctx.fillStyle = g; sctx.fillRect(0, 0, SW, Math.max(0, Math.min(SH, rows[3])));
       if (world.camera && look.dull < 0.6) {
         // what stands in the sky is seen where the camera looks: a turn of the camera slides the stars along
-        const turn = world.cam.yaw || 0, tilt = world.cam.pitch || 0;
+        const turn = eyeWay.turn, tilt = eyeWay.tilt;
         const tanV = Math.tan((CAMERA_FOV_DEG * Math.PI) / 360), tanH = tanV * (SW / SH);
         const spot = (around, high) => {
           let dx = around - turn; dx = Math.atan2(Math.sin(dx), Math.cos(dx));
@@ -9025,6 +9275,7 @@
           sctx.fillStyle = look.sun.moon ? '#e2e8f0' : mixHex('#fffbe6', '#ff9e64', look.glow);
           sctx.beginPath(); sctx.arc(at[0], at[1], r, 0, Math.PI * 2); sctx.fill();
         }
+      }
       }
     }
 
@@ -9222,12 +9473,7 @@
         eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20
       );
     }
-    // Texel-snapped (4m grid) sun shadow tracking + 3-tier chunk LOD culling (Three.js Open-World GameDev Skill)
-    const snapSX = Math.round(focusX / 4) * 4, snapSZ = Math.round(focusZ / 4) * 4;
-    const sunFrom = (world.look || applyCityLook(false)).sun.dir;
-    world.sunLight.position.set(snapSX + sunFrom[0] * 182, focusGy + sunFrom[1] * 182, snapSZ + sunFrom[2] * 182);
-    world.sunLight.target.position.set(snapSX, focusGy, snapSZ);
-    world.sunLight.target.updateMatrixWorld();
+    aimShadows(focusX, focusGy, focusZ);
 
     let lod0N = 0, lod1N = 0, culledN = 0;
     const lodCut0 = world.camMode === 'explorer' ? 380 : 250;
@@ -11090,6 +11336,7 @@
         paintWorldSidebar(detail);
         refreshStandaloneWorld();
       },
+      restWhenHidden: true,
       poll() {
         if (world.mainEl && world.mainEl.isConnected) refreshStandaloneWorld();
       },

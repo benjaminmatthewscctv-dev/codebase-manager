@@ -1428,5 +1428,5 @@
   }
 
   refreshAll(true);
-  setInterval(() => refreshAll(false), 6000);
+  setInterval(() => { if (!document.hidden) refreshAll(false); }, 6000);      // (a page nobody is looking at asks for nothing)
 })();

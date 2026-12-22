@@ -705,10 +705,10 @@ def fetch_live_regional_weather(lat, lon, allow_network=True):
 
 def _load_enrichments():
     global _enrich_loaded
-    megaworld_storage.ensure_vault_dirs()
     with _lock:
         if _enrich_loaded:
             return
+        megaworld_storage.ensure_vault_dirs()
         _enrich_loaded = True
         if ENRICH_FILE.exists():
             try:
@@ -720,6 +720,10 @@ def _load_enrichments():
                         _enrichments["queue"] = raw["queue"][-300:]
             except Exception:
                 pass
+
+
+QUEUE_SAVE_S = 5.0
+_queue_saved_at = -1e9
 
 
 def _save_enrichments():
@@ -2788,7 +2792,12 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                 "created": time.time(),
             })
             del _enrichments["queue"][:-250]
-            _save_enrichments()
+            # (a view that opens asks for 25 squares at once, and each would write the whole file again; what is
+            # not written now is written with the next, and a square that was missed is listed when it is next seen)
+            global _queue_saved_at
+            if time.monotonic() - _queue_saved_at >= QUEUE_SAVE_S:
+                _queue_saved_at = time.monotonic()
+                _save_enrichments()
 
     roads_list = geom_data.get("roads") or []
     raw_buildings = geom_data.get("buildings") or []
