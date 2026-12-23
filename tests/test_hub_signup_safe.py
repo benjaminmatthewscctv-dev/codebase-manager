@@ -170,7 +170,7 @@ class TheOpenCallsAreCounted(unittest.TestCase):
     def test_the_calls_that_reach_outside_services_or_send_the_whole_world_all_have_a_count(self):
         for path in ("/api/world-hub/public", "/api/world-hub/explorer", "/api/world-hub/gods-eye", "/api/world-hub/geocode",
                      "/api/world-hub/chunk", "/api/world-hub/chunk-batch", "/api/world-hub/aerial", "/api/world-hub/weather",
-                     "/api/world-hub/arena"):
+                     "/api/world-hub/arena", "/api/world-hub/items"):
             self.assertIn(path, world_hub.PUBLIC_CALLS_PER_MIN)
 
     def test_the_listener_itself_turns_the_extra_call_away(self):

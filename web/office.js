@@ -3602,6 +3602,7 @@
       paint();
       fetchOffice();
     },
+    restWhenHidden: true,
     poll() {
       if (CBM.S.route.m === 'office') fetchOffice();
     },

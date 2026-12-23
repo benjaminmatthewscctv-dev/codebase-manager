@@ -705,10 +705,10 @@ def fetch_live_regional_weather(lat, lon, allow_network=True):
 
 def _load_enrichments():
     global _enrich_loaded
-    megaworld_storage.ensure_vault_dirs()
     with _lock:
         if _enrich_loaded:
             return
+        megaworld_storage.ensure_vault_dirs()
         _enrich_loaded = True
         if ENRICH_FILE.exists():
             try:
@@ -720,6 +720,10 @@ def _load_enrichments():
                         _enrichments["queue"] = raw["queue"][-300:]
             except Exception:
                 pass
+
+
+QUEUE_SAVE_S = 5.0
+_queue_saved_at = -1e9
 
 
 def _save_enrichments():
@@ -1227,6 +1231,21 @@ def _ground_from_anchor(grid, anchor_asl_m):
             "base_asl_m": round(float(anchor_asl_m), 1)}
 
 
+def _water_with_ground(zones, was, now):
+    """The surfaces of a pack's lakes and rivers (`cbm/water.py`), moved up or down as its ground has been."""
+    if was is now or not any("level" in z or "levels" in z for z in zones):
+        return zones
+    off = float(now["heights"][0][0]) - float(was["heights"][0][0])
+    out = []
+    for z in zones:
+        if "level" in z:
+            z = {**z, "level": round(z["level"] + off, 2)}
+        elif "levels" in z:
+            z = {**z, "levels": [[round(v + off, 2) for v in ring] for ring in z["levels"]]}
+        out.append(z)
+    return out
+
+
 _anchor_asl_memo = {}       # (packs folder, anchor) -> (height or None, when it was read)
 
 
@@ -1423,7 +1442,7 @@ def building_kind(tags):
 
 def building_height(tags, el_id=0, area_m2=None):
     """`(metres, where it comes from)` of a real building: "height" (the map gives it), "levels" (the map gives its
-    floors) or "guess". The map gives neither for most buildings; the guess is then a plain one for its kind and
+    floors), "measured" (from the air, the mean over its roof: `cbm/structures.py`) or "guess". The map gives neither for most buildings; the guess is then a plain one for its kind and
     size - the low height that kind most often has - and never a tower: a tower that is not there looks more wrong
     than a block that is a little too low."""
     tags = tags or {}
@@ -1441,6 +1460,12 @@ def building_height(tags, el_id=0, area_m2=None):
             return round(lvls * 3.5 + roof * 2.8, 1), "levels"
         except ValueError:
             pass
+    v = _length_m(tags.get("measured_height"))
+    if v:
+        return round(max(2.6, min(600.0, v)), 1), "measured"
+    v = _length_m(tags.get("typical_height"))                   # what its like was measured at round there
+    if v:
+        return round(max(2.6, min(600.0, v)), 1), "guess"
     btype = building_kind(tags)
     area = float(area_m2) if area_m2 else 0.0
     odd = abs(int(el_id)) % 2
@@ -1948,11 +1973,14 @@ def land_extras(zones, box, seed, biome, roads, buildings, waterways=None):
 #    its own line, as a bridge; a building mapped at the water's edge stays where it was mapped);
 #  * where the ground is made up, the floor of each valley holds water (a pond or a creek), and no made-up
 #    building is put there. Never within MADE_UP_WATER_CLEAR_M of the anchor: the plaza and the built core.
+#    (A pack has the mapped banks of every lake and wide river instead of a line with a width: `cbm/water.py`.)
 WATERWAY_WIDTH_M = {"river": 24.0, "canal": 12.0, "stream": 4.0}
+CREEK_WIDTH_M = 10.0         # a "river" the map has no banks or width for, and whose name says it is a creek
+CREEK_NAMES = ("creek", "branch", "run", "brook", "ditch", "slough", "bayou")
 MADE_UP_WATER_CLEAR_M = 230.0
 
 
-def waterway_width_m(kind, tagged=None):
+def waterway_width_m(kind, tagged=None, name=""):
     """The width a river, canal or stream is drawn with: the mapped one when it has a sensible one."""
     try:
         w = float(str(tagged).split()[0])
@@ -1960,6 +1988,8 @@ def waterway_width_m(kind, tagged=None):
             return round(w, 1)
     except (TypeError, ValueError, IndexError):
         pass
+    if kind == "river" and str(name or "").strip().lower().endswith(CREEK_NAMES):
+        return CREEK_WIDTH_M
     return WATERWAY_WIDTH_M.get(kind, 4.0)
 
 
@@ -1992,7 +2022,7 @@ def water_test(zones, waterways, made_up_terrain=None, pad_m=1.0):
         pts = zn.get("points") or []
         if zn.get("kind") == "water" and len(pts) >= 3:
             xs, zs = [p[0] for p in pts], [p[1] for p in pts]
-            lakes.append((min(xs), min(zs), max(xs), max(zs), pts))
+            lakes.append((min(xs), min(zs), max(xs), max(zs), pts, zn.get("holes") or []))
     for ww in (waterways or []):
         pts = ww.get("points") or []
         if len(pts) >= 2:
@@ -2003,8 +2033,9 @@ def water_test(zones, waterways, made_up_terrain=None, pad_m=1.0):
         return None
 
     def wet(x, z):
-        for x0, z0, x1, z1, pts in lakes:
-            if x0 <= x <= x1 and z0 <= z <= z1 and _point_in_ring(x, z, pts):
+        for x0, z0, x1, z1, pts, islands in lakes:
+            if (x0 <= x <= x1 and z0 <= z <= z1 and _point_in_ring(x, z, pts)
+                    and not any(_point_in_ring(x, z, h) for h in islands)):
                 return True
         for x0, z0, x1, z1, pts, half in lines:
             if not (x0 <= x <= x1 and z0 <= z <= z1):
@@ -2366,7 +2397,7 @@ def _fetch_osm_3d_chunk(south, west, north, east, origin_lat, origin_lon):
                 "id": f"ww-{el.get('id')}",
                 "kind": wkind,
                 "name": str(tags.get("name") or "")[:40],
-                "width_m": waterway_width_m(wkind, tags.get("width")),
+                "width_m": waterway_width_m(wkind, tags.get("width"), tags.get("name")),
                 "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[:40]],
             })
         elif land_kind(tags) and len(pts) >= 3:
@@ -2761,12 +2792,19 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
                 "created": time.time(),
             })
             del _enrichments["queue"][:-250]
-            _save_enrichments()
+            # (a view that opens asks for 25 squares at once, and each would write the whole file again; what is
+            # not written now is written with the next, and a square that was missed is listed when it is next seen)
+            global _queue_saved_at
+            if time.monotonic() - _queue_saved_at >= QUEUE_SAVE_S:
+                _queue_saved_at = time.monotonic()
+                _save_enrichments()
 
     roads_list = geom_data.get("roads") or []
     raw_buildings = geom_data.get("buildings") or []
     if roads_list and raw_buildings:
         raw_buildings = [b for b in raw_buildings if not road_runs_through(b, roads_list)]
+    from . import inventory
+    raw_buildings = inventory.with_details(raw_buildings)       # what agents found out about the real ones
 
     # Snap canonical venues & custom agent buildings inside this chunk onto road-cleared, properly zoned street lots!
     occupied_lots = []
@@ -2804,6 +2842,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
             if snapped.get("adopted_osm_id"):
                 adopted_osm_ids.add(snapped["adopted_osm_id"])
 
+    town_lots, town_adopted = list(occupied_lots), set(adopted_osm_ids)      # what the agents' town stands on
+
     # Project any saved Real-Life Address Homes located inside this 320m chunk onto road-cleared residential lots!
     nearby_homes = megaworld_storage.list_real_homes(near_lat=clat, near_lon=clon, radius_km=0.35)
     chunk_real_homes = []
@@ -2827,6 +2867,8 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
     if pre_elev:
         anchor_asl = _pack_anchor_asl(olat, olon) if pre_elev.get("is_real_dem") else None
         elev_grid = _ground_from_anchor(pre_elev, terrain_params.get("base_asl_m", base_asl) if anchor_asl is None else anchor_asl)
+        if geom_data.get("zones"):
+            geom_data = {**geom_data, "zones": _water_with_ground(geom_data["zones"], pre_elev, elev_grid)}
         def _sample_y(wx, wz):
             heights = elev_grid["heights"]
             subs = max(1, int(elev_grid.get("subdivisions") or (len(heights) - 1)))
@@ -2846,13 +2888,17 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         def _sample_y(wx, wz):
             return sample_terrain_elevation(wx, wz, terrain_params)
 
+    home_lots = occupied_lots[len(town_lots):]
+    def _stands_on(b, lots):
+        return _boxes_overlap(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.7, float(b.get("span_z") or 10) * 0.7, lots, pad_m=1.5)
+
     out_buildings = []
+    under_town = []          # the buildings of the place itself that the agents' town stands on: the view draws them when the town is hidden
     for b in raw_buildings:
-        if b.get("id") in adopted_osm_ids:
-            continue
         # Hide generic extruded OSM footprint directly underneath any walk-in Venue, Custom Building, or Real-Life Home!
-        if _boxes_overlap(b.get("cx", 0), b.get("cz", 0), float(b.get("span_x") or 12) * 0.7, float(b.get("span_z") or 10) * 0.7, occupied_lots, pad_m=1.5):
+        if b.get("id") in (adopted_osm_ids - town_adopted) or _stands_on(b, home_lots):
             continue
+        covered = b.get("id") in town_adopted or _stands_on(b, town_lots)
         ov = overrides.get(b["id"])
         if isinstance(ov, dict):
             b = {**b, **{k: ov[k] for k in ("height_m", "wall_color", "roof_color", "name") if k in ov}}
@@ -2864,7 +2910,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         min_corner_y = min((_sample_y(pt[0], pt[1]) for pt in fp[:8]), default=b_gy)
         b["ground_y"] = round(b_gy, 2)
         b["foundation_h"] = round(max(1.2, (b_gy - min_corner_y) + 1.4), 2)
-        out_buildings.append(b)
+        (under_town if covered else out_buildings).append(b)
 
     elevated_roads = []
     for rd in roads_list:
@@ -2911,6 +2957,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
             parked_out = [c for c in parked_out if not real_wet(float(c.get("x") or 0.0), float(c.get("z") or 0.0))]
     if made_up_water:
         out_buildings = [b for b in out_buildings if not _box_in_made_up_water(b, made_up_water)]
+        under_town = [b for b in under_town if not _box_in_made_up_water(b, made_up_water)]
 
     # The dressing of its streets (`cbm/dressing.py`): what a pack brought, or made here for a chunk that has none.
     from . import dressing as street_dress
@@ -2946,6 +2993,7 @@ def stream_chunk(world, ix=0, iz=0, live_osm=True, delivery_mode="ultra"):
         "scenery_presets": list_scenery_presets(),
         "aerial_tiles": tiles,
         "buildings": out_buildings,
+        "under_town": under_town,
         "roads": roads_list,
         "zones": zones_out,
         "waterways": waterways_out,

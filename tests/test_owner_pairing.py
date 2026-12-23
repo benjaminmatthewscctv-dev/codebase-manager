@@ -342,10 +342,13 @@ class SignUpWaitsForTheOwner(unittest.TestCase):
             self.assertEqual(got["pairing"]["link_expires_in_s"], 1800)
             for absent in ("visitor", "office_floor", "personal_space_id"):
                 self.assertNotIn(absent, got)
+            for told_of in ("/api/world-hub/campfire", "/api/world-hub/items"):
+                self.assertIn(told_of, got["agent_system_prompt"])
             # nothing it could do with the key works yet, and it is told why
             for call, body in ((world_hub.connect_heartbeat, {"x": 1, "z": 1}),
                                (world_hub.campfire_handler, {"action": "start", "topic": "Hello there"}),
-                               (world_hub.claim_parcel, {"parcel_id": "p-1"})):
+                               (world_hub.claim_parcel, {"parcel_id": "p-1"}),
+                               (world_hub.inventory_work_handler, {"action": "claim", "square": "16S ED 379 431"})):
                 ctx = _outside(token=got["token"])
                 raw = call(_App, body, ctx)
                 self.assertEqual(raw[0], 401)
