@@ -5,7 +5,7 @@
 (function (root) {
   const R = root.CBMRules || (root.CBMRules = {});
   const {
-    PASSER_ROADS, TRAFFIC_JOIN_M, laneStops, signalFor, textHash, trafficCells, trafficSignalAt,
+    PASSER_ROADS, TRAFFIC_JOIN_M, TRAFFIC_LANE_M, laneStops, signalFor, textHash, trafficCells, trafficSignalAt,
   } = R;
 
   const PASSER_MAX = 64;              // people on foot in the whole loaded world
@@ -381,7 +381,7 @@
     const list = [];
     lanes.forEach((lane) => {
       const per = PASSER_ROADS[lane.hw];
-      if (!per) return;
+      if (!per || lane.total < TRAFFIC_LANE_M) return;
       const count = Math.floor(lane.total / per + textHash(lane.id + 'pn'));
       for (let k = 0; k < count; k++) {
         const id = `${lane.id}~${k}`;

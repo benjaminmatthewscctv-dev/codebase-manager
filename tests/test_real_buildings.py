@@ -580,9 +580,9 @@ RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const a = src.indexOf('  // ---- Stand-in blocks');
-const b = src.indexOf('  // ---- Land and street objects read from the map');
+const b = src.indexOf('  // ---- The shape of a building.');
 if (a < 0 || b < a) throw new Error('the tested functions were not found in world.js');
-const api = new Function(src.slice(a, b) + '; return { STAND_IN_WAITS_S, chunkIsStandIn, standInWaitS, standInNotice, footprintRings };')();
+const api = new Function(src.slice(a, b) + '; return { STAND_IN_WAITS_S, chunkIsStandIn, standInWaitS, standInNotice };')();
 const out = {
   waits: [0, 1, 2, 3, 4, 9, 10, 99, -1].map(api.standInWaitS),
   total_s: api.STAND_IN_WAITS_S.reduce((s, x) => s + x, 0),
@@ -592,8 +592,6 @@ const out = {
   coming: api.standInNotice(6, 9, true, 0),
   down: api.standInNotice(9, 9, false, 2),
   gave_up: api.standInNotice(1, 1, false, 10),
-  rings: api.footprintRings({ footprint: [[0, 0], [10, 0], [10, 8]], holes: [[[2, 1], [4, 1], [4, 3]], [[1, 1]]] }),
-  no_rings: api.footprintRings({}),
 };
 console.log(JSON.stringify(out));
 """
@@ -632,12 +630,8 @@ class TheView(unittest.TestCase):
         self.assertIn("1 of 1 block here", self.got["gave_up"])
         self.assertIn("retry", self.got["gave_up"])
 
-    def test_the_outline_and_the_courtyards_of_a_building(self):
-        self.assertEqual(self.got["rings"], {"outer": [[0, 0], [10, 0], [10, -8]], "holes": [[[2, -1], [4, -1], [4, -3]]]})
-        self.assertEqual(self.got["no_rings"], {"outer": [], "holes": []})
-
     def test_the_page_uses_them(self):
-        for line in ("shape.holes.push(yard)", "noteStandIns(place, coords, r.map_ready !== false, anchorKey)",
+        for line in ("noteStandIns(place, coords, r.map_ready !== false, anchorKey)",
                      "world.standInEl,", "showStandInNotice('')", "standIns: Object.values(world.loadedChunks",
                      "coords.length < 25 && c && chunkIsStandIn(c)"):
             self.assertIn(line, self.src)

@@ -6,7 +6,7 @@
 (function (root) {
   const R = root.CBMRules || (root.CBMRules = {});
   const {
-    PASSER_ROADS, TRAFFIC_BUS_LONG_M, TRAFFIC_PATH_M, laneStops, signalFor, textHash, trafficEndIsEdge,
+    PASSER_ROADS, TRAFFIC_BUS_LONG_M, TRAFFIC_LANE_M, TRAFFIC_PATH_M, laneStops, signalFor, textHash, trafficEndIsEdge,
     trafficEntries, trafficExits, trafficSignalAt,
   } = R;
 
@@ -41,6 +41,12 @@
     return { x: bx + (car.ox || 0), z: bz + (car.oz || 0), bx, bz, hx: ux, hz: uz, yaw: Math.atan2(ux, uz) };
   }
 
+  function trafficGoesNowhere(net, way) {
+    // -> whether a way on (`trafficExits`) is along a one-way street that stops inside the town with nothing leading on
+    const lane = way.lane, end = way.dir > 0 ? lane.pts.length - 1 : 0;
+    return !!lane.oneway && !trafficExits(net, lane, end).length && !trafficEndIsEdge(net, lane, end);
+  }
+
   function trafficPlanAhead(net, car, rand) {
     // -> what the car does at the point of its road it comes to next, made up once and kept until it is there:
     //    {next, atEnd, take: the road it goes onto (or null), side: 1 a turn to the right, -1 to the left, 0 none}
@@ -53,7 +59,9 @@
     const atEnd = next === 0 || next === last;
     const from = lane.pts[next - car.dir], to = lane.pts[next], len = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
     const hx = (to[0] - from[0]) / len, hz = (to[1] - from[1]) / len;               // the way it is going as it gets there
-    const ways = trafficExits(net, lane, next).filter((w) => w.hx * hx + w.hz * hz > -0.5);   // never back the way it came
+    let ways = trafficExits(net, lane, next).filter((w) => w.hx * hx + w.hz * hz > -0.5);   // never back the way it came
+    const through = ways.filter((w) => !trafficGoesNowhere(net, w));
+    if (through.length || !atEnd) ways = through;               // nor into a one-way street that just stops
     let take = null;
     if (ways.length && (atEnd || rand() < 0.22)) {
       // at the end of a road: mostly straight on; passing a side road: only ever a turn (straight on is its own lane)
@@ -110,13 +118,10 @@
       car.lane = take.lane; car.d = take.d; car.dir = take.dir; car.turns = (car.turns || 0) + 1;
       if (car.arc && car.arc.lane === take.lane) { car.segHint = 0; return; }   // it is coming round on a curve (`trafficArc`)
     }
-    else if (atEnd && lane.oneway) {
-      // a one-way street that leads nowhere (the edge of what is loaded): the car leaves, and one comes in at its start
-      car.d = car.dir > 0 ? 0 : lane.total; car.segHint = 0; car.ox = 0; car.oz = 0; car.cameIn = (car.cameIn || 0) + 1;
-      return;
-    }
-    else if (atEnd && trafficEndIsEdge(net, lane, next)) {
+    else if (atEnd && (lane.oneway || trafficEndIsEdge(net, lane, next))) {
       // the edge of what is loaded: it drives on out of the town (and comes in again somewhere along the edge: `trafficAway`)
+      // (a one-way street it cannot turn round in is the same. It is never put back at the start of its own street:
+      // that is a junction in the middle of the town, with other cars on it)
       car.d = cum[next]; car.off = true; car.away = 5 + rand() * 20; car.speed = 0; car.arc = null; car.stop = null; car.aside = false;
       car.leftTown = (car.leftTown || 0) + 1;
       return;
@@ -520,7 +525,7 @@
 
   function trafficLaneCars(lane) {
     // -> how many cars a road starts with
-    return Math.floor(lane.total / lane.gap + textHash(lane.id + 'n'));
+    return lane.total < TRAFFIC_LANE_M ? 0 : Math.floor(lane.total / lane.gap + textHash(lane.id + 'n'));
   }
 
   function trafficCarNamed(net, id) {

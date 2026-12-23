@@ -41,6 +41,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(earth_stream.waterway_width_m("river", "35 m"), 35.0)
         self.assertEqual(earth_stream.waterway_width_m("river", "wide"), 24.0)
         self.assertEqual(earth_stream.waterway_width_m("stream", None), 4.0)
+        self.assertEqual(earth_stream.waterway_width_m("river", None, "Pinhook Creek"), 10.0)   # a creek mapped as a river
+        self.assertEqual(earth_stream.waterway_width_m("river", "30", "Pinhook Creek"), 30.0)
         self.assertEqual(earth_stream.waterway_width_m("canal", "9000"), 12.0)
 
 
@@ -240,6 +242,13 @@ const bed = api.chunkWaterBed({ zones: [job.lake, job.park], waterways: [job.riv
 // [in the lake, in the park, in the middle of the river, at its bank, on the stream, in the lake but on the chunk's edge]
 out.bed = [bed(30, 20, 0, false), bed(130, 20, 0, false), bed(0, 100, 0, false), bed(0, 111, 0, false), bed(0, 200, 0, false), bed(30, 20, 0, true)];
 out.none = api.chunkWaterBed({ zones: [job.park], waterways: [job.stream] });
+// a pack's lake (its surface 1.5 under the ground as mapped) with an island, and a river that falls from 4 to 2
+const lake = { kind: 'water', level: 3.5, points: [[-160, -160], [160, -160], [160, 0], [-160, 0]], holes: [[[-40, -120], [40, -120], [40, -60], [-40, -60]]] };
+const river = { kind: 'water', levels: [[4, 2, 2, 4]], points: [[-160, 60], [160, 60], [160, 90], [-160, 90]] };
+const pack = api.chunkWaterBed({ size_m: 320, elevation: { cx: 0, cz: 0 }, zones: [lake, river], waterways: [] });
+// [out in the lake, on its edge where the lake goes on, on the edge on land, on the island, just off the bank, well off it]
+out.pack = [pack(-100, -100, 5, false), pack(160, -100, 5, true), pack(160, 130, 5, true), pack(0, -90, 5, false), pack(0, 10, 5, false), pack(0, 30, 5, false)];
+out.falls = [pack(-150, 75, 5, false), pack(150, 75, 5, false)];
 console.log(JSON.stringify(out));
 """
 
@@ -270,6 +279,13 @@ class Viewer(unittest.TestCase):
         wet = [earth_stream.made_up_water_at(x, z, self.tp) for x, z in self.points]
         self.assertEqual(wet, self.got["wet"])
         self.assertGreater(sum(wet), 20)
+
+    def test_a_packs_lake_has_its_bed_under_its_surface_right_across_the_edge_of_a_chunk(self):
+        mid, edge, land, island, bank, off = (round(v, 2) for v in self.got["pack"])
+        self.assertEqual((mid, edge), (2.5, 2.5))                              # a metre of water over the bed, on both
+        self.assertEqual((land, island, off), (0, 0, 0))
+        self.assertEqual(bank, 1.55)                                           # the bank is seen where it is mapped
+        self.assertLess(self.got["falls"][0] + 1.0, self.got["falls"][1])       # a river's bed falls with it
 
     def test_the_ground_is_lowered_under_a_lake_and_a_river_but_never_on_a_chunks_edge(self):
         self.assertEqual(self.got["bed"], [1.0, 0, 0.7, 0, 0, 0])

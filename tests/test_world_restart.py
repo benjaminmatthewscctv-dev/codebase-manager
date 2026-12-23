@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
-from cbm import office, world_pack, world_sim  # noqa: E402
+from cbm import office, relationships, world_pack, world_sim  # noqa: E402
 
 
 class WorldAfterRestart(unittest.TestCase):
@@ -78,16 +78,61 @@ class WorldAfterRestart(unittest.TestCase):
     def test_an_item_from_colab_is_not_pushed_out_by_the_props_agents_keep_building(self):
         world, item = self.a_world_in_use()
         for n in range(400):                                        # agents build several props a minute
-            world_sim.keep_newest_props(world["city_props"], 220)
+            world_sim.keep_newest_props(world["city_props"], world_sim.CITY_PROPS_MAX)
             world["city_props"].append({"id": f"prp-new-{n}", "kind": "street_bench", "x": float(n), "z": 9.0})
-        world_sim.keep_newest_props(world["city_props"], 220)
+        world_sim.keep_newest_props(world["city_props"], world_sim.CITY_PROPS_MAX)
         self.assertEqual(len(world["city_props"]), 220)
         self.assertIn(item["id"], [p["id"] for p in world["city_props"]])
         self.assertNotIn("prp-bench", [p["id"] for p in world["city_props"]])       # an ordinary old prop does go
-        after = self.restart(world)                                 # and a restart keeps the newest 120, the item among them
-        self.assertEqual(len(after["city_props"]), 120)
+        after = self.restart(world)                                 # and a restart takes none of them away
+        self.assertEqual(len(after["city_props"]), 220)
         self.assertIn(item["id"], [p["id"] for p in after["city_props"]])
         self.assertEqual(after["city_props"][-1]["id"], "prp-new-399")
+
+    def test_the_agents_still_know_each_other(self):
+        world, _item = self.a_world_in_use()
+        now = 1_797_800_000.0
+        for _ in range(4):
+            relationships.happened(world, "shared_work", "Atlas", "Nova", now=now)
+        relationships.happened(world, "argument", "Koda", "Vega", now=now)
+        after = self.restart(world)
+        for kept in ("relationships", "relationship_meta", "relationship_log"):
+            self.assertEqual(after[kept], world[kept], kept)
+        self.assertEqual(relationships.feeling(after, "Atlas", "Nova"), relationships.REST + relationships.BIG_A_DAY)
+        self.assertLess(relationships.feeling(after, "Koda", "Vega"), relationships.REST)
+        # nor does a restart hand out a new day: what one day allows is still used up
+        self.assertEqual(relationships.happened(after, "shared_work", "Atlas", "Nova", now=now), (0, 0))
+
+    def test_the_builders_and_the_sky_are_as_they_were_left(self):
+        world, _item = self.a_world_in_use()
+        world["builder_squad"][0].update(xp=12536, builds_completed=568)
+        world["world_build_stats"].update(waves_executed=418)
+        world.update(weather="rain", city_hour=9.25, active_biome={"id": "southern_piedmont_texan"})
+        after = self.restart(world)
+        self.assertEqual((after["builder_squad"][0]["xp"], after["builder_squad"][0]["builds_completed"]), (12536, 568))
+        self.assertEqual(after["builder_squad"][0]["level"], 1 + 12536 // 120)
+        self.assertEqual(after["world_build_stats"]["waves_executed"], 418)
+        self.assertEqual((after["weather"], after["city_hour"], after["active_biome"]["id"]), ("rain", 9.25, "southern_piedmont_texan"))
+
+    def test_a_restart_forgets_nothing_unless_on_purpose(self):
+        """The read names what it takes, field by field: a new one that nobody adds there is forgotten in silence."""
+        world, _item = self.a_world_in_use()
+        relationships.happened(world, "chat", "Atlas", "Nova")
+        world["builder_capacity"] = {"total": 27}
+        after = self.restart(world)
+        self.assertEqual(set(world) - set(after), {"builder_capacity"})     # (who can build now is worked out again)
+
+    def test_a_damaged_part_does_not_cost_the_rest(self):
+        world, item = self.a_world_in_use()
+        world.update(relationships={"Atlas": {"Nova": "much", "Koda": 1e999, "Vega": 40}, "Nova": 3}, relationship_meta=[1],
+                     relationship_log="x", builder_squad=[None, 4], world_build_stats=7, weather="frogs", city_hour="late", active_biome=[])
+        after = self.restart(world)
+        self.assertIn(item["id"], [p["id"] for p in after["city_props"]])
+        self.assertEqual((after["relationships"]["Atlas"]["Vega"], after["relationships"]["Atlas"]["Koda"]), (40, 100))
+        self.assertEqual(relationships.feeling(after, "Atlas", "Nova"), relationships.REST)
+        self.assertEqual(len(after["builder_squad"]), len(world_sim.WORLD_BUILDER_CORPS))
+        self.assertIn(after["weather"], world_sim.WEATHER_MODES)
+        self.assertEqual(after["city_hour"], 17.5)
 
     def test_the_one_time_world_changes_do_not_run_again(self):
         world, _item = self.a_world_in_use()

@@ -119,7 +119,7 @@
       },
       hemi: num(0.36, 0.78, 0.62, 0.52),
       // how bright the whole picture is, 1 by day: a town at night is dark, with its lamps and windows left bright
-      exposure: num(0.4, 1, 0.9, 0.82),
+      exposure: num(0.6, 1, 0.95, 0.9),
       fog: { color: tone('#0b162a', '#9fd0f5', '#d97e6a', '#475569'), density: num(0.0026, 0.0018, 0.0021, 0.0032) },
       lamps: day < 0.45, headLamps: day < 0.45 || glow > 0.5 || w === 'rain',
       windows: Math.max(0.05, (1 - day) * up), stars: Math.max(0, 1 - day * 2.2) * (1 - dull),

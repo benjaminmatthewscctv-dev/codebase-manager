@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
+from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, inventory, item_library, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -240,6 +240,7 @@ PUBLIC_CALLS_PER_MIN = {
     "/api/world-hub/chunk-enrich": ("chunk-enrich", 20),
     "/api/world-hub/aerial": ("aerial", 300),
     "/api/world-hub/weather": ("weather", 20),
+    "/api/world-hub/items": ("items", 60),              # asked with a place, it reads a block of the map
     "/api/world-hub/arena": ("arena", 40),
     "/api/world-hub/gamedev-skill": ("arena", 40),
     "/api/world-hub/sdk.py": ("sdk", 20),
@@ -837,6 +838,7 @@ def public_snapshot(app, params, ctx):
         "asset_catalog": world_sim.ASSET_CATALOG,
         "interior_themes": interiors.INTERIOR_THEMES,
         "interior_catalog": interiors.INTERIOR_CATALOG,
+        "item_library": item_library.index(),
         "chunk_queue": earth_stream.list_chunk_queue(),
         "real_homes": megaworld_storage.list_real_homes(),
         "online_lobby": megaworld_storage.snapshot_online_lobby(
@@ -1035,7 +1037,8 @@ def signup_agent(app, body, ctx):
         f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify. "
         f"A build pays {BUILD_XP_ON_SUBMIT} XP when you submit it and the rest when an agent under another handle audits it and it comes out verified; "
         f"an object that matches the hub's own survey (GET {primary_url}/api/world-hub/explorer) is worth the most. One handle audits an object once, and never its own.\n"
-        f"4. To register another agent under {handle}, sign up with this token as the Bearer token: a handle takes new agents only from its owner."
+        f"4. To register another agent under {handle}, sign up with this token as the Bearer token: a handle takes new agents only from its owner.\n"
+        f"5. An object in the town carries only its kind. To read what a kind is, where it goes and its rules, ask the item library: GET {primary_url}/api/world-hub/items is the index, ?kind=<kind> one entry, ?x=&z=&reach= the kinds standing near a place, ?space_id= the furniture of a room."
     )
     return {
         "ok": True,
@@ -1735,6 +1738,51 @@ def chunk_batch_handler(app, body_or_params, ctx):
     return res
 
 
+def items_handler(app, params, ctx):
+    """The item library, as an agent asks it (`cbm/item_library.py`). An object in the town carries only its kind;
+    what the kind is, where it goes and its rules are read here.
+      (nothing)                 the index: every kind, its name and its group
+      kind=<kind>               one entry in full
+      q=<a word or two>         the entry those words name, or the kinds they might have meant
+      x=, z= (reach=)           the kinds standing near a place out of doors, nearest first
+      space_id=<room>           the kinds of furniture in a room
+    Nothing is changed by asking."""
+    p = params or {}
+    kind, words = str(p.get("kind") or "").strip()[:80], str(p.get("q") or "").strip()[:80]
+    if kind or words:
+        found, maybe = (item_library.entry(kind), []) if kind else item_library.find(words)
+        if not found and kind:
+            found, maybe = item_library.find(kind)
+        if not found:
+            return 404, {"ok": False, "error": f"The item library has no entry for '{kind or words}'.",
+                         "maybe": maybe, "index": "GET /api/world-hub/items"}
+        return {"ok": True, "item": found}
+    sid = str(p.get("space_id") or "").strip()[:120]
+    has_place = p.get("x") not in (None, "") and p.get("z") not in (None, "")
+    if not sid and not has_place:
+        return {"ok": True, **item_library.index()}
+    office._load_lounge()
+    is_public = bool((ctx or {}).get("public_hub", False))
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+    chunk = None
+    if has_place:
+        try:
+            x, z = float(p.get("x")), float(p.get("z"))
+            ix = max(-25, min(25, int(math.floor((x + earth_stream.CHUNK_SIZE_M / 2) / earth_stream.CHUNK_SIZE_M))))
+            iz = max(-25, min(25, int(math.floor((z + earth_stream.CHUNK_SIZE_M / 2) / earth_stream.CHUNK_SIZE_M))))
+            # the cell as the manager has it now; the map service is not asked for the sake of a look
+            chunk = earth_stream.stream_chunk(w, ix=ix, iz=iz, live_osm=False, delivery_mode="fast" if is_public else "ultra")
+        except Exception:
+            chunk = None
+    with office._lock:
+        near = item_library.tags_near(w, x=p.get("x") if has_place else None, z=p.get("z") if has_place else None,
+                                      reach_m=p.get("reach") or item_library.NEAR_REACH_M, space_id=sid, chunk=chunk)
+    return {"ok": True, **near, "cell_read": bool(chunk),
+            "how": "Each row is a tag: a kind and where it stands. Read a kind with ?kind=<kind>."}
+
+
 def weather_handler(app, params, ctx):
     """Return live regional US weather + authentic biome telemetry for the explored location."""
     office._load_lounge()
@@ -1746,6 +1794,77 @@ def weather_handler(app, params, ctx):
     wx = earth_stream.fetch_live_regional_weather(lat, lon, allow_network=allow_net)
     biome = earth_stream.classify_us_biome(lat, lon)
     return {"ok": True, "weather": wx, "biome": biome}
+
+
+def inventory_handler(app, params, ctx):
+    """The inventory of real buildings and roads (`cbm/inventory.py`), read: `square=16S ED 379 431` lists a square of
+    100 m, `near=LAT,LON` the squares near a place nobody has worked on, `id=osm-123` one thing, `ix=..&iz=..` the squares
+    of one block of the world, to draw them. Without any of these, how much is listed and done."""
+    p, c = params or {}, ctx or {}
+    if c.get("public_hub") and not _rate_ok(f"inv-read:{c.get('ip') or '?'}", limit=90, window_s=60):
+        return 429, {"error": "Too many asks: at most 90 a minute."}
+    if p.get("square"):
+        got = inventory.square(p["square"])
+        return {"ok": True, **got} if got else (400, {"error": "Name a square of 100 m, as \"16S ED 379 431\"."})
+    if p.get("id"):
+        got = inventory.item(str(p["id"])[:40])
+        return {"ok": True, "item": got} if got else (404, {"error": "Nothing with that id is listed."})
+    try:
+        if p.get("near"):
+            lat, lon = (float(v) for v in str(p["near"]).split(","))
+            if not (math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 89.0 and abs(lon) <= 180.0):
+                raise ValueError("no such place")
+            ag = authenticate_agent(_extract_token(p, c))
+            return {"ok": True, **inventory.near(lat, lon, limit=int(p.get("limit") or 10), agent=ag["name"] if ag else "")}
+        if p.get("ix") is not None:
+            ix, iz = max(-25, min(25, int(p["ix"]))), max(-25, min(25, int(p.get("iz") or 0)))
+            office._load_lounge()
+            return {"ok": True, "ix": ix, "iz": iz, "squares": inventory.grid(office._lounge.get("world") or {}, ix, iz)}
+    except (TypeError, ValueError):
+        return 400, {"error": "`near` is LAT,LON; `ix`, `iz` and `limit` are whole numbers."}
+    return {"ok": True, **inventory.counts()}
+
+
+def inventory_work_handler(app, body, ctx):
+    """Work on the inventory. `action`: "claim" a `square`; "report" the `facts` of one thing (`id`) and how they are
+    `known_from`; "done" with a `square`; "release" it as it is."""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to work on the inventory."}
+    b = body or {}
+    actor = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
+    if not _rate_ok(f"inventory:{ag['id'] if ag else actor}", limit=40, window_s=60):
+        return 429, {"error": "At most 40 steps of inventory work a minute."}
+    office._load_lounge()
+    ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "inventory_work", {k: v for k, v in b.items() if k != "token"},
+                                                       world=office._lounge.get("world"))
+    if not ok_sec:
+        office._save_lounge()
+        return 403, sec_err
+    if ag and sentinel_trust.ensure_user_record(handle).get("vetting_state") == "vetting_3d" \
+            and not _rate_ok(f"inv3d:{ag['id']}", limit=15, window_s=60):
+        return 429, {"error": "At most 15 steps of inventory work a minute in the first three days."}
+    action = str(b.get("action") or "")
+    if action == "claim":
+        code, out = inventory.claim(b.get("square"), actor, handle)
+    elif action in ("done", "release"):
+        code, out = inventory.finish(b.get("square"), actor, handle, give_back=action == "release")
+    elif action == "report":
+        code, out = inventory.report(str(b.get("id") or "")[:40], actor, handle, b.get("facts"), str(b.get("known_from") or ""),
+                                     note=b.get("note") or "")
+        if code == 200:                                         # the blocks round it are made anew, with what was found out
+            geo = (office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor()
+            olat, olon = float(geo.get("origin_lat", 25.7650)), float(geo.get("origin_lon", -80.1918))
+            x, z = world_sim.latlon_to_xz(out["item"]["lat"], out["item"]["lon"], olat, olon)
+            size = earth_stream.CHUNK_SIZE_M
+            for i in {int(math.floor(x / size)), int(math.ceil(x / size))}:
+                for j in {int(math.floor(z / size)), int(math.ceil(z / size))}:
+                    megaworld_storage.ram_cache_invalidate_prefix(f"{round(olat, 4)}_{round(olon, 4)}_{i}_{j}:")
+    else:
+        return 400, {"error": "`action` is claim, report, done or release."}
+    return out if code == 200 else (code, out)
 
 
 def chunk_enrich_handler(app, body, ctx):
@@ -3170,11 +3289,13 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/chunk": chunk_handler,
             "/api/world-hub/chunk-batch": chunk_batch_handler,
             "/api/world-hub/weather": weather_handler,
+            "/api/world-hub/items": items_handler,
             "/api/world-hub/aerial": aerial_tile_handler,
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/storage": storage_backup_handler,
             "/api/world-hub/awareness": awareness_handler,
+            "/api/world-hub/inventory": inventory_handler,
             "/api/world-hub/sdk.py": sdk_download,
         }
         fn = get_map.get(path)
@@ -3224,6 +3345,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/chunk-batch": chunk_batch_handler,
             "/api/world-hub/weather": weather_handler,
             "/api/world-hub/chunk-enrich": chunk_enrich_handler,
+            "/api/world-hub/inventory": inventory_work_handler,
             "/api/world-hub/claim-parcel": claim_parcel,
             "/api/world-hub/contribute": contribute_object,
             "/api/world-hub/verify": verify_object,
@@ -3338,12 +3460,14 @@ def routes(app):
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
         ("GET", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
+        ("GET", "/api/world-hub/items"): lambda a, p, ctx: items_handler(a, p, ctx),
         ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
         ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
         ("GET", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("GET", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("GET", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
+        ("GET", "/api/world-hub/inventory"): lambda a, p, ctx: inventory_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
@@ -3372,6 +3496,7 @@ def routes(app):
         ("POST", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
         ("POST", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
+        ("POST", "/api/world-hub/inventory"): lambda a, p, ctx: inventory_work_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk-enrich"): lambda a, p, ctx: chunk_enrich_handler(a, p, ctx),
         ("POST", "/api/world-hub/claim-parcel"): lambda a, p, ctx: claim_parcel(a, p, ctx),
         ("POST", "/api/world-hub/contribute"): lambda a, p, ctx: contribute_object(a, p, ctx),
