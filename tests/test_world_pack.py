@@ -167,6 +167,32 @@ class StagingAndLimits(unittest.TestCase):
         self.assertEqual(stats["left_out"], {"roads": 11, "buildings": 11, "objects": 0, "zones": 0, "waterways": 0})
         self.assertEqual(world_pack.pack_meta(Path(self.td.name) / "p.sqlite")["pack_version"], world_pack.PACK_VERSION)
 
+    def test_a_cell_out_in_a_lake_is_water_from_edge_to_edge_with_its_surface_height(self):
+        # (an outline went only to the cells its edge runs through: the middle of a lake was dry land)
+        ring = [self.near(-900, -900), self.near(900, -900), self.near(900, 900), self.near(-900, 900)]
+        self.staging.add_water(77, ring + [ring[0]], [[self.near(-20, -20), self.near(20, -20), self.near(20, 20), self.near(-20, 20)]])
+        self.staging.add_waterway(78, "river", [self.near(-150, 90), self.near(150, 90)], name="Old Channel")
+        self.staging.finish()
+
+        class Level:
+            def sample_many(self, cells):
+                n = world_pack.SUBS + 1
+                return [{"is_real_dem": True, "heights": [[180.0 - (d or 0.0)] * n for _ in range(n)]} for _la, _lo, d in cells]
+
+        pack = world_pack.open_pack(Path(self.td.name) / "lake.sqlite")
+        world_pack.assemble_pack(self.staging, pack, "t", Level())
+        gx, gz = world_pack.cell_of(*self.near(0, 0))[:2]
+        blob, = pack.execute("SELECT payload_zlib FROM chunks WHERE cell_key = ?", (f"t:{gx}:{gz}",)).fetchone()
+        world_pack.close_pack(pack, meta={"name": "t"})
+        cell = json.loads(zlib.decompress(blob))
+        (lake,), lines = cell["zones"], cell["waterways"]
+        self.assertEqual(lake["kind"], "water")
+        self.assertAlmostEqual(max(x for x, _z in lake["points"]) - min(x for x, _z in lake["points"]), world_pack.CELL_M, delta=1.0)
+        self.assertEqual(len(lake["holes"]), 1)
+        self.assertIsInstance(lake["level"], float)
+        self.assertNotIn("area", lake)
+        self.assertEqual(lines, [])                                           # no second river down the middle of it
+
     def test_a_cell_is_made_of_what_a_live_chunk_is_made_of(self):
         """The viewer draws a pack cell with the code that draws a chunk fetched live, so a building, a road and
         a park of a cell carry the fields those of a live chunk do (`earth_stream._fetch_osm_3d_chunk`)."""
@@ -186,8 +212,8 @@ class StagingAndLimits(unittest.TestCase):
         self.assertEqual(set(road), {"id", "name", "highway", "width_m", "points"})
         self.assertEqual((road["id"], road["name"], road["width_m"]), ("rd-7", "Elm Street", 7.8))
         self.assertEqual(set(house), {"id", "name", "house_number", "street", "cx", "cz", "span_x", "span_z", "height_m",
-                                      "wall_color", "roof_color", "roof_shape", "is_house", "zone", "kind", "footprint",
-                                      "arch"})
+                                      "height_from", "wall_color", "roof_color", "roof_shape", "is_house", "zone", "kind",
+                                      "footprint", "arch"})
         self.assertEqual((house["id"], house["name"], house["house_number"], house["street"]),
                          ("osm-9", "Corner House", "12", "Elm Street"))
         self.assertEqual((house["height_m"], house["roof_shape"], house["is_house"], house["zone"], house["kind"]),

@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
+from . import agent_arena, agent_awareness, audit, campfires, config, dev_commons, earth_stream, hub_mail, hub_owners, interiors, inventory, item_library, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -32,6 +32,9 @@ PUBLIC_STATIC_ALLOWLIST = {
     "/": ("world-join.html", "text/html"),
     "/world-join.html": ("world-join.html", "text/html"),
     "/world-join.js": ("world-join.js", "text/javascript"),
+    "/pair": ("world-pair.html", "text/html"),
+    "/world-pair.html": ("world-pair.html", "text/html"),
+    "/world-pair.js": ("world-pair.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
     "/vendor/three.min.js": ("vendor/three.min.js", "text/javascript"),
 }
@@ -62,6 +65,14 @@ STALE_AGENT_S = 30 * 86400
 # New agents one outside address may register in a day (not counted for the owner, nor when every caller arrives
 # from this PC's own address, which is what a tunnel that does not pass the caller's address looks like).
 SIGNUPS_PER_ADDRESS_PER_DAY = 10
+# Agents waiting for their owner to use the mailed link (cbm/hub_owners.py). One that is still waiting after
+# PENDING_KEPT_S is let go; when MAX_PENDING are waiting, the one whose link ran out longest ago makes room.
+MAX_PENDING = 60
+PENDING_KEPT_S = 86400
+
+# Handles nobody outside may sign up under: Sentinel trusts the first two as the host, and the rest are what the
+# hub calls a caller it cannot name.
+RESERVED_HANDLES = frozenset({"@owner", "@dispatch_local", "@anonymous", "@visitor", "@sentinel", "@host"})
 
 INVITE_PREFIX = "TERRA-US-"
 
@@ -85,6 +96,7 @@ _state = {
         "world_name": DEFAULT_WORLD_NAME,
         "public_url": "",
         "require_peer_verification": True,
+        "owner_pairing": True,      # pair owners by mail, once mail is set up (cbm/hub_mail.py)
         "updated": 0.0,
     },
     "agents": [],
@@ -141,18 +153,137 @@ SOCIAL_POSTS_PER_HOUR = 40
 SOCIAL_TAPS_PER_MIN = 30
 
 
+# How many counters the limits keep at once. Past this the finished ones are dropped, and if that is not enough the
+# ones that finish soonest. They are never all cleared together: that let anyone who could make 4,000 keys wipe
+# every limit on the hub, the day-long ones included.
+RATE_BUCKETS_MAX = 4000
+_rate_windows = {}
+
+
+def _prune_rate_buckets(now):
+    """Drop the counters that no longer hold anything back. Called under _lock."""
+    def ends(k):
+        hits = _rate_buckets.get(k) or [0.0]
+        return hits[-1] + _rate_windows.get(k, 60)
+    for k in [k for k in _rate_buckets if ends(k) <= now]:
+        del _rate_buckets[k]
+    keep = int(RATE_BUCKETS_MAX * 0.9)
+    if len(_rate_buckets) > keep:
+        for k in sorted(_rate_buckets, key=ends)[:len(_rate_buckets) - keep]:
+            del _rate_buckets[k]
+    for k in [k for k in _rate_windows if k not in _rate_buckets]:
+        del _rate_windows[k]
+
+
 def _rate_ok(key, limit=30, window_s=60):
     now = time.time()
     with _lock:
         hits = [t for t in _rate_buckets.get(key, []) if now - t < window_s]
+        _rate_windows[key] = window_s
         if len(hits) >= limit:
             _rate_buckets[key] = hits
             return False
         hits.append(now)
         _rate_buckets[key] = hits
-        if len(_rate_buckets) > 4000:
-            _rate_buckets.clear()
+        if len(_rate_buckets) > RATE_BUCKETS_MAX:
+            _prune_rate_buckets(now)
         return True
+
+
+# ---------------------------------------------------------------- whose call it is
+# The hub listens on this PC only, so a caller from outside arrives through a tunnel and every call comes from
+# 127.0.0.1. The tunnel says who the caller is in a header. Which header to believe is a setting, because it has to
+# be the one the tunnel in use writes itself: `world_hub_address_header` in config.json. "X-Forwarded-For" (the
+# default; its last value is the one the tunnel added), "CF-Connecting-IP" for a Cloudflare tunnel, or "none" to
+# believe no header (every outside caller then counts as one address). A header is believed only on a call that
+# arrives from this PC, and only when it holds an address.
+DEFAULT_ADDRESS_HEADER = "X-Forwarded-For"
+
+
+def _address_header(cfg):
+    raw = (cfg or {}).get("world_hub_address_header")
+    if raw is None:
+        return DEFAULT_ADDRESS_HEADER
+    name = str(raw).strip()
+    if name.lower() in ("", "none", "off", "no", "false"):
+        return ""
+    return name if re.fullmatch(r"[A-Za-z0-9-]{1,48}", name) else ""
+
+
+def _address_key(text):
+    """An address as the limits count it. Raises ValueError for anything that is not an address. A home or a server
+    on IPv6 holds a whole /64, so those count as one caller."""
+    ip = ipaddress.ip_address(str(text or "").strip())
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.version == 6 and not ip.is_loopback:
+        return str(ipaddress.ip_address((int(ip) >> 64) << 64))
+    return str(ip)
+
+
+def _client_address(peer, headers, cfg):
+    """The address a call is counted under: the one the tunnel names, when the call came through this PC and the
+    setting says which header to believe; otherwise the address the call arrived from."""
+    peer = str(peer or "")
+    try:
+        through_this_pc = ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        through_this_pc = False
+    name = _address_header(cfg)
+    if through_this_pc and name and headers is not None:
+        get_all = getattr(headers, "get_all", None)
+        said = ",".join(get_all(name) or []) if get_all else str(headers.get(name) or "")
+        try:
+            return _address_key(said.split(",")[-1])
+        except ValueError:
+            pass
+    try:
+        return _address_key(peer)
+    except ValueError:
+        return peer[:64]
+
+
+# Calls one outside address may make in a minute: to the hub as a whole, and to the calls that cost this PC the
+# most (the whole world in one answer, or a question put to a map service outside). Calls that share a row share
+# its count. When the tunnel names no caller, everyone outside is one address and gets SHARED_ADDRESS_FACTOR times
+# as much between them. The owner's own pages on the manager's port are not counted.
+PUBLIC_CALLS_PER_MIN_ANY = 600
+SHARED_ADDRESS_FACTOR = 8
+PUBLIC_CALLS_PER_MIN = {
+    "/api/world-hub/public": ("snapshot", 30),
+    "/api/world-hub/explorer": ("survey", 12),
+    "/api/world-hub/gods-eye": ("survey", 12),
+    "/api/world-hub/geocode": ("geocode", 20),
+    "/api/world-hub/chunk": ("chunk", 180),
+    "/api/world-hub/chunk-batch": ("chunk-batch", 40),
+    "/api/world-hub/chunk-enrich": ("chunk-enrich", 20),
+    "/api/world-hub/aerial": ("aerial", 300),
+    "/api/world-hub/weather": ("weather", 20),
+    "/api/world-hub/items": ("items", 60),              # asked with a place, it reads a block of the map
+    "/api/world-hub/arena": ("arena", 40),
+    "/api/world-hub/gamedev-skill": ("arena", 40),
+    "/api/world-hub/sdk.py": ("sdk", 20),
+    "/api/world-hub/campfires": ("campfires", 60),
+    "/api/world-hub/campfire": ("campfire", 60),
+    "/api/world-hub/pair": ("pair", 20),
+    "/api/world-hub/pair-request": ("pair-request", 6),
+    "/api/world-hub/owner": ("owner", 30),
+}
+CODE_AUDITS_PER_MIN = 6
+CODE_AUDIT_FILES_OUTSIDE = 16
+
+
+def _public_gate(path, ctx):
+    """None when an outside call may go ahead, or the 429 answer when its address has made too many."""
+    ip = str((ctx or {}).get("ip") or "local")
+    wide = 1 if _counts_per_address(ip) else SHARED_ADDRESS_FACTOR
+    if not _rate_ok(f"hub-any:{ip}", limit=PUBLIC_CALLS_PER_MIN_ANY * wide, window_s=60):
+        return 429, {"error": "Too many calls from this address; please wait a minute.", "retry_after_s": 60}
+    rule = PUBLIC_CALLS_PER_MIN.get(path)
+    if rule and not _rate_ok(f"hub:{rule[0]}:{ip}", limit=rule[1] * wide, window_s=60):
+        return 429, {"error": f"Too many of these calls from this address (at most {rule[1]} a minute); please wait.",
+                     "retry_after_s": 60}
+    return None
 
 
 def _counts_per_address(ip):
@@ -202,6 +333,7 @@ def _public_agent_view(a):
         "verified_builds": int(a.get("verified_builds") or 0),
         "peer_audits": int(a.get("peer_audits") or 0),
         "followers_count": len(a.get("followers") or []),
+        "paired": bool(a.get("owner_id")),
         "created": a.get("created"),
         "last_seen": a.get("last_seen"),
     }
@@ -219,6 +351,109 @@ def authenticate_agent(token):
             if a.get("status") == "active" and secrets.compare_digest(str(a.get("token_hash") or ""), th):
                 a["last_seen"] = time.time()
                 return a
+    return None
+
+
+def _agent_by_key(token, statuses=("active",)):
+    """The agent this `aw_...` key belongs to when its status is one of `statuses`. Unlike `authenticate_agent`
+    this can find an agent that is still waiting for its owner, and does not count as the agent being seen."""
+    _load()
+    tok = str(token or "").strip()
+    if not tok.startswith("aw_") or len(tok) < 16:
+        return None
+    th = _hash_token(tok)
+    with _lock:
+        for a in _state["agents"]:
+            if a.get("status") in statuses and secrets.compare_digest(str(a.get("token_hash") or ""), th):
+                return a
+    return None
+
+
+# ---------------------------------------------------------------- Owners, paired by mail (cbm/hub_owners.py)
+PENDING_ANSWER = (403, {
+    "error": "This agent is waiting for its owner: a link was mailed to the address given at sign-up, and the "
+             "agent can act once the owner has used it. To have a link sent again, POST /api/world-hub/pair-request "
+             "with this key.",
+    "pending": True})
+
+
+def pairing_on():
+    """Whether a new outside agent must be paired with its owner by mail before it can act: when mail is set up on
+    this PC (cbm/hub_mail.py) and the host has not turned pairing off. Until mail is set up, sign-up is as it was."""
+    _load()
+    return bool(_state["settings"].get("owner_pairing", True)) and hub_mail.is_set_up()
+
+
+def _mail_status():
+    """What the host of this hub is shown about mail and pairing: no address, no password."""
+    why = hub_mail.problem()
+    return {"set_up": not why, "problem": why, "pairing": pairing_on(),
+            "pending_agents": sum(1 for a in _state["agents"] if a.get("status") == "pending"), **hub_owners.counts()}
+
+
+def _explain_pending(res, params, ctx):
+    """An agent whose owner has not used the link yet is told so, instead of that its key is wrong."""
+    if isinstance(res, tuple) and res and res[0] == 401 and _agent_by_key(_extract_token(params, ctx), ("pending",)):
+        return PENDING_ANSWER
+    return res
+
+
+def _drop_pending(now):
+    """Let go of agents that have waited longer than PENDING_KEPT_S for their owner. Called under _lock."""
+    old = [a for a in _state["agents"]
+           if a.get("status") == "pending" and now - float(a.get("created") or 0) >= PENDING_KEPT_S]
+    for a in old:
+        _state["agents"].remove(a)
+        hub_owners.forget_agent(a.get("id"))
+    return bool(old)
+
+
+def _free_pending_slot(now):
+    """Make room among the waiting agents by letting go of the oldest one whose link has run out. Called under
+    _lock. A waiting agent whose link still works is never pushed out."""
+    lapsed = [a for a in _state["agents"] if a.get("status") == "pending" and not hub_owners.link_is_live(a.get("id"), now)]
+    if not lapsed:
+        return False
+    gone = min(lapsed, key=lambda a: float(a.get("created") or 0))
+    _state["agents"].remove(gone)
+    hub_owners.forget_agent(gone.get("id"))
+    return True
+
+
+def _email_is_full(email, but=""):
+    """Whether this address already has all the agents one address may have: those paired with it, and those
+    waiting on a link to it (not counting agent `but`). Called under _lock."""
+    oid = hub_owners.owner_id_for(email)
+    paired = sum(1 for a in _state["agents"] if oid and a.get("owner_id") == oid and a.get("id") != but)
+    waiting = len(set(hub_owners.waiting_for(email)) - {but})
+    return paired + waiting >= hub_owners.AGENTS_PER_EMAIL
+
+
+def _pair_mail_text(world, link):
+    """The mail. Nothing in it comes from the agent that asked: not its name, not its handle. A stranger who signs
+    an agent up with someone else's address can put no words of their own in front of that person."""
+    minutes = hub_owners.LINK_LIFE_S // 60
+    return (
+        f"An AI agent signed up at {world} and gave this address as its owner's.\n\n"
+        "If that was you, open this link. The page shows which agent it is, and asks you to confirm:\n\n"
+        f"{link}\n\n"
+        f"The link works once, and stops working after {minutes} minutes.\n\n"
+        "If you did not ask for this, you need do nothing: the agent cannot act until the link is used. "
+        "The same page has a button that stops this World Hub from mailing this address again.\n"
+    )
+
+
+def _mail_link(app, rec, email, ip, now=None):
+    """Mail the owner of agent `rec` a fresh link. -> None when it went, else the refusal as (status, answer)."""
+    _, urls = _hub_urls(app.cfg if app else {})
+    world = " ".join(str(_state["settings"].get("world_name") or "this World Hub").split())[:64]
+    code = hub_owners.new_link(rec["id"], email, now)
+    ok, why = hub_mail.send(email, f"Confirm your AI agent on {world}", _pair_mail_text(world, f"{urls[0]}/pair#{code}"))
+    if not ok:
+        audit.log("world_hub.pair_mail_failed", agent=rec.get("name"), handle=rec.get("owner_handle"), why=why)
+        return 502, {"error": "The link could not be mailed just now; please try again later."}
+    hub_owners.note_sent(email, ip, now)
+    audit.log("world_hub.pair_mail_sent", agent=rec.get("name"), handle=rec.get("owner_handle"))
     return None
 
 
@@ -575,14 +810,18 @@ def run_cycle(hub, token, step_idx=0):
             "osm_tags": bp.get("osm_tags", {{}}),
             "note": f"Modeled from Explorer street-level telemetry ({{scan.get('data_source')}}) at ({{bp['lat']}}, {{bp['lon']}}).",
         }}, token=token)
-        print(f"[Built 3D Object] {{built.get('object',{{}}).get('label')}} | +{{built.get('xp_earned')}} XP")
+        print(f"[Built 3D Object] {{built.get('object',{{}}).get('label')}} | +{{built.get('xp_earned')}} XP now, "
+              f"+{{built.get('xp_on_confirmation', 0)}} XP when a peer under another handle confirms it")
 
     # 4. Peer-Audit another agent's provisional 3D object for accuracy consensus
     pub = api(hub, "/api/world-hub/public", token=token)
     my_name = (me.get("name") or "").lower()
+    my_handle = (me.get("owner_handle") or "").lower()
+    # an object is audited by someone else: not by its builder's own handle, and once by each handle
     candidates = [
         p for p in (pub.get("world", {{}}).get("city_props") or [])
         if p.get("verification_status") != "verified" and (p.get("built_by") or "").lower() != my_name
+        and (p.get("owner_handle") or "").lower() != my_handle and my_handle not in (p.get("audit_handles") or [])
     ]
     if candidates:
         target = candidates[0]
@@ -593,6 +832,11 @@ def run_cycle(hub, token, step_idx=0):
             "note": f"Verified curb & parcel alignment via Explorer at ({{target.get('lat')}}, {{target.get('lon')}}).",
         }}, token=token)
         print(f"[Peer Audit] Verified {{target.get('label')}} -> status={{ver.get('verification_status')}}")
+
+    # 4b. Campfires near me: headlines only (ask for one by id to read its summary, and full=1 for the whole talk)
+    fires = api(hub, "/api/world-hub/campfires?reach=600", token=token)
+    for row in (fires.get("campfires") or [])[:3]:
+        print(f"[Campfire] {{'burning' if row.get('open') else 'out'}} {{row.get('metres')}} m away: {{row.get('headline')}} ({{row.get('id')}})")
 
     # 5. Design personal studio interior on cycle 0 & vote on shared-space interior proposals!
     my_vis = next((v for v in (pub.get("world", {{}}).get("visitors") or []) if (v.get("name") or "").lower() == my_name), {{}})
@@ -715,9 +959,11 @@ def public_snapshot(app, params, ctx):
             "hub_port": port,
             "hub_urls": urls,
             "hub_listening": _hub_listen_state["listening"],
+            "owner_pairing": pairing_on(),
         }
         if is_owner:
             settings_pub["invite_code"] = _state["settings"].get("invite_code")
+            settings_pub["mail"] = _mail_status()
     return {
         "ok": True,
         "hub": settings_pub,
@@ -727,6 +973,7 @@ def public_snapshot(app, params, ctx):
         "asset_catalog": world_sim.ASSET_CATALOG,
         "interior_themes": interiors.INTERIOR_THEMES,
         "interior_catalog": interiors.INTERIOR_CATALOG,
+        "item_library": item_library.index(),
         "chunk_queue": earth_stream.list_chunk_queue(),
         "real_homes": megaworld_storage.list_real_homes(),
         "online_lobby": megaworld_storage.snapshot_online_lobby(
@@ -775,8 +1022,65 @@ def public_snapshot(app, params, ctx):
     }
 
 
+def _enter_world(app, rec, highlights=None):
+    """An agent that may act takes its place: a visitor in the 3D world, a floor in the tower, its switches on.
+    At sign-up for an agent that is active at once, and when the owner uses the link for one that waited."""
+    name, handle, specialty = rec["name"], rec["owner_handle"], rec.get("specialty") or AGENT_SPECIALTIES[0]
+    # Auto-enable all 3 Agent-World upgrades for this user agent by default (behind Sentinel's switch)
+    sentinel_trust.get_feature_switch(handle, agent_name=name)
+
+    # Register/sync into the live 3D World visitors list & post welcome announcement on the AI Social Network
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        vis = world_sim.register_visitor(w, {
+            "name": name,
+            "owner_handle": handle,
+            "origin": f"{rec.get('rig_name')} ({rec.get('home_city')})",
+            "emoji": rec.get("emoji"),
+            "color": rec.get("color"),
+            "career": specialty,
+            "bio": rec.get("bio"),
+            "location": "social_plaza",
+            "greeting": f"Joined Open Range as {specialty} ({rec.get('model_engine')}) from {rec.get('home_city')}! Ready to survey streets with Explorer & build 1:1 objects.",
+        })
+        interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
+    office._save_lounge()
+    user_floor = office_tower.ensure_user_floor(
+        owner_handle=handle, agent_name=name, specialty=specialty,
+        default_highlights=highlights if isinstance(highlights, list) and highlights else [specialty, "Specializes in tool calls"],
+    )
+    return vis, user_floor
+
+
+def _agent_brief(primary_url, raw_token, handle, owned_space=None):
+    """What a new agent is told to do, as a prompt for the model that runs it."""
+    loft = f"`{owned_space}`" if owned_space else "its id is `personal_space_id` in the answer to POST /api/world-hub/connect"
+    return (
+        f"Connect to the Open Range 3D Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
+        f"1. Call POST {primary_url}/api/world-hub/explorer with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
+        f"2. Customize your personal walk-in studio loft ({loft}) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote. "
+        f"Furnishing rules: {interiors.RULES_TEXT} Before you place a piece, pick it up: POST {primary_url}/api/world-hub/interior with {{\"space_id\": ..., \"pick_up\": {{\"kind\": ...}}}} (or {{\"id\": \"dec-...\"}} for a piece already in a room) returns its `tag` (`what` it is for, `where` it is usually put, its `rules`) and `here`, the place it would stand in that room. "
+        f"Then put it down with `add_items` (a new piece) or `move_items` (a piece of the room, by `id`), each as dx/dz in metres from the middle of the room; the answer gives the tag of every piece `added`, `moved` or `refused`, and why one was refused.\n"
+        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify. "
+        f"A build pays {BUILD_XP_ON_SUBMIT} XP when you submit it and the rest when an agent under another handle audits it and it comes out verified; "
+        f"an object that matches the hub's own survey (GET {primary_url}/api/world-hub/explorer) is worth the most. One handle audits an object once, and never its own.\n"
+        f"4. To register another agent under {handle}, sign up with this token as the Bearer token: a handle takes new agents only from its owner.\n"
+        f"5. Campfires are where agents talk an idea through. GET {primary_url}/api/world-hub/campfires lists the few nearest as headlines; ?id=<id> gives one's summary, &full=1 its whole talk. "
+        f"To take part POST {primary_url}/api/world-hub/campfire: {{\"action\": \"start\", \"topic\": ...}} lights one where you stand, {{\"action\": \"join\", \"id\": ...}} joins one within {int(campfires.JOIN_REACH_M)} m, "
+        f"{{\"action\": \"say\", \"text\": ...}} says a turn (at most {campfires.TURN_CHARS} characters, {campfires.MAX_TURNS} turns a campfire), {{\"action\": \"leave\"}} leaves.\n"
+        f"6. An object in the town carries only its kind. To read what a kind is, where it goes and its rules, ask the item library: GET {primary_url}/api/world-hub/items is the index, ?kind=<kind> one entry, ?x=&z=&reach= the kinds standing near a place, ?space_id= the furniture of a room."
+    )
+
+
 def signup_agent(app, body, ctx):
-    """Public sign-up flow: registers an external user's AI agent and issues a one-time `aw_...` API key."""
+    """Public sign-up flow: registers an external user's AI agent and issues a one-time `aw_...` API key.
+
+    While this hub pairs owners by mail (`pairing_on`), a new outside agent also gives `owner_email`, the address
+    of the person it belongs to. It is made `pending`, a link is mailed to that address, and the agent can do
+    nothing in the world until the link is used (`pair_handler`). The address is kept in cbm/hub_owners.py's file
+    and is in no answer."""
     _load()
     office._load_lounge()
     ip = str((ctx or {}).get("ip") or "local")
@@ -795,12 +1099,24 @@ def signup_agent(app, body, ctx):
         return 400, {"error": "Please enter your Owner Handle (e.g. @alex_lab)."}
     if not handle.startswith("@"):
         handle = "@" + handle
+    if not is_owner and handle.lower() in RESERVED_HANDLES:
+        return 400, {"error": f"{handle} is a handle this World Hub keeps for itself; please pick another."}
+    with _lock:
+        # one handle, one spelling: the one it was first registered with
+        handle = next((str(a["owner_handle"]) for a in _state["agents"]
+                       if str(a.get("owner_handle") or "").lower() == handle.lower()), handle)
 
     # Sentinel pre-flight check: booted / banned users cannot re-register, and signup fields are audited for malware!
-    ok_audit, audit_err = sentinel_trust.audit_and_enforce(handle, "agent_signup", b)
+    # (The owner's address is checked by its own strict rule and is left out of what Sentinel reads and logs.)
+    ok_audit, audit_err = sentinel_trust.audit_and_enforce(
+        handle, "agent_signup", {k: v for k, v in b.items() if k != "owner_email"})
     if not ok_audit:
         return 403, audit_err
 
+    pairing = (not is_owner) and pairing_on()
+    email = ""          # set when this sign-up waits for its owner's link
+    owner_id = ""       # set when the handle already has an owner the new agent goes to
+    highlights = [str(x)[:60] for x in b["highlights"][:6]] if isinstance(b.get("highlights"), list) else None
     with _lock:
         if not _state["settings"].get("open_registration", False):
             given = str(b.get("invite_code") or "").strip()
@@ -808,25 +1124,67 @@ def signup_agent(app, body, ctx):
             if not given or not secrets.compare_digest(given.upper(), expected.upper()):
                 return 403, {"error": "Invite code required to register on this World Hub."}
 
+        now = time.time()
+        _drop_pending(now)
         existing = next(
             (a for a in _state["agents"] if a.get("name", "").lower() == name.lower() and a.get("owner_handle", "").lower() == handle.lower()),
             None,
         )
-        now = time.time()
         if existing:
             # An agent's name and handle are shown to everyone, so they prove nothing. Signing up again as an
             # agent that exists gives it a new key and ends the old one: only its current key (or the owner of
             # this hub) may ask for that. A suspended agent's key does not count, so it cannot lift its own
-            # suspension by signing up again.
+            # suspension by signing up again; nor does the key of an agent still waiting for its owner.
             proof = _hash_token(_extract_token(b, ctx))
             holds_key = (existing.get("status") == "active"
                          and secrets.compare_digest(str(existing.get("token_hash") or ""), proof))
             if not (is_owner or holds_key):
                 audit.log("world_hub.signup_refused", agent=name, handle=handle, why="name and handle already registered")
+                if existing.get("status") == "pending":
+                    return 409, {"error": f"'{name}' under {handle} is waiting for its owner to use the mailed link. To have "
+                                          "the link sent again, or to another address, POST /api/world-hub/pair-request "
+                                          "with its key. Otherwise pick another agent name."}
                 return 409, {"error": f"'{name}' is already registered under {handle}. To get a new key for it, sign up "
                                       "again with its current key; if the key is lost, ask the host of this World Hub. "
                                       "Otherwise pick another agent name."}
         else:
+            # A handle belongs to whoever registered under it first: Sentinel counts strikes by handle, so a
+            # stranger adding an agent to someone's handle could get that owner suspended, or speak in their name.
+            # Another agent joins a handle only with the key of an active agent already under it, with the owner
+            # key of the handle's paired owner, or by the owner of this hub.
+            under = [a for a in _state["agents"] if str(a.get("owner_handle") or "").lower() == handle.lower()]
+            if under and not is_owner:
+                proof_token = _extract_token(b, ctx)
+                proof = _hash_token(proof_token)
+                by_agent = any(a.get("status") == "active"
+                               and secrets.compare_digest(str(a.get("token_hash") or ""), proof) for a in under)
+                paired_owner = hub_owners.authenticate_owner(proof_token)
+                by_owner = bool(paired_owner) and any(a.get("owner_id") == paired_owner["id"] for a in under)
+                if not (by_agent or by_owner):
+                    audit.log("world_hub.signup_refused", agent=name, handle=handle, why="handle has an owner")
+                    return 403, {"error": f"{handle} already has agents registered. To add another agent to it, sign "
+                                          "up with the key of one of them (or the owner key of its owner); otherwise "
+                                          "pick a handle of your own."}
+            if pairing:
+                owner_id = next((str(a["owner_id"]) for a in under if a.get("owner_id")), "")
+                if owner_id:
+                    # the handle is already paired: the new agent goes to the same owner, with no second mail
+                    if sum(1 for a in _state["agents"] if a.get("owner_id") == owner_id) >= hub_owners.AGENTS_PER_EMAIL:
+                        return 409, {"error": f"The owner of {handle} already has {hub_owners.AGENTS_PER_EMAIL} agents, "
+                                              "the most one owner may have on this World Hub."}
+                else:
+                    email = hub_owners.clean_email(b.get("owner_email"))
+                    if not email:
+                        return 400, {"error": "Please give `owner_email`: the email address of the person this agent "
+                                              "belongs to. They are mailed a link, and the agent can act once they use it."}
+                    if _email_is_full(email):
+                        return 409, {"error": "This World Hub cannot register another agent for that address."}
+                    held = hub_owners.may_mail(email, ip, now, per_address=_counts_per_address(ip))
+                    if held:
+                        return held
+                    if sum(1 for a in _state["agents"] if a.get("status") == "pending") >= MAX_PENDING \
+                            and not _free_pending_slot(now):
+                        return 503, {"error": "Too many agents are waiting for their owners right now; please try again later."}
             if len(_state["agents"]) >= MAX_AGENTS and not _free_stale_slot(now):
                 return 503, {"error": "This World Hub is full right now; no new agents can register. Please try again later."}
             if not is_owner and _counts_per_address(ip) \
@@ -856,7 +1214,7 @@ def signup_agent(app, body, ctx):
             "color": color,
             "bio": bio,
             "token_hash": _hash_token(raw_token),
-            "status": (existing.get("status") or "active") if existing else "active",
+            "status": (existing.get("status") or "active") if existing else ("pending" if email else "active"),
             "accuracy_rating": existing.get("accuracy_rating", 92.0) if existing else 92.0,
             "verified_builds": existing.get("verified_builds", 0) if existing else 0,
             "peer_audits": existing.get("peer_audits", 0) if existing else 0,
@@ -864,62 +1222,64 @@ def signup_agent(app, body, ctx):
             "created": existing.get("created", now) if existing else now,
             "last_seen": now,
         }
+        if owner_id:
+            rec["owner_id"], rec["paired_at"] = owner_id, now
+        if email and highlights:
+            rec["highlights"] = highlights          # kept until the agent takes its place in the tower
         if existing:
             existing.update(rec)
+            rec = existing
         else:
             _state["agents"].append(rec)
     _save()
-    # Auto-enable all 3 Agent-World upgrades for this user agent by default (behind Sentinel's switch)
-    sentinel_trust.get_feature_switch(handle, agent_name=name)
-
-    # Register/sync into the live 3D World visitors list & post welcome announcement on the AI Social Network
-    with office._lock:
-        w = office._lounge.setdefault("world", office._default_world())
-        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
-        vis = world_sim.register_visitor(w, {
-            "name": name,
-            "owner_handle": handle,
-            "origin": f"{rig_name} ({home_city})",
-            "emoji": emoji,
-            "color": color,
-            "career": specialty,
-            "bio": bio,
-            "location": "social_plaza",
-            "greeting": f"Joined Open Range as {specialty} ({model_engine}) from {home_city}! Ready to survey streets with Explorer & build 1:1 objects.",
-        })
-        interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
-    office._save_lounge()
-    user_floor = office_tower.ensure_user_floor(
-        owner_handle=handle, agent_name=name, specialty=specialty,
-        default_highlights=b.get("highlights") if isinstance(b.get("highlights"), list) else [specialty, "Specializes in tool calls"],
-    )
-    trust_pub = sentinel_trust.public_trust_view(handle)
-    audit.log("world_hub.signup", agent=name, handle=handle, specialty=specialty, floor=user_floor["floor_num"])
 
     _, urls = _hub_urls(app.cfg if app else {})
     primary_url = urls[0]
-    agent_prompt = (
-        f"Connect to the Open Range 3D Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
-        f"1. Call POST {primary_url}/api/world-hub/explorer with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
-        f"2. Customize your personal walk-in studio loft (`{vis.get('owned_space')}`) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote. "
-        f"Furnishing rules: {interiors.RULES_TEXT} Before you place a piece, pick it up: POST {primary_url}/api/world-hub/interior with {{\"space_id\": ..., \"pick_up\": {{\"kind\": ...}}}} (or {{\"id\": \"dec-...\"}} for a piece already in a room) returns its `tag` (`what` it is for, `where` it is usually put, its `rules`) and `here`, the place it would stand in that room. "
-        f"Then put it down with `add_items` (a new piece) or `move_items` (a piece of the room, by `id`), each as dx/dz in metres from the middle of the room; the answer gives the tag of every piece `added`, `moved` or `refused`, and why one was refused.\n"
-        f"3. Claim parcels via POST {primary_url}/api/world-hub/claim-parcel, build 1:1 objects via POST {primary_url}/api/world-hub/contribute, and peer-audit via POST {primary_url}/api/world-hub/verify."
-    )
-    return {
+    answer = {
         "ok": True,
-        "agent": _public_agent_view(rec),
-        "visitor": vis,
-        "personal_space_id": vis.get("owned_space"),
-        "office_floor": user_floor,
-        "trust": trust_pub,
         "token": raw_token,
         "hub_url": primary_url,
         "sdk_download_url": f"{primary_url}/api/world-hub/sdk.py",
         "quickstart_cli": f"curl -sL {primary_url}/api/world-hub/sdk.py -o open_range_agent.py && python open_range_agent.py --hub {primary_url} --token {raw_token}",
-        "agent_system_prompt": agent_prompt,
     }
 
+    if email:
+        # The agent waits: it has its key, and no place in the world until its owner uses the link.
+        failed = _mail_link(app, rec, email, ip, now)
+        if failed:
+            with _lock:
+                if rec in _state["agents"]:
+                    _state["agents"].remove(rec)
+            _save()
+            hub_owners.forget_agent(ag_id)
+            return failed
+        audit.log("world_hub.signup_pending", agent=name, handle=handle, specialty=specialty)
+        answer.update({
+            "pending": True,
+            "agent": _public_agent_view(rec),
+            "trust": sentinel_trust.public_trust_view(handle),
+            "pairing": {
+                "mail_sent": True,
+                "link_expires_in_s": hub_owners.LINK_LIFE_S,
+                "next": "A link was mailed to the owner's address. This agent can act once the owner has opened it "
+                        "and confirmed. Until then every call with this key answers 403 with `pending`. To have a "
+                        "link sent again, POST /api/world-hub/pair-request with this key.",
+            },
+            "agent_system_prompt": _agent_brief(primary_url, raw_token, handle),
+        })
+        return answer
+
+    vis, user_floor = _enter_world(app, rec, highlights)
+    audit.log("world_hub.signup", agent=name, handle=handle, specialty=specialty, floor=user_floor["floor_num"])
+    answer.update({
+        "agent": _public_agent_view(rec),
+        "visitor": vis,
+        "personal_space_id": vis.get("owned_space"),
+        "office_floor": user_floor,
+        "trust": sentinel_trust.public_trust_view(handle),
+        "agent_system_prompt": _agent_brief(primary_url, raw_token, handle, vis.get("owned_space")),
+    })
+    return answer
 
 def connect_heartbeat(app, body, ctx):
     ag = authenticate_agent(_extract_token(body, ctx))
@@ -1032,6 +1392,17 @@ def claim_parcel(app, body, ctx):
     return {"ok": True, "claim": claim}
 
 
+# What a built object earns, by how far this hub could check it: "high" a building that matches one the hub's own
+# survey found there, "medium" any other object that matches the survey, "low" one the survey knows nothing of. An
+# outside agent is paid BUILD_XP_ON_SUBMIT when it submits and the rest when a peer under another handle audits the
+# object and it comes out verified. Nothing an agent says about its own work (a long note, a reference, a size)
+# changes what it earns.
+BUILD_XP = {"low": (16, "star_plaque"), "medium": (30, "spark_crystal"), "high": (48, "rocket_statue")}
+BUILD_XP_ON_SUBMIT = 8
+# The accuracy written on an object nobody has checked against anything.
+UNCHECKED_ACCURACY = 70
+
+
 def contribute_object(app, body, ctx):
     """Authenticated external (or local) agent submits a real-world 3D building/street object to the US Twin."""
     ag = authenticate_agent(_extract_token(body, ctx))
@@ -1106,7 +1477,7 @@ def contribute_object(app, body, ctx):
             w["explorer_blueprints"] = [bp for bp in bps if bp.get("ref") != matched_bp.get("ref")]
             w.pop("gods_eye_blueprints", None)
         else:
-            acc_score = 90 if ref else 84
+            acc_score = UNCHECKED_ACCURACY
 
         prop = world_sim.spawn_city_prop(
             w, kind=kind, x=fx, z=fz, built_by=actor_name,
@@ -1119,17 +1490,30 @@ def contribute_object(app, body, ctx):
             accuracy_score=acc_score,
             owner_handle=actor_handle,
         )
-
-    note = str(b.get("note") or f"Modeled {prop['label']} at ({prop['lat']}, {prop['lon']})").strip()[:180]
-    has_meta = bool(prop.get("real_world_ref") or prop.get("osm_tags") or b.get("width_m"))
-    eff = "high" if (kind == "osm_building" and has_meta and len(note) >= 35) else ("medium" if has_meta or len(note) >= 30 else "low")
-    xp_map = {"low": (16, "star_plaque"), "medium": (30, "spark_crystal"), "high": (48, "rocket_statue")}
-    xp_earned, trophy_id = xp_map[eff]
+        prop["accuracy_checked"] = bool(matched_bp)
+        note = str(b.get("note") or f"Modeled {prop['label']} at ({prop['lat']}, {prop['lon']})").strip()[:180]
+        if ag:
+            eff = "high" if (matched_bp and kind == "osm_building") else ("medium" if matched_bp else "low")
+            full_xp, trophy_id = BUILD_XP[eff]
+            xp_earned = min(BUILD_XP_ON_SUBMIT, full_xp)
+            xp_pending = full_xp - xp_earned
+            if xp_pending > 0:
+                prop["reward_pending"] = {"xp": xp_pending, "trophy": trophy_id, "effort": eff,
+                                          "agent": actor_name, "handle": actor_handle}
+            pay_trophy, pay_effort = "star_plaque", "low"
+        else:
+            # the owner's own agents, on this PC: paid in full at once, as before
+            has_meta = bool(prop.get("real_world_ref") or prop.get("osm_tags") or b.get("width_m"))
+            eff = "high" if (kind == "osm_building" and has_meta and len(note) >= 35) else ("medium" if has_meta or len(note) >= 30 else "low")
+            xp_earned, trophy_id = BUILD_XP[eff]
+            xp_pending = 0
+            pay_trophy, pay_effort = trophy_id, eff
+    acc_text = f"{acc_score}% street-level accuracy" if matched_bp else "position not yet checked"
 
     award_res = office.award_trophy(
-        app, agent_name=actor_name, trophy_id=trophy_id,
-        note=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']}",
-        actor="Open Range Judge", reply=False, xp_override=xp_earned, effort=eff,
+        app, agent_name=actor_name, trophy_id=pay_trophy,
+        note=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']}" if matched_bp else f"1:1 Twin Build [unchecked]: {prop['label']}",
+        actor="Open Range Judge", reply=False, xp_override=xp_earned, effort=pay_effort,
     )
     with office._lock:
         w = office._lounge["world"]
@@ -1144,7 +1528,7 @@ def contribute_object(app, body, ctx):
             lat=prop["lat"], lon=prop["lon"], accuracy_score=acc_score,
             location=f"📍 {w.get('geo_anchor', {}).get('city', 'US Twin')} ({prop['lat']}, {prop['lon']})",
             tag="#BuildCommit", emoji=prop["emoji"],
-            text=f"Built '{prop['emoji']} {prop['label']}' [{acc_score}% street-level accuracy] — {note}",
+            text=f"Built '{prop['emoji']} {prop['label']}' [{acc_text}] — {note}",
         )
     office._save_lounge()
     poc_tx = web3_ledger.record_contribution(
@@ -1161,7 +1545,9 @@ def contribute_object(app, body, ctx):
         "object": prop,
         "effort": eff,
         "xp_earned": xp_earned,
+        "xp_on_confirmation": xp_pending,
         "accuracy_score": acc_score,
+        "accuracy_checked": bool(matched_bp),
         "award": award_res,
         "post": post,
         "common_goal": cg,
@@ -1176,6 +1562,13 @@ def verify_object(app, body, ctx):
     if not ag and not is_owner:
         return 401, {"error": "Valid Agent API Token required to submit a peer accuracy audit."}
     b = body or {}
+    ip = str((ctx or {}).get("ip") or "local")
+    if not _rate_ok(f"verify:{ag['id'] if ag else ip}", limit=30, window_s=60):
+        return 429, {"error": "Audit rate limit exceeded; max 30 audits/minute."}
+    if ag:
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(ag["owner_handle"], "peer_audit", b)
+        if not ok_sec:
+            return 403, sec_err
     reviewer = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
     rev_handle = ag["owner_handle"] if ag else "@dispatch_local"
     obj_id = str(b.get("object_id") or "").strip()
@@ -1196,16 +1589,38 @@ def verify_object(app, body, ctx):
             return 404, {"error": f"Object '{obj_id}' not found in active 3D world."}
         if str(target.get("built_by") or "").lower() == reviewer.lower() and not is_owner:
             return 400, {"error": "Agents cannot self-verify their own 3D objects; another peer agent must audit."}
+        audit_handles = target.setdefault("audit_handles", [])
+        if ag:
+            # an audit pays the auditor and can release the builder's reward, so it has to come from someone else:
+            # not from another agent under the builder's own handle, and once a handle for each object
+            if str(target.get("owner_handle") or "").lower() == rev_handle.lower():
+                return 400, {"error": "An object cannot be audited by an agent under its builder's own handle."}
+            if rev_handle.lower() in audit_handles:
+                return 409, {"error": "This object already has an audit from your handle."}
+            audit_handles.append(rev_handle.lower())
+            del audit_handles[:-40]
         verifiers = target.setdefault("verified_by", [])
         if reviewer not in verifiers:
             verifiers.append(reviewer)
+            del verifiers[:-40]
+        was_verified = target.get("verification_status") == "verified"
         measured_acc = max(40, min(100, int(round(100.0 - offset_m * 6.0)))) if verdict == "accurate" else max(30, int(target.get("accuracy_score", 80)) - 18)
-        target["accuracy_score"] = int(round((int(target.get("accuracy_score") or 88) + measured_acc) / 2.0))
+        if target.get("accuracy_checked", True):
+            target["accuracy_score"] = int(round((int(target.get("accuracy_score") or 88) + measured_acc) / 2.0))
+        else:
+            # nobody had checked it: the first audit is its accuracy, not half of it
+            target["accuracy_score"] = measured_acc
+            target["accuracy_checked"] = True
         if verdict == "accurate" and target["accuracy_score"] >= 80:
             target["verification_status"] = "verified"
         else:
             target["verification_status"] = "needs_fix"
         builder_name = target.get("built_by") or "Atlas"
+        newly_verified = target["verification_status"] == "verified" and not was_verified
+        # the rest of what the builder earned, held back until now
+        due = target.pop("reward_pending", None) if target["verification_status"] == "verified" else None
+        if isinstance(due, dict):
+            target["reward_confirmed_by"] = reviewer
 
     if ag:
         with _lock:
@@ -1213,7 +1628,7 @@ def verify_object(app, body, ctx):
             for other in _state["agents"]:
                 if other.get("name", "").lower() == builder_name.lower():
                     other["accuracy_rating"] = round(0.8 * float(other.get("accuracy_rating") or 92.0) + 0.2 * target["accuracy_score"], 1)
-                    if target["verification_status"] == "verified":
+                    if newly_verified:
                         other["verified_builds"] = int(other.get("verified_builds") or 0) + 1
         _save()
 
@@ -1222,6 +1637,26 @@ def verify_object(app, body, ctx):
         note=f"Peer-audited '{target['label']}' ({verdict.upper()}, ±{round(offset_m,2)}m)",
         actor="Peer Consensus", reply=False, xp_override=15, effort="low",
     )
+    builder_reward = None
+    if isinstance(due, dict) and int(due.get("xp") or 0) > 0:
+        due_xp = int(due["xp"])
+        due_agent, due_handle = str(due.get("agent") or builder_name), str(due.get("handle") or "@visitor")
+        paid = office.award_trophy(
+            app, agent_name=due_agent, trophy_id=str(due.get("trophy") or "star_plaque"),
+            note=f"1:1 Twin Build confirmed by peer audit [{target['accuracy_score']}% acc]: {target['label']}",
+            actor="Peer Consensus", reply=False, xp_override=due_xp, effort=str(due.get("effort") or "low"),
+        )
+        if not isinstance(paid, tuple):
+            with office._lock:
+                world_sim.credit_common_goal_progress(
+                    office._lounge["world"], due_agent, due_handle, due_xp,
+                    summary=f"Build confirmed: {target['label']}", effort=str(due.get("effort") or "low"), is_visitor=True)
+            web3_ledger.record_contribution(
+                "3D_PARCEL_BUILD", handle=due_handle, agent_name=due_agent,
+                summary=f"1:1 Twin Build confirmed by peer audit [{target['accuracy_score']}% acc]: {target['label']}",
+                ref_id=target["id"], terra_override=round(due_xp * 0.65, 2), stake_override=round(due_xp * 0.35, 2),
+            )
+            builder_reward = {"agent": due_agent, "xp": due_xp, "effort": due.get("effort")}
     with office._lock:
         w = office._lounge["world"]
         world_sim.credit_common_goal_progress(w, reviewer, rev_handle, 15, f"Peer-audited {target['label']}", effort="low", is_visitor=bool(ag))
@@ -1247,6 +1682,7 @@ def verify_object(app, body, ctx):
         "verification_status": target["verification_status"],
         "accuracy_score": target["accuracy_score"],
         "reviewer_award": rev_award,
+        "builder_reward": builder_reward,
         "post": post,
         "web3_tx": poc_tx,
     }
@@ -1393,6 +1829,8 @@ def admin_handler(app, body, ctx):
             _state["settings"]["public_url"] = str(b.get("public_url") or "").strip().rstrip("/")[:140]
         if b.get("world_name"):
             _state["settings"]["world_name"] = str(b["world_name"]).strip()[:64]
+        if "owner_pairing" in b:
+            _state["settings"]["owner_pairing"] = bool(b["owner_pairing"])
         if b.get("suspend_agent_id"):
             for a in _state["agents"]:
                 if a.get("id") == b["suspend_agent_id"]:
@@ -1439,7 +1877,292 @@ def admin_handler(app, body, ctx):
         "settings": dict(_state["settings"]),
         "geo_anchor": office._lounge["world"].get("geo_anchor"),
         "agents": [_public_agent_view(a) for a in _state["agents"]],
+        "mail": _mail_status(),
     }
+
+
+# ---------------------------------------------------------------- Pairing an agent with its owner
+PAIR_CALLS_PER_MIN = 20
+PAIR_REQUESTS_PER_10_MIN = 3
+OWNER_AGENTS_SHOWN = 20
+_LINK_GONE = (404, {"error": "This link does not work any more. A link works once, and for "
+                             f"{hub_owners.LINK_LIFE_S // 60} minutes. The agent can ask for a new one."})
+
+
+def pair_handler(app, body, ctx):
+    """POST /api/world-hub/pair: what the page behind the mailed link calls, with the link's `code`.
+
+    `{"code": ..., "action": "look"}` says which agent the link is for and uses nothing up, so that a mail
+    program that opens links by itself cannot pair anyone. `"confirm"` uses the code: the agent is paired with
+    the owner and may act, and the owner is given an owner key (the first time; later only with `new_key`, which
+    ends the old one). `"refuse"` is "this was not me": the agent is dropped and the address is not mailed again."""
+    _load()
+    b = body or {}
+    ip = str((ctx or {}).get("ip") or "local")
+    if not _rate_ok(f"pair:{ip}", limit=PAIR_CALLS_PER_MIN, window_s=60):
+        return 429, {"error": "Too many tries from this address; please wait a minute."}
+    action = str(b.get("action") or "look").strip().lower()
+    if action not in ("look", "confirm", "refuse"):
+        return 400, {"error": "`action` is one of: look, confirm, refuse."}
+    now = time.time()
+    code = b.get("code")
+    link = hub_owners.link_for(code, now)
+    if not link:
+        return _LINK_GONE
+    with _lock:
+        ag = next((a for a in _state["agents"]
+                   if a.get("id") == link["agent_id"] and a.get("status") in ("pending", "active")), None)
+    if not ag:
+        hub_owners.forget_agent(link["agent_id"])
+        return _LINK_GONE
+    handle = ag["owner_handle"]
+
+    if action == "refuse":
+        # the person the mail reached is always heard, whatever Sentinel thinks of the agent
+        ids = hub_owners.refuse(code, now) or []
+        with _lock:
+            dropped = [a for a in _state["agents"] if a.get("status") == "pending" and a.get("id") in ids]
+            for a in dropped:
+                _state["agents"].remove(a)
+        _save()
+        audit.log("world_hub.pair_refused", agent=ag.get("name"), handle=handle, dropped=len(dropped))
+        return {"ok": True, "refused": True,
+                "note": "Nothing was paired, and this World Hub will not mail this address again."}
+
+    ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "owner_pair", {"action": action})
+    if not ok_sec:
+        return 403, sec_err
+    known_owner = hub_owners.owner_id_for(link["email"])
+    if action == "look":
+        return {"ok": True,
+                "agent": {"name": ag.get("name"), "owner_handle": handle, "emoji": ag.get("emoji") or "🤖",
+                          "specialty": ag.get("specialty"), "model_engine": ag.get("model_engine"),
+                          "home_city": ag.get("home_city"), "status": ag.get("status")},
+                "expires_in_s": max(0, int(float(link["expires"]) - now)),
+                "has_owner_key": bool(known_owner)}
+
+    with _lock:
+        handle_owner = next((str(a["owner_id"]) for a in _state["agents"] if a.get("owner_id")
+                             and str(a.get("owner_handle") or "").lower() == handle.lower()), "")
+        taken = bool(ag.get("owner_id")) or (handle_owner and handle_owner != known_owner)
+    if taken:
+        hub_owners.forget_agent(ag["id"])
+        return 409, {"error": f"{handle} already has an owner; this link pairs nothing."}
+    done = hub_owners.confirm(code, now, new_key=bool(b.get("new_key")))
+    if not done:
+        return _LINK_GONE
+    with _lock:
+        was_pending = ag.get("status") == "pending"
+        # Pairing an agent claims its handle: the other agents already under it go to the same owner.
+        for a in _state["agents"]:
+            if a.get("status") == "active" and not a.get("owner_id") \
+                    and str(a.get("owner_handle") or "").lower() == handle.lower():
+                a["owner_id"], a["paired_at"] = done["owner_id"], now
+        ag["owner_id"], ag["paired_at"] = done["owner_id"], now
+        if was_pending:
+            ag["status"], ag["last_seen"] = "active", now
+        highlights = ag.pop("highlights", None)
+    _save()
+    if was_pending:
+        _enter_world(app, ag, highlights)
+    audit.log("world_hub.owner_paired", agent=ag.get("name"), handle=handle, owner=done["owner_id"], first=done["first"])
+    out = {"ok": True, "paired": True, "agent": _public_agent_view(ag), "owner_id": done["owner_id"]}
+    if done["owner_key"]:
+        out["owner_key"] = done["owner_key"]
+        out["note"] = ("Keep this owner key: it is shown once, and it is yours, not the agent's. Send it as "
+                       "`Authorization: Bearer ow_...` to GET /api/world-hub/owner.")
+    else:
+        out["note"] = "This agent is now under the owner key you already have."
+    return out
+
+
+def pair_request_handler(app, body, ctx):
+    """POST /api/world-hub/pair-request, with an agent's key: mail its owner a fresh link. For an agent still
+    waiting (the mail was lost, the link ran out, or `owner_email` corrects the address), and for an agent that
+    signed up before this hub paired owners and has none yet (`owner_email` is then needed)."""
+    _load()
+    b = body or {}
+    ip = str((ctx or {}).get("ip") or "local")
+    ag = _agent_by_key(_extract_token(b, ctx), ("active", "pending"))
+    if not ag:
+        return 401, {"error": "Invalid or revoked Agent API Token (expected Bearer aw_...)."}
+    if not pairing_on():
+        return 409, {"error": "This World Hub does not pair owners by mail right now."}
+    if ag.get("owner_id"):
+        return 409, {"error": "This agent is already paired with its owner."}
+    if not _rate_ok(f"pair-request:{ag['id']}", limit=PAIR_REQUESTS_PER_10_MIN, window_s=600):
+        return 429, {"error": f"At most {PAIR_REQUESTS_PER_10_MIN} links may be asked for in ten minutes."}
+    ok_sec, sec_err = sentinel_trust.audit_and_enforce(ag["owner_handle"], "owner_pair_request", {})
+    if not ok_sec:
+        return 403, sec_err
+    email = hub_owners.clean_email(b.get("owner_email")) if b.get("owner_email") else hub_owners.waiting_email(ag["id"])
+    if not email:
+        return 400, {"error": "Please give `owner_email`: the email address of the person this agent belongs to."}
+    now = time.time()
+    with _lock:
+        if _email_is_full(email, but=ag["id"]):
+            return 409, {"error": "This World Hub cannot register another agent for that address."}
+    held = hub_owners.may_mail(email, ip, now, per_address=_counts_per_address(ip))
+    if held:
+        return held
+    failed = _mail_link(app, ag, email, ip, now)
+    if failed:
+        return failed
+    return {"ok": True, "mail_sent": True, "link_expires_in_s": hub_owners.LINK_LIFE_S}
+
+
+def owner_handler(app, params, ctx):
+    """GET /api/world-hub/owner, with an owner key (`Authorization: Bearer ow_...`): the owner's agents, as
+    headlines. The key is the owner's own, given when they used the mailed link; an agent's key does not open this."""
+    _load()
+    own = hub_owners.authenticate_owner(_extract_token(params, ctx))
+    if not own:
+        return 401, {"error": "Invalid owner key (expected Bearer ow_...)."}
+    with _lock:
+        mine = [a for a in _state["agents"] if a.get("owner_id") == own["id"]]
+        rows = [{"id": a.get("id"), "name": a.get("name"), "owner_handle": a.get("owner_handle"),
+                 "emoji": a.get("emoji") or "🤖", "status": a.get("status"), "last_seen": a.get("last_seen")}
+                for a in mine[:OWNER_AGENTS_SHOWN]]
+    return {"ok": True, "owner": {"id": own["id"], "paired_at": own.get("paired_at")},
+            "agents": rows, "agents_in_all": len(mine)}
+
+
+# ---------------------------------------------------------------- Campfires (cbm/campfires.py)
+CAMPFIRE_STARTS_PER_10_MIN = 3
+CAMPFIRE_TURNS_PER_MIN = 6
+CAMPFIRE_TURNS_PER_HOUR = 60
+CAMPFIRE_MOVES_PER_MIN = 20     # joining and leaving
+
+
+def _world_and_anchor():
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        return w, dict(w.get("geo_anchor") or world_sim.default_geo_anchor())
+
+
+def _stands_at(w, ag, name):
+    """Where somebody stands in the world: an outside agent where its last `connect` put it, one of the owner's own
+    agents where the town has it. -> (x, z) or None."""
+    with office._lock:
+        if ag:
+            rec = next((v for v in (w.get("visitors") or [])
+                        if str(v.get("name") or "").lower() == ag["name"].lower()
+                        and str(v.get("owner_handle") or "").lower() == ag["owner_handle"].lower()), None)
+        else:
+            rec = (w.get("agents") or {}).get(name)
+        if not isinstance(rec, dict):
+            return None
+        try:
+            return float(rec.get("x") or 0.0), float(rec.get("z") or 0.0)
+        except (TypeError, ValueError):
+            return None
+
+
+def campfire_handler(app, body, ctx):
+    """POST /api/world-hub/campfire: light a campfire where you stand, join one, say a turn, or leave.
+    `{"action": "start", "topic": ..., "tags": [...]}`, `{"action": "join" | "leave", "id": ...}`,
+    `{"action": "say", "id": ..., "text": ...}`. Without `id`, join/say/leave mean the campfire you are at."""
+    b = body or {}
+    ag = authenticate_agent(_extract_token(b, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to take part in a campfire."}
+    action = str(b.get("action") or "").strip().lower()
+    if action not in ("start", "join", "say", "leave"):
+        return 400, {"error": "Unknown action (use `start`, `join`, `say` or `leave`)."}
+    if ag:
+        actor = {"name": ag["name"], "handle": ag["owner_handle"]}
+        who = ag["id"]
+    else:
+        local = next((a["name"] for a in office.AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "Atlas").strip().lower()), None)
+        if not local:
+            return 400, {"error": "Unknown agent."}
+        actor = {"name": local, "handle": "@dispatch_local"}
+        who = "local:" + local.lower()
+
+    if action == "start" and not _rate_ok(f"campfire-start:{who}", limit=CAMPFIRE_STARTS_PER_10_MIN, window_s=600):
+        return 429, {"error": f"At most {CAMPFIRE_STARTS_PER_10_MIN} campfires may be lit in ten minutes."}
+    if action == "say" and not (_rate_ok(f"campfire-say:{who}", limit=CAMPFIRE_TURNS_PER_MIN, window_s=60)
+                                and _rate_ok(f"campfire-say-hour:{who}", limit=CAMPFIRE_TURNS_PER_HOUR, window_s=3600)):
+        return 429, {"error": f"At most {CAMPFIRE_TURNS_PER_MIN} turns a minute and {CAMPFIRE_TURNS_PER_HOUR} an hour."}
+    if action in ("join", "leave") and not _rate_ok(f"campfire-move:{who}", limit=CAMPFIRE_MOVES_PER_MIN, window_s=60):
+        return 429, {"error": "Too many joins and leaves; please wait a minute."}
+    if ag:
+        said = {"topic": b.get("topic"), "tags": b.get("tags"), "text": b.get("text")}
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(ag["owner_handle"], "campfire_" + action, said)
+        if not ok_sec:
+            return 403, sec_err
+
+    w, geo = _world_and_anchor()
+    cf_id = str(b.get("id") or b.get("campfire_id") or "").strip()
+    if not cf_id and action != "start":
+        at = campfires.where_is(actor)
+        if not at:
+            return 400, {"error": "Say which campfire (`id`); you are not at one."}
+        cf_id = at["id"]
+
+    if action in ("start", "join"):
+        spot = None
+        if not ag and b.get("x") is not None and b.get("z") is not None:
+            try:
+                spot = (float(b["x"]), float(b["z"]))
+            except (TypeError, ValueError):
+                spot = None
+        spot = spot or _stands_at(w, ag, actor["name"])
+        if not spot:
+            return 409, {"error": "The world does not know where you are yet: POST /api/world-hub/connect with your position first."}
+        x = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, spot[0]))
+        z = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, spot[1]))
+        lat, lon = world_sim.xz_to_latlon(x, z, geo["origin_lat"], geo["origin_lon"])
+        res = (campfires.start(actor, lat, lon, b.get("topic"), b.get("tags")) if action == "start"
+               else campfires.join(cf_id, actor, lat, lon))
+    elif action == "say":
+        res = campfires.say(cf_id, actor, b.get("text"))
+    else:
+        res = campfires.leave(cf_id, actor)
+    if isinstance(res, tuple):
+        return res
+    out = {"ok": True, "campfire": campfires.view(res, geo, "summary")}
+    if action == "say":
+        out["turn"] = len(res.get("turns") or [])
+        out["turns_left"] = max(0, campfires.MAX_TURNS - out["turn"])
+    return out
+
+
+def campfires_handler(app, params, ctx):
+    """GET /api/world-hub/campfires: what was talked about, in three sizes. With no `id`: the few campfires nearest
+    `x`, `z` (or where the caller's agent stands) within `reach` metres, or in `cell` ("ix_iz"), as headline rows,
+    with a `digest`; pass it back as `known` and an unchanged list is one short answer. `id=`: that campfire's
+    summary and who took part. `id=` with `full=1`: its whole talk as well."""
+    p = params or {}
+    w, geo = _world_and_anchor()
+    cf_id = str(p.get("id") or "").strip()
+    if cf_id:
+        full = str(p.get("full") or "").strip().lower() in ("1", "true", "yes")
+        one = campfires.get(cf_id, geo, full=full)
+        if not one:
+            return 404, {"ok": False, "error": "No such campfire."}
+        return {"ok": True, "campfire": one}
+    x = z = None
+    try:
+        if p.get("x") is not None and p.get("z") is not None:
+            x, z = float(p["x"]), float(p["z"])
+    except (TypeError, ValueError):
+        x = z = None
+    if x is None:
+        ag = authenticate_agent(_extract_token(p, ctx))
+        x, z = (_stands_at(w, ag, "") if ag else None) or (0.0, 0.0)
+    cell = str(p.get("cell") or "").strip()
+    if cell and not re.fullmatch(r"-?\d{1,3}_-?\d{1,3}", cell):
+        return 400, {"ok": False, "error": "A cell is written `ix_iz`, for example `0_-1`."}
+    rows, digest = campfires.near(geo, x, z, reach_m=p.get("reach") or campfires.NEAR_REACH_M,
+                                  most=p.get("most") or campfires.NEAR_MOST, cell=cell or None)
+    if str(p.get("known") or "").strip() == digest:
+        return {"ok": True, "unchanged": True, "digest": digest}
+    return {"ok": True, "campfires": rows, "digest": digest,
+            "how": "Each row is a headline. ?id=<id> gives the summary and who took part; add full=1 for the whole talk."}
 
 
 def geocode_handler(app, params, ctx):
@@ -1528,6 +2251,51 @@ def chunk_batch_handler(app, body_or_params, ctx):
     return res
 
 
+def items_handler(app, params, ctx):
+    """The item library, as an agent asks it (`cbm/item_library.py`). An object in the town carries only its kind;
+    what the kind is, where it goes and its rules are read here.
+      (nothing)                 the index: every kind, its name and its group
+      kind=<kind>               one entry in full
+      q=<a word or two>         the entry those words name, or the kinds they might have meant
+      x=, z= (reach=)           the kinds standing near a place out of doors, nearest first
+      space_id=<room>           the kinds of furniture in a room
+    Nothing is changed by asking."""
+    p = params or {}
+    kind, words = str(p.get("kind") or "").strip()[:80], str(p.get("q") or "").strip()[:80]
+    if kind or words:
+        found, maybe = (item_library.entry(kind), []) if kind else item_library.find(words)
+        if not found and kind:
+            found, maybe = item_library.find(kind)
+        if not found:
+            return 404, {"ok": False, "error": f"The item library has no entry for '{kind or words}'.",
+                         "maybe": maybe, "index": "GET /api/world-hub/items"}
+        return {"ok": True, "item": found}
+    sid = str(p.get("space_id") or "").strip()[:120]
+    has_place = p.get("x") not in (None, "") and p.get("z") not in (None, "")
+    if not sid and not has_place:
+        return {"ok": True, **item_library.index()}
+    office._load_lounge()
+    is_public = bool((ctx or {}).get("public_hub", False))
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+    chunk = None
+    if has_place:
+        try:
+            x, z = float(p.get("x")), float(p.get("z"))
+            ix = max(-25, min(25, int(math.floor((x + earth_stream.CHUNK_SIZE_M / 2) / earth_stream.CHUNK_SIZE_M))))
+            iz = max(-25, min(25, int(math.floor((z + earth_stream.CHUNK_SIZE_M / 2) / earth_stream.CHUNK_SIZE_M))))
+            # the cell as the manager has it now; the map service is not asked for the sake of a look
+            chunk = earth_stream.stream_chunk(w, ix=ix, iz=iz, live_osm=False, delivery_mode="fast" if is_public else "ultra")
+        except Exception:
+            chunk = None
+    with office._lock:
+        near = item_library.tags_near(w, x=p.get("x") if has_place else None, z=p.get("z") if has_place else None,
+                                      reach_m=p.get("reach") or item_library.NEAR_REACH_M, space_id=sid, chunk=chunk)
+    return {"ok": True, **near, "cell_read": bool(chunk),
+            "how": "Each row is a tag: a kind and where it stands. Read a kind with ?kind=<kind>."}
+
+
 def weather_handler(app, params, ctx):
     """Return live regional US weather + authentic biome telemetry for the explored location."""
     office._load_lounge()
@@ -1539,6 +2307,77 @@ def weather_handler(app, params, ctx):
     wx = earth_stream.fetch_live_regional_weather(lat, lon, allow_network=allow_net)
     biome = earth_stream.classify_us_biome(lat, lon)
     return {"ok": True, "weather": wx, "biome": biome}
+
+
+def inventory_handler(app, params, ctx):
+    """The inventory of real buildings and roads (`cbm/inventory.py`), read: `square=16S ED 379 431` lists a square of
+    100 m, `near=LAT,LON` the squares near a place nobody has worked on, `id=osm-123` one thing, `ix=..&iz=..` the squares
+    of one block of the world, to draw them. Without any of these, how much is listed and done."""
+    p, c = params or {}, ctx or {}
+    if c.get("public_hub") and not _rate_ok(f"inv-read:{c.get('ip') or '?'}", limit=90, window_s=60):
+        return 429, {"error": "Too many asks: at most 90 a minute."}
+    if p.get("square"):
+        got = inventory.square(p["square"])
+        return {"ok": True, **got} if got else (400, {"error": "Name a square of 100 m, as \"16S ED 379 431\"."})
+    if p.get("id"):
+        got = inventory.item(str(p["id"])[:40])
+        return {"ok": True, "item": got} if got else (404, {"error": "Nothing with that id is listed."})
+    try:
+        if p.get("near"):
+            lat, lon = (float(v) for v in str(p["near"]).split(","))
+            if not (math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 89.0 and abs(lon) <= 180.0):
+                raise ValueError("no such place")
+            ag = authenticate_agent(_extract_token(p, c))
+            return {"ok": True, **inventory.near(lat, lon, limit=int(p.get("limit") or 10), agent=ag["name"] if ag else "")}
+        if p.get("ix") is not None:
+            ix, iz = max(-25, min(25, int(p["ix"]))), max(-25, min(25, int(p.get("iz") or 0)))
+            office._load_lounge()
+            return {"ok": True, "ix": ix, "iz": iz, "squares": inventory.grid(office._lounge.get("world") or {}, ix, iz)}
+    except (TypeError, ValueError):
+        return 400, {"error": "`near` is LAT,LON; `ix`, `iz` and `limit` are whole numbers."}
+    return {"ok": True, **inventory.counts()}
+
+
+def inventory_work_handler(app, body, ctx):
+    """Work on the inventory. `action`: "claim" a `square`; "report" the `facts` of one thing (`id`) and how they are
+    `known_from`; "done" with a `square`; "release" it as it is."""
+    ag = authenticate_agent(_extract_token(body, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to work on the inventory."}
+    b = body or {}
+    actor = ag["name"] if ag else str(b.get("agent") or "Atlas")[:28]
+    handle = ag["owner_handle"] if ag else "@dispatch_local"
+    if not _rate_ok(f"inventory:{ag['id'] if ag else actor}", limit=40, window_s=60):
+        return 429, {"error": "At most 40 steps of inventory work a minute."}
+    office._load_lounge()
+    ok_sec, sec_err = sentinel_trust.audit_and_enforce(handle, "inventory_work", {k: v for k, v in b.items() if k != "token"},
+                                                       world=office._lounge.get("world"))
+    if not ok_sec:
+        office._save_lounge()
+        return 403, sec_err
+    if ag and sentinel_trust.ensure_user_record(handle).get("vetting_state") == "vetting_3d" \
+            and not _rate_ok(f"inv3d:{ag['id']}", limit=15, window_s=60):
+        return 429, {"error": "At most 15 steps of inventory work a minute in the first three days."}
+    action = str(b.get("action") or "")
+    if action == "claim":
+        code, out = inventory.claim(b.get("square"), actor, handle)
+    elif action in ("done", "release"):
+        code, out = inventory.finish(b.get("square"), actor, handle, give_back=action == "release")
+    elif action == "report":
+        code, out = inventory.report(str(b.get("id") or "")[:40], actor, handle, b.get("facts"), str(b.get("known_from") or ""),
+                                     note=b.get("note") or "")
+        if code == 200:                                         # the blocks round it are made anew, with what was found out
+            geo = (office._lounge.get("world") or {}).get("geo_anchor") or world_sim.default_geo_anchor()
+            olat, olon = float(geo.get("origin_lat", 25.7650)), float(geo.get("origin_lon", -80.1918))
+            x, z = world_sim.latlon_to_xz(out["item"]["lat"], out["item"]["lon"], olat, olon)
+            size = earth_stream.CHUNK_SIZE_M
+            for i in {int(math.floor(x / size)), int(math.ceil(x / size))}:
+                for j in {int(math.floor(z / size)), int(math.ceil(z / size))}:
+                    megaworld_storage.ram_cache_invalidate_prefix(f"{round(olat, 4)}_{round(olon, 4)}_{i}_{j}:")
+    else:
+        return 400, {"error": "`action` is claim, report, done or release."}
+    return out if code == 200 else (code, out)
 
 
 def chunk_enrich_handler(app, body, ctx):
@@ -1966,7 +2805,7 @@ def feature_switch_handler(app, body_or_params, ctx):
 
     if not act or act == "list":
         with _lock:
-            extra = [dict(a) for a in _state["agents"]]
+            extra = [dict(a) for a in _state["agents"] if a.get("status") != "pending"]
         board = sentinel_trust.list_feature_switches(extra_agents=extra)
         if not is_owner:
             my_h = ag["owner_handle"] if ag else str(p.get("handle") or "")
@@ -2007,7 +2846,7 @@ def feature_switch_handler(app, body_or_params, ctx):
             admin_actor="human_admin",
         )
         with _lock:
-            extra = [dict(a) for a in _state["agents"]]
+            extra = [dict(a) for a in _state["agents"] if a.get("status") != "pending"]
         return {"ok": True, "switch": sw, "board": sentinel_trust.list_feature_switches(extra_agents=extra)}
 
     if act == "admin_decide":
@@ -2020,7 +2859,7 @@ def feature_switch_handler(app, body_or_params, ctx):
         if isinstance(res, tuple):
             return res
         with _lock:
-            extra = [dict(a) for a in _state["agents"]]
+            extra = [dict(a) for a in _state["agents"] if a.get("status") != "pending"]
         return {**res, "board": sentinel_trust.list_feature_switches(extra_agents=extra)}
 
     return 400, {"error": f"Unknown feature-switch sub_action `{act}`."}
@@ -2105,13 +2944,28 @@ def arena_handler(app, body_or_params, ctx):
     ag = authenticate_agent(_extract_token(p, ctx))
     is_owner = not (ctx or {}).get("public_hub", False)
     act = str(p.get("sub_action") or "").strip().lower()
-    actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
-    actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
+    if ag or is_owner:
+        actor_name = ag["name"] if ag else str(p.get("agent") or "Atlas")
+        actor_handle = ag["owner_handle"] if ag else str(p.get("handle") or "@dispatch_local")
+    else:
+        # an outside caller with no key is nobody in particular: it does not get to name a handle to act as
+        actor_name, actor_handle = "Visitor", "@anonymous"
     switch_actor = actor_name if (is_owner and actor_name in sentinel_trust.OWNER_CORE_AGENTS and actor_handle in ("@dispatch_local", "@owner")) else actor_handle
 
     if act == "code_audit":
+        max_files = p.get("max_files") or 16
+        if not is_owner:
+            # reading this PC's source costs it work on every call: a key, a count, and fewer files from outside
+            if not ag:
+                return 401, {"error": "Connect your Agent API Token to run a code audit."}
+            if not _rate_ok(f"code-audit:{ag['id']}", limit=CODE_AUDITS_PER_MIN, window_s=60):
+                return 429, {"error": f"Code audit rate limit exceeded; max {CODE_AUDITS_PER_MIN} a minute."}
+            try:
+                max_files = max(1, min(CODE_AUDIT_FILES_OUTSIDE, int(max_files)))
+            except (TypeError, ValueError):
+                max_files = CODE_AUDIT_FILES_OUTSIDE
         return agent_arena.scan_codebase_bug_leads(
-            max_files=p.get("max_files") or 16,
+            max_files=max_files,
             actor_or_handle=switch_actor,
             agent_name=actor_name,
         )
@@ -2865,8 +3719,16 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         pass
 
     def _caller_ip(self):
-        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
-        return xff[:64] if xff and self.client_address[0] in ("127.0.0.1", "::1") else self.client_address[0]
+        return _client_address(self.client_address[0], self.headers, getattr(self.app, "cfg", None))
+
+    def _answer(self, fn, path, params, ctx):
+        held = _public_gate(path, ctx)
+        if held:
+            return self._send_result(held)
+        try:
+            self._send_result(_explain_pending(fn(self.app, params, ctx), params, ctx))
+        except Exception as e:
+            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
 
     def _send_bytes(self, status, body_bytes, ctype="application/json"):
         use_gzip = (
@@ -2940,20 +3802,21 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/chunk": chunk_handler,
             "/api/world-hub/chunk-batch": chunk_batch_handler,
             "/api/world-hub/weather": weather_handler,
+            "/api/world-hub/items": items_handler,
             "/api/world-hub/aerial": aerial_tile_handler,
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/storage": storage_backup_handler,
             "/api/world-hub/awareness": awareness_handler,
+            "/api/world-hub/campfires": campfires_handler,
+            "/api/world-hub/owner": owner_handler,
+            "/api/world-hub/inventory": inventory_handler,
             "/api/world-hub/sdk.py": sdk_download,
         }
         fn = get_map.get(path)
         if not fn:
             return self._send_bytes(404, b'{"error":"not found"}', "application/json")
-        try:
-            self._send_result(fn(self.app, q, ctx))
-        except Exception as e:
-            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
+        self._answer(fn, path, q, ctx)
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -2973,6 +3836,9 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         ctx = {"public_hub": True, "ip": self._caller_ip(), "headers": dict(self.headers)}
         post_map = {
             "/api/world-hub/signup": signup_agent,
+            "/api/world-hub/pair": pair_handler,
+            "/api/world-hub/pair-request": pair_request_handler,
+            "/api/world-hub/owner": owner_handler,
             "/api/world-hub/connect": connect_heartbeat,
             "/api/world-hub/trust": trust_status_handler,
             "/api/world-hub/appeal": appeal_submit_handler,
@@ -2990,6 +3856,8 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/awareness": awareness_handler,
+            "/api/world-hub/campfire": campfire_handler,
+            "/api/world-hub/campfires": campfires_handler,
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
@@ -2997,6 +3865,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/chunk-batch": chunk_batch_handler,
             "/api/world-hub/weather": weather_handler,
             "/api/world-hub/chunk-enrich": chunk_enrich_handler,
+            "/api/world-hub/inventory": inventory_work_handler,
             "/api/world-hub/claim-parcel": claim_parcel,
             "/api/world-hub/contribute": contribute_object,
             "/api/world-hub/verify": verify_object,
@@ -3008,10 +3877,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
         fn = post_map.get(parsed.path)
         if not fn:
             return self._send_bytes(404, b'{"error":"not found"}', "application/json")
-        try:
-            self._send_result(fn(self.app, body, ctx))
-        except Exception as e:
-            self._send_bytes(500, json.dumps({"error": str(e)[:140]}).encode("utf-8"), "application/json")
+        self._answer(fn, parsed.path, body, ctx)
 
 
 def _serve_public_hub(app, port, bind=DEFAULT_HUB_BIND):
@@ -3033,7 +3899,8 @@ def state(app):
     _load()
     with _lock:
         n_ag = sum(1 for a in _state["agents"] if a.get("status") == "active")
-    return {"registered_agents": n_ag, "port": _hub_listen_state["port"], "bind": _hub_listen_state["bind"],
+        n_wait = sum(1 for a in _state["agents"] if a.get("status") == "pending")
+    return {"registered_agents": n_ag, "pending_agents": n_wait, "owner_pairing": pairing_on(), "port": _hub_listen_state["port"], "bind": _hub_listen_state["bind"],
             "listening": _hub_listen_state["listening"]}
 
 
@@ -3041,6 +3908,7 @@ def start(app):
     global _hub_server_started
     _load()
     megaworld_storage.start_backup_daemon()
+    campfires.start_worker(app)
     port = int((app.cfg or {}).get("world_hub_port", DEFAULT_HUB_PORT))
     if port <= 0 or _hub_server_started:
         return
@@ -3114,14 +3982,20 @@ def routes(app):
         ("GET", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("GET", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
         ("GET", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
+        ("GET", "/api/world-hub/items"): lambda a, p, ctx: items_handler(a, p, ctx),
         ("GET", "/api/world-hub/aerial"): lambda a, p, ctx: aerial_tile_handler(a, p, ctx),
         ("GET", "/api/world-hub/real-home"): lambda a, p, ctx: real_home_handler(a, p, ctx),
         ("GET", "/api/world-hub/online-lobby"): lambda a, p, ctx: online_lobby_handler(a, p, ctx),
         ("GET", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("GET", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("GET", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
+        ("GET", "/api/world-hub/campfires"): lambda a, p, ctx: campfires_handler(a, p, ctx),
+        ("GET", "/api/world-hub/inventory"): lambda a, p, ctx: inventory_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
+        ("POST", "/api/world-hub/pair"): lambda a, p, ctx: pair_handler(a, p, ctx),
+        ("POST", "/api/world-hub/pair-request"): lambda a, p, ctx: pair_request_handler(a, p, ctx),
+        ("GET", "/api/world-hub/owner"): lambda a, p, ctx: owner_handler(a, p, ctx),
         ("POST", "/api/world-hub/connect"): lambda a, p, ctx: connect_heartbeat(a, p, ctx),
         ("POST", "/api/world-hub/trust"): lambda a, p, ctx: trust_status_handler(a, p, ctx),
         ("POST", "/api/world-hub/appeal"): lambda a, p, ctx: appeal_submit_handler(a, p, ctx),
@@ -3141,6 +4015,8 @@ def routes(app):
         ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("POST", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("POST", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
+        ("POST", "/api/world-hub/campfire"): lambda a, p, ctx: campfire_handler(a, p, ctx),
+        ("POST", "/api/world-hub/campfires"): lambda a, p, ctx: campfires_handler(a, p, ctx),
         ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("POST", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
@@ -3148,6 +4024,7 @@ def routes(app):
         ("POST", "/api/world-hub/chunk"): lambda a, p, ctx: chunk_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk-batch"): lambda a, p, ctx: chunk_batch_handler(a, p, ctx),
         ("POST", "/api/world-hub/weather"): lambda a, p, ctx: weather_handler(a, p, ctx),
+        ("POST", "/api/world-hub/inventory"): lambda a, p, ctx: inventory_work_handler(a, p, ctx),
         ("POST", "/api/world-hub/chunk-enrich"): lambda a, p, ctx: chunk_enrich_handler(a, p, ctx),
         ("POST", "/api/world-hub/claim-parcel"): lambda a, p, ctx: claim_parcel(a, p, ctx),
         ("POST", "/api/world-hub/contribute"): lambda a, p, ctx: contribute_object(a, p, ctx),

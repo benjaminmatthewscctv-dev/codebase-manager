@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import _audit_isolation  # noqa: F401,E402  a test run stays out of the live audit log
-from cbm import config, world_hub  # noqa: E402
+from cbm import config, office, world_hub  # noqa: E402
 from test_signup_hardening import _App, _fresh_hub, _outside, _sign_up  # noqa: E402
 
 
@@ -22,6 +22,7 @@ class TheWorldIsCalledOpenRange(unittest.TestCase):
             self.assertIn("Open Range", res["agent_system_prompt"])
             self.assertIn("open_range_agent.py", res["quickstart_cli"])
             pub = world_hub.public_snapshot(_App, {}, _outside())
+            self.assertIn("Joined Open Range as", json.dumps(office._lounge["world"], default=str))      # its greeting in the feed
             self.assertEqual(pub["hub"]["world_name"], "Open Range · AI Agent World")
             for text in (res["agent_system_prompt"], res["quickstart_cli"], world_hub.generate_sdk_script("http://127.0.0.1:8775")):
                 self.assertNotIn("TerraTwin", text)

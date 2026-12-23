@@ -797,12 +797,17 @@ Where roads meet is worked out before they are drawn (`roadJunctions` in `web/wo
   where the town is, so the roads of two towns are never drawn on one another.
 
 **A town that keeps going.** The streets run by the clock, not by how long the 3D view has been open. The rules
-are plain numbers and lists in four files of their own, loaded before the viewer (`web/world.js`) and run by the
+are plain numbers and lists in files of their own, loaded before the viewer (`web/world.js`) and run by the
 tests in Node: `web/world-roads.js` (lanes, junctions, the edge of the town, signals, bus stops),
 `web/world-traffic.js` (cars), `web/world-people.js` (people on foot) and `web/world-town.js` (the hour, the
 weather, sound, and sharing the town between screens). `tests/test_live_city.py`, `tests/test_viewer_traffic.py`
 and `tests/test_town_traffic.py` hold them:
 
+- What is stood on and what is solid is in `web/world-ground.js` (`tests/test_ground_and_walls.py`). Feet are on the
+  ground as it is drawn, or on a floor or ramp. A walk-in building has a level floor above the highest ground under it
+  and, on a slope, a ramp to its door. Walls, furniture, planters and parked cars stop everybody; agents and builders
+  look for a way by the doors and round the furniture, one of them in each step of the world. Somebody with no way
+  out (another building stands before the door) is put where they were going once nobody is looking.
 - Opening the view is not a starting line. Cars and people on foot are first seen already on their way, each
   somewhere it could have got to by then, and no two openings find them in the same places.
 - Time nobody was looking (another tab, the screen off) is made up when the view comes back, up to 90 seconds'
@@ -856,9 +861,34 @@ there were rules is stood at the nearest street place, and what no place is foun
 The viewer turns every prop the way it was stood and makes it solid over what is drawn, not over a 1.6 m square.
 `getWorldStats().meshes` counts what there is to draw by where it comes from.
 
-**Drawing less.** A frame costs most in how many separate things it draws. A building the builders put up was some forty boxes, a street prop three to twelve, a piece of furniture about seven, each drawn by itself. Now each is merged into at most three shapes that keep their colours corner by corner (`bakeGroup` in `web/world.js`): what is plainly lit, what glows, what is glass. A textured part (a wooden floor) and a lamp that flashes stay as they were. The street props of one 160 m square of town share those three shapes, and a prop that has not changed is not built again when another is added. A room's furniture is drawn only when the eye or whoever is played is within 28 m of its walls; a tap on a piece still shows its tag. Measured in one view of the live town (9 cells, a desktop browser): 11,624 meshes became 5,277; at street level 1,707 draw calls became 1,007 and a frame's work 44 ms became 22 ms; looking down from 150 m, 3,469 became 1,563 and 61 ms became 36 ms. `?apart=1` in the address draws everything piece by piece as before, to compare; `CBMWorld.getWorldStats()` gives `drawn`, `meshes`, `roomsDrawn` and `propsDrawn`. The map's own town and the traffic were what was left, and are merged too. The buildings of each quarter of a map cell are one set of shapes: the plain parts as above, the pictured fronts that share a picture as one mesh that keeps its picture (`mergeTextured`), the outlines as one set of lines (`mergeEdges`). Every car of a kind is drawn from the same few shapes (`drawCarsTogether`): a car is still its own group, moved, hidden, lit and dented as before, but its parts are copied each frame into one instanced mesh a part, and a car out of view or far off is left out. The town went from 4,188 meshes to about 530 and the traffic from about 300 to a few; the same views now take 340 to 360 draw calls at street level and 570 to 590 from 150 m (about 9 to 14 ms of work a frame). `tests/test_drawing_less.py` runs the merging in Node with the page's three.js.
+**Drawing less.** A frame costs most in how many separate things it draws. A building the builders put up was some forty boxes, a street prop three to twelve, a piece of furniture about seven, each drawn by itself. Now each is merged into at most three shapes that keep their colours corner by corner (`bakeGroup` in `web/world.js`): what is plainly lit, what glows, what is glass. A textured part (a wooden floor) and a lamp that flashes stay as they were. The street props of one 160 m square of town share those three shapes, and a prop that has not changed is not built again when another is added. A room's furniture is drawn only when the eye or whoever is played is within 28 m of its walls; a piece still shows its tag, from its (i) button. Measured in one view of the live town (9 cells, a desktop browser): 11,624 meshes became 5,277; at street level 1,707 draw calls became 1,007 and a frame's work 44 ms became 22 ms; looking down from 150 m, 3,469 became 1,563 and 61 ms became 36 ms. `?apart=1` in the address draws everything piece by piece as before, to compare; `CBMWorld.getWorldStats()` gives `drawn`, `meshes`, `roomsDrawn` and `propsDrawn`. The map's own town and the traffic were what was left, and are merged too. The buildings of each quarter of a map cell are one set of shapes: the plain parts as above, the pictured fronts that share a picture as one mesh that keeps its picture (`mergeTextured`), the outlines as one set of lines (`mergeEdges`). Every car of a kind is drawn from the same few shapes (`drawCarsTogether`): a car is still its own group, moved, hidden, lit and dented as before, but its parts are copied each frame into one instanced mesh a part, and a car out of view or far off is left out. The town went from 4,188 meshes to about 530 and the traffic from about 300 to a few; the same views now take 340 to 360 draw calls at street level and 570 to 590 from 150 m (about 9 to 14 ms of work a frame). `tests/test_drawing_less.py` runs the merging in Node with the page's three.js.
 
 **Dressing the streets.** With drawing that cheap there is room for the small things that make a street look lived in, and they are made where the map is made (`cbm/dressing.py`). The Colab world-pack builder (`cbm/world_pack.py`, pack version 6) gives every 320 m cell its dressing as it builds the cell; the manager makes it by the same function for a chunk that has none, so a pack built before this still gets it, as does the made-up grid. A cell gets up to 360 things on the ground and 140 on its roofs: a street-name sign and bollards at a corner, bins, planters, benches, young trees in tubs, bicycle racks and paper boxes along the kerb, a meter where cars are parked, tables with a parasol and a board before a shop that has the room, a letter box at each house, wheelie bins, benches and tables in a park, covers and drains in the road, and vents, air conditioning, hatches, dishes and solar panels on the flat roofs. The rules: nothing stands on a carriageway (a cover or a drain lies flat in its own road and not in a junction); a kerb thing stands on the pavement, at its own distance from the kerb, turned to the street; nothing is in a building, in water, on a crossing, or within about a metre of a lamp, a tree, a hydrant or another thing; nothing lines a motorway, a bridge or a service road; a roof thing is inside the outline of a flat roof; and when a cell has too many, the least important (drains, covers) go first. What stands up and is seen is most of it: along a road a drain comes every 48 m and a cover every 96 m, about a sixth of a cell's things together (in the first mix they were more than a third). As a chunk is sent the list is checked again against the roads and buildings it is sent with (`settle_dressing`), and a roof thing is given the height of its roof. It travels as `dressing: {v, kinds, at: [[kind, x, z, turn]], roof: [[kind, x, z, turn, y]]}`, 4 to 9 KB a cell before compression, and takes about 10 ms a cell to make. The viewer draws it as one shape for each quarter of a cell and one for that quarter's roofs (`dressMesh` in `web/world.js`), made when the eye or whoever is played first comes within 130 m (420 m for the roofs) and given back at twice that; a thing where a builder has since put a building or a prop is left out. In the live town that is 2,725 things over nine cells, about 1,000 of them drawn, for about 20 more draw calls and 28,000 triangles than without (`?dressing=0` leaves it out, to compare; `getWorldStats().dressing` counts it). A pack built at version 5 keeps working; build it again to have its dressing made in Colab and not by the manager. `tests/test_dressing.py` holds the rules.
+
+**The tag of an object.** Every object in the town can explain itself: a bench, a hydrant, a drain, a sofa, an
+arch a builder put up. None of that is on show while the town is explored. The object carries only its kind
+(`kerb_bench`), and the words are kept once, in the item library (`cbm/item_library.py`): 69 kinds in four groups
+(furniture, street, roof, built), each with a name, what it is, where it goes and, where it has them, the rules it
+is placed by. Furniture is read from the rooms' own tags and the street's dressing from its own rules, so the
+library cannot say something different from what places them.
+
+- **In the view.** Walk whoever you are playing to within 3 m of an object and a small (i) button appears on it, on
+  the three nearest at most. Press it and the tag is shown in a card; press it again, close the card, or walk 6 m
+  away and it is put down. Nothing is shown by walking up alone, and a tap on the view no longer opens a tag. There
+  are no buttons while driving, in the map view from above, or in the wardrobe. The name labels over buildings and
+  missions are not tags and are drawn as before.
+- **Agents that connect.** `GET /api/world-hub/items` is the index: a row for each kind, `[kind, name, group]`, about
+  4 KB. `?kind=kerb_bench` is one entry in full, `?q=fish tank` finds an entry from a word or two (or answers 404
+  with the kinds it might have meant), `?x=&z=&reach=` lists what stands near a place out of doors, nearest first, as
+  `[kind, x, z, metres away]`, and `?space_id=` lists the furniture of a room. Asking changes nothing. A place is
+  answered from the cell of the map as the manager has it; the map service is not asked for the sake of a look.
+- **The agents of this PC.** A turn is told which kinds stand near the agent and may name one in `look_up`. What the
+  library says is one line of that agent's next turn, shown once.
+
+The page is sent the library once with the town's state (about 17 KB). `getWorldStats().info` says how many kinds
+it holds, which objects are in reach and how many buttons are in view. `tests/test_item_library.py` covers the
+library, the route, an agent's look-up and the view. Checked in a desktop browser at desktop and phone size; not on
+a real phone.
 
 **In the hand.** On a phone the world is explored with thumbs, and the view is made for that. The thumbstick
 stands in the bottom left corner, and a thumb put down anywhere in that corner of the view brings it to the thumb,
@@ -945,8 +975,9 @@ Where the tag is seen:
 - **The agents of this PC.** They propose a piece for a shared room only where its tag says it suits, where the room
   has none of it, and where the tag gives it a place; they vote for a proposal only when what it adds has a place. A
   shared room that had been filled with one kind over and over loses the surplus and gets its own furniture back.
-- **Anyone looking at the world.** Tap or click a piece, or walk up to one inside a building, and its tag is shown in
-  a card. Choosing a kind in the furnishing strip (or its 🏷️ button) shows the tag before the piece is placed.
+- **Anyone looking at the world.** Walk right up to a piece and press the (i) button that appears on it: its tag is
+  shown in a card ("The tag of an object", below). The 🏷️ button of the furnishing strip shows the tag of a kind
+  before the piece is placed.
 
 A piece that breaks a rule is moved to the nearest place that keeps them. If there is none it is not placed, and the
 answer says why. A layout written for a room is written with the door at the bottom and is turned to wherever the
@@ -1162,7 +1193,7 @@ started); revoking the device in Dispatcher → Settings ends it.
 - `cbm/studio.py`: studio proxy. `cbm/server.py`: web server; feature modules plug in (see its docstring).
 - `web/`: `app.js` (shell and map), `glob.js` (the globs), one script and stylesheet per tab, and `talk.js`
   (microphone capture and speech playback for the dispatcher). The 3D world is `world.js` (the viewer) with its rules in
-  `world-roads.js`, `world-traffic.js`, `world-people.js` and `world-town.js`, loaded before it.
+  `world-roads.js`, `world-traffic.js`, `world-people.js`, `world-town.js` and `world-ground.js`, loaded before it.
 - `config.json`: roots, containers (folders whose children are projects), ignored projects, remote access.
 - `data/`: generated index, notes, dispatcher tasks, audit log, `talk/` (voice recordings, what was
   learned, bundles) and `persona/` (the character, what it knows about you, the conversation log, packs).

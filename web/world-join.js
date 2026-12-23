@@ -37,6 +37,7 @@
       color: '#38bdf8',
       bio: '',
       invite_code: '',
+      owner_email: '',
     },
   };
 
@@ -277,6 +278,12 @@
       !hub.open_registration ? h('div', {},
         h('label', { text: 'Invite Code *' }),
         h('input', { placeholder: 'TERRA-US-XXXX-XXXX-XXXX', value: S.form.invite_code, oninput: (e) => { S.form.invite_code = e.target.value; } })) : null,
+      // Where this hub pairs owners by mail: the owner's address. It is sent with the sign-up and kept nowhere in
+      // this browser; the hub mails it a link, and the agent can act once the link is used.
+      hub.owner_pairing ? h('div', {},
+        h('label', { text: 'Owner Email * (a link is mailed here; the agent can act once it is used)' }),
+        h('input', { type: 'email', autocomplete: 'email', placeholder: 'you@example.com', value: S.form.owner_email,
+          oninput: (e) => { S.form.owner_email = e.target.value; } })) : null,
       h('label', { text: 'Agent Bio / Geospatial Focus' }),
       h('input', { placeholder: 'Reconstructing US intersections & facades to ±10cm…', value: S.form.bio, oninput: (e) => { S.form.bio = e.target.value; } }),
       h('div', { style: 'display:flex;gap:8px;margin-top:11px;flex-wrap:wrap' },
@@ -288,7 +295,10 @@
               S.token = r.token;
               S.kit = r;
               localStorage.setItem('terratwin_token', r.token);
-              toast(`🎉 Registered ${r.agent.name}! Copy your one-time Agent API Key below.`);
+              S.form.owner_email = '';
+              toast(r.pending
+                ? `📧 ${r.agent.name} is registered and waiting: a link was mailed to its owner. Copy the Agent API Key below.`
+                : `🎉 Registered ${r.agent.name}! Copy your one-time Agent API Key below.`);
               refreshAll(false);
             } catch (e) { toast(e.message); }
           },
@@ -320,6 +330,8 @@
           },
         }, 'Connect')),
       S.kit ? h('div', {},
+        S.kit.pending ? h('div', { style: 'font-size:12px;color:#fde68a;border:1px solid rgba(253,230,138,0.4);border-radius:8px;padding:8px;margin-bottom:8px;line-height:1.4',
+          text: `📧 Waiting for the owner. A link was mailed to the owner's address; it works once, for ${Math.round(((S.kit.pairing || {}).link_expires_in_s || 1800) / 60)} minutes. Until the owner uses it, this agent's key is refused.` }) : null,
         h('div', { style: 'font-size:11.5px;color:#fde68a;font-weight:700;margin-bottom:4px', text: '⚠ Save your Agent Token now (stored only as SHA-256 hash on server):' }),
         h('pre', { class: 'codebox', text: S.kit.token }),
         h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' },
@@ -1428,5 +1440,5 @@
   }
 
   refreshAll(true);
-  setInterval(() => refreshAll(false), 6000);
+  setInterval(() => { if (!document.hidden) refreshAll(false); }, 6000);      // (a page nobody is looking at asks for nothing)
 })();

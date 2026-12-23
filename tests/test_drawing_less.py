@@ -24,23 +24,26 @@ RUNNER = r"""
 const fs = require('fs');
 const [,, worldPath, threePath] = process.argv;
 const THREE = require(threePath);
+require(require('path').join(require('path').dirname(worldPath), 'world-ground.js'));
 const src = fs.readFileSync(worldPath, 'utf8');
 const cut = (from, to) => { const a = src.indexOf(from), b = src.indexOf(to, a); if (a < 0 || b < 0) throw new Error('not found: ' + from); return src.slice(a, b); };
 const code = [
   cut('  // ---- Drawing less', '  // What a kind of vehicle is made of, merged'),
   cut('  function buildCityPropMesh(p) {', '  // What of a prop is solid'),
   cut('  function getSoftBoxGeo(w, h, d, radius) {', '  function addPooledBox('),
-  cut('  function addWalkInBuilding(outerParent, b, registerColliders) {', '  function rebuildCanonicalVenues() {'),
+  cut('  function siteOf(b) {', '  function flatTris(ring, holes) {'),
+  cut('  function rampGeo(ramp, base, low) {', '  function groundChangedAt('),
+  cut('  function addWalkInBuilding(outerParent, b) {', '  function rebuildCanonicalVenues() {'),
 ].join('\n');
 const world = { beacons: [], cityProps: [], buildings: [], propsGroup: new THREE.Group(), decorGroup: new THREE.Group(), buildingUpgrades: {} };
 let propsBuilt = 0;
 const VENUES = [{ id: 'v', x: 500, z: 500, w: 20, d: 20 }];
-const api = new Function('THREE', 'world', 'getStandHeight', 'getTerrainHeight', 'makeCanvasTex', 'addCollider', '_softBoxPool', '_pooledStdMats', 'VENUES',
+const api = new Function('THREE', 'world', 'getStandHeight', 'getTerrainHeight', 'makeCanvasTex', 'addCollider', '_softBoxPool', '_pooledStdMats', 'VENUES', 'getStreetHeight', 'buildingSite', 'doorRamp',
   code + `; const built = buildCityPropMesh; buildCityPropMesh = (p) => { api_count(); return built(p); };
   return { bakeGroup, bakeKind, rebuildCityProps, roomSeen, showRoomsNear, addWalkInBuilding, buildProp: built, ROOM_SEEN_M, PROP_CELL_M,
     mergeEdges, disposeBaked, carDrawnTogether, drawCarsTogether, CAR_FAR_M, dressTemplate, dressShape, dressMesh, dressOfChunk, showDressingNear,
     DRESS_SEEN_M, DRESS_ROOF_SEEN_M };`
-    .replace('api_count()', 'world.__built++'))(THREE, world, (x, z) => (world.__ground ? world.__ground(x, z) : 0), () => 0, () => new THREE.Texture(), () => {}, new Map(), new Map(), VENUES);
+    .replace('api_count()', 'world.__built++'))(THREE, world, (x, z) => (world.__ground ? world.__ground(x, z) : 0), () => 0, () => new THREE.Texture(), () => {}, new Map(), new Map(), VENUES, () => 0, globalThis.CBMRules.buildingSite, globalThis.CBMRules.doorRamp);
 world.__built = 0;
 
 const meshes = (root) => { let n = 0; root.traverse((o) => { if (o.isMesh) n++; }); return n; };
@@ -114,9 +117,9 @@ const out = {};
 {
   const outer = new THREE.Group();
   const b = { id: 'bld-1', x: 60, z: -40, w: 14, h: 6.6, d: 12, door: 'south', wall: '#273142', col: '#38bdf8', style: 'data_center', detail_level: 5 };
-  api.addWalkInBuilding(outer, b, false);
+  api.addWalkInBuilding(outer, b);
   const lit = []; outer.traverse((o) => { if (o.isMesh && o.userData.baked) lit.push(o.userData.baked); });
-  const em = new THREE.Group(); api.addWalkInBuilding(em, { ...b, id: 'bld-2', style: 'emergency', detail_level: 1 }, false);
+  const em = new THREE.Group(); api.addWalkInBuilding(em, { ...b, id: 'bld-2', style: 'emergency', detail_level: 1 });
   out.building = { meshes: meshes(outer), baked: lit.sort(), box: box(outer), textured: (() => { let n = 0; outer.traverse((o) => { if (o.isMesh && o.material.map) n++; }); return n; })(),
     emergency: meshes(em), flashing: (() => { let n = 0; em.traverse((o) => { if (o.isMesh && world.beacons.some((x) => x.a === o.material || x.b === o.material)) n++; }); return n; })() };
 }

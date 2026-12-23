@@ -45,8 +45,16 @@ NOTE_SCHEMA = {
 }
 
 
+_claude_at = {"for": None, "until": 0.0, "path": None}
+
+
 def claude_path():
-    return shutil.which("claude")
+    """Where the 'claude' command is, or None. Every open page asks every three seconds, and looking along PATH is
+    hundreds of looks at the disk: the answer is kept for a minute (a changed PATH is looked along at once)."""
+    now, asked = time.monotonic(), (os.environ.get("PATH"), shutil.which)
+    if _claude_at["for"] != asked or now >= _claude_at["until"]:
+        _claude_at.update({"path": shutil.which("claude"), "until": now + 60.0, "for": asked})
+    return _claude_at["path"]
 
 
 def _child_env():

@@ -48,7 +48,10 @@
     { id: 'home_vega', zone: 'residential', address: '425 Shenandoah Way', label: "🏡 Vega's Residence", short: '🏡 Vega Home', x: -348, z: 64, w: 13, h: 5.2, d: 11, door: 'north', col: '#d97757', wall: '#d8d2cb', style: 'home', owner: 'Vega' },
   ];
 
+  const canvasTexCache = {};
   function makeCanvasTex(kind, rx, ry) {
+    const key = `${kind}_${rx || 1}_${ry || 1}`;          // (each building used to paint a floor picture of its own)
+    if (canvasTexCache[key]) return canvasTexCache[key];
     const cv = document.createElement('canvas');
     cv.width = 256; cv.height = 256;
     const ctx = cv.getContext('2d');
@@ -105,7 +108,8 @@
     }
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(rx || 1, ry || 1); tex.anisotropy = 4;
+    tex.repeat.set(rx || 1, ry || 1); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
+    canvasTexCache[key] = tex;
     return tex;
   }
 
@@ -284,8 +288,53 @@
     ctx.globalAlpha = 1.0;
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(rx || 420, ry || 420); tex.anisotropy = 4;
+    tex.repeat.set(rx || 420, ry || 420); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
     biomeGroundTexCache[key] = tex;
+    return tex;
+  }
+
+  let groundGrainPic = null;
+  function groundGrain() {
+    // The light and dark of open ground, without its colour: 0.5 on the whole (as light is reckoned). The colours,
+    // which change from the shore to the hilltops, are laid on it as they are. One picture does for every region;
+    // it meets itself at its edges. (Worked out by hand: the soft patches a canvas paints are dithered, and showed.)
+    if (groundGrainPic) return groundGrainPic;
+    const N = 512, v = new Float32Array(N * N).fill(1);
+    let seed = 7;
+    const roll = () => {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    [[4, 0.16], [11, 0.13], [37, 0.12], [128, 0.12]].forEach(([cells, much]) => {
+      const net = Float32Array.from({ length: cells * cells }, () => roll() * 2 - 1);
+      const ease = (t) => t * t * (3 - 2 * t);
+      for (let y = 0; y < N; y++) {
+        const fy = (y / N) * cells, y0 = Math.floor(fy), ty = ease(fy - y0), r0 = y0 * cells, r1 = ((y0 + 1) % cells) * cells;
+        for (let x = 0; x < N; x++) {
+          const fx = (x / N) * cells, x0 = Math.floor(fx), tx = ease(fx - x0), x1 = (x0 + 1) % cells;
+          const top = net[r0 + x0] + (net[r0 + x1] - net[r0 + x0]) * tx, low = net[r1 + x0] + (net[r1 + x1] - net[r1 + x0]) * tx;
+          v[y * N + x] += (top + (low - top) * ty) * much;
+        }
+      }
+    });
+    for (let i = 0; i < 9000; i++) {                         // blades and grit
+      const x = Math.floor(roll() * N), y = Math.floor(roll() * N), long = 1 + Math.floor(roll() * 4), lit = (roll() - 0.45) * 0.42;
+      for (let k = 0; k < long; k++) v[((y + k) % N) * N + ((x + (k >> 1)) % N)] += lit;
+    }
+    const cv = document.createElement('canvas');
+    cv.width = N; cv.height = N;
+    const ctx = cv.getContext('2d'), got = ctx.createImageData(N, N);
+    for (let i = 0; i < v.length; i++) {
+      got.data[i * 4] = got.data[i * 4 + 1] = got.data[i * 4 + 2] = 255 * Math.pow(Math.max(0.02, Math.min(1, v[i] * 0.5)), 1 / 2.2);
+      got.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(got, 0, 0);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(18, 18); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
+    groundGrainPic = tex;
     return tex;
   }
 
@@ -296,54 +345,67 @@
     const key = `${ft}_${wh}`;
     if (archFacadeTexCache[key]) return archFacadeTexCache[key];
     const cv = document.createElement('canvas');
-    cv.width = 256; cv.height = 256;
+    cv.width = 512; cv.height = 512;                 // (drawn as if 256 across, twice as sharp)
     const ctx = cv.getContext('2d');
+    ctx.scale(2, 2);
     ctx.fillStyle = wh;
     ctx.fillRect(0, 0, 256, 256);
+    // Eight windows across and eight floors up (a house: four and four, `FRONT_CELLS`), so that a wall gets whole ones.
     if (ft === 'curtain_glass') {
-      // Modern structural glass curtain wall with mullions, spandrel bands & subtle interior lighting
+      // Modern structural glass curtain wall with mullions & spandrel bands
       for (let y = 0; y < 256; y += 32) {
         ctx.fillStyle = 'rgba(15,23,42,0.72)';
         ctx.fillRect(0, y, 256, 7);
-        for (let x = 4; x < 252; x += 28) {
-          const lit = ((x * 7 + y * 13) % 5) !== 0;
-          ctx.fillStyle = lit ? 'rgba(125,211,252,0.58)' : 'rgba(30,41,59,0.78)';
-          ctx.fillRect(x, y + 8, 23, 22);
+        for (let x = 0; x < 256; x += 32) {
+          ctx.fillStyle = ((x * 7 + y * 13) / 32) % 5 ? 'rgba(125,211,252,0.58)' : 'rgba(30,41,59,0.78)';
+          ctx.fillRect(x + 3, y + 8, 27, 22);
           ctx.fillStyle = 'rgba(226,232,240,0.32)';
-          ctx.fillRect(x - 2, y, 2, 32);
+          ctx.fillRect(x, y, 2, 32);
         }
       }
     } else if (ft === 'masonry_pilaster') {
       // Classic American brick/limestone masonry piers with recessed window bays, lintels & sills
-      for (let y = 8; y < 248; y += 40) {
+      for (let y = 0; y < 256; y += 32) {
         ctx.fillStyle = 'rgba(0,0,0,0.14)';
-        ctx.fillRect(0, y - 3, 256, 2);
-        for (let x = 10; x < 246; x += 38) {
+        ctx.fillRect(0, y, 256, 2);
+        for (let x = 0; x < 256; x += 32) {
+          ctx.fillStyle = 'rgba(255,255,255,0.75)';
+          ctx.fillRect(x + 6, y + 5, 20, 3);
+          ctx.fillStyle = ((x + y) / 32) % 3 ? 'rgba(71,85,105,0.9)' : 'rgba(30,41,59,0.9)';
+          ctx.fillRect(x + 8, y + 8, 16, 18);
           ctx.fillStyle = 'rgba(241,245,249,0.55)';
-          ctx.fillRect(x - 2, y - 2, 26, 4);
-          const warm = ((x + y) % 4) !== 0;
-          ctx.fillStyle = warm ? 'rgba(254,240,138,0.68)' : 'rgba(30,41,59,0.85)';
-          ctx.fillRect(x, y + 2, 22, 26);
-          ctx.fillStyle = 'rgba(15,23,42,0.55)';
-          ctx.fillRect(x + 10, y + 2, 2, 26);
-          ctx.fillRect(x, y + 14, 22, 2);
+          ctx.fillRect(x + 15, y + 8, 2, 18);
+          ctx.fillRect(x + 8, y + 16, 16, 2);
+        }
+      }
+    } else if (ft === 'house') {
+      // A house: one framed window to a bay, with a sill
+      for (let y = 0; y < 256; y += 64) {
+        for (let x = 0; x < 256; x += 64) {
+          ctx.fillStyle = 'rgba(255,255,255,0.95)';
+          ctx.fillRect(x + 18, y + 14, 28, 34);
+          ctx.fillStyle = ((x + y) / 64) % 3 ? '#334155' : '#475569';
+          ctx.fillRect(x + 21, y + 17, 22, 28);
+          ctx.fillStyle = 'rgba(255,255,255,0.95)';
+          ctx.fillRect(x + 21, y + 30, 22, 2); ctx.fillRect(x + 31, y + 17, 2, 28);
+          ctx.fillStyle = 'rgba(0,0,0,0.22)';
+          ctx.fillRect(x + 16, y + 48, 32, 3);
         }
       }
     } else {
       // Contemporary architectural ribbon windows & spandrel panels
-      for (let y = 10; y < 246; y += 36) {
-        ctx.fillStyle = 'rgba(15,23,42,0.75)';
-        ctx.fillRect(6, y + 6, 244, 20);
-        for (let x = 10; x < 244; x += 32) {
-          const lit = ((x * 3 + y * 9) % 4) !== 0;
-          ctx.fillStyle = lit ? 'rgba(186,230,253,0.65)' : 'rgba(30,41,59,0.85)';
-          ctx.fillRect(x, y + 8, 26, 16);
+      for (let y = 0; y < 256; y += 32) {
+        for (let x = 0; x < 256; x += 32) {
+          ctx.fillStyle = 'rgba(15,23,42,0.62)';
+          ctx.fillRect(x + 4, y + 7, 28, 18);
+          ctx.fillStyle = ((x * 3 + y * 5) / 32) % 4 ? 'rgba(125,160,185,0.75)' : 'rgba(30,41,59,0.85)';
+          ctx.fillRect(x + 6, y + 9, 24, 14);
         }
       }
     }
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 1); tex.anisotropy = 4;
+    tex.repeat.set(1, 1); tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
     tex.userData = { lit: facadeLitTex(ft) };
     archFacadeTexCache[key] = tex;
     return tex;
@@ -366,12 +428,12 @@
       ctx.fillStyle = roll < 0.12 ? '#9fd8ff' : roll < 0.3 ? '#fff4d6' : '#ffd98a';      // a screen, a white lamp, a warm one
       ctx.fillRect(x, y, wide, high);
     };
-    if (ft === 'curtain_glass') { for (let y = 0; y < 256; y += 32) for (let x = 4; x < 252; x += 28) pane(x, y + 8, 23, 22); }
-    else if (ft === 'masonry_pilaster') { for (let y = 8; y < 248; y += 40) for (let x = 10; x < 246; x += 38) pane(x, y + 2, 22, 26); }
-    else { for (let y = 10; y < 246; y += 36) for (let x = 10; x < 244; x += 32) pane(x, y + 8, 26, 16); }
+    const by = ft === 'house' ? 64 : 32;
+    const at = { curtain_glass: [3, 8, 27, 22], masonry_pilaster: [8, 8, 16, 18], house: [21, 17, 22, 28] }[ft] || [6, 9, 24, 14];
+    for (let y = 0; y < 256; y += by) for (let x = 0; x < 256; x += by) pane(x + at[0], y + at[1], at[2], at[3]);
     const tex = new THREE.CanvasTexture(cv);
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 1);
+    tex.repeat.set(1, 1); tex.encoding = THREE.sRGBEncoding;
     facadeLitTexCache[ft] = tex;
     return tex;
   }
@@ -409,6 +471,7 @@
     renderStats: { drawCalls: 0, triangles: 0, lod0Chunks: 0, lod1Chunks: 0, culledChunks: 0 },
     streamInFlight: false,
     viceColliders: [], earthColliders: [], dynamicColliders: [],
+    roomColliders: [], groundNets: {}, landShared: {}, viceFloors: [], earthFloors: [], dynamicFloors: [],
     impactGroup: null, impactPool: [], impactBanner: null,
     camShake: 0, impactFlash: 0, playerKnockTimer: 0, playerKnockVx: 0, playerKnockVz: 0,
     collisionLog: [], damageMap: {}, lastCollisionSyncMs: 0,
@@ -449,6 +512,7 @@
     explorerBlueprints: [], lastExplorerScan: null,
     decisions: [], relationships: {}, buildings: [], cityProps: [], missions: [], visitors: [], socialFeed: [], rulesets: {},
     interiors: {}, interiorStyles: {}, interiorProposals: [], interiorThemes: {}, interiorCatalog: {},
+    itemLibrary: null, infoSpots: [], infoBtnEls: [], infoShown: 0, tagCardKey: '',
     graphics: { quality: 'ultra', shader_preset: 'vice_sunset', road_wetness: 0.45, neon_boost: 1.45, exposure: 1.14, build_score: 132 },
     agents: AGENT_NAMES.map((name, i) => ({
       name, slot: i + 1, color: AGENT_HEX[i],
@@ -476,13 +540,16 @@
     if (bucket === 'earth') world.earthColliders.push(box);
     else if (bucket === 'vice') world.viceColliders.push(box);
     else if (bucket === 'dynamic') world.dynamicColliders.push(box);
+    else if (bucket === 'room') world.roomColliders.push(box);
     else world.colliders.push(box);
     return box;
   }
   function addCollider(cx, cz, w, d, bucket, meta) {
     const m = meta || {};
     const box = {
-      shape: 'aabb',
+      shape: m.rings ? 'ring' : 'aabb',                          // 'ring': an outline and its courtyards (`ringHit`)
+      rings: m.rings || null,
+      top: Number.isFinite(m.top) ? m.top : null,                // the height its roof ends at (`eyeReach`)
       cx, cz,
       minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
       kind: m.kind || 'building',
@@ -520,16 +587,14 @@
     };
     return _pushColliderBucket(seg, bucket);
   }
-  function queryObstacleHit(x, z, r) {
-    const lists = world.earthFlyActive
-      ? [world.earthColliders, world.dynamicColliders, world.colliders]
-      : [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders];
+  function queryObstacleHit(x, z, r, but) {
+    // -> what solid thing is within `r` of a place (`but`: kinds that are not looked at), or null
+    const lists = world.townHidden ? [world.earthColliders, world.colliders, world.roomColliders] : world.earthFlyActive
+      ? [world.earthColliders, world.dynamicColliders, world.colliders, world.roomColliders]
+      : [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders, world.roomColliders];
     for (let li = 0; li < lists.length; li++) {
-      const arr = lists[li] || [];
-      for (let i = 0; i < arr.length; i++) {
-        const c = arr[i];
-        if (c.destroyed && c.passWhenDestroyed) continue;
-        if (x + r <= c.minX || x - r >= c.maxX || z + r <= c.minZ || z - r >= c.maxZ) continue;
+      const hit = solidsNear(lists[li] || [], x, z, r, (c) => {
+        if ((c.destroyed && c.passWhenDestroyed) || (but && but[c.kind])) return null;
         if (c.shape === 'segment') {
           const vx = c.x1 - c.x0, vz = c.z1 - c.z0;
           const len2 = vx * vx + vz * vz;
@@ -541,6 +606,9 @@
             const inv = dist > 0.001 ? 1 / dist : 1;
             return { collider: c, nx: dx * inv, nz: dz * inv, hitX: px, hitZ: pz };
           }
+        } else if (c.shape === 'ring') {
+          const on = ringHit(x, z, r, c.rings);
+          if (on) return { collider: c, ...on };
         } else {
           const cx = Math.max(c.minX, Math.min(c.maxX, x));
           const cz = Math.max(c.minZ, Math.min(c.maxZ, z));
@@ -552,12 +620,30 @@
           }
           return { collider: c, nx: dx / dist, nz: dz / dist, hitX: cx, hitZ: cz };
         }
-      }
+        return null;
+      });
+      if (hit) return hit;
     }
     return null;
   }
   function isBlocked(x, z, r) {
     return Boolean(queryObstacleHit(x, z, r));
+  }
+  function carsBy(x, z, reach) {
+    // the cars that stand about within `reach` metres (not the one being driven)
+    const out = [];
+    [world.cars, world.streamedCars].forEach((list) => (list || []).forEach((c) => {
+      if (Math.abs(c.x - x) < reach && Math.abs(c.z - z) < reach && c.id !== world.inCarId) out.push(c);
+    }));
+    return out;
+  }
+  function mayStep(x, z, fromX, fromZ, r, up, cars) {
+    // Whether somebody `r` metres round can go from one place to the next: no wall there, no floor or ramp higher than
+    // a step above where they stand (`up`: how high they have jumped), and no car they are not in already.
+    if (isBlocked(x, z, r)) return false;
+    const floor = floorHeight(floorLists(), x, z);
+    if (floor !== null && floor - getStandHeight(fromX, fromZ) > STEP_UP_M + (up || 0)) return false;
+    return !(cars || []).some((c) => inCarBox(c, x, z, 0.25) && !inCarBox(c, fromX, fromZ, 0.25));
   }
 
   function spawnImpactParticles(wx, wy, wz, hexColor, count, upwardBias) {
@@ -669,7 +755,7 @@
     (world.chunkTraffic || []).forEach((c) => { c.health = 100; applyVehicleDamageVisuals(c); });
     world.agents.forEach((a) => { a.health = 100; a.knockdownTimer = 0; a.knockY = 0; });
     (world.visitors || []).forEach((v) => { v.health = 100; v.knockdownTimer = 0; v.knockY = 0; });
-    [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders].forEach((arr) => {
+    [world.viceColliders, world.dynamicColliders, world.colliders, world.earthColliders, world.roomColliders].forEach((arr) => {
       (arr || []).forEach((c) => { c.hp = c.maxHp || 100; c.damage = 0; c.destroyed = false; });
     });
     world.damageMap = {};
@@ -692,7 +778,8 @@
   //    down, and looks for anybody crossing the street it is turning into;
   //  * it stops for anybody on the road in front of it and waits for them (see "A town that keeps going").
   // ---- The rules of the town: its roads (world-roads.js), its traffic (world-traffic.js), its people on foot
-  // (world-people.js) and the town as a whole, its hour, weather, sound and how screens share it (world-town.js).
+  // (world-people.js), the town as a whole, its hour, weather, sound and how screens share it (world-town.js), and
+  // what people stand on and what stops them (world-ground.js).
   // Those files are loaded before this one and put what they define in CBMRules; the viewer takes it from there.
   const {
     textHash, mixHex, clipLineToBox, measureLane, roadOneWay, trafficLaneOf, laneAddPoints, lanesMeet,
@@ -709,6 +796,8 @@
     cityDaylight, cityLook, cityRollCall, townSoundMix, townSnapshot, townApply, townRemember,
     cityCatchUp, CITY_CARS_BY_HOUR,
     CITY_FEET_BY_HOUR, CITY_CATCH_UP_S, CITY_SKY, r1, r2,
+    netHeight, netsHeight, groundUnder, walkInWalls, buildingSite, doorRamp, floorsOf, floorHeight, solidsNear, slideStep,
+    inCarBox, roomAt, doorPoint, findWay, goAlong, DOOR_WIDE_M, GROUND_COVER_M, STEP_UP_M,
   } = globalThis.CBMRules;
 
   // ---- Roads as they are drawn: one unbroken ribbon a road, its bends mitred, so that a road has no notch at a
@@ -1111,8 +1200,8 @@
 
   // ---- The tag a piece of furniture carries
   // Every kind of piece has a tag in the catalogue the manager sends (`cbm/interiors.py`, PIECE_TAGS): what the
-  // piece is for, where it is usually put, and the rules it is stood by. The world shows it for any piece that is
-  // pointed at or walked up to, and for a kind chosen in the furnishing strip before it is placed.
+  // piece is for, where it is usually put, and the rules it is stood by. The world shows it when the (i) button
+  // of a piece is pressed ("The tag of an object"), and for a kind chosen in the furnishing strip.
   function pieceTagCard(it, catalog) {
     // -> what to show for a piece (or for a bare kind: {kind}): {title, name, what, where, rules, by}; null when
     // the catalogue has no tag for it
@@ -1128,14 +1217,70 @@
     };
   }
 
-  function nearestPiece(spots, x, z, reach) {
-    // -> the piece standing nearest (x, z) and within `reach` metres of it, or null. `spots` are {x, z, it}.
-    let best = null, bestD = reach;
+  // ---- The tag of an object: hidden until it is asked for
+  // An object in the town carries only its kind. What the kind is, where it goes and its rules are in the item
+  // library the manager sends once (`cbm/item_library.py`, `for_viewer`): kind -> [name, emoji, how tall, what,
+  // where, group, rules]. Nothing of it is shown while the town is walked. Whoever is played has to come within
+  // INFO_NEAR_M of an object for its (i) button to appear on it, and the tag is shown only when that is pressed.
+  const INFO_NEAR_M = 3;
+  const INFO_AWAY_M = 6;          // an open tag is put down when they have walked this far from its object
+  const INFO_MOST = 3;            // the (i) buttons shown at once: the nearest objects
+  const INFO_BUTTON_UP_M = 1.7;   // a button is no higher than this above the ground, however tall its object
+
+  function libraryKind(kind, library) {
+    // -> the kind the library files an object under ('' when it has none): the kind itself or another name for it
+    const items = (library && library.items) || {}, k = String(kind || '');
+    if (!k) return '';
+    if (items[k]) return k;
+    const other = ((library && library.alias) || {})[k];
+    return other && items[other] ? other : '';
+  }
+
+  function objectCard(spot, library, catalog) {
+    // -> what the tag of an object says: {title, name, what, where, rules, by, kind}; null when neither the
+    // catalogue of the rooms nor the library knows it. spot: {kind, it?: the piece of a room, label?, by?}
+    if (!spot) return null;
+    const it = spot.it || { kind: spot.kind, label: spot.label, by: spot.by };
+    const kind = libraryKind(it.mesh_kind || it.kind || spot.kind, library);
+    const piece = pieceTagCard(it, catalog);
+    if (piece) return { ...piece, kind: kind || String(it.kind || '') };
+    if (!kind) return null;
+    const row = library.items[kind];
+    const own = spot.label && spot.label !== row[0] ? String(spot.label) : '';
+    return {
+      title: `${row[1] || ''} ${row[0] || kind}`.trim(), name: own, what: String(row[3] || ''), where: String(row[4] || ''),
+      rules: Array.isArray(row[6]) ? row[6].map(String) : [], by: String(spot.by || ''), kind,
+    };
+  }
+
+  function infoSpotsNear(spots, x, z, reach, most) {
+    // -> the objects whose (i) button shows: those within `reach` metres of (x, z), nearest first, `most` at the
+    // most, each with how far it is (`far`). Two of a kind standing on one spot are one button.
+    const near = [];
     (spots || []).forEach((s) => {
-      const d = Math.hypot(s.x - x, s.z - z);
-      if (d <= bestD) { best = s; bestD = d; }
+      const far = Math.hypot(s.x - x, s.z - z);
+      if (far <= reach) near.push({ ...s, far });
     });
-    return best;
+    near.sort((a, b) => a.far - b.far || String(a.kind).localeCompare(String(b.kind)));
+    const out = [];
+    near.forEach((s) => {
+      if (out.length < most && !out.some((o) => o.kind === s.kind && Math.hypot(o.x - s.x, o.z - s.z) < 0.5)) out.push(s);
+    });
+    return out;
+  }
+
+  function infoSpotKey(s) {
+    // one object, told from the next: its kind and where it stands
+    return s ? `${s.kind}@${Math.round(s.x * 10)},${Math.round(s.z * 10)}` : '';
+  }
+
+  function infoButtonSpot(ndcX, ndcY, ndcZ, wide, high, half) {
+    // where on the view a button goes for a point the camera has projected (-1..1 across and up, and its depth)
+    // -> [left, top] in pixels; null when the point is behind the eye or the button would not be wholly in view
+    if (!(ndcZ > -1 && ndcZ < 1)) return null;
+    const px = (ndcX * 0.5 + 0.5) * wide, py = (-ndcY * 0.5 + 0.5) * high;
+    if (px < half || py < half || px > wide - half || py > high - half) return null;
+    return [px, py];
   }
 
   // ---- Looking round the world: the sums behind zoom, pan and tilt
@@ -1191,6 +1336,76 @@
     const sx = a[0] - b[0], sz = a[1] - b[1];
     if (Math.hypot(sx, sz) > most) return null;
     return [sx, sz];
+  }
+
+  // ---- Campfires: where agents met to talk something through (the manager's record: `cbm/campfires.py`). The
+  // view asks only for the few nearest, as headlines, and for one campfire's summary or whole talk when its
+  // button is pressed. Plain numbers and lists (no page, no three.js), which is how they are tested.
+  const CAMPFIRE_ASK_S = 12;          // how often the view asks which campfires are near
+  const CAMPFIRE_REACH_M = 600;       // how far round whoever is played it asks
+  const CAMPFIRE_BUTTON_M = 140;      // within this a campfire carries a button that opens its record
+  const CAMPFIRE_BUTTONS = 4;         // the nearest so many
+  const CAMPFIRE_BUTTON_UP_M = 2.4;   // the button floats this far above the fire
+
+  // The manager's answer made safe to draw from: rows with an id and a place, and no more than it sends.
+  function campfireRows(payload) {
+    const list = payload && Array.isArray(payload.campfires) ? payload.campfires : [];
+    const rows = [];
+    for (const r of list) {
+      if (!r || typeof r.id !== 'string' || !isFinite(r.x) || !isFinite(r.z)) continue;
+      rows.push({
+        id: r.id, x: Number(r.x), z: Number(r.z), open: !!r.open,
+        topic: String(r.topic || ''), headline: String(r.headline || r.topic || ''),
+        turns: Math.max(0, Number(r.turns) || 0), people: Math.max(0, Number(r.people) || 0),
+      });
+      if (rows.length >= 24) break;
+    }
+    return rows;
+  }
+
+  // The campfires that carry a button: the nearest few within reach, burning ones first.
+  function campfiresInReach(rows, x, z, reach, most) {
+    return (rows || [])
+      .map((r) => ({ row: r, far: Math.hypot(r.x - x, r.z - z) }))
+      .filter((c) => c.far <= reach)
+      .sort((a, b) => (a.row.open === b.row.open ? a.far - b.far : (a.row.open ? -1 : 1)))
+      .slice(0, most);
+  }
+
+  // Where a campfire's button goes on the screen (pixels), or null when it is behind the eye or off the view.
+  function campfireScreenSpot(ndcX, ndcY, ndcZ, wide, high, half) {
+    if (!(ndcZ > -1 && ndcZ < 1)) return null;
+    const px = (ndcX * 0.5 + 0.5) * wide, py = (-ndcY * 0.5 + 0.5) * high;
+    if (px < half || py < half || px > wide - half || py > high - half) return null;
+    return [px, py];
+  }
+
+  // What the panel says about one campfire, from the manager's summary (or whole talk) of it. Only words: the
+  // page writes every one of them as text, never as markup.
+  function campfirePanelLines(c) {
+    if (!c) return null;
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    const people = Array.isArray(c.people) ? c.people : [];
+    const turns = Math.max(0, Number(c.turns) || 0);
+    const state = c.open
+      ? `Burning · ${n(Number(c.present) || 0, 'agent', 'agents')} here · ${n(turns, 'turn', 'turns')}`
+      : `Out · ${n(people.length, 'agent', 'agents')} took part · ${n(turns, 'turn', 'turns')}`;
+    let summary = String(c.summary || '');
+    if (!summary) {
+      summary = c.open ? 'Still burning. Its summary is written after it goes out.'
+        : (c.summary_state === 'waiting' ? 'Its summary is not written yet: the local model writes it when it is free.' : '');
+    }
+    return {
+      title: String(c.topic || 'Campfire'),
+      state,
+      headline: c.headline && c.headline !== c.topic ? String(c.headline) : '',
+      summary,
+      written: c.summary_state === 'written',
+      tags: (Array.isArray(c.tags) ? c.tags : []).map((t) => '#' + String(t)).join(' '),
+      who: people.map((p) => `${String(p.name || '?')} (${String(p.handle || '')})`).join(', '),
+      talk: Array.isArray(c.talk) ? c.talk.map((t) => ({ n: Number(t.n) || 0, by: String(t.by || '?'), text: String(t.text || '') })) : null,
+      turns,
+    };
   }
 
   // ---- A phone in the hand: the sums behind the thumbstick, the glide after a swipe and how sharp the town is
@@ -1680,6 +1895,419 @@
     return pose;
   }
 
+  // ---- Stand-in blocks: a made-up block the PC sends while the real streets and buildings of a place have not
+  // come (`stand_in` in a chunk: `cbm/earth_stream.py`). The view says so, and asks again after a wait that grows.
+  const STAND_IN_WAITS_S = [4, 8, 15, 30, 60, 60, 60, 60, 60, 60];
+  function chunkIsStandIn(chunk) {
+    // (a chunk kept in the browser from before the mark was sent is judged by where it came from)
+    if (!chunk) return false;
+    return chunk.stand_in === true || (chunk.stand_in === undefined && String(chunk.source || '').startsWith('us_'));
+  }
+  function standInWaitS(tries) {
+    // how long to wait before asking again, after `tries` asks that still left stand-ins; 0: no more asking
+    return tries >= 0 && tries < STAND_IN_WAITS_S.length ? STAND_IN_WAITS_S[tries] : 0;
+  }
+  function standInNotice(standIns, total, mapReady, tries) {
+    // what the view says while stand-ins are on show; '' when every block is the real place
+    if (!(standIns > 0)) return '';
+    const n = `${standIns} of ${total} block${total === 1 ? '' : 's'} here`;
+    if (!standInWaitS(tries)) {
+      return `⚠ ${n} are stand-ins, not the real place: the map servers gave no answer. Move the view or pick the place again to retry.`;
+    }
+    return mapReady
+      ? `⏳ The real streets and buildings are on their way: ${n} are stand-ins for now.`
+      : `⚠ The map servers are not answering: ${n} are stand-ins, not the real place. Trying again…`;
+  }
+  // ---- The shape of a building. Streets seldom run due north, and neither do the buildings on them, so nothing of a
+  // building is measured on the north-facing box round it (`span_x`, `span_z`): its walls, roof, plinth and lot follow
+  // its outline, and what is put on it (a door, a porch) is placed on the smallest box round it, TURNED as it is.
+  // Points are [x, z]. A turned box is {cx, cz, w, d, yaw, fill}: `yaw` as three.js turns things about the y axis,
+  // `fill` how much of the box the outline fills.
+  function ringArea(ring) {
+    let a = 0;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+    return a / 2;                                                // (the sign says which way round it runs)
+  }
+  function cleanRing(pts) {
+    // an outline that runs the way `wallShape` and `grownRing` want it, without points that lie on one another
+    const out = [];
+    (pts || []).forEach((p) => {
+      if (!Array.isArray(p) || p.length < 2 || !Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) return;
+      const q = [Number(p[0]), Number(p[1])], last = out[out.length - 1];
+      if (!last || Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.02) out.push(q);
+    });
+    while (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 0.02) out.pop();
+    return ringArea(out) < 0 ? out.reverse() : out;
+  }
+  function boxPoint(box, u, v) {
+    // a place in a turned box (u along its width, v along its depth, from its middle) -> [x, z]
+    const c = Math.cos(box.yaw), n = Math.sin(box.yaw);
+    return [box.cx + u * c + v * n, box.cz - u * n + v * c];
+  }
+  function intoBox(box, x, z) {
+    const c = Math.cos(box.yaw), n = Math.sin(box.yaw), dx = x - box.cx, dz = z - box.cz;
+    return [dx * c - dz * n, dx * n + dz * c];
+  }
+  function turnedBox(ring) {
+    // the smallest box round an outline, whichever way it is turned
+    let best = null;
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.4) continue;
+      const yaw = Math.atan2(-(q[1] - p[1]), q[0] - p[0]), at0 = { cx: 0, cz: 0, yaw };
+      let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+      ring.forEach((r) => { const [u, v] = intoBox(at0, r[0], r[1]); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); });
+      const w = u1 - u0, d = v1 - v0;
+      if (!best || w * d < best.w * best.d - 0.01) {
+        const [cx, cz] = boxPoint(at0, (u0 + u1) / 2, (v0 + v1) / 2);
+        best = { cx, cz, w, d, yaw };
+      }
+    }
+    if (best) best.fill = Math.abs(ringArea(ring)) / Math.max(0.01, best.w * best.d);
+    return best;
+  }
+  function grownRing(ring, by) {
+    // the outline `by` metres further out all round. A corner is not drawn out to a spike; where growing would turn
+    // the outline inside out (a narrow notch) it is given back as it was.
+    const n = ring.length, out = [];
+    for (let i = 0; i < n; i++) {
+      const a = ring[(i + n - 1) % n], p = ring[i], b = ring[(i + 1) % n];
+      const la = Math.hypot(p[0] - a[0], p[1] - a[1]) || 1, lb = Math.hypot(b[0] - p[0], b[1] - p[1]) || 1;
+      const n1 = [(p[1] - a[1]) / la, -(p[0] - a[0]) / la], n2 = [(b[1] - p[1]) / lb, -(b[0] - p[0]) / lb];
+      const mx = n1[0] + n2[0], mz = n1[1] + n2[1], long = mx * mx + mz * mz;
+      const k = long > 0.5 ? (2 * by) / long : by;                // (a needle of a corner: no further than `by` along)
+      out.push([p[0] + mx * k, p[1] + mz * k]);
+    }
+    const was = ringArea(ring), now = ringArea(out);
+    let round = 0;
+    for (let i = 0; i < n; i++) round += Math.hypot(ring[i][0] - ring[(i + 1) % n][0], ring[i][1] - ring[(i + 1) % n][1]);
+    return now > was && now < was + round * by * 1.6 + by * by * 8 ? out : ring;
+  }
+  function roofRects(ring, box) {
+    // The oblongs a pitched roof is made of, in the turned box: [[u0, v0, u1, v1]]. One for a plain house; for an L, a T
+    // or a U one for each wing, running into each other, so that the ridges cross. null: no such shape (a round or a
+    // slanted building), it gets a flat roof.
+    if (!box || box.w < 2.5 || box.d < 2.5) return null;
+    const local = ring.map((p) => intoBox(box, p[0], p[1]));
+    // (a roof whose corners would stand out past a slanted or a rounded wall is no roof for it)
+    const fits = (r) => [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].every(([u, v]) => ringHit(u, v, 0.5, [local]));
+    const whole = [-box.w / 2, -box.d / 2, box.w / 2, box.d / 2];
+    if (box.fill >= 0.93 && fits(whole)) return [whole];
+    const marks = (k) => {
+      const out = [];
+      local.map((p) => p[k]).sort((a, b) => a - b).forEach((v) => { if (!out.length || v - out[out.length - 1] > 0.7) out.push(v); });
+      return out;
+    };
+    const us = marks(0), vs = marks(1), nu = us.length - 1, nv = vs.length - 1;
+    if (nu < 1 || nv < 1 || nu > 14 || nv > 14) return null;
+    const cell = [], got = [];
+    for (let i = 0; i < nu; i++) {
+      cell.push([]); got.push([]);
+      for (let j = 0; j < nv; j++) { cell[i].push(pointInRing((us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2, local)); got[i].push(false); }
+    }
+    const rects = [];
+    let covered = 0;
+    for (let turn = 0; turn < 5; turn++) {
+      let best = null;
+      for (let i0 = 0; i0 < nu; i0++) for (let j0 = 0; j0 < nv; j0++) {
+        let most = nv;
+        for (let i1 = i0; i1 < nu && most > j0; i1++) {
+          let j = j0;
+          while (j < most && cell[i1][j]) j++;
+          most = j;
+          for (let j1 = j0; j1 < most; j1++) {
+            const w = us[i1 + 1] - us[i0], d = vs[j1 + 1] - vs[j0];
+            if (w < 2.2 || d < 2.2) continue;
+            let fresh = 0;
+            for (let a = i0; a <= i1; a++) for (let b = j0; b <= j1; b++) if (!got[a][b]) fresh += (us[a + 1] - us[a]) * (vs[b + 1] - vs[b]);
+            // (what is not covered yet counts; between two that cover the same, the one that runs on further into the house)
+            const worth = fresh + w * d * 0.02;
+            if (fresh > 3 && (!best || worth > best.worth)) best = { worth, fresh, i0, i1, j0, j1 };
+          }
+        }
+      }
+      if (!best) break;
+      for (let a = best.i0; a <= best.i1; a++) for (let b = best.j0; b <= best.j1; b++) got[a][b] = true;
+      covered += best.fresh;
+      rects.push([us[best.i0], vs[best.j0], us[best.i1 + 1], vs[best.j1 + 1]]);
+    }
+    const area = Math.abs(ringArea(ring));
+    return rects.length && covered >= area * 0.9 && covered <= area * 1.1 && rects.every(fits) ? rects : null;
+  }
+  function frontBox(ring, box, roads) {
+    // The turned box with its front (the side +v looks to) toward the nearest street; `open` is true where there is a
+    // wall on that side to put a door in (the middle of one side of an L has none).
+    let best = null;
+    for (let k = 0; k < 4; k++) {
+      const b = { cx: box.cx, cz: box.cz, yaw: box.yaw + (k * Math.PI) / 2, w: k % 2 ? box.d : box.w, d: k % 2 ? box.w : box.d, fill: box.fill };
+      const [x, z] = boxPoint(b, 0, b.d / 2), [ix, iz] = boxPoint(b, 0, b.d / 2 - 0.7);
+      let far = 90;
+      (roads || []).forEach((r) => {
+        const pts = r.points || [];
+        for (let i = 1; i < pts.length; i++) {
+          const ax = pts[i - 1][0], az = pts[i - 1][1], vx = pts[i][0] - ax, vz = pts[i][1] - az, l2 = vx * vx + vz * vz;
+          const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / l2)) : 0;
+          far = Math.min(far, Math.hypot(x - ax - vx * t, z - az - vz * t));
+        }
+      });
+      b.open = pointInRing(ix, iz, ring);
+      const cost = far + (b.open ? 0 : 1000);
+      if (!best || cost < best.cost - 0.01) best = { cost, b };
+    }
+    return best.b;
+  }
+  // The pictures of the fronts (`getArchFacadeTex`) hold this many windows across and floors up.
+  const FRONT_CELLS = { house: 4, other: 8 };
+  function wallShape(rings, from, to, cells) {
+    // The walls of a building, outside faces only, as the numbers of a mesh: {pos, nor, uv}. `rings`: the outline, then
+    // its courtyards. With `cells` (windows across and floors up in the picture of its front) every wall gets whole
+    // windows and whole floors, and a wall too short for a window none.
+    const pos = [], nor = [], uv = [];
+    const floors = Math.max(1, Math.round((to - from) / 3.4));
+    rings.forEach((ring, ri) => {
+      for (let i = 0; i < ring.length; i++) {
+        let p = ring[i], q = ring[(i + 1) % ring.length];
+        if (ri) [p, q] = [q, p];                                 // a courtyard is seen from inside it
+        const dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
+        if (len < 0.01) continue;
+        const u = cells && len >= 2.4 ? Math.max(1, Math.round(len / 3.3)) / cells : 0, v = cells ? floors / cells : 0;
+        [[p, 0], [q, 1], [q, 0], [p, 0], [p, 1], [q, 1]].forEach(([at, up]) => {
+          pos.push(at[0], up ? to : from, at[1]); nor.push(dz / len, 0, -dx / len); uv.push(at === q ? u : 0, up ? v : 0);
+        });
+      }
+    });
+    return { pos, nor, uv };
+  }
+  function roofRise(w, d) { return Math.max(1.1, Math.min(4.6, Math.min(w, d) * 0.27)); }
+  function pitchedRoof(rects, box, y, hip) {
+    // a pitched roof on `rects` (see `roofRects`), its eaves at height `y` -> {pos, nor} of the slopes and the gable ends
+    const slopes = { pos: [], nor: [] }, ends = { pos: [], nor: [] };
+    const face = (into, pts) => {
+      const at = pts.map(([u, h, v]) => { const [x, z] = boxPoint(box, u, v); return [x, h, z]; });
+      for (let i = 2; i < at.length; i++) {
+        const a = at[0], b = at[i - 1], c = at[i];
+        const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]], l = Math.hypot(n[0], n[1], n[2]);
+        if (l < 1e-6) continue;
+        [a, b, c].forEach((p) => { into.pos.push(p[0], p[1], p[2]); into.nor.push(n[0] / l, n[1] / l, n[2] / l); });
+      }
+    };
+    rects.forEach(([u0, v0, u1, v1]) => {
+      const w = u1 - u0, d = v1 - v0, rise = roofRise(w, d), over = 0.35, drop = (rise * over) / (Math.min(w, d) / 2);
+      const along = w >= d;                                      // the ridge runs the long way
+      const half = Math.min(w, d) / 2, long = Math.max(w, d) / 2, cu = (u0 + u1) / 2, cv = (v0 + v1) / 2;
+      // (l: along the ridge, s: to its side; an outside face stays one whichever way the ridge runs)
+      const P = (l, h, s) => (along ? [cu + l, h, cv + s] : [cu + s, h, cv - l]);
+      const top = y + rise, low = y - drop, L = long + over, S = half + over, R = hip ? Math.max(0, long - half) : L;
+      face(slopes, [P(-L, low, S), P(L, low, S), P(R, top, 0), P(-R, top, 0)]);
+      face(slopes, [P(L, low, -S), P(-L, low, -S), P(-R, top, 0), P(R, top, 0)]);
+      face(slopes, [P(-L, low, -S), P(L, low, -S), P(L, low, S), P(-L, low, S)]);       // the underside of the eaves
+      if (hip) {
+        face(slopes, [P(L, low, S), P(L, low, -S), P(R, top, 0)]);
+        face(slopes, [P(-L, low, -S), P(-L, low, S), P(-R, top, 0)]);
+      } else {
+        // the gable ends: the wall carried up to the ridge, at the edge of the roof
+        face(ends, [P(L, low, S), P(L, low, -S), P(L, top, 0)]);
+        face(ends, [P(-L, low, -S), P(-L, low, S), P(-L, top, 0)]);
+      }
+    });
+    return { slopes, ends };
+  }
+  // The map seldom says what colour a building is, and the manager then sends this one grey: such a building gets one
+  // of the plain tones walls have, always the same one.
+  const WALL_UNSAID = '#cbd5e1';
+  const WALL_TONES = ['#c9c2b4', '#b9a58c', '#d8d3c8', '#a9785f', '#c3c9cf', '#e3dccb', '#9d6a55'];
+  const FLAT_ROOF_TONES = ['#aeb4ba', '#8f969d', '#c9ccce', '#777e86'];
+  function oneOf(list, key) { return list[Math.min(list.length - 1, Math.floor(textHash(key) * list.length))]; }
+  function wallTone(b) {
+    const said = b.wall_color || WALL_UNSAID;
+    if (said !== WALL_UNSAID || (b.arch || {}).facade_type === 'curtain_glass') return said;
+    return oneOf(WALL_TONES, `wall:${b.id || b.cx}`);
+  }
+  function ringHit(x, z, r, rings) {
+    // whether something `r` metres round at (x, z) touches a building, courtyards left open ->
+    // {nx, nz, hitX, hitZ}: the way out and the nearest place on its walls; null when it is clear
+    const inside = pointInRing(x, z, rings[0]) && !rings.slice(1).some((h) => pointInRing(x, z, h));
+    let near = Infinity, hitX = x, hitZ = z;
+    rings.forEach((ring) => {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const ax = ring[j][0], az = ring[j][1], vx = ring[i][0] - ax, vz = ring[i][1] - az, l2 = vx * vx + vz * vz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / l2)) : 0;
+        const far = Math.hypot(x - ax - vx * t, z - az - vz * t);
+        if (far < near) { near = far; hitX = ax + vx * t; hitZ = az + vz * t; }
+      }
+    });
+    if (!inside && near >= r) return null;
+    const way = inside ? -1 : 1;
+    return near < 0.001 ? { nx: 1, nz: 0, hitX, hitZ } : { nx: (way * (x - hitX)) / near, nz: (way * (z - hitZ)) / near, hitX, hitZ };
+  }
+  // ---- The eye and the walls.
+  // The view from behind somebody must not go through the wall at their back: close by, the eye comes nearer until it
+  // is clear of every building, and indoors it stays in the room. From further off (a map's view) it is only kept out
+  // of the buildings themselves: above a roof, not under it. A building here is {x, z, w, d, top} (a box) or
+  // {rings, top}, with `room` when it can be walked into; `top` is the height its roof ends at and
+  // `ceiling` how high the eye may go inside.
+  const EYE_CLEAR_M = 0.4, EYE_LEAST_M = 0.45, EYE_CLOSE_VIEW_M = 26, EYE_STEP_M = 0.25;
+  function inBuilding(v, x, z, r) {
+    if (v.rings) return !!ringHit(x, z, r, v.rings);
+    return Math.abs(x - v.x) < v.w / 2 + r && Math.abs(z - v.z) < v.d / 2 + r;
+  }
+  function eyeReach(from, to, buildings, walker) {
+    // how many metres from `from` ([x, y, z]) towards `to` the eye can go; `walker`: [x, z] of who is being followed
+    const far = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    const room = buildings.find((v) => v.room && from[1] < v.top && inBuilding(v, from[0], from[2], -EYE_CLEAR_M) && inBuilding(v, walker[0], walker[1], 0));
+    // (a doorway, or a place inside a solid building, holds nobody's view fast)
+    const walls = buildings.filter((v) => v !== room && !(from[1] < v.top + EYE_CLEAR_M && inBuilding(v, from[0], from[2], EYE_CLEAR_M)));
+    const at = (m) => [0, 1, 2].map((i) => from[i] + ((to[i] - from[i]) * m) / (far || 1));
+    for (let m = EYE_STEP_M; ; m += EYE_STEP_M) {
+      const here = Math.min(m, far), [x, y, z] = at(here);
+      const stopped = (room && (y > room.ceiling || !inBuilding(room, x, z, -EYE_CLEAR_M)))
+        || walls.some((v) => y < v.top + EYE_CLEAR_M && inBuilding(v, x, z, EYE_CLEAR_M));
+      if (stopped) return Math.max(Math.min(EYE_LEAST_M, far), here - EYE_STEP_M);
+      if (here >= far) return far;
+    }
+  }
+  function roofUnder(x, z, buildings, walker) {
+    // the height of the highest roof over a place, not counting a building the one being followed is in; null: none
+    let top = null;
+    buildings.forEach((v) => {
+      if ((top === null || v.top > top) && inBuilding(v, x, z, EYE_CLEAR_M) && !(walker && inBuilding(v, walker[0], walker[1], 0))) top = v.top;
+    });
+    return top;
+  }
+  function backdropLevel(valleyY, grounds) {
+    // The wide plane round the loaded land lies under all of it: real ground can fall well below where the world
+    // begins, and whatever lies under the plane (roads, people) is not seen from above.
+    let low = Number.isFinite(Number(valleyY)) ? Number(valleyY) : -1.5;
+    Object.values(grounds || {}).forEach((g) => { if (g && Number.isFinite(g.low) && g.low < low) low = g.low; });
+    return low - 2.4;
+  }
+  function drapeOn(tris, step, ox, oz, heightAt, n) {
+    // Flat triangles ([[x, z], [x, z], [x, z]] each) laid on the ground as it is drawn: the ground is a net of squares
+    // `step` wide, a corner at (ox, oz), each square two triangles with the fold from its lower left to its upper
+    // right. Every triangle is cut along that net, so that what lies on the ground neither sinks into it nor spans
+    // a dip. `n`: the net is so many squares a side, and what lies beyond it is left out.
+    // -> {pos, nor}, three corners a triangle, facing up.
+    const kept = new Map();
+    const at = (i, j) => {
+      const key = `${i},${j}`;
+      let y = kept.get(key);
+      if (y === undefined) { y = heightAt(ox + i * step, oz + j * step); kept.set(key, y); }
+      return y;
+    };
+    const slope = (i, j) => [(at(i + 1, j) - at(i - 1, j)) / (2 * step), (at(i, j + 1) - at(i, j - 1)) / (2 * step)];
+    const cut = (poly, a, b, c) => {                         // what of a convex shape lies where a*x + b*z <= c
+      const out = [];
+      for (let i = 0; i < poly.length; i++) {
+        const p = poly[i], q = poly[(i + 1) % poly.length], dp = a * p[0] + b * p[1] - c, dq = a * q[0] + b * q[1] - c;
+        if (dp <= 0) out.push(p);
+        if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) { const t = dp / (dp - dq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+      }
+      return out;
+    };
+    const pos = [], nor = [];
+    tris.forEach((tri) => {
+      // in squares of the net from here on
+      let t = tri.map(([x, z]) => [(x - ox) / step, (z - oz) / step]);
+      const turn = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]);
+      if (Math.abs(turn) < 1e-9) return;
+      if (turn > 0) t = [t[0], t[2], t[1]];                  // (this way round it faces up)
+      const from = (v) => Math.max(n ? 0 : -Infinity, Math.floor(v)), to = (v) => Math.min(n || Infinity, Math.ceil(v));
+      const j0 = from(Math.min(t[0][1], t[1][1], t[2][1])), j1 = to(Math.max(t[0][1], t[1][1], t[2][1]));
+      for (let j = j0; j < j1; j++) {
+        const row = cut(cut(t, 0, -1, -j), 0, 1, j + 1);
+        if (row.length < 3) continue;
+        const i0 = from(Math.min(...row.map((q) => q[0]))), i1 = to(Math.max(...row.map((q) => q[0])));
+        for (let i = i0; i < i1; i++) {
+          const cell = cut(cut(row, -1, 0, -i), 1, 0, i + 1);
+          if (cell.length < 3) continue;
+          for (const upper of [false, true]) {
+            const bit = upper ? cut(cell, -1, -1, -(i + j + 1)) : cut(cell, 1, 1, i + j + 1);
+            if (bit.length < 3) continue;
+            const far = upper ? [i + 1, j + 1] : [i, j], yf = at(far[0], far[1]), yx = at(i + 1, j), yz = at(i, j + 1);
+            const sf = slope(far[0], far[1]), sx = slope(i + 1, j), sz = slope(i, j + 1);
+            const corner = ([u, v]) => {
+              // its share of each of the net triangle's three corners
+              const wx = upper ? j + 1 - v : u - i, wz = upper ? i + 1 - u : v - j, wf = 1 - wx - wz;
+              const gx = sf[0] * wf + sx[0] * wx + sz[0] * wz, gz = sf[1] * wf + sx[1] * wx + sz[1] * wz, l = Math.hypot(gx, 1, gz);
+              pos.push(ox + u * step, yf * wf + yx * wx + yz * wz, oz + v * step);
+              nor.push(-gx / l, 1 / l, -gz / l);
+            };
+            for (let k = 1; k + 1 < bit.length; k++) { corner(bit[0]); corner(bit[k]); corner(bit[k + 1]); }
+          }
+        }
+      }
+    });
+    return { pos, nor };
+  }
+  // ---- (end of the eye and the walls)
+  function shapeGeo(part, tone) {
+    // the numbers of a shape (`wallShape`, `pitchedRoof`) as a mesh takes them; `tone`: the colour of all its corners
+    const geo = new THREE.BufferGeometry(), n = part.pos.length / 3;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(part.pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(part.nor, 3));
+    if (part.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(part.uv, 2));
+    if (tone) {
+      const c = new THREE.Color(tone), col = new Float32Array(n * 3);
+      // (a wall is a little darker at its foot, where the ground and what stands about keep the sky from it)
+      let low = Infinity, high = -Infinity;
+      for (let i = 1; i < part.pos.length; i += 3) { low = Math.min(low, part.pos[i]); high = Math.max(high, part.pos[i]); }
+      for (let i = 0; i < n; i++) {
+        const lit = high > low ? 0.72 + 0.28 * ((part.pos[i * 3 + 1] - low) / (high - low)) : 1;
+        col[i * 3] = c.r * lit; col[i * 3 + 1] = c.g * lit; col[i * 3 + 2] = c.b * lit;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    }
+    return geo;
+  }
+  function slabGeo(outer, holes, from, to) {
+    // a flat slab with the outline `outer`, its courtyards left open, from one height to another
+    const path = (P, ring) => { const p = new P(); ring.forEach((q, i) => (i ? p.lineTo(q[0], -q[1]) : p.moveTo(q[0], -q[1]))); p.closePath(); return p; };
+    const shape = path(THREE.Shape, outer);
+    holes.forEach((h) => shape.holes.push(path(THREE.Path, h)));
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: to - from, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2); geo.translate(0, from, 0);
+    return geo;
+  }
+  function hasPitchedRoof(b) {
+    return !!(b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') && (b.arch || {}).arch_style !== 'southwest_adobe' && !(b.holes || []).length;
+  }
+  function wallHeight(b) {
+    // how high a building's walls go. A height measured from the air is the mean over its roof: under a pitched roof
+    // the walls end half the roof's own height below that (and so it is with a low guess, made from such heights)
+    const h = Number(b.height_m) || 12.0;
+    if (b.height_from !== 'measured' && !(b.height_from === 'guess' && h < 6.2)) return Math.max(3.5, h);
+    const outer = hasPitchedRoof(b) ? cleanRing(b.footprint || []) : [], box = outer.length >= 3 ? turnedBox(outer) : null;
+    return Math.max(2.7, h - (box ? roofRise(box.w, box.d) / 2 : 0));
+  }
+  function buildingShell(b, roads, bh, foundH) {
+    // Everything of a building that follows its outline -> {walls, plinth, lot, roof: [[geometry, 'roof' | 'wall']],
+    // flat, front (`frontBox`), rings, tone}; null for an outline that is no shape
+    const outer = cleanRing(b.footprint);
+    const box = outer.length >= 3 ? turnedBox(outer) : null;
+    if (!box || box.w < 0.5 || box.d < 0.5) return null;
+    const holes = (b.holes || []).map(cleanRing).filter((h) => h.length >= 3);
+    const arch = b.arch || {}, tone = wallTone(b);
+    const pitched = hasPitchedRoof(b);
+    const rects = pitched ? roofRects(outer, box) : null;
+    const roof = [];
+    if (rects) {
+      const up = pitchedRoof(rects, box, bh, b.roof_shape === 'hip');
+      roof.push([shapeGeo(up.slopes), 'roof']);
+      if (up.ends.pos.length) roof.push([shapeGeo(up.ends), 'wall']);
+      roof.push([slabGeo(outer, holes, bh - 0.12, bh - 0.02), 'roof']);     // (closes a bay or a slanted corner the oblongs leave out)
+    } else {
+      // a flat roof: its top is where `dressing.roof_top_m` says, for the plant that stands on it
+      roof.push([slabGeo(grownRing(outer, 0.22), holes, bh - 0.06, bh + (arch.cornice ? 0.5 : 0.15)), 'roof']);
+    }
+    return {
+      rings: [outer, ...holes], tone, flat: !rects, front: frontBox(outer, box, roads), roof,
+      walls: shapeGeo(wallShape([outer, ...holes], 0, bh, b.is_house ? FRONT_CELLS.house : FRONT_CELLS.other), tone),
+      plinth: shapeGeo(wallShape([grownRing(outer, 0.06), ...holes], -foundH, 0.22, 0)),
+      lot: grownRing(outer, b.is_house ? 1.9 : 1.3),           // (the outline of the paved or planted edge round it)
+    };
+  }
+
   // ---- Land and street objects read from the map (the manager's list: `cbm/earth_stream.py`, "what is read from the map")
   // kind of land -> [colour, roughness]; a kind not listed here is drawn as a park
   const LAND_LOOKS = {
@@ -1732,6 +2360,10 @@
         });
         inst.instanceMatrix.needsUpdate = true;
         grp.add(inst);
+      });
+      if (kind === 'bike_rack') list.forEach((o) => {
+        const x = Number(o.x), z = Number(o.z), yaw = streetObjectYaw(o), ux = Math.cos(yaw) * 0.8, uz = -Math.sin(yaw) * 0.8;
+        addSegmentCollider(x - ux, z - uz, x + ux, z + uz, 0.25, 'earth', { kind, label: 'Bike Rack', chunkKey: chunk.chunk_key, hp: 35, passWhenDestroyed: true });
       });
       const solid = STREET_OBJECT_SOLID[kind];
       if (solid) list.forEach((o) => addCollider(Number(o.x), Number(o.z), solid[0], solid[0], 'earth', { kind, label: solid[1], chunkKey: chunk.chunk_key, hp: solid[2], passWhenDestroyed: true }));
@@ -1843,7 +2475,6 @@
       world.bakeMats = {
         lit: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56, metalness: 0.2 }),
         glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
-        // (under half opaque: a tap goes through glass to the piece behind it, see `pieceAtPointer`)
         glass: new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.45, roughness: 0.12, metalness: 0.7, depthWrite: false }),
       };
     }
@@ -1873,9 +2504,10 @@
     let total = 0;
     meshes.forEach((o) => { total += o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count; });
     const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), uv = new Float32Array(total * 2);
+    const col = mat.vertexColors ? new Float32Array(total * 3) : null;       // (one picture, each building its own colour)
     let at = 0, shadow = false;
     meshes.forEach((o) => {
-      const geo = o.geometry, p = geo.attributes.position, pn = geo.attributes.normal, pu = geo.attributes.uv, idx = geo.index;
+      const geo = o.geometry, p = geo.attributes.position, pn = geo.attributes.normal, pu = geo.attributes.uv, pc = geo.attributes.color, idx = geo.index;
       m.copy(o.matrixWorld).premultiply(base); nm.getNormalMatrix(m);
       const count = idx ? idx.count : p.count;
       for (let i = 0; i < count; i++, at++) {
@@ -1883,6 +2515,7 @@
         v.fromBufferAttribute(p, k).applyMatrix4(m); pos[at * 3] = v.x; pos[at * 3 + 1] = v.y; pos[at * 3 + 2] = v.z;
         n.fromBufferAttribute(pn, k).applyMatrix3(nm).normalize(); nor[at * 3] = n.x; nor[at * 3 + 1] = n.y; nor[at * 3 + 2] = n.z;
         uv[at * 2] = pu.getX(k); uv[at * 2 + 1] = pu.getY(k);
+        if (col) { col[at * 3] = pc ? pc.getX(k) : 1; col[at * 3 + 1] = pc ? pc.getY(k) : 1; col[at * 3 + 2] = pc ? pc.getZ(k) : 1; }
       }
       if (o.castShadow) shadow = true;
     });
@@ -1890,6 +2523,7 @@
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    if (col) geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = shadow; mesh.receiveShadow = true;
@@ -1921,6 +2555,15 @@
     const all = new THREE.LineSegments(geo, lines[0].material);
     all.userData.baked = 'lines';
     root.add(all);
+  }
+
+  function paler(hex, least) {
+    // a very dark colour, lifted to a shade a thing out of doors has in daylight; any other as it is
+    if (!/^#[0-9a-f]{6}$/i.test(String(hex || ''))) return hex;
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)), lum = (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 255;
+    if (lum >= least) return hex;
+    const t = Math.min(0.75, (least - lum) / (0.65 - lum));
+    return '#' + c.map((v, i) => Math.round(v + ([163, 166, 168][i] - v) * t).toString(16).padStart(2, '0')).join('');
   }
 
   function bakeGroup(root, withPictures) {
@@ -1975,13 +2618,43 @@
   }
 
   function carDrawnTogether(g, kind, parts) {
-    // parts: {paint: mesh, glass: mesh, ...}
+    // parts: {paint: mesh, glass: mesh, ...}. They are taken out of the car's group: eight hundred cars with ten
+    // parts each were eight thousand things for the view to go through, twice a frame, and draw none of.
     if (DRAW_APART) return;
     g.userData.carParts = Object.keys(parts).map((part) => {
       parts[part].layers.set(CAR_PART_LAYER);
+      g.remove(parts[part]);
       return { mesh: parts[part], part, key: `${kind}|${part}` };
     });
+    g.matrixWorldAutoUpdate = false;        // where it is, is worked out by `drawCarsTogether`, and only when it has moved
     (world.carsDrawn || (world.carsDrawn = new Set())).add(g);
+  }
+
+  function carHasMoved(g) {
+    // whether a car stands, leans or sags otherwise than when this was last asked
+    const u = g.userData, p = g.position, r = g.rotation, b = u.body;
+    const was = u.carAt || (u.carAt = new Float64Array(9).fill(NaN));
+    const bx = b ? b.rotation.x : 0, bz = b ? b.rotation.z : 0, bs = b ? b.scale.z : 1;
+    if (was[0] === p.x && was[1] === p.y && was[2] === p.z && was[3] === r.x && was[4] === r.y && was[5] === r.z
+      && was[6] === bx && was[7] === bz && was[8] === bs && u.carIn === g.parent) return false;
+    was[0] = p.x; was[1] = p.y; was[2] = p.z; was[3] = r.x; was[4] = r.y; was[5] = r.z; was[6] = bx; was[7] = bz; was[8] = bs;
+    u.carIn = g.parent;
+    return true;
+  }
+
+  function holdStill(group) {
+    // For a group that stands where the world begins and is never moved. The view would work out its place again
+    // every frame and, because it had, that of everything in it.
+    group.updateMatrix(); group.matrixAutoUpdate = false; group.matrixWorldNeedsUpdate = true;
+    return group;
+  }
+
+  function holdChunkStill(grp) {
+    // The things of a block that have been made stay where they were put: their places are worked out once. (What
+    // is added to the block later, and its cars, are seen to as before.)
+    grp.updateMatrixWorld(true);
+    holdStill(grp); grp.matrixWorldNeedsUpdate = false;
+    grp.children.forEach((c) => { if (!(c.userData && c.userData.carParts)) c.matrixWorldAutoUpdate = false; });
   }
 
   function carSet(draw, cp, room) {
@@ -2009,7 +2682,7 @@
     }
     draw.sets.forEach((s) => { s.n = 0; });
     let shown = 0;
-    const cam = world.camera, at = new THREE.Vector3();
+    const cam = world.camera, at = draw.at || (draw.at = new THREE.Vector3());
     let frustum = null;
     const ball = draw.ball || (draw.ball = new THREE.Sphere(new THREE.Vector3(), CAR_ROUND_M));
     if (cam) {
@@ -2022,22 +2695,36 @@
       for (let p = g; p; p = p.parent) { if (!p.visible) seen = false; top = p; }
       if (top !== world.scene) {
         // it has left the world: forgotten here (and should it ever be put back, its parts draw themselves)
-        g.userData.carParts.forEach((cp) => cp.mesh.layers.set(0));
+        g.userData.carParts.forEach((cp) => { cp.mesh.layers.set(0); g.add(cp.mesh); });
         g.userData.carParts = null;
+        g.matrixWorldAutoUpdate = true;
         cars.delete(g);
         return;
       }
       if (!seen) return;
-      g.updateWorldMatrix(true, false);
+      const u = g.userData;
+      if (carHasMoved(g)) {
+        g.updateWorldMatrix(true, true);          // (with what it draws itself: a police car's bar of lights)
+        u.partsDue = true;
+      }
       at.setFromMatrixPosition(g.matrixWorld);
       const how = carInView(frustum, cam && cam.position, ball, at.x, at.y, at.z);
       if (!how) return;
       shown++;
-      g.updateWorldMatrix(false, true);
-      const dull = Math.abs(g.userData.paint.roughness - CAR_PAINT_ROUGH) > 0.02;     // a dented car's dull paint is its own
-      g.userData.carParts.forEach((cp) => {
+      if (u.partsDue) {
+        u.partsDue = false;
+        u.carParts.forEach((cp) => { cp.mesh.updateMatrix(); cp.mesh.matrixWorld.multiplyMatrices(g.matrixWorld, cp.mesh.matrix); });
+      }
+      const dull = Math.abs(u.paint.roughness - CAR_PAINT_ROUGH) > 0.02;     // a dented car's dull paint is its own
+      u.carParts.forEach((cp) => {
         const mesh = cp.mesh;
-        if (cp.part === 'paint') { mesh.layers.set(dull ? 0 : CAR_PART_LAYER); if (dull) return; }
+        if (cp.part === 'paint') {
+          if (dull !== (mesh.parent === g)) {
+            mesh.layers.set(dull ? 0 : CAR_PART_LAYER);
+            if (dull) { g.add(mesh); mesh.updateWorldMatrix(false, false); } else g.remove(mesh);
+          }
+          if (dull) return;
+        }
         if (!mesh.visible || (how === 1 && CAR_SMALL[cp.part])) return;
         let s = draw.sets.get(cp.key);
         if (!s) { s = carSet(draw, cp, 16); draw.sets.set(cp.key, s); }
@@ -2311,16 +2998,27 @@
     return { kinds: d.kinds.map(String), quarters, grp, things: quarters.reduce((n, q) => n + q.ground.length + q.roof.length, 0) };
   }
 
+  function builtLots() {
+    // where the builders have put something up: [[x, z, half width, half depth]]. Nothing of a street's dressing
+    // is drawn inside a building of theirs or right by a thing of theirs.
+    if (world.townHidden) return [];
+    return (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
+      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
+      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
+  }
+
+  function inAnyBox(boxes, x, z) {
+    return boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
+  }
+
   function showDressingNear() {
     const points = [];
     if (world.cam) points.push([world.cam.x, world.cam.z]);
     if (world.camera) points.push([world.camera.position.x, world.camera.position.z]);
     // what the builders have put up since: nothing of the dressing is drawn inside a building of theirs or
     // right by a thing of theirs
-    const lots = (world.buildings || []).concat(world.earthFlyActive ? [] : VENUES)
-      .map((b) => [Number(b.x) || 0, Number(b.z) || 0, (Number(b.w) || 13) / 2 + 0.6, (Number(b.d) || 11) / 2 + 0.6])
-      .concat((world.cityProps || []).map((p) => [Number(p.x) || 0, Number(p.z) || 0, 1.3, 1.3]));
-    const inAny = (boxes, x, z) => boxes.some(([lx, lz, hw, hd]) => Math.abs(x - lx) <= hw && Math.abs(z - lz) <= hd);
+    const lots = builtLots();
+    const inAny = inAnyBox;
     let made = 0;
     const count = { things: 0, drawn: 0, quarters: 0, shapes: 0 };
     Object.values(world.loadedChunks || {}).forEach((grp) => {
@@ -2540,7 +3238,8 @@
     fig.parts.forEach((part) => {
       const box = figureBox(part.s[0], part.s[1], part.s[2]);
       const heap = heaps[part.j] || (heaps[part.j] = { pos: [], nor: [], col: [] });
-      tint.set(part.c).convertSRGBToLinear();          // so what they wear is the colour that was picked
+      tint.set(part.c);
+      if (!THREE.ColorManagement || THREE.ColorManagement.legacyMode) tint.convertSRGBToLinear();     // so what they wear is the colour that was picked
       for (let i = 0; i < box.pos.length; i += 3) {
         heap.pos.push(box.pos[i] + part.p[0], box.pos[i + 1] + part.p[1], box.pos[i + 2] + part.p[2]);
         heap.nor.push(box.nor[i], box.nor[i + 1], box.nor[i + 2]);
@@ -2715,8 +3414,158 @@
     return Math.max(Number(tp.min_y_m) ?? -1.5, y);
   }
 
+  function getGroundHeight(wx, wz) {
+    // the bare ground at a point as it is drawn: the net of triangles of the block there (`buildChunkTerrainMesh`),
+    // lowered under water and along its banks; where no block is drawn yet, the ground it will be made from
+    const x = Number(wx) || 0, z = Number(wz) || 0, y = netsHeight(world.groundNets, x, z);
+    return y === null ? getTerrainHeight(x, z) : y;
+  }
+
+  function floorLists() {
+    // the floors and ramps of the buildings that are there now (as `queryObstacleHit` takes their walls)
+    if (world.townHidden) return [world.earthFloors];
+    return world.earthFlyActive ? [world.earthFloors, world.dynamicFloors] : [world.earthFloors, world.dynamicFloors, world.viceFloors];
+  }
+
   function getStandHeight(wx, wz) {
-    // What stands at a point stands on this: the road's top where there is a road, else the ground. Roads stand
+    // What stands at a point stands on this: a floor or a ramp where there is one, else the street or the ground.
+    const x = Number(wx) || 0, z = Number(wz) || 0, street = getStreetHeight(x, z), floor = floorHeight(floorLists(), x, z);
+    return floor !== null && floor > street ? floor : street;
+  }
+
+  function siteOf(b) {
+    // -> how a building that can be walked into stands on the ground (`buildingSite`), kept until the ground changes
+    const rev = world.groundRev || 0;
+    if (!world.sites || world.sitesRev !== rev) { world.sites = new Map(); world.sitesRev = rev; }
+    const w = b.w || 14, d = b.d || 12, key = `${b.x}|${b.z}|${w}|${d}`;
+    let site = world.sites.get(key);
+    if (!site) { site = buildingSite({ x: b.x, z: b.z, w, d }, getStreetHeight); world.sites.set(key, site); }
+    return site;
+  }
+
+  const PIER = { w: 8.5, d: 38 };                                // the marina's, from its door outwards
+  function pierOf(b) { return { x: b.x, z: b.z + PIER.d / 2 + b.d / 2, w: PIER.w, d: PIER.d, door: 'south' }; }
+  function rampOf(b) { return doorRamp(b.style === 'marina' ? pierOf(b) : b, siteOf(b).floor, getStreetHeight); }
+
+  function standWalkIn(b, bucket, meta) {
+    // Puts up what of a walk-in building is felt: its walls, solid but for the doorway, and the floor and the ramp
+    // that are stood on.
+    const at = { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, door: b.door || 'south', style: b.style }, floor = siteOf(at).floor, ramp = rampOf(at);
+    walkInWalls(at).forEach(([x, z, w, d]) => addCollider(x, z, w, d, bucket, meta));
+    if (at.style !== 'none') (FITTED[at.style] || FITTED.other).forEach(([dx, dz, w, d]) => {
+      if (clearOfDoor(at, at.x + dx, at.z + dz, Math.min(w, d) / 2)) addCollider(at.x + dx, at.z + dz, w, d, bucket, { kind: 'furniture', label: 'Furniture', chunkKey: (meta && meta.chunkKey) || '', hp: 80 });
+    });
+    doorPlanters(b).forEach(([x, z]) => addCollider(x, z, 1.45, 1.1, bucket, { kind: 'planter', label: 'Planter', chunkKey: (meta && meta.chunkKey) || '', hp: 60 }));
+    const floors = world[`${bucket}Floors`], extra = { chunkKey: (meta && meta.chunkKey) || '' };
+    if (at.style === 'marina') floors.push(...floorsOf(at, floor, null, extra), ...floorsOf(pierOf(at), floor, ramp, extra));
+    else floors.push(...floorsOf(at, floor, ramp, extra));
+  }
+
+  // What a building of each style is fitted with (`addWalkInBuilding` draws it): [x, z, width, depth] from its middle.
+  const FITTED = {
+    office: [[-4.2, -2.8, 2.6, 1.3], [4.2, -2.8, 2.6, 1.3], [-4.2, 2.8, 2.6, 1.3], [4.2, 2.8, 2.6, 1.3]],
+    social: [[0, 3.5, 7.0, 1.6], [-6.0, -1.5, 3.6, 1.4], [6.0, -1.5, 3.6, 1.4]], marina: [], observatory: [],
+    home: [[-3.4, -2.4, 2.8, 2.1], [3.0, -2.0, 3.0, 1.1], [3.0, -4.8, 2.6, 0.16]],
+    data_center: [[-5.2, -2.8, 1.2, 1.6], [-1.8, -2.8, 1.2, 1.6], [1.8, -2.8, 1.2, 1.6], [5.2, -2.8, 1.2, 1.6]],
+    emergency: [[-4.2, -1.5, 3.0, 5.8]],
+    court: [[0, 3.8, 5.4, 1.5], [0, 0.6, 1.6, 1.0], [-4.8, -2.3, 3.2, 0.85], [0, -2.3, 3.2, 0.85], [4.8, -2.3, 3.2, 0.85], [-4.8, 0, 3.2, 0.85], [4.8, 0, 3.2, 0.85]],
+    jail: [[0, 0, 2.8, 1.2]].concat(...[-5.4, 0, 5.4].map((x) => [[x, -4.6, 3.8, 0.1], [x, 4.6, 3.8, 0.1]])),
+    other: [[0, -2.2, 4.2, 1.3]],
+  };
+  function clearOfDoor(b, x, z, reach) {
+    // whether something `reach` metres round leaves the way in at the door free
+    const [dx, dz] = { north: [0, -1], east: [1, 0], west: [-1, 0] }[b.door] || [0, 1];
+    const inside = (dx ? b.w : b.d) / 2 - ((x - b.x) * dx + (z - b.z) * dz), aside = Math.abs(dx ? z - b.z : x - b.x);
+    return inside - reach > 2.1 || aside - reach > 1.6;
+  }
+  // (what lies flat, or hangs on a wall, stops nobody)
+  const NOT_IN_THE_WAY = { persian_rug: 1, rug: 1, neon_wall_art: 1 };
+  function solidPiece(room, it, x, z) {
+    // a piece of furniture is solid where it stands, unless it stands in the doorway
+    const cat = (world.interiorCatalog || {})[it.kind] || {}, w = Number(it.w || cat.w) || 1, d = Number(it.d || cat.d) || 1, h = Number(it.h || cat.h) || 1;
+    if (NOT_IN_THE_WAY[it.mesh_kind || it.kind] || h < 0.3 || !clearOfDoor({ door: 'south', ...room }, x, z, Math.max(w, d) / 2)) return;
+    const turn = ((Number(it.rot_deg) || 0) * Math.PI) / 180, ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => boxPoint({ cx: x, cz: z, yaw: turn }, (u * w) / 2, (v * d) / 2)), at = boxOf(ring, 0);
+    addCollider(x, z, at[2] - at[0], at[3] - at[1], 'room', { rings: [ring], kind: 'furniture', label: it.label || cat.label || 'Furniture', hp: 60 });
+  }
+
+  function flatTris(ring, holes) {
+    // a flat shape as triangles [[x, z], [x, z], [x, z]]
+    const v = (q) => new THREE.Vector2(q[0], q[1]), all = ring.concat(...(holes || []));
+    return THREE.ShapeUtils.triangulateShape(ring.map(v), (holes || []).map((h) => h.map(v))).map((t) => t.map((i) => all[i]));
+  }
+
+  function layOnGround(ring, holes, lift, only) {
+    // -> the shape of something flat (a park, a drive, the edge round a house) laid on the ground as it is drawn,
+    // `lift` metres over it; `only`: on the ground of this one block. null where there is no such ground.
+    const tris = flatTris(ring, holes), box = boxOf(ring, 0), pos = [], nor = [];
+    const lay = (net) => {
+      const half = net.size / 2;
+      if (box[2] < net.cx - half || box[0] > net.cx + half || box[3] < net.cz - half || box[1] > net.cz + half) return;
+      const laid = drapeOn(tris, net.size / net.subs, net.cx - half, net.cz - half, (x, z) => netHeight(net, x, z, true) + lift, net.subs);
+      laid.pos.forEach((p) => pos.push(p)); laid.nor.forEach((n) => nor.push(n));
+    };
+    if (only) lay(only); else Object.values(world.groundNets || {}).forEach(lay);
+    if (!pos.length && !only) {
+      const laid = drapeOn(tris, 10, box[0], box[1], (x, z) => getGroundHeight(x, z) + lift);
+      laid.pos.forEach((p) => pos.push(p)); laid.nor.forEach((n) => nor.push(n));
+    }
+    if (!pos.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return geo;
+  }
+  const PAVING_M = 0.05;                                         // (over the grass of a park, which lies at GROUND_COVER_M)
+
+  function pavedOblong(x, z, w, d, mat) {
+    // a drive or a forecourt, on the ground as it lies
+    const geo = layOnGround([[x - w / 2, z - d / 2], [x + w / 2, z - d / 2], [x + w / 2, z + d / 2], [x - w / 2, z + d / 2]], [], PAVING_M);
+    const p = geo.attributes.position, uv = [];
+    for (let i = 0; i < p.count; i++) uv.push((p.getX(i) - x) / 20, (p.getZ(i) - z) / 20);
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const m = new THREE.Mesh(geo, mat);
+    m.receiveShadow = true;
+    return m;
+  }
+
+  function rampGeo(ramp, base, low) {
+    // the ramp up to a door as a solid block, its heights measured from `base`; it goes down to the ground under it
+    const { ax, az, dx, dz, long, half } = ramp, foot = Math.min(ramp.y1, low) - 0.6 - base, top = ramp.y0 - base, end = ramp.y1 - base;
+    const at = (out, side, y) => new THREE.Vector3(ax + dx * out - dz * side, y, az + dz * out + dx * side);
+    const [t0, t1, t2, t3] = [at(-0.1, -half, top), at(-0.1, half, top), at(long, half, end), at(long, -half, end)];
+    const [b0, b1, b2, b3] = [at(-0.1, -half, foot), at(-0.1, half, foot), at(long, half, foot), at(long, -half, foot)];
+    const mid = at(long / 2, 0, (foot + Math.min(top, end)) / 2), pos = [], nor = [];
+    [[t0, t1, t2, t3], [t0, t3, b3, b0], [t1, t2, b2, b1], [t2, t3, b3, b2], [t0, t1, b1, b0]].forEach((q) => {
+      const n = q[1].clone().sub(q[0]).cross(q[3].clone().sub(q[0])).normalize(), c = q[0].clone().add(q[2]).multiplyScalar(0.5);
+      let [a, b, e, f] = q;
+      if (n.dot(c.sub(mid)) < 0) { n.negate(); [b, f] = [f, b]; }
+      [a, b, e, a, e, f].forEach((p) => { pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); });
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return geo;
+  }
+
+  function groundChangedAt(cx, cz, size) {
+    // The ground of a block has just been drawn: the town's buildings and the things on it were set on the ground as
+    // it was before, so they are set again (once, after the blocks that arrive together).
+    const half = size * 0.5 + 12, onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= half && Math.abs((Number(o.z) || 0) - cz) <= half;
+    const venues = !world.earthFlyActive && VENUES.some(onIt);
+    if (venues) world._venuesOffGround = true;
+    if (!venues && !(world.cityProps || []).some(onIt) && !(world.buildings || []).some(onIt)) return;
+    clearTimeout(world._groundReseatTimer);
+    world._groundReseatTimer = setTimeout(() => {
+      if (world._venuesOffGround) { world._venuesOffGround = false; rebuildCanonicalVenues(); }
+      world.dynamicSig = '';
+      world.propsSig = '';
+      world.decorSig = '';
+      rebuildDynamicSceneObjects();
+    }, 500);
+  }
+
+  function getStreetHeight(wx, wz) {
+    // Outdoors: the road's top where there is a road, else the ground and what is laid on it. Roads stand
     // above the ground wherever it slopes across them, so whatever is put at the height of the ground there is
     // seen sunk into the road.
     if (!world.roadTops) {
@@ -2724,8 +3573,23 @@
       if (world.roadTopsNew && !world.roadTops.includes(world.roadTopsNew)) world.roadTops.push(world.roadTopsNew);
       world.roadTops = world.roadTops.filter((t) => t && t.parts.length);
     }
-    return standHeight(getTerrainHeight(wx, wz), world.roadTops, Number(wx) || 0, Number(wz) || 0);
+    return standHeight(getGroundHeight(wx, wz) + GROUND_COVER_M, world.roadTops, Number(wx) || 0, Number(wz) || 0);
   }
+
+  function seatCar(rec, x, z, yaw, eye) {
+    // -> {y, tip}: how high a car's wheels stand and how it is tipped front to back, for `rec` (the car's own record,
+    // which keeps the answer). Looking the ground up takes three looks through every road near by: a car that has
+    // not moved is not looked up again, and one far from the eye only every metre and a half it goes.
+    const was = rec.seat || (rec.seat = { x: NaN, z: NaN, yaw: 0, rev: -1, y: 0, tip: 0 });
+    const far = eye && Math.hypot(eye.x - x, eye.z - z) > SEAT_FAR_M;
+    const gone = Math.abs(x - was.x) + Math.abs(z - was.z), turned = Math.abs(yaw - was.yaw);
+    if (was.rev !== (world.groundRev || 0) || !(gone <= (far ? 1.5 : 0.004)) || turned > (far ? 0.2 : 0.004)) {
+      was.x = x; was.z = z; was.yaw = yaw; was.rev = world.groundRev || 0;
+      was.y = getStandHeight(x, z); was.tip = getTerrainSlopePitch(x, z, yaw, 2.1);
+    }
+    return was;
+  }
+  const SEAT_FAR_M = 110;
 
   function getTerrainSlopePitch(wx, wz, yawRad, spanM) {
     // how something that stands there is tipped, front to back
@@ -2748,6 +3612,10 @@
   // The rules of water (the manager keeps the same ones, `cbm/earth_stream.py` above `waterway_width_m`):
   //  * a lake, pond or pool is an outline (a zone of kind "water"); a river, canal or stream is a line with a width;
   //  * water lies level, in a bed: the ground under it is lowered and the surface is drawn at the shore's height;
+  //  * a pack's lakes and wide rivers (`cbm/water.py`) come cut to the chunk, with their islands (`holes`) and the
+  //    height of the surface: `level` for a lake, `levels` for a river, which falls (one for each point of its
+  //    outline, then of each island). The ground just outside the bank is brought down to the surface, so that the
+  //    water is seen as wide as it is mapped;
   //  * where the ground and the streets are both made up, the floor of each valley holds water (a pond or a
   //    creek): a level sheet just over the floor, which roads cross as causeways. Never within 230 m of the
   //    anchor: the plaza and the built core.
@@ -2790,18 +3658,61 @@
     // -> a function saying how far the ground is lowered at a point because it is under a lake or a river, or null
     //    when the chunk has neither. A point on the chunk's edge keeps its height, so that the ground of two
     //    chunks always meets.
-    const lakes = (chunk.zones || []).filter((z) => z.kind === 'water' && (z.points || []).length >= 3)
-      .map((z) => ({ pts: z.points, box: boxOf(z.points, 0) }));
+    const areas = (chunk.zones || []).filter((z) => z.kind === 'water' && (z.points || []).length >= 3);
+    const lakes = areas.filter((z) => !waterHasLevel(z)).map((z) => ({ pts: z.points, box: boxOf(z.points, 0) }));
+    const measured = areas.filter(waterHasLevel).map((z) => ({ zn: z, box: boxOf(z.points, WATER_BANK_M), rings: [z.points].concat(z.holes || []) }));
+    const size = Number(chunk.size_m) || 320, grid = chunk.elevation || {};
+    const midX = typeof grid.cx === 'number' ? grid.cx : (Number(chunk.center && chunk.center.x) || 0), midZ = typeof grid.cz === 'number' ? grid.cz : (Number(chunk.center && chunk.center.z) || 0);
+    // (a point on the edge is looked at from half a metre inside: its neighbour does the same from the other side)
+    const inward = (v, mid) => (Math.abs(v - mid) >= size / 2 - 0.02 ? v - Math.sign(v - mid) * 0.5 : v);
     const rivers = (chunk.waterways || []).filter((w) => (w.points || []).length >= 2 && (Number(w.width_m) || 4) >= 14)
       .map((w) => { const half = (Number(w.width_m) || 4) / 2 - 2; return { pts: w.points, half, box: boxOf(w.points, half) }; });
-    if (!lakes.length && !rivers.length) return null;
+    if (!lakes.length && !rivers.length && !measured.length) return null;
     const within = (b, x, z) => x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3];
     return (wx, wz, groundY, onEdge) => {
+      const ix = onEdge ? inward(wx, midX) : wx, iz = onEdge ? inward(wz, midZ) : wz;
+      let bank = 0;
+      for (let i = 0; i < measured.length; i++) {
+        const m = measured[i];
+        if (!within(m.box, ix, iz)) continue;
+        if (inWaterArea(ix, iz, m.zn)) return Math.max(0, groundY - (waterLevelAt(m.zn, wx, wz) - 1.0));
+        if (!onEdge && m.rings.some((r) => distToLine(wx, wz, r.concat([r[0]])) <= WATER_BANK_M)) {
+          bank = Math.max(bank, Math.min(WATER_BANK_DROP_M, groundY - (waterLevelAt(m.zn, wx, wz) - 0.05)));
+        }
+      }
       if (onEdge) return 0;
+      if (bank > 0) return bank;
       for (let i = 0; i < lakes.length; i++) if (within(lakes[i].box, wx, wz) && pointInRing(wx, wz, lakes[i].pts)) return 1.0;
       for (let i = 0; i < rivers.length; i++) if (within(rivers[i].box, wx, wz) && distToLine(wx, wz, rivers[i].pts) <= rivers[i].half) return 0.7;
       return 0;
     };
+  }
+
+  const WATER_BANK_M = 16, WATER_BANK_DROP_M = 5;            // how far out, and by how much at most, a bank is brought down
+
+  function waterHasLevel(zn) { return typeof zn.level === 'number' || (Array.isArray(zn.levels) && zn.levels.length > 0); }
+
+  function inWaterArea(x, z, zn) {
+    return pointInRing(x, z, zn.points) && !(zn.holes || []).some((h) => pointInRing(x, z, h));
+  }
+
+  function waterLevelAt(zn, x, z) {
+    // how high the surface of a pack's water lies near a point
+    if (typeof zn.level === 'number') return zn.level;
+    let sum = 0, all = 0;
+    zn.points.forEach((q, i) => { const w = 1 / (1 + (q[0] - x) * (q[0] - x) + (q[1] - z) * (q[1] - z)); sum += (Number(zn.levels[0][i]) || 0) * w; all += w; });
+    return sum / all;
+  }
+
+  function layWater(geo, zn) {
+    // a river's surface, flat as it was cut out, put at the height it has at each point of its banks
+    const at = new Map(), p = geo.attributes.position;
+    [zn.points].concat(zn.holes || []).forEach((ring, r) => ring.forEach((q, i) => at.set(`${q[0].toFixed(2)},${q[1].toFixed(2)}`, Number((zn.levels[r] || [])[i]))));
+    for (let i = 0; i < p.count; i++) {
+      const y = at.get(`${p.getX(i).toFixed(2)},${p.getZ(i).toFixed(2)}`);
+      p.setY(i, Number.isFinite(y) ? y : waterLevelAt(zn, p.getX(i), p.getZ(i)));
+    }
+    return geo;
   }
 
   function waterMaterial() {
@@ -2815,6 +3726,7 @@
   function lakeLevel(chunk, zn) {
     // The height a lake's surface lies at: the lowest point of its shore in this chunk. Every chunk that draws the
     // same lake uses the level the first one found, so the surface is one level sheet.
+    if (typeof zn.level === 'number') return zn.level;
     if (!world.waterLevels) world.waterLevels = {};
     if (typeof world.waterLevels[zn.id] === 'number') return world.waterLevels[zn.id];
     const size = Number(chunk.size_m) || 320, half = size / 2;
@@ -2830,7 +3742,7 @@
     // A river, canal or stream: a ribbon of water along its line, lying on the ground it runs over.
     const pts = (ww.points || []).filter((q) => Array.isArray(q) && Number.isFinite(Number(q[0])) && Number.isFinite(Number(q[1])));
     if (pts.length < 2) return null;
-    const half = Math.max(1.2, (Number(ww.width_m) || 4) / 2);
+    const half = Math.max(0.5, (Number(ww.width_m) || 4) / 2);
     const line = [];                                      // a point at least every 10 m, so the ribbon follows the ground
     for (let i = 0; i + 1 < pts.length; i++) {
       const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
@@ -2874,20 +3786,10 @@
         cx, cz, size,
         subs: chunk.elevation.heights.length - 1,
         heights: chunk.elevation.heights,
+        low: chunk.elevation.heights.reduce((m, row) => row.reduce((n, y) => Math.min(n, Number(y) || 0), m), Infinity),
       };
       world.demEpoch = (world.demEpoch || 0) + 1;
-      // The ground here has just changed to the real one: props and agent buildings standing on it were set
-      // on the old ground, so they are built again (once, after the chunks that arrive together).
-      const half = size * 0.5;
-      const onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= half && Math.abs((Number(o.z) || 0) - cz) <= half;
-      if ((world.cityProps || []).some(onIt) || (world.buildings || []).some(onIt)) {
-        clearTimeout(world._groundReseatTimer);
-        world._groundReseatTimer = setTimeout(() => {
-          world.dynamicSig = '';
-          world.propsSig = '';
-          rebuildDynamicSceneObjects();
-        }, 500);
-      }
+      world.groundRev = (world.groundRev || 0) + 1;
     }
     const geo = new THREE.PlaneGeometry(size, size, subs, subs);
     geo.rotateX(-Math.PI / 2);
@@ -2940,17 +3842,23 @@
         work.lerp(cSnow, sBlend);
       }
       if (drop > 0) work.copy(bedCol);
-      // Subtle brightening so multiplied biome detail texture stays vibrant
-      colors[i * 3] = Math.min(1, work.r * 1.32);
-      colors[i * 3 + 1] = Math.min(1, work.g * 1.32);
-      colors[i * 3 + 2] = Math.min(1, work.b * 1.32);
+      // (the picture on the ground is grey, one half on the whole: it gives the grain, and this the colour)
+      colors[i * 3] = work.r * 2;
+      colors[i * 3 + 1] = work.g * 2;
+      colors[i * 3 + 2] = work.b * 2;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
+    // (whoever stands here stands on these triangles: `getGroundHeight`)
+    const ys = new Float32Array(count);
+    for (let i = 0; i < count; i++) ys[i] = pos.getY(i);
+    world.groundNets[chunk.chunk_key] = { cx, cz, size, subs, ys };
+    world.groundRev = (world.groundRev || 0) + 1;
+    groundChangedAt(cx, cz, size);
 
     const mat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      map: makeBiomeGroundTex(biome, 18, 18),
+      map: groundGrain(),
       vertexColors: true,
       roughness: 0.91,
       metalness: 0.03,
@@ -3161,7 +4069,7 @@
     const g = new THREE.Group();
     const k = it.mesh_kind || it.kind || 'sectional_sofa';
     const col = it.color || '#38bdf8';
-    const baseY = getTerrainHeight(it.x || 0, it.z || 0) + 0.22;
+    const baseY = getStandHeight(it.x || 0, it.z || 0) + 0.02;
     g.position.set(it.x || 0, baseY, it.z || 0);
     if (it.rot_deg) g.rotation.y = (Number(it.rot_deg) * Math.PI) / 180;
 
@@ -3598,7 +4506,7 @@
       let fi = 0;
       palms.forEach((p, i) => {
         const sc = Number(p.scale) || 1.0;
-        const gy = getTerrainHeight(p.x, p.z);
+        const gy = getGroundHeight(p.x, p.z);
         dummy.position.set(p.x, gy + 2.65 * sc, p.z);
         dummy.rotation.set(0.05, p.rot || 0, 0.04);
         dummy.scale.set(sc, sc, sc);
@@ -3649,7 +4557,7 @@
       const tier3 = new THREE.InstancedMesh(new THREE.ConeGeometry(0.88, 2.3, 7), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }), conifers.length);
       conifers.forEach((c, i) => {
         const sc = Number(c.scale) || 1.0;
-        const gy = getTerrainHeight(c.x, c.z);
+        const gy = getGroundHeight(c.x, c.z);
         const hex = c.species === 'ponderosa_pine' ? '#2d5a34' : c.species === 'red_cedar' ? '#1f4d2e' : '#1b4332';
         col.set(hex);
         dummy.rotation.set(0, c.rot || 0, 0);
@@ -3686,7 +4594,7 @@
       const crSub = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.25, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 }), deciduous.length);
       deciduous.forEach((t, i) => {
         const sc = Number(t.scale) || 1.0;
-        const gy = getTerrainHeight(t.x, t.z);
+        const gy = getGroundHeight(t.x, t.z);
         const sp = t.species || 'live_oak';
         const barkHex = sp === 'quaking_aspen' ? '#e2e8f0' : sp === 'palo_verde' ? '#657a3b' : '#5c432c';
         const leafHex = sp === 'red_maple' ? (i % 3 === 0 ? '#c2410c' : '#3a7d34')
@@ -3739,7 +4647,7 @@
       const armR = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.17, 1.35, 7), cacMat, saguaros.length);
       saguaros.forEach((s, i) => {
         const sc = Number(s.scale) || 1.0;
-        const gy = getTerrainHeight(s.x, s.z);
+        const gy = getGroundHeight(s.x, s.z);
         const r = s.rot || 0;
         dummy.position.set(s.x, gy + 2.2 * sc, s.z);
         dummy.rotation.set(0, r, 0);
@@ -3766,7 +4674,7 @@
       const shMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.75, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.84 }), shrubs.length);
       shrubs.forEach((sh, i) => {
         const sc = Number(sh.scale) || 0.9;
-        const gy = getTerrainHeight(sh.x, sh.z);
+        const gy = getGroundHeight(sh.x, sh.z);
         const sp = sh.species || 'boxwood_hedge';
         const hex = sp === 'agave_cluster' ? '#4d7c6f' : sp === 'prairie_grass' ? '#849b45' : sp === 'hibiscus_hedge' ? '#2f7a38' : '#285e2e';
         dummy.position.set(sh.x, gy + 0.42 * sc, sh.z);
@@ -3785,7 +4693,7 @@
       const rkMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.94 }), boulders.length);
       boulders.forEach((rk, i) => {
         const sc = Number(rk.scale) || 1.0;
-        const gy = getTerrainHeight(rk.x, rk.z);
+        const gy = getGroundHeight(rk.x, rk.z);
         const sp = rk.species || 'alpine_boulder';
         const hex = sp === 'desert_boulder' ? '#b45d38' : sp === 'limestone_outcrop' ? '#d6cfc2' : sp === 'moss_boulder' ? '#4b5e4d' : '#787f87';
         dummy.position.set(rk.x, gy + 0.42 * sc, rk.z);
@@ -3805,7 +4713,7 @@
 
   function roadMaterialsFor(biome) {
     // one set of road materials for each pair of colours, shared by every chunk
-    const tarCol = biome.asphalt_color || '#1e2430', bedCol = biome.sidewalk_color || '#94a3b8';
+    const tarCol = paler(biome.asphalt_color || '#1e2430', 0.33), bedCol = biome.sidewalk_color || '#94a3b8';
     const key = tarCol + '|' + bedCol;
     if (!world.roadMatSets) world.roadMatSets = {};
     if (!world.roadMatSets[key]) {
@@ -3852,6 +4760,7 @@
     chunkGrp.userData.roadGroup = rg;
     chunkGrp.userData.roadTops = roadTopIndex(arr.tops);
     world.roadTopsNew = chunkGrp.userData.roadTops;      // asked from now on, though the chunk is not among the loaded ones yet
+    world.groundRev = (world.groundRev || 0) + 1;
     world.roadTops = null;
     chunkGrp.userData.roadsDrawn = arr.drawn;
     // some of it stood on ground that is not here yet: it is set down again when more ground arrives
@@ -3878,16 +4787,46 @@
     }, 350);
   }
 
+  function freeChunkShapes(grp) {
+    // Gives the graphics card back what a block's own shapes took. (A shape some other block also uses is simply
+    // sent again when it is next drawn; the shapes of the cars are everybody's and are left alone.)
+    const walk = (o) => {
+      if (o.userData && o.userData.carParts) return;
+      if (o.isInstancedMesh) o.dispose();
+      if (o.geometry && !(o.userData && o.userData.shared) && o.geometry !== world.lampPoolGeo) o.geometry.dispose();
+      o.children.forEach(walk);
+    };
+    walk(grp);
+  }
+
+  // Blocks this many squares from the one under the view, and more, are taken down again: they are out of sight
+  // (`lodCut1`), and a long walk or drive would otherwise go on adding to what is held and stepped for ever.
+  const CHUNKS_KEPT_BEYOND = 2;
+  function dropFarChunks(ix, iz, ring) {
+    const gone = Object.keys(world.loadedChunks || {}).filter((k) => {
+      const g = world.loadedChunks[k], c = g && g.userData && g.userData.centerXZ;
+      return c && Math.max(Math.abs(c[0] / 320 - ix), Math.abs(c[1] / 320 - iz)) > ring + CHUNKS_KEPT_BEYOND;
+    });
+    gone.forEach(removeLoadedEarthChunk);
+    return gone.length;
+  }
+
   function removeLoadedEarthChunk(chunkKey) {
     world.roadTopsNew = null; world.roadTops = null;
+    world.groundRev = (world.groundRev || 0) + 1;
     const oldGrp = world.loadedChunks[chunkKey];
     if (oldGrp && world.earthGroup) {
       world.earthGroup.remove(oldGrp);
       disposeBaked(oldGrp);
+      freeChunkShapes(oldGrp);
     }
     delete world.loadedChunks[chunkKey];
+    if (world.loadedChunkDigests) delete world.loadedChunkDigests[chunkKey];    // (or the PC would say it has not changed, and not send it)
     if (world.demChunks) delete world.demChunks[chunkKey];
+    if (world.groundNets) delete world.groundNets[chunkKey];
+    Object.entries(world.landShared || {}).forEach(([id, land]) => { land.from.delete(chunkKey); if (!land.from.size) delete world.landShared[id]; });
     world.earthColliders = (world.earthColliders || []).filter((c) => c.chunkKey !== chunkKey);
+    world.earthFloors = (world.earthFloors || []).filter((f) => f.chunkKey !== chunkKey);
     world.streamedCars = (world.streamedCars || []).filter((c) => !String(c.id).startsWith(chunkKey + '_'));
     if (world.madeUpWaterSquares) delete world.madeUpWaterSquares[chunkKey];
     delete world.streetObjectCounts[chunkKey];
@@ -4257,7 +5196,7 @@
         const a = textHash(`flock${f}:${Math.floor(t / 60)}`) * Math.PI * 2;
         flock.cx = eye.x + Math.sin(a) * (70 + f * 55); flock.cz = eye.z + Math.cos(a) * (70 + f * 55); flock.placed = true;
       }
-      const ground = getTerrainHeight(flock.cx, flock.cz);
+      const ground = getGroundHeight(flock.cx, flock.cz);
       flock.birds.forEach((b) => {
         const a = t * flock.turn - b.lag * Math.sign(flock.turn), r = flock.r + b.out;
         b.body.position.set(flock.cx + Math.sin(a) * r, ground + flock.high + b.up + Math.sin(t * 0.7 + b.lag * 9) * 1.5, flock.cz + Math.cos(a) * r);
@@ -4277,8 +5216,9 @@
       if (p.off) { if (p.mesh) p.mesh.visible = false; return; }
       const pose = passerStep(world.trafficNet, p, dt, Math.random, world.chunkTraffic, townNow());
       const near = Math.hypot(pose.x - eye.x, pose.z - eye.z) < PASSER_SEEN_M;
-      // (somebody who has gone in at a door, or is on a bus, is out of sight)
-      if (!near || p.inside) { if (p.mesh) p.mesh.visible = false; if (p.mesh2) p.mesh2.visible = false; return; }
+      // (somebody who has gone in at a door, or is on a bus, is out of sight; so is one whose pavement a building of the
+      // town stands on, for as long as they are in it: nobody is seen to come through a wall)
+      if (!near || p.inside || isBlocked(pose.x, pose.z, 0.12)) { if (p.mesh) p.mesh.visible = false; if (p.mesh2) p.mesh2.visible = false; return; }
       if (!p.mesh) {
         if (made >= 1 || !world.trafficGroup) return;           // one new figure a frame, so nothing stutters
         made++;
@@ -4296,7 +5236,7 @@
       poseFigure(p.mesh, p.sitting ? sitPose() : walkerPose(selfMover(p.mesh.userData, pose.x, pose.z, dt), nowSec + i));
       const wet = cityWet(world.weather) > 0;
       figureBrolly(p.mesh, p.id, wet && !!p.brolly);
-      if (pose.pal) {
+      if (pose.pal && isBlocked(pose.pal.x, pose.pal.z, 0.12)) { if (p.mesh2) p.mesh2.visible = false; } else if (pose.pal) {
         // whoever walks with them: a second figure beside them, in step
         if (!p.mesh2) {
           if (made >= 1) return;
@@ -4330,7 +5270,7 @@
           if (!world.orthoOverlay || !world.aerialGroup) return;
           const tex = new THREE.Texture(img);
           tex.needsUpdate = true;
-          tex.anisotropy = 4;
+          tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding;
           const plane = new THREE.Mesh(
             new THREE.PlaneGeometry(tl.width_m, tl.depth_m),
             new THREE.MeshStandardMaterial({ map: tex, roughness: 0.90, metalness: 0.04 })
@@ -4420,6 +5360,13 @@
     const upLvl = Number((upRec && upRec.detail_level) || 0);
     return Math.max(1, Math.min(5, Math.max(direct, upLvl, 1)));
   }
+  function doorPlanters(b) {
+    // -> [x, z] of the two planters beside the door of a building of level 3 and up
+    if (getBuildingDetailLevel(b.id, b) < 3) return [];
+    const w = b.w || 14, d = b.d || 12, door = b.door || 'south';
+    const dz = door === 'north' ? -1 : door === 'south' ? 1 : 0, dx = door === 'west' ? -1 : door === 'east' ? 1 : 0;
+    return [-1, 1].map((sgn) => (dz ? [(b.x || 0) + sgn * 3.35, (b.z || 0) + dz * (d * 0.5 + 1.05)] : [(b.x || 0) + dx * (w * 0.5 + 1.05), (b.z || 0) + sgn * 3.35]));
+  }
   function renderBuildingUpgradeDetails(parent, b, level) {
     const lv = Math.max(1, Math.min(5, Number(level) || 1));
     if (lv < 2) return;
@@ -4457,14 +5404,14 @@
         } else {
           addSoftBox(parent, bx, winY, bz + sgn * (bd * 0.5 + 0.06), Math.max(2.2, bw * 0.46), Math.min(2.6, bh * 0.42), 0.14, glassMat, false, 0.04);
         }
-        // Soft-beveled concrete curb planter + manicured greenery shrubs flanking doorway
-        const px = dirZ !== 0 ? doorX + sgn * 3.35 : doorX + dirX * 0.7;
-        const pz = dirX !== 0 ? doorZ + sgn * 3.35 : doorZ + dirZ * 0.7;
-        addSoftBox(parent, px, 0.34, pz, 1.45, 0.58, 1.10, planterMat, true, 0.10);
-        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 1), leafMat);
-        bush.position.set(px, 0.92, pz); bush.scale.set(1.15, 0.88, 0.95); bush.castShadow = true;
-        parent.add(bush);
       }
+      doorPlanters(b).forEach(([px, pz]) => {
+        const py = getStreetHeight(px, pz) - parent.position.y;
+        addSoftBox(parent, px, py + 0.24, pz, 1.45, 0.78, 1.10, planterMat, true, 0.10);
+        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 1), leafMat);
+        bush.position.set(px, py + 0.92, pz); bush.scale.set(1.15, 0.88, 0.95); bush.castShadow = true;
+        parent.add(bush);
+      });
       if (bh >= 5.6) {
         addSoftBox(parent, doorX + dirX * 0.65, Math.min(bh - 0.85, 4.85), doorZ + dirZ * 0.65,
           dirZ !== 0 ? Math.min(7.2, bw * 0.52) : 1.5, 0.88, dirX !== 0 ? Math.min(7.2, bd * 0.52) : 1.5, glassMat, false, 0.06);
@@ -4521,38 +5468,245 @@
     parent.add(m);
     return m;
   }
-  function buildProceduralSkyEnvMap(renderer) {
+  function buildProceduralSkyEnvMap(renderer, look) {
+    // -> the render target of a small picture of the sky all round, or null
     if (!THREE.PMREMGenerator) return null;
     try {
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envScene = new THREE.Scene();
-      const skyDome = new THREE.Mesh(
-        new THREE.SphereGeometry(40, 16, 12),
-        new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.BackSide })
-      );
-      envScene.add(skyDome);
-      const warmHorizon = new THREE.Mesh(
-        new THREE.CylinderGeometry(38, 38, 14, 16, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.BackSide })
-      );
-      warmHorizon.position.y = 2;
-      envScene.add(warmHorizon);
-      const groundBounce = new THREE.Mesh(
-        new THREE.CircleGeometry(39, 16),
-        new THREE.MeshBasicMaterial({ color: 0x334155 })
-      );
-      groundBounce.rotation.x = -Math.PI / 2;
-      groundBounce.position.y = -4;
-      envScene.add(groundBounce);
+      // the sky's own colours from overhead to the horizon, and the dim ground below it
+      const dome = new THREE.SphereGeometry(40, 24, 24), at = dome.attributes.position, col = new Float32Array(at.count * 3);
+      const stops = [[1, look.sky[0]], [0.42, look.sky[1]], [0.14, look.sky[2]], [0.01, mixHex(look.sky[3], look.fog.color, 0.3)], [-0.06, '#4a4f49'], [-1, '#3a3f3a']]
+        .map(([up, hex], i) => [up, new THREE.Color(hex).multiplyScalar(i > 3 ? 0.35 + 0.65 * look.day : 1)]);
+      const c = new THREE.Color();
+      for (let i = 0; i < at.count; i++) {
+        const up = at.getY(i) / 40, k = Math.max(1, stops.findIndex((s) => s[0] <= up + 1e-6)), hi = stops[k - 1], lo = stops[k];
+        c.copy(lo[1]).lerp(hi[1], Math.max(0, Math.min(1, (up - lo[0]) / (hi[0] - lo[0]))));
+        col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+      }
+      dome.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const paint = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+      envScene.add(new THREE.Mesh(dome, paint));
       const rt = pmrem.fromScene(envScene, 0.04);
-      pmrem.dispose();
-      return rt.texture;
+      pmrem.dispose(); dome.dispose(); paint.dispose();
+      return rt;
     } catch (e) {
       return null;
     }
   }
 
   // True-to-Life 3D Extruded US Regional Architecture + Guardrails + Native Flora + Zoned Parcel Base Layer
+  // ---- The agents' town, shown or hidden.
+  // The town the agents have put up (their venues, buildings and street things) stands on top of the real place.
+  // Hidden, it is not drawn, walked into or bumped into, and the real buildings under it are drawn in its stead
+  // (`under_town` in a chunk). This is a way of looking, kept in this browser: the town itself is not touched.
+  const TOWN_HIDDEN_KEY = 'cbm_world_town_hidden';
+
+  function buildingsToDraw(chunk) {
+    return (chunk.buildings || []).concat(world.townHidden ? (chunk.under_town || []) : []);
+  }
+
+  function showTownGroups() {
+    const on = !world.townHidden;
+    if (world.viceBackdropGroup) world.viceBackdropGroup.visible = on && !world.earthFlyActive;
+    [world.dynamicGroup, world.propsGroup, world.blueprintGroup].forEach((g) => { if (g) g.visible = on; });
+  }
+
+  function chunkHasTown(chunk) {
+    // is any of the town, or a building it stands on, in this block?
+    if ((chunk.under_town || []).length) return true;
+    const cx = (Number(chunk.ix) || 0) * 320, cz = (Number(chunk.iz) || 0) * 320;
+    const onIt = (o) => Math.abs((Number(o.x) || 0) - cx) <= 190 && Math.abs((Number(o.z) || 0) - cz) <= 190;
+    return (world.buildings || []).some(onIt) || (world.cityProps || []).some(onIt) || (!world.earthFlyActive && VENUES.some(onIt));
+  }
+
+  function clearSpotNear(x, z, r, blocked) {
+    // -> the nearest place to (x, z) that nothing stands on, looking outwards ring by ring; where it is if there is none
+    if (!blocked(x, z, r)) return [x, z];
+    for (let far = 1; far <= 90; far += far < 12 ? 1 : 3) {
+      const n = Math.max(8, Math.ceil(far * 1.6));
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2, tx = x + Math.sin(a) * far, tz = z + Math.cos(a) * far;
+        if (!blocked(tx, tz, r)) return [tx, tz];
+      }
+    }
+    return [x, z];
+  }
+
+  function stepClearOfWalls() {
+    // whoever stood where a wall now is would be held fast in it
+    const [x, z] = clearSpotNear(world.cam.x, world.cam.z, world.inCarId ? 1.6 : 0.6, isBlocked);
+    world.cam.x = x; world.cam.z = z;
+  }
+
+  function setTownHidden(hide) {
+    world.townHidden = !!hide;
+    writeStored(TOWN_HIDDEN_KEY, world.townHidden);
+    paintTownButton();
+    if (!world.scene) return;
+    showTownGroups();
+    world.decorSig = '';                                        // (the rooms of the town's buildings go with them)
+    rebuildDynamicSceneObjects();
+    // The blocks the town stands on are drawn again, the nearest first and one at a time, so the view does not stop.
+    const pass = world.townPass = (world.townPass || 0) + 1;
+    const off = (g) => Math.hypot(g.userData.centerXZ[0] - world.cam.x, g.userData.centerXZ[1] - world.cam.z);
+    const todo = Object.values(world.loadedChunks || {}).filter((g) => g && g.userData && g.userData.chunkData && chunkHasTown(g.userData.chunkData)).sort((a, b) => off(a) - off(b));
+    const next = () => {
+      if (pass !== world.townPass) return;                      // (pressed again meanwhile: that press sees to it)
+      const g = todo.shift();
+      if (!g) { stepClearOfWalls(); return; }
+      const chunk = g.userData.chunkData;
+      if (world.loadedChunks[chunk.chunk_key] === g) {
+        removeLoadedEarthChunk(chunk.chunk_key);
+        buildExtrudedEarthChunk(chunk);
+      }
+      setTimeout(next, 16);
+    };
+    next();
+  }
+
+  function townButtonText() { return world.townHidden ? '🏘️ Show agents\' town' : '🏘️ Hide agents\' town'; }
+  function townButtonTitle() {
+    return world.townHidden ? 'Draw what the agents have built again' : 'Show the real place without what the agents have built on it. Nothing of theirs is removed.';
+  }
+  function paintTownButton() {
+    if (world.townBtnEl) { world.townBtnEl.textContent = townButtonText(); world.townBtnEl.title = townButtonTitle(); }
+  }
+
+  // ---- The grid, shown or hidden.
+  // The US National Grid names every square of 100 m in the country ("16S ED 379 431"). Shown, each square is drawn
+  // on the ground with its name over its middle, what the inventory has there and who is at work on it
+  // (`cbm/inventory.py`): amber while an agent has it, green once it is done. Asked of the manager only while shown.
+  const GRID_SHOWN_KEY = 'cbm_world_grid_shown';
+  const GRID_COLOURS = { open: '#38bdf8', taken: '#f59e0b', done: '#4ade80', none: '#94a3b8' };
+  const GRID_REFRESH_S = 60;
+  let gridMat = null;
+
+  function squareState(q) { return q.by ? 'taken' : q.done_by !== undefined ? 'done' : q.listed ? 'open' : 'none'; }
+
+  function squareText(q) {
+    const bits = [q.square];
+    if (q.listed) bits.push(`${q.buildings} building${q.buildings === 1 ? '' : 's'}`);
+    if (q.guessed) bits.push(`${q.guessed} height${q.guessed === 1 ? '' : 's'} guessed`);
+    if (q.by) bits.push(`${q.by} is at work`); else if (q.done_by !== undefined) bits.push(`done by ${q.done_by}`);
+    return bits.join(' · ');
+  }
+
+  function gridMesh(squares) {
+    // a ribbon along the inside of each square's edge, lying on the ground -> one mesh for the block
+    const pos = [], col = [], c = new THREE.Color(), STEPS = 10, IN = 0.2, WIDE = 1.1;
+    const on = (x, z) => [x, getGroundHeight(x, z) + 0.3, z];
+    squares.forEach((q) => {
+      c.set(GRID_COLOURS[squareState(q)]);
+      const inwards = (p, by) => { const dx = q.at[0] - p[0], dz = q.at[1] - p[1], k = (by * Math.SQRT2) / (Math.hypot(dx, dz) || 1); return [p[0] + dx * k, p[1] + dz * k]; };
+      q.corners.forEach((from, i) => {
+        const to = q.corners[(i + 1) % 4];
+        const a0 = inwards(from, IN), b0 = inwards(to, IN), a1 = inwards(from, IN + WIDE), b1 = inwards(to, IN + WIDE);
+        const at = (a, b, t) => on(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        for (let n = 0; n < STEPS; n++) {
+          const t0 = n / STEPS, t1 = (n + 1) / STEPS;
+          const o0 = at(a0, b0, t0), o1 = at(a0, b0, t1), i0 = at(a1, b1, t0), i1 = at(a1, b1, t1);
+          [o0, o1, i1, o0, i1, i0].forEach((v) => { pos.push(v[0], v[1], v[2]); col.push(c.r, c.g, c.b); });
+        }
+      });
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+    geo.computeBoundingSphere();
+    if (!gridMat) gridMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
+    const mesh = new THREE.Mesh(geo, gridMat);
+    mesh.userData.baked = 'grid';                               // (its shape goes with the block: `disposeBaked`)
+    mesh.renderOrder = 3;
+    return mesh;
+  }
+
+  function takeGridOff(grp) {
+    const m = grp.userData.gridMesh;
+    if (m) { grp.remove(m); m.geometry.dispose(); }
+    grp.userData.gridMesh = null; grp.userData.gridSquares = null; grp.userData.gridAt = 0;
+  }
+
+  function tendGrid() {
+    // Called with every frame while the grid is shown: asks for the block that needs it most, one at a time.
+    const now = performance.now() / 1000;
+    if (world.gridAsking || now < (world.gridNext || 0)) return;
+    world.gridNext = now + 0.15;
+    const off = (g) => Math.hypot(g.userData.centerXZ[0] - world.cam.x, g.userData.centerXZ[1] - world.cam.z);
+    const due = Object.values(world.loadedChunks || {}).filter((g) => g && g.userData && g.userData.chunkData
+      && (!g.userData.gridAt || (off(g) < 340 && now - g.userData.gridAt > GRID_REFRESH_S)));
+    if (!due.length) return;
+    due.sort((a, b) => (a.userData.gridAt ? 1 : 0) - (b.userData.gridAt ? 1 : 0) || off(a) - off(b));
+    const grp = due[0], chunk = grp.userData.chunkData;
+    world.gridAsking = true;
+    CBM.api(`/api/world-hub/inventory?ix=${chunk.ix}&iz=${chunk.iz}`).then((r) => {
+      if (!world.gridShown || world.loadedChunks[chunk.chunk_key] !== grp) return;      // (hidden, or left behind, meanwhile)
+      takeGridOff(grp);
+      grp.userData.gridAt = performance.now() / 1000;
+      grp.userData.gridSquares = (r && r.squares) || [];
+      if (grp.userData.gridSquares.length) { grp.userData.gridMesh = gridMesh(grp.userData.gridSquares); grp.add(grp.userData.gridMesh); }
+    }).catch(() => { world.gridNext = performance.now() / 1000 + 10; }).finally(() => { world.gridAsking = false; });
+  }
+
+  function squaresNear(x, z, r) {
+    const out = [];
+    Object.values(world.loadedChunks || {}).forEach((g) => ((g && g.userData && g.userData.gridSquares) || []).forEach((q) => {
+      const d = Math.hypot(q.at[0] - x, q.at[1] - z);
+      if (d <= r) out.push([d, q]);
+    }));
+    return out.sort((a, b) => a[0] - b[0]).map((e) => e[1]);
+  }
+
+  function setGridShown(show) {
+    world.gridShown = !!show;
+    writeStored(GRID_SHOWN_KEY, world.gridShown);
+    if (!world.gridShown) Object.values(world.loadedChunks || {}).forEach((g) => { if (g && g.userData) takeGridOff(g); });
+    world.gridNext = 0;
+    if (world.gridBtnEl) world.gridBtnEl.textContent = gridButtonText();
+  }
+
+  function gridButtonText() { return world.gridShown ? '▦ Hide grid' : '▦ Show grid'; }
+  const GRID_BUTTON_TITLE = 'The US National Grid: each square of 100 m with its name, what is listed in it and who is at work on it';
+
+  // ---- Land on the ground.
+  // Every block draws the land that lies on its own ground, cut along the net that ground is drawn on, and none of the
+  // ground beside it. A block is only told of the parks and woods whose edge runs through it: of one that covers it
+  // whole it hears from the blocks round about (`world.landShared`).
+  function landMesh(zn, net, biome) {
+    const geo = layOnGround(zn.points, (zn.holes || []).filter((h) => h.length >= 3), GROUND_COVER_M, net);
+    if (!geo) return null;
+    const look = LAND_LOOKS[zn.kind];
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: look ? look[0] : ((biome && biome.ground_secondary) || '#2f853a'), roughness: look ? look[1] : 0.88, metalness: 0.04,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: zn.kind === 'parking' ? -3 : -1,
+    }));
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  function layLandOf(chunk, grp, biome) {
+    const net = world.groundNets[chunk.chunk_key], key = chunk.chunk_key, own = new Set();
+    const lay = (zn, on, to, look) => { const m = landMesh(zn, on, look); if (m) to.add(m); };
+    (chunk.zones || []).forEach((zn) => {
+      if (zn.kind === 'water' || (zn.points || []).length < 3) return;
+      const id = String(zn.id || JSON.stringify(zn.points[0]));
+      own.add(id);
+      lay(zn, net, grp, biome);
+      const box = boxOf(zn.points, 0), half = net.size / 2;
+      if (box[0] >= net.cx - half && box[2] <= net.cx + half && box[1] >= net.cz - half && box[3] <= net.cz + half) return;
+      const land = world.landShared[id] || (world.landShared[id] = { zn, biome, from: new Set() });
+      land.from.add(key);
+      Object.entries(world.loadedChunks || {}).forEach(([k, g]) => {
+        const u = g && g.userData;
+        if (k === key || !u || !u.land || u.land.has(id) || !world.groundNets[k]) return;
+        u.land.add(id);
+        lay(zn, world.groundNets[k], g, biome);
+      });
+    });
+    Object.entries(world.landShared).forEach(([id, land]) => { if (!own.has(id)) { own.add(id); lay(land.zn, net, grp, land.biome); } });
+    grp.userData.land = own;
+  }
+
   function buildExtrudedEarthChunk(chunk) {
     if (!world.earthGroup || !world.aerialGroup || !chunk || !chunk.chunk_key) return;
     if (chunk.terrain_params) world.terrainParams = chunk.terrain_params;
@@ -4610,17 +5764,16 @@
     }
 
     const notDrawn = [];
-    (chunk.buildings || []).forEach((b) => {
+    buildingsToDraw(chunk).forEach((b) => {
       const fp = b.footprint || [];
       if (fp.length < 3) return;
-      if ((!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5))
-        || (world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0)) {
+      if (!world.townHidden && ((!world.earthFlyActive && VENUES.some((v) => Math.hypot(v.x - b.cx, v.z - b.cz) < Math.max(v.w, v.d) * 0.80 + 4.5))
+        || (world.buildings || []).some((cb) => Math.hypot((cb.x || 0) - b.cx, (cb.z || 0) - b.cz) < Math.max(cb.w || 13, cb.d || 11) * 0.80 + 4.0))) {
         // (a venue or a building of the builders' stands here: this one is not drawn, nor what was on its roof)
         notDrawn.push([b.cx, b.cz, (Number(b.span_x) || 12) / 2 + 0.5, (Number(b.span_z) || 11) / 2 + 0.5]);
         return;
       }
-      const sx = Math.max(5.0, Number(b.span_x) || 12.0), sz = Math.max(5.0, Number(b.span_z) || 11.0);
-      const bh = Math.max(3.5, Number(b.height_m) || 12.0);
+      const bh = wallHeight(b);
       const bGroundY = typeof b.ground_y === 'number' ? b.ground_y : getTerrainHeight(b.cx, b.cz);
       const bFoundH = Math.max(2.2, Number(b.foundation_h) || 3.2);
       const quarter = quarterOf(b.cx, b.cz);
@@ -4630,141 +5783,146 @@
       const bDetailGrp = new THREE.Group();
       bDetailGrp.position.y = bGroundY;
       quarter.detail.add(bDetailGrp);
+      const shell = buildingShell(b, chunk.roads, bh, bFoundH);
+      if (!shell) return;
+      const { walls, front, flat } = shell;
       const arch = b.arch || {};
       const trimMat = getPooledStdMat(arch.trim_color || '#e2e8f0', 0.5, 0.08);
 
-      // Hillside Stone/Concrete Foundation Plinth (prevents downhill corners from ever floating on slopes!)
-      addPooledBox(bGrp, b.cx, -bFoundH * 0.5 + 0.05, b.cz, sx * 0.96, bFoundH, sz * 0.96, foundationMat, false);
+      // The plinth under it (no corner of it hangs in the air on a slope) and the paved or planted edge round it
+      bGrp.add(new THREE.Mesh(shell.plinth, foundationMat));
+      const onGround = (ring, mat) => {
+        const laid = new THREE.Mesh(layOnGround(ring, [], PAVING_M), mat);
+        laid.position.y = -bGroundY; laid.receiveShadow = true;
+        return laid;
+      };
+      bGrp.add(onGround(shell.lot, b.is_house || b.zone === 'residential' ? lotResMat : lotComMat));
 
-      // Parcel Ground Lot Apron (pooled unit box scaled in-place!)
-      const lotPad = b.is_house ? 3.8 : 2.6;
-      const lotApron = addPooledBox(bGrp, b.cx, 0.046, b.cz, sx + lotPad, 0.08, sz + lotPad,
-        b.is_house || b.zone === 'residential' ? lotResMat : lotComMat, false);
-      lotApron.receiveShadow = true;
-
-      const shape = new THREE.Shape();
-      shape.moveTo(fp[0][0], -fp[0][1]);
-      for (let i = 1; i < fp.length; i++) shape.lineTo(fp[i][0], -fp[i][1]);
-      shape.closePath();
-
-      const geo = new THREE.ExtrudeGeometry(shape, {
-        depth: bh,
-        bevelEnabled: true,
-        bevelThickness: 0.15,
-        bevelSize: 0.11,
-        bevelSegments: 2,
-      });
-      const facadeTex = !b.is_house && bh >= 9.5 ? getArchFacadeTex(arch.facade_type || 'modern_ribbon', b.wall_color || '#cbd5e1') : null;
-      const frontKey = facadeTex ? `${facadeTex.uuid}|${arch.facade_type === 'curtain_glass' ? 1 : 0}` : '';
-      const frontNew = !!facadeTex && !frontMats.has(frontKey);
-      if (frontNew) frontMats.set(frontKey, new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        map: facadeTex,
-        roughness: arch.facade_type === 'curtain_glass' ? 0.18 : 0.52,
-        metalness: arch.facade_type === 'curtain_glass' ? 0.68 : 0.18,
-        // its windows are lit in the dark (how many of them by the hour: `applyCityLook`)
-        emissive: '#ffffff', emissiveMap: facadeTex.userData.lit, emissiveIntensity: (world.look ? world.look.windows : 0) * 3.4,
-      }));
-      const mat = facadeTex ? frontMats.get(frontKey) : getPooledStdMat(b.wall_color || '#cbd5e1', arch.facade_type === 'curtain_glass' ? 0.22 : 0.56, arch.facade_type === 'curtain_glass' ? 0.62 : 0.16);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.rotation.x = -Math.PI / 2;
+      const glassy = arch.facade_type === 'curtain_glass' && !b.is_house;
+      const frontKey = b.is_house ? 'house' : (arch.facade_type || 'modern_ribbon');
+      if (!frontMats.has(frontKey)) {
+        const facadeTex = getArchFacadeTex(frontKey, '#ffffff');
+        const made = new THREE.MeshStandardMaterial({
+          color: '#ffffff',
+          vertexColors: true,                                    // (the picture is white: each building gives its own colour)
+          map: facadeTex,
+          roughness: glassy ? 0.18 : 0.62,
+          metalness: glassy ? 0.68 : 0.08,
+          // its windows are lit in the dark (how many of them by the hour: `applyCityLook`)
+          emissive: '#ffffff', emissiveMap: facadeTex.userData.lit, emissiveIntensity: (world.look ? world.look.windows : 0) * 3.4,
+        });
+        frontMats.set(frontKey, made);
+        (grp.userData.windowMats = grp.userData.windowMats || []).push(made);
+      }
+      const mesh = new THREE.Mesh(walls, frontMats.get(frontKey));
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       bGrp.add(mesh);
-      if (frontNew) (grp.userData.windowMats = grp.userData.windowMats || []).push(mat);
+      const wallMat = getPooledStdMat(shell.tone, 0.62, 0.08);
+      const roofMat = getPooledStdMat(flat && !b.is_house ? oneOf(FLAT_ROOF_TONES, `roof:${b.id || b.cx}`) : (b.roof_color || '#3f2e21'), 0.82, 0.04);
+      shell.roof.forEach(([geo, part]) => {
+        const r = new THREE.Mesh(geo, part === 'wall' ? wallMat : roofMat);
+        r.castShadow = true; r.receiveShadow = true;
+        bGrp.add(r);
+      });
 
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), edgeMat);
-      edges.rotation.x = -Math.PI / 2;
+      let roofEnd = bh;
+      shell.roof.forEach(([geo]) => { geo.computeBoundingBox(); roofEnd = Math.max(roofEnd, geo.boundingBox.max.y); });
+
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(walls, 28), edgeMat);
       bDetailGrp.add(edges);
 
-      if (b.is_house || b.roof_shape === 'gable' || b.roof_shape === 'hip') {
-        if (arch.arch_style === 'southwest_adobe') {
-          addPooledBox(bGrp, b.cx, bh + 0.26, b.cz, sx * 0.92, 0.55, sz * 0.92, mat, false);
-          for (const vxOff of [-sx * 0.26, 0, sx * 0.26]) {
-            const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, sz * 0.98, 6), woodTankMat);
-            viga.rotation.x = Math.PI / 2;
-            viga.position.set(b.cx + vxOff, bh - 0.35, b.cz); bDetailGrp.add(viga);
+      // What is put on it stands in the turned box, its front (+z) to the street
+      const onIt = new THREE.Group(), onItNear = new THREE.Group();
+      [[bGrp, onIt], [bDetailGrp, onItNear]].forEach(([to, g]) => { g.position.set(front.cx, 0, front.cz); g.rotation.y = front.yaw; to.add(g); });
+      const fw = front.w, fd = front.d, face = fd / 2;
+      const blocky = front.fill >= 0.8;                          // (an L or a ring has no middle to stand things on)
+      // (its door is at the height of the ground before it, which on a slope is not that under its middle)
+      const atDoor = new THREE.Group();
+      atDoor.position.y = Math.max(0.3 - bFoundH, Math.min(Math.max(0, bh - 3.1), getStreetHeight(...boxPoint(front, 0, face + 0.7)) - bGroundY));
+      onItNear.add(atDoor);
+      const solidOn = (u, v, w, d, label) => {                  // something solid on it, turned as it is
+        const ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => boxPoint(front, u + (i * w) / 2, v + (j * d) / 2)), at = boxOf(ring, 0);
+        addCollider((at[0] + at[2]) / 2, (at[1] + at[3]) / 2, at[2] - at[0], at[3] - at[1], 'earth', { rings: [ring], kind: 'house', label, chunkKey: chunk.chunk_key, hp: 140 });
+      };
+      if (b.is_house) {
+        if (front.open) {
+          addPooledBox(atDoor, 0, 1.16, face + 0.03, 1.36, 2.32, 0.1, trimMat, false);
+          addPooledBox(atDoor, 0, 1.08, face + 0.07, 1.04, 2.1, 0.1, getPooledStdMat('#33251b', 0.55, 0.1), false);
+          solidOn(0, face, 1.36, 0.3, 'Door');
+          // Covered front porch, its posts and the step
+          if (arch.has_porch !== false && fw >= 5) {
+            const pw = Math.min(5.2, fw * 0.5), pd = 1.7, pz = face + pd / 2;
+            bDetailGrp.add(onGround([[-1, 0], [1, 0], [1, 1], [-1, 1]].map(([u, v]) => boxPoint(front, (u * pw) / 2, face + v * pd)), trimMat));
+            addPooledBox(atDoor, 0, 2.75, pz, pw + 0.3, 0.16, pd + 0.25, roofMat, false);
+            for (const side of [-1, 1]) {
+              addPooledBox(atDoor, side * pw * 0.45, 1.33, face + pd - 0.14, 0.15, 2.7, 0.15, trimMat, false);
+              solidOn(side * pw * 0.45, face + pd - 0.14, 0.15, 0.15, 'Porch Post');
+            }
           }
-        } else {
-          const roofCone = new THREE.Mesh(
-            new THREE.ConeGeometry(Math.max(sx, sz) * 0.68, 2.65, 4),
-            getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05)
-          );
-          roofCone.position.set(b.cx, bh + 1.30, b.cz);
-          roofCone.rotation.y = Math.PI / 4;
-          roofCone.castShadow = true;
-          bGrp.add(roofCone);
         }
-        // Covered Front Porch + Trim Columns + Walkway (LOD0 detailGroup)
-        if (arch.has_porch !== false) {
-          const pw = Math.min(5.2, sx * 0.44), pd = 2.0;
-          const pz = b.cz + sz * 0.44 + pd * 0.42;
-          addPooledBox(bDetailGrp, b.cx, 0.14, pz, pw, 0.22, pd, trimMat, false);
-          addPooledBox(bDetailGrp, b.cx, 2.85, pz, pw + 0.3, 0.18, pd + 0.25, getPooledStdMat(b.roof_color || '#3f2e21', 0.78, 0.05), false);
-          for (const cxOff of [-pw * 0.42, pw * 0.42]) {
-            addPooledBox(bDetailGrp, b.cx + cxOff, 1.48, pz + pd * 0.38, 0.16, 2.65, 0.16, trimMat, false);
+        // (a garage and a fence are only put up on a made-up block: on a real one they are on the map or not there)
+        if (chunkIsStandIn(chunk) && blocky) {
+          if (arch.has_garage) {
+            const gw = Math.min(4.6, fw * 0.38), gd = Math.min(5.4, fd * 0.52);
+            addPooledBox(onIt, fw * 0.46, 1.55, fd * 0.12, gw, 3.1, gd, wallMat, true);
+            solidOn(fw * 0.46, fd * 0.12, gw, gd, 'Garage');
+          }
+          if (arch.has_fence) {
+            addPooledBox(onItNear, 0, 0.75, -fd * 0.46 - 1.4, fw + 2.6, 1.45, 0.12, fenceMat, false);
+            const [p, q] = [-1, 1].map((u) => boxPoint(front, u * (fw / 2 + 1.05), -fd * 0.46 - 1.4));
+            addSegmentCollider(p[0], p[1], q[0], q[1], 0.25, 'earth', { kind: 'fence', label: 'Garden Fence', chunkKey: chunk.chunk_key, hp: 40 });
           }
         }
-        if (arch.has_garage) {
-          const gw = Math.min(4.6, sx * 0.38), gd = Math.min(5.4, sz * 0.52);
-          const gx = b.cx + sx * 0.46, gz = b.cz + sz * 0.12;
-          addPooledBox(bGrp, gx, 1.55, gz, gw, 3.1, gd, mat, true);
-          addPooledBox(bDetailGrp, gx, 1.18, gz + gd * 0.5 + 0.03, gw * 0.78, 2.25, 0.12, garageDoorMat, false);
-        }
-        if (arch.has_chimney) {
-          addPooledBox(bDetailGrp, b.cx - sx * 0.34, (bh + 2.8) * 0.5, b.cz - sz * 0.15, 0.75, bh + 2.8, 0.75, brickChimMat, false);
-        }
-        if (arch.has_fence) {
-          const fw = sx + 2.6;
-          addPooledBox(bDetailGrp, b.cx, 0.75, b.cz - sz * 0.46 - 1.4, fw, 1.45, 0.12, fenceMat, false);
-        }
+        if (arch.has_chimney && blocky) addPooledBox(onItNear, -fw * 0.3, (bh + 2.8) * 0.5, -fd * 0.12, 0.75, bh + 2.8, 0.75, brickChimMat, false);
       } else {
-        // Commercial / Mixed-Use / High-Rise Multi-Part Architecture!
-        const podM = Number(arch.podium_m) || 0;
-        if (podM > 0.5) {
-          addPooledBox(bGrp, b.cx, podM * 0.5, b.cz, sx * 0.94, podM, sz * 0.94, podiumMat, false);
-          addPooledBox(bDetailGrp, b.cx, 3.35, b.cz + sz * 0.47 + 0.85, Math.min(6.5, sx * 0.48), 0.18, 1.9, glassBalcMat, false);
-        }
-        if (arch.cornice) {
-          addSoftBox(bDetailGrp, b.cx, bh + 0.24, b.cz, sx * 0.96, 0.52, sz * 0.96, trimMat, false, 0.10);
-        }
-        // Street-level soft-beveled concrete greenery planters flanking major commercial facades (LOD0)
-        if (sx >= 11 && bh >= 9) {
-          const plMat = getPooledStdMat('#64748b', 0.68, 0.10);
-          const lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
-          for (const sgn of [-1, 1]) {
-            const px = b.cx + sgn * Math.min(4.2, sx * 0.28), pz = b.cz + sz * 0.48 + 0.72;
-            addSoftBox(bDetailGrp, px, 0.28, pz, 1.35, 0.48, 0.92, plMat, false, 0.08);
-            addSoftBox(bDetailGrp, px, 0.68, pz, 1.15, 0.46, 0.76, lfMat, false, 0.18);
+        if (front.open && fw >= 4) {
+          // the way in: a glazed door under a canopy, and planters beside it where the front is wide enough
+          const dw = Math.min(3.2, fw * 0.36);
+          addPooledBox(atDoor, 0, 1.3, face + 0.04, dw + 0.3, 2.6, 0.1, trimMat, false);
+          addPooledBox(atDoor, 0, 1.22, face + 0.08, dw, 2.4, 0.1, getPooledStdMat('#1e293b', 0.25, 0.5), false);
+          addPooledBox(atDoor, 0, 2.95, face + 0.6, dw + 1.4, 0.16, 1.2, trimMat, false);
+          solidOn(0, face, dw + 0.3, 0.3, 'Door');                  // (it can stand forward of an uneven front)
+          if (fw >= 14 && bh >= 7) {
+            const plMat = getPooledStdMat('#64748b', 0.68, 0.10), lfMat = getPooledStdMat('#247a37', 0.80, 0.04);
+            for (const side of [-1, 1]) {
+              addSoftBox(atDoor, side * (dw / 2 + 1.8), 0.28, face + 0.6, 1.35, 0.48, 0.8, plMat, false, 0.08);
+              solidOn(side * (dw / 2 + 1.8), face + 0.6, 1.35, 0.8, 'Planter');
+              addSoftBox(atDoor, side * (dw / 2 + 1.8), 0.68, face + 0.6, 1.15, 0.46, 0.66, lfMat, false, 0.18);
+            }
+          }
+          if (arch.has_balconies && bh >= 11) {
+            const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
+            for (let bi = 1; bi <= nBalc; bi++) {
+              const by = 3.8 + bi * 3.5;
+              if (by >= bh - 1.2) break;
+              addPooledBox(onItNear, 0, by, face + 0.5, Math.min(5.5, fw * 0.52), 0.92, 1.0, glassBalcMat, false);
+            }
           }
         }
-        if (arch.setback_tier && bh >= 24) {
+        if (blocky && arch.setback_tier && bh >= 24) {
           const th = Math.min(18, bh * 0.28);
-          addPooledBox(bGrp, b.cx, bh + th * 0.5, b.cz, sx * 0.62, th, sz * 0.62, mat, true);
+          addPooledBox(onIt, 0, bh + th * 0.5, 0, fw * 0.62, th, fd * 0.62, wallMat, true);
+          roofEnd = Math.max(roofEnd, bh + th);
           const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, th * 0.75, 6), podiumMat);
-          spire.position.set(b.cx, bh + th + th * 0.36, b.cz); bDetailGrp.add(spire);
-        } else if (bh >= 16) {
-          addPooledBox(bDetailGrp, b.cx, bh + 0.8, b.cz, Math.min(6, sx * 0.32), 1.6, Math.min(5, sz * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
+          spire.position.set(0, bh + th + th * 0.36, 0); onItNear.add(spire);
+        } else if (blocky && bh >= 16) {
+          addPooledBox(onItNear, 0, bh + 1.1, 0, Math.min(6, fw * 0.32), 1.6, Math.min(5, fd * 0.32), getPooledStdMat('#334155', 0.6, 0.4), false);
         }
-        if (arch.has_balconies && bh >= 11) {
-          const nBalc = Math.min(6, Math.max(2, Math.floor((bh - 5) / 3.8)));
-          for (let bi = 1; bi <= nBalc; bi++) {
-            const by = 3.8 + bi * 3.5;
-            if (by >= bh - 1.2) break;
-            addPooledBox(bDetailGrp, b.cx, by, b.cz + sz * 0.45 + 0.45, Math.min(5.5, sx * 0.52), 0.92, 1.15, glassBalcMat, false);
-          }
-        }
-        if (arch.rooftop_water_tank) {
-          const tx = b.cx - sx * 0.24, tz = b.cz - sz * 0.22;
+        if (arch.rooftop_water_tank && blocky) {
+          const tx = -fw * 0.24, tz = -fd * 0.22;
           const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 1.5, 6), podiumMat);
-          legs.position.set(tx, bh + 0.75, tz); bDetailGrp.add(legs);
+          legs.position.set(tx, bh + 0.75, tz); onItNear.add(legs);
           const barrel = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.4, 10), woodTankMat);
-          barrel.position.set(tx, bh + 2.55, tz); bDetailGrp.add(barrel);
+          barrel.position.set(tx, bh + 2.55, tz); onItNear.add(barrel);
           const cap = new THREE.Mesh(new THREE.ConeGeometry(1.28, 0.95, 10), woodTankMat);
-          cap.position.set(tx, bh + 4.2, tz); bDetailGrp.add(cap);
+          cap.position.set(tx, bh + 4.2, tz); onItNear.add(cap);
         }
       }
-      addCollider(b.cx, b.cz, sx * 0.78, sz * 0.78, 'earth', {
+      const all = boxOf(shell.rings[0], 0);                       // (its middle is not always half way across it)
+      addCollider((all[0] + all[2]) / 2, (all[1] + all[3]) / 2, all[2] - all[0], all[3] - all[1], 'earth', {
+        rings: shell.rings,
+        top: bGroundY + roofEnd,
         kind: bh <= 8.5 ? 'house' : 'building',
         label: b.name || (bh <= 8.5 ? 'Residential House' : 'Urban Building'),
         chunkKey: chunk.chunk_key,
@@ -4780,29 +5938,29 @@
       const pts = zn.points || [];
       if (pts.length < 3) return;
       landCount[zn.kind || 'park'] = (landCount[zn.kind || 'park'] || 0) + 1;
-      const look = LAND_LOOKS[zn.kind];
-      let avgX = 0, avgZ = 0;
-      pts.forEach((p) => { avgX += p[0]; avgZ += p[1]; });
-      avgX /= pts.length; avgZ /= pts.length;
-      const zy = zn.kind === 'water' ? lakeLevel(chunk, zn) : (getTerrainHeight(avgX, avgZ) + 0.08);
+      if (zn.kind !== 'water') return;                            // (`layLandOf`)
       const zShape = new THREE.Shape();
       zShape.moveTo(pts[0][0], -pts[0][1]);
       for (let i = 1; i < pts.length; i++) zShape.lineTo(pts[i][0], -pts[i][1]);
       zShape.closePath();
-      const zMesh = new THREE.Mesh(
-        new THREE.ShapeGeometry(zShape),
-        new THREE.MeshStandardMaterial({
-          color: zn.kind === 'water' ? WATER_COLOR : (look ? look[0] : (biome.ground_secondary || '#2f853a')),
-          roughness: zn.kind === 'water' ? 0.14 : (look ? look[1] : 0.88),
-          metalness: zn.kind === 'water' ? 0.58 : 0.04,
-          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: zn.kind === 'parking' ? -3 : -1,
-        })
-      );
-      zMesh.rotation.x = -Math.PI / 2;
-      zMesh.position.y = zy;
+      (zn.holes || []).forEach((h) => {
+        if (h.length < 3) return;
+        const hole = new THREE.Path();
+        h.forEach((q, i) => (i ? hole.lineTo(q[0], -q[1]) : hole.moveTo(q[0], -q[1])));
+        hole.closePath();
+        zShape.holes.push(hole);
+      });
+      const zGeo = new THREE.ShapeGeometry(zShape);
+      zGeo.rotateX(-Math.PI / 2);
+      if (Array.isArray(zn.levels)) layWater(zGeo, zn);
+      else zGeo.translate(0, lakeLevel(chunk, zn), 0);            // water lies level
+      const zMesh = new THREE.Mesh(zGeo, new THREE.MeshStandardMaterial({
+        color: WATER_COLOR, roughness: 0.14, metalness: 0.58, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      }));
       zMesh.receiveShadow = true;
       grp.add(zMesh);
     });
+    layLandOf(chunk, grp, biome);
     world.landCounts[chunk.chunk_key] = landCount;
 
     // Rivers, canals & streams (the rules of water are set out above `pointInRing`)
@@ -4900,6 +6058,9 @@
     }
     addStreetObjects(grp, chunk);
     grp.userData.dress = dressOfChunk(chunk, grp);              // the dressing of its streets: drawn when it is near
+    // its street objects as tags, [kind, x, z]: what an (i) button is put on (a tree is not an object to read)
+    grp.userData.tagged = (chunk.world_objects || []).filter((o) => o && o.kind && o.kind !== 'tree' && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.z)))
+      .map((o) => [String(o.kind), Number(o.x), Number(o.z)]);
     if (grp.userData.dress) grp.userData.dress.notDrawn = notDrawn;
     (chunk.world_objects || []).forEach((wo) => {
       // a signal the map gives: the junction it stands at has signals (`trafficSignalAt` draws and keeps them)
@@ -4925,7 +6086,7 @@
     // Live moving traffic on the chunk's roads (the rules these cars keep are set out above `textHash`)
     if (!world.trafficNet.lanes.some((l) => l.chunkKey === chunk.chunk_key)) {
       if (!world.trafficGroup || world.trafficGroup.parent !== world.earthGroup) {
-        world.trafficGroup = new THREE.Group();
+        world.trafficGroup = holdStill(new THREE.Group());
         world.earthGroup.add(world.trafficGroup);
       }
       const lanes = (chunk.roads || []).map((rd) => trafficLaneOf(chunk, rd)).filter(Boolean);
@@ -4949,14 +6110,13 @@
     (chunk.real_homes || []).forEach((hm) => {
       const hw = Number(hm.width_m) || 15.0, hd = Number(hm.depth_m) || 12.5, hh = Number(hm.height_m) || 6.7;
       const hmDoor = hm.door || 'south';
-      const hmGy = getTerrainHeight(hm.x, hm.z);
+      const hmGy = siteOf({ x: hm.x, z: hm.z, w: hw, d: hd }).base;
       addWalkInBuilding(grp, {
         x: hm.x, z: hm.z, w: hw, h: hh, d: hd, door: hmDoor,
         wall: hm.wall_color || '#e2d5c3', col: hm.trim_color || '#38bdf8', style: 'home',
-      }, false);
-      addCollider(hm.x - hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
-      addCollider(hm.x + hw / 2, hm.z, 0.6, hd, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
-      addCollider(hm.x, hm.z - hd / 2, hw, 0.6, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
+      });
+      (grp.userData.homes = grp.userData.homes || []).push({ x: hm.x, z: hm.z, w: hw, d: hd, top: hmGy + hh + (hm.roof_style !== 'flat_modern' ? 3.2 : 0.75), ceiling: hmGy + hh - 0.45, room: true });
+      standWalkIn({ x: hm.x, z: hm.z, w: hw, d: hd, door: hmDoor, style: 'home' }, 'earth', { kind: 'house', label: hm.short_address || 'Real-Life House', chunkKey: chunk.chunk_key, hp: 180 });
       if (hm.roof_style !== 'flat_modern') {
         const rCone = new THREE.Mesh(
           new THREE.ConeGeometry(Math.max(hw, hd) * 0.72, 2.9, 4),
@@ -4965,18 +6125,14 @@
         rCone.position.set(hm.x, hmGy + hh + 1.8, hm.z); rCone.rotation.y = Math.PI / 4; rCone.castShadow = true; grp.add(rCone);
       }
       const driveX = hm.x + hw * 0.34, driveZ = hm.z + hd * 0.5 + 4.4;
-      const drvGy = getTerrainHeight(driveX, driveZ);
-      const drv = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.22, 8.2), new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 }));
-      drv.rotation.order = 'YXZ';
-      drv.rotation.x = getTerrainSlopePitch(driveX, driveZ, 0, 3.8);
-      drv.position.set(driveX, drvGy + 0.08, driveZ); grp.add(drv);
+      grp.add(pavedOblong(driveX, driveZ, 4.4, 8.2, new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 })));
       if (hm.driveway_vehicle) {
         const dv = hm.driveway_vehicle;
         const dcid = `homecar_${hm.id}`;
         if (!world.streamedCars.some((c) => c.id === dcid)) {
           const dcm = buildVehicleMesh(dv.color || '#38bdf8', dv.class_id === 'police_cruiser', dv.class_id);
           dcm.rotation.order = 'YXZ';
-          dcm.position.set(driveX, getTerrainHeight(driveX, driveZ + 0.6) + 0.12, driveZ + 0.6);
+          dcm.position.set(driveX, getStandHeight(driveX, driveZ + 0.6) + 0.10, driveZ + 0.6);
           dcm.rotation.x = getTerrainSlopePitch(driveX, driveZ + 0.6, 0, 2.1);
           grp.add(dcm);
           world.streamedCars.push({ id: dcid, label: `${dv.label} (${hm.short_address})`, color: dv.color, x: driveX, z: driveZ + 0.6, yaw: 0, class_id: dv.class_id, mesh: dcm });
@@ -4984,13 +6140,15 @@
       }
       if (hm.has_pool) {
         const plZ = hm.z - hd * 0.5 - 4.2;
-        const pl = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.24, 4.5), new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.12 }));
-        pl.position.set(hm.x, getTerrainHeight(hm.x, plZ) + 0.14, plZ); grp.add(pl);
+        const [low, high] = groundUnder(hm.x, plZ, 7.5, 4.5, getStreetHeight), deep = high - low + 0.5;
+        const pl = new THREE.Mesh(new THREE.BoxGeometry(7.5, deep, 4.5), new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.12 }));
+        pl.position.set(hm.x, high + 0.12 - deep / 2, plZ); grp.add(pl);
+        addCollider(hm.x, plZ, 7.5, 4.5, 'earth', { kind: 'pool', label: 'Swimming Pool', chunkKey: chunk.chunk_key, hp: 200 });
       }
       if (!world.streamedRealHomes.some((x) => x.id === hm.space_id)) {
         world.streamedRealHomes.push({
           id: hm.space_id, home_id: hm.id, label: hm.label, short: hm.short_address,
-          x: hm.x, z: hm.z, w: hw, d: hd, h: hh, owner: (hm.resident_agents && hm.resident_agents[0]) || 'Owner',
+          x: hm.x, z: hm.z, w: hw, d: hd, h: hh, door: hmDoor, owner: (hm.resident_agents && hm.resident_agents[0]) || 'Owner',
         });
       }
     });
@@ -5000,6 +6158,7 @@
     grp.userData.detailGroup = detailGrp;
     grp.userData.centerXZ = [(Number(chunk.ix) || 0) * 320, (Number(chunk.iz) || 0) * 320];
     world.earthGroup.add(grp);
+    holdChunkStill(grp);
     world.loadedChunks[chunk.chunk_key] = grp;
     world.roadTopsNew = null; world.roadTops = null;
     world.loadedChunkDigests[chunk.chunk_key] = chunk.digest || '';
@@ -5038,11 +6197,16 @@
 
   function clearEarthCache() {
     world.roadTopsNew = null; world.roadTops = null;
+    world.groundRev = (world.groundRev || 0) + 1;
+    Object.values(world.loadedChunks || {}).forEach((g) => { if (g && g.traverse) { disposeBaked(g); freeChunkShapes(g); } });
     world.loadedChunks = {};
     world.loadedChunkDigests = {};
     world.loadedAerials = {};
     world.demChunks = {};
+    world.groundNets = {};
+    world.landShared = {};
     world.earthColliders = [];
+    world.earthFloors = [];
     world.streamedRealHomes = [];
     world.streamedCars = [];
     world.chunkTraffic = [];
@@ -5055,6 +6219,8 @@
     world.trafficNet = { lanes: [], cells: null };
     world.trafficGroup = null;
     world.earthStreamKey = '';
+    clearTimeout(world.standInTimer); world.standInTimer = null;
+    showStandInNotice('');
     if (world.earthGroup) { while (world.earthGroup.children.length) world.earthGroup.remove(world.earthGroup.children[0]); }
     if (world.aerialGroup) { while (world.aerialGroup.children.length) world.aerialGroup.remove(world.aerialGroup.children[0]); }
   }
@@ -5073,6 +6239,44 @@
     return (Number(zoomDist) || 0) >= 150 ? 2 : 1;
   }
 
+  function showStandInNotice(text) {
+    world.standInText = text || '';
+    if (!world.standInEl) return;
+    world.standInEl.textContent = world.standInText;
+    world.standInEl.style.display = world.standInText ? 'block' : 'none';
+  }
+
+  function noteStandIns(place, coords, mapReady, streamKey) {
+    // After a batch: how many of the blocks round the view are stand-ins. While some are, the view says so and asks
+    // the PC again after a wait (the PC goes on fetching the real ones meanwhile, and sends those that have come).
+    if (world.earthStreamKey !== streamKey) return;              // the view has moved on: a later batch does this
+    const standIns = coords.filter((c) => {
+      const grp = world.loadedChunks[`${place}_${c[0]}_${c[1]}`];
+      return grp && chunkIsStandIn(grp.userData && grp.userData.chunkData);
+    }).length;
+    if (world.standInFor !== streamKey) { world.standInFor = streamKey; world.standInTries = 0; }
+    clearTimeout(world.standInTimer); world.standInTimer = null;
+    showStandInNotice(standInNotice(standIns, coords.length, mapReady, world.standInTries));
+    const wait = standIns ? standInWaitS(world.standInTries) : 0;
+    if (wait) {
+      world.standInTimer = setTimeout(() => {
+        world.standInTimer = null;
+        if (world.earthStreamKey !== streamKey) return;
+        world.standInTries += 1;
+        streamEarthAroundCamera(true);
+      }, wait * 1000);
+    }
+  }
+
+  function letTheViewDraw() {
+    // a frame is drawn, then on with the work; a page nobody is looking at draws none, and is not waited for
+    return new Promise((go) => {
+      if (typeof document !== 'undefined' && document.hidden) { setTimeout(go, 0); return; }
+      const late = setTimeout(go, 60);
+      requestAnimationFrame(() => { clearTimeout(late); setTimeout(go, 0); });
+    });
+  }
+
   async function streamEarthAroundCamera(force) {
     if (!world.earthMode && world.camMode !== 'explorer') return;
     const fx = world.cam.x + ((world.panOffset && world.panOffset.x) || 0);
@@ -5084,14 +6288,23 @@
     const anchorKey = `${place}:${ix}:${iz}:${world.deliveryMode}:${scKey}:${ring}`;
     if (!force && world.earthStreamKey === anchorKey) return;
     world.earthStreamKey = anchorKey;
+    dropFarChunks(ix, iz, ring);
 
     const coords = [];
     for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) coords.push([ix + dx, iz + dz]);
     coords.sort((a, b) => (Math.abs(a[0] - ix) + Math.abs(a[1] - iz)) - (Math.abs(b[0] - ix) + Math.abs(b[1] - iz)));
+    // A block farther out that is still on show as a stand-in is asked for with the rest (the PC takes 25 at most),
+    // so that it too becomes the real place, and is counted in what the view says meanwhile.
+    Object.values(world.loadedChunks || {}).forEach((grp) => {
+      const c = grp && grp.userData && grp.userData.chunkData;
+      if (coords.length < 25 && c && chunkIsStandIn(c) && String(c.chunk_key || '').startsWith(`${place}_`)
+          && !coords.some((p) => p[0] === c.ix && p[1] === c.iz)) coords.push([c.ix, c.iz]);
+    });
     const known_digests = {};
 
     // 1. Instant <30ms Cache-First Render from Browser IndexedDB when using Auto Regional default relief
     if (scKey === 'auto_regional_1.00') {
+      let cachedTurn = Promise.resolve();
       await Promise.all(coords.map(async ([cx, cz]) => {
         const ck = `${place}_${cx}_${cz}`;
         if (world.loadedChunkDigests[ck]) {
@@ -5102,7 +6315,10 @@
         if (place !== anchorTag(world.geoAnchor)) return;      // the PC said the town is elsewhere meanwhile
         if (cachedRec && cachedRec.chunk && cachedRec.chunk.terrain_params) {
           world.browserCacheStats.hits += 1;
-          buildExtrudedEarthChunk(cachedRec.chunk);
+          const turn = cachedTurn; let done;
+          cachedTurn = new Promise((ok) => { done = ok; });    // one block a frame, in the order they are asked for
+          await turn;
+          try { if (place === anchorTag(world.geoAnchor)) buildExtrudedEarthChunk(cachedRec.chunk); await letTheViewDraw(); } finally { done(); }
           if (cachedRec.digest) known_digests[ck] = cachedRec.digest;
         }
       }));
@@ -5133,8 +6349,11 @@
           if (!chunkIsForHere(chk)) continue;
           buildExtrudedEarthChunk(chk);
           WorldBrowserCache.putChunk(chk);
+          await letTheViewDraw();                              // (25 blocks in one go stood the view still for seconds)
         }
         if ((r.chunks || []).length) refreshBrowserCacheStats();
+        noteStandIns(place, coords, r.map_ready !== false, anchorKey);
+        if (world.stepClearDue) { world.stepClearDue = false; stepClearOfWalls(); }
       }
     } catch (e) {
       // Fallback to single center chunk if batch endpoint is momentarily unavailable
@@ -5249,11 +6468,12 @@
         world.earthMode = true;
         world.earthFlyActive = true;
         world.inCarId = null;
-        if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
+        showTownGroups();
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
         world.terrainParams = null;
         world.cam.x = 0; world.cam.z = 14; world.cam.yaw = Math.PI; world.cam.speed = 0;
+        world.stepClearDue = true;                             // (a real building may stand right there)
         if (preferAerial) {
           world.earthAlt = 125; world.zoomDist = 125;
           cycleCamMode('explorer');
@@ -5266,7 +6486,7 @@
           buildExtrudedEarthChunk(r.landing_chunk);
           WorldBrowserCache.putChunk(r.landing_chunk).then(() => refreshBrowserCacheStats());
         }
-        world.cam.y = getTerrainHeight(world.cam.x, world.cam.z) + 1.75;
+        world.cam.y = getStandHeight(world.cam.x, world.cam.z) + 1.75;
         streamEarthAroundCamera(true);
         runExplorerHere();
         paintWorldSidebar(world.detailEl);
@@ -5296,11 +6516,11 @@
         world.earthMode = true;
         world.earthFlyActive = true;
         world.inCarId = null;
-        if (world.viceBackdropGroup) world.viceBackdropGroup.visible = false;
+        showTownGroups();
         clearEarthCache();
         world.panOffset.x = 0; world.panOffset.z = 0;
         world.terrainParams = null;
-        world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = getTerrainHeight(0, (r.home.depth_m || 12) * 0.5 + 6.5) + 1.75; world.cam.yaw = Math.PI;
+        world.cam.x = 0; world.cam.z = (r.home.depth_m || 12) * 0.5 + 6.5; world.cam.y = getStandHeight(0, (r.home.depth_m || 12) * 0.5 + 6.5) + 1.75; world.cam.yaw = Math.PI;
         if (world.camMode === 'explorer') cycleCamMode('third');
         streamEarthAroundCamera(true);
         await refreshStandaloneWorld();
@@ -5323,35 +6543,43 @@
     } catch (e) { CBM.toast(e.message || 'Backup failed'); }
   }
 
-  function addWalkInBuilding(outerParent, b, registerColliders) {
+  function addWalkInBuilding(outerParent, b) {
+    // Draws a building that can be walked into. What of it is felt is put up apart (`standWalkIn`).
     const { x, z, w, h: bh, d, door, wall, col, style } = b;
-    const baseGy = getTerrainHeight(x, z);
+    const site = siteOf(b), baseGy = site.base, ramp = rampOf(b);
     const parent = new THREE.Group();
     parent.position.y = baseGy;
     outerParent.add(parent);
     const wt = 0.5, dw = 4.0, dh = 3.2;
-    const wallMat = new THREE.MeshStandardMaterial({ color: wall || '#2a3242', roughness: 0.68, metalness: 0.16 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: '#161c28', roughness: 0.6 });
+    const wallMat = new THREE.MeshStandardMaterial({ color: paler(wall || '#2a3242', 0.36), roughness: 0.68, metalness: 0.16 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#3b424d', roughness: 0.6 });
     const floorMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 3, 3), roughness: 0.72 });
     const accMat = new THREE.MeshStandardMaterial({ color: col || '#38bdf8', emissive: col || '#38bdf8', emissiveIntensity: 0.85 });
 
-    const addPart = (px, py, pz, sx, sy, sz, mat, collide, bevelR) => {
+    const addPart = (px, py, pz, sx, sy, sz, mat, _solid, bevelR) => {
       const r = bevelR !== undefined ? bevelR : Math.min(0.11, Math.min(sx, sy, sz) * 0.22);
       const m = new THREE.Mesh(getSoftBoxGeo(sx, sy, sz, r), mat);
       m.position.set(px, py, pz); m.castShadow = true; m.receiveShadow = true;
       parent.add(m);
-      if (collide && registerColliders) addCollider(px, pz, sx, sz);
       return m;
     };
 
     // Hillside Stone/Concrete Foundation Plinth so downhill edges anchor cleanly into sloped ground!
     const fndMat = getPooledStdMat('#475569', 0.85, 0.08);
-    addPart(x, -1.85, z, w + 0.4, 3.8, d + 0.4, fndMat, false, 0.04);
+    const deep = Math.max(3.8, baseGy - site.low + 0.7);           // (down to the lowest ground under it)
+    addPart(x, 0.05 - deep / 2, z, w + 0.4, deep, d + 0.4, fndMat, false, 0.04);
+    // The threshold, and where the ground lies lower than the floor a ramp up to it
+    const [doorDx, doorDz] = door === 'north' ? [0, -1] : door === 'east' ? [1, 0] : door === 'west' ? [-1, 0] : [0, 1];
+    addPart(x + doorDx * (w / 2), 0.1, z + doorDz * (d / 2), doorDx ? 0.4 : dw, 0.2, doorDz ? 0.4 : dw, fndMat, false, 0.01);
+    if (ramp) {
+      const up = new THREE.Mesh(rampGeo(ramp, baseGy, site.low), getPooledStdMat('#8b929c', 0.9, 0.02));
+      up.receiveShadow = true; parent.add(up);
+    }
     addPart(x, 0.1, z, w - 0.1, 0.2, d - 0.1, floorMat, false, 0.04);
     addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14);
     addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false, 0.03);
     // Soft-beveled architectural corner pilasters for richer baseline depth
-    const pilMat = getPooledStdMat('#334155', 0.52, 0.28);
+    const pilMat = getPooledStdMat('#5a6676', 0.52, 0.18);
     for (const cxS of [-1, 1]) {
       for (const czS of [-1, 1]) {
         addPart(x + cxS * (w * 0.5 + 0.06), bh * 0.5, z + czS * (d * 0.5 + 0.06), 0.46, bh + 0.15, 0.46, pilMat, false, 0.09);
@@ -5391,7 +6619,8 @@
       addPart(x - 6.0, 0.45, z - 1.5, 3.6, 0.65, 1.4, new THREE.MeshStandardMaterial({ color: '#38bdf8' }), false);
       addPart(x + 6.0, 0.45, z - 1.5, 3.6, 0.65, 1.4, new THREE.MeshStandardMaterial({ color: '#a855f7' }), false);
     } else if (style === 'marina') {
-      addPart(x, 0.45, z + 26, 8.5, 0.35, 38, new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 2, 10) }), false);
+      const pier = pierOf(b);                                      // (its boards level with the floor inside)
+      addPart(pier.x, 0.025, pier.z, pier.w, 0.35, pier.d, new THREE.MeshStandardMaterial({ map: makeCanvasTex('wood', 2, 10) }), false);
     } else if (style === 'home') {
       addPart(x - 3.4, 0.45, z - 2.4, 2.8, 0.65, 2.1, new THREE.MeshStandardMaterial({ color: col || '#6366f1' }), false);
       addPart(x + 3.0, 0.5, z - 2.0, 3.0, 0.85, 1.1, new THREE.MeshStandardMaterial({ color: '#3b82f6' }), false);
@@ -5467,55 +6696,45 @@
   function rebuildCanonicalVenues() {
     if (!world.viceBackdropGroup) return;
     clearBaked(world.viceBackdropGroup);
-    world.viceColliders = [];
+    world.viceColliders = []; world.viceFloors = [];
     const roofTileMat = new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 });
     const driveMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.86 });
     const plazaMat = new THREE.MeshStandardMaterial({ map: makeCanvasTex('sidewalk', 4, 4), roughness: 0.8 });
     VENUES.forEach((v) => {
-      addWalkInBuilding(world.viceBackdropGroup, v, false);
-      // Register outer wall colliders with open doorway gap so characters walk smoothly in & out
-      const hw = v.w / 2, hd = v.d / 2;
-      const vMeta = { kind: (v.zone === 'residential' || v.style === 'home') ? 'house' : 'building', label: v.short || v.label, hp: 220 };
-      if (v.door !== 'west') addCollider(v.x - hw, v.z, 0.6, v.d, 'vice', vMeta);
-      if (v.door !== 'east') addCollider(v.x + hw, v.z, 0.6, v.d, 'vice', vMeta);
-      if (v.door !== 'north') addCollider(v.x, v.z - hd, v.w, 0.6, 'vice', vMeta);
-      if (v.door !== 'south') addCollider(v.x, v.z + hd, v.w, 0.6, 'vice', vMeta);
+      addWalkInBuilding(world.viceBackdropGroup, v);
+      const hd = v.d / 2;
+      standWalkIn(v, 'vice', { kind: (v.zone === 'residential' || v.style === 'home') ? 'house' : 'building', label: v.short || v.label, hp: 220 });
 
       if (v.zone === 'residential' || v.style === 'home') {
-        const vGy = getTerrainHeight(v.x, v.z);
+        const vGy = siteOf(v).base;
         // True-to-life Residential Neighborhood pitched roof & concrete driveway connecting to the residential street
         const cone = new THREE.Mesh(new THREE.ConeGeometry(Math.max(v.w, v.d) * 0.72, 2.7, 4), roofTileMat);
         cone.position.set(v.x, vGy + v.h + 1.7, v.z); cone.rotation.y = Math.PI / 4; cone.castShadow = true;
         world.viceBackdropGroup.add(cone);
         const dirZ = v.door === 'north' ? -1 : 1;
         const drvX = v.x + 3.2, drvZ = v.z + dirZ * (hd + 5.2);
-        const drv = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.24, 10.5), driveMat);
-        drv.rotation.order = 'YXZ';
-        drv.rotation.x = getTerrainSlopePitch(drvX, drvZ, 0, 4.5);
-        drv.position.set(drvX, getTerrainHeight(drvX, drvZ) + 0.06, drvZ);
-        world.viceBackdropGroup.add(drv);
+        world.viceBackdropGroup.add(pavedOblong(drvX, drvZ, 3.8, 10.5, driveMat));
       } else {
         // Business / Civic District paved forecourt plaza connecting building entrance to street sidewalk
-        const pPlz = new THREE.Mesh(new THREE.BoxGeometry(v.w + 3.2, 0.36, v.d + 3.2), plazaMat);
-        pPlz.position.set(v.x, getTerrainHeight(v.x, v.z) - 0.06, v.z);
-        pPlz.receiveShadow = true;
-        world.viceBackdropGroup.add(pPlz);
+        world.viceBackdropGroup.add(pavedOblong(v.x, v.z, v.w + 3.2, v.d + 3.2, plazaMat));
       }
     });
   }
 
   function initThreeScene(cv) {
+    // A colour written '#8a9b7c' is how it looks on a screen; the light is reckoned in linear numbers. Without this
+    // three.js (r147) took the one for the other, and the whole town came out bleached.
+    if (THREE.ColorManagement) THREE.ColorManagement.legacyMode = false;
     const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;           // (`aimShadows` says when)
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.14;
 
     const scene = new THREE.Scene();
-    const envTex = buildProceduralSkyEnvMap(renderer);
-    if (envTex) scene.environment = envTex;
     scene.fog = new THREE.FogExp2(0xd98462, 0.0014);
     const camera = new THREE.PerspectiveCamera(68, 1.6, 0.2, 3400);
 
@@ -5545,13 +6764,14 @@
     applyBiomeScenery(world.activeBiome);
 
     // Canonical Zoned Walk-In Venues ONLY (zero synthetic grid roads or fake high-rise blocks — 100% real streamed map roads & parcels!)
-    const viceBg = new THREE.Group();
+    holdStill(scene);
+    const viceBg = holdStill(new THREE.Group());
     viceBg.visible = !world.earthFlyActive;
     scene.add(viceBg);
     world.viceBackdropGroup = viceBg;
     rebuildCanonicalVenues();
 
-    world.earthGroup = new THREE.Group(); scene.add(world.earthGroup);
+    world.earthGroup = holdStill(new THREE.Group()); scene.add(world.earthGroup);
     world.aerialGroup = new THREE.Group(); scene.add(world.aerialGroup);
     world.dynamicGroup = new THREE.Group(); scene.add(world.dynamicGroup);
     world.propsGroup = new THREE.Group(); scene.add(world.propsGroup);
@@ -5564,13 +6784,13 @@
     world.cars.forEach((c) => {
       c.mesh = buildVehicleMesh(c.color, c.police);
       c.mesh.rotation.order = 'YXZ';
-      c.mesh.position.set(c.x, getTerrainHeight(c.x, c.z) + 0.10, c.z);
+      c.mesh.position.set(c.x, getStandHeight(c.x, c.z) + 0.10, c.z);
       c.mesh.rotation.set(getTerrainSlopePitch(c.x, c.z, c.yaw, 2.1), c.yaw, 0);
       scene.add(c.mesh);
     });
     const defaultRide = { Atlas: 'offroad_suv', Nova: 'electric_sedan', Koda: 'gt_coupe', Vega: 'pickup_truck' };
     world.agents.forEach((a) => {
-      a.mesh = buildHumanoidMesh(a.color, false, lookFor(a.name, a.color)); a.mesh.position.set(a.x, getTerrainHeight(a.x, a.z), a.z); scene.add(a.mesh);
+      a.mesh = buildHumanoidMesh(a.color, false, lookFor(a.name, a.color)); a.mesh.position.set(a.x, getStandHeight(a.x, a.z), a.z); scene.add(a.mesh);
       a.carMesh = buildVehicleMesh(a.color, a.name === 'Atlas', defaultRide[a.name] || 'electric_sedan');
       a.carMesh.rotation.order = 'YXZ';
       a.carMesh.visible = false; scene.add(a.carMesh);
@@ -5586,22 +6806,28 @@
     world.rainPoints = new THREE.Points(rainGeo, new THREE.PointsMaterial({ color: '#bae6fd', size: 0.25, transparent: true, opacity: 0.72 }));
     world.rainPoints.visible = false; scene.add(world.rainPoints);
 
+    showTownGroups();
+    world.stepClearDue = world.townHidden;
     rebuildDynamicSceneObjects();
     applyWeatherLighting();
     streamEarthAroundCamera(true);
     return renderer;
   }
 
+  function townStyle(b) {
+    return b.zone === 'residential' || b.owner ? 'home' : b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom';
+  }
   function rebuildDynamicSceneObjects() {
     if (!world.scene) return;
-    const upSig = JSON.stringify(world.buildingUpgrades || {});
+    // (only the level of each is drawn: what was done to it, by whom and when is not)
+    const upSig = VENUES.map((v) => getBuildingDetailLevel(v.id, v)).join('');
     if (upSig !== world._venueUpgradeSig) {
       const hadPrev = world._venueUpgradeSig !== undefined;
       world._venueUpgradeSig = upSig;
       if (hadPrev) rebuildCanonicalVenues();
     }
-    const bSig = JSON.stringify([(world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door, b.detail_level || 1]), upSig]);
-    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, p.detail_level || 1, p.detail || 0, p.heading_deg || 0]), upSig]);
+    const bSig = JSON.stringify([(world.buildings || []).map((b) => [b.id, b.x, b.z, b.kind, b.door, getBuildingDetailLevel(b.id, b)])]);
+    const pSig = JSON.stringify([(world.cityProps || []).map((p) => [p.id, p.x, p.z, p.kind, p.verification_status, getBuildingDetailLevel(p.id, p), p.detail || 0, p.heading_deg || 0])]);
     const needDynColliders = (bSig !== world.dynamicSig) || (pSig !== world.propsSig);
     if (bSig !== world.dynamicSig && world.dynamicGroup) {
       world.dynamicSig = bSig;
@@ -5613,14 +6839,14 @@
           id: b.id, detail_level: b.detail_level || 1,
           x: b.x, z: b.z, w: bw, h: bh, d: bd, door: b.door || 'south',
           wall: b.color || (isRes ? '#e2d5c3' : '#273142'), col: b.accent || '#38bdf8',
-          style: isRes ? 'home' : b.kind === 'data_center' ? 'data_center' : b.kind === 'emergency_services' ? 'emergency' : 'custom',
-        }, false);
+          style: townStyle(b),
+        });
         if (isRes) {
           const cone = new THREE.Mesh(
             new THREE.ConeGeometry(Math.max(bw, bd) * 0.72, 2.5, 4),
             new THREE.MeshStandardMaterial({ color: '#3f2e21', roughness: 0.78 })
           );
-          cone.position.set(b.x, getTerrainHeight(b.x, b.z) + bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
+          cone.position.set(b.x, siteOf({ x: b.x, z: b.z, w: bw, d: bd }).base + bh + 1.6, b.z); cone.rotation.y = Math.PI / 4;
           world.dynamicGroup.add(cone);
         }
       });
@@ -5630,15 +6856,11 @@
       rebuildCityProps();
     }
     if (needDynColliders) {
-      world.dynamicColliders = [];
+      world.dynamicColliders = []; world.dynamicFloors = [];
       (world.buildings || []).forEach((b) => {
-        const bw = b.w || 14, bd = b.d || 12, door = b.door || 'south';
         const isRes = b.zone === 'residential' || Boolean(b.owner);
         const bm = { kind: isRes ? 'house' : 'building', label: b.label || 'Building', id: b.id || b.label, hp: 190 };
-        if (door !== 'west') addCollider(b.x - bw / 2, b.z, 0.6, bd, 'dynamic', bm);
-        if (door !== 'east') addCollider(b.x + bw / 2, b.z, 0.6, bd, 'dynamic', bm);
-        if (door !== 'north') addCollider(b.x, b.z - bd / 2, bw, 0.6, 'dynamic', bm);
-        if (door !== 'south') addCollider(b.x, b.z + bd / 2, bw, 0.6, 'dynamic', bm);
+        standWalkIn({ id: b.id, detail_level: b.detail_level, x: b.x, z: b.z, w: b.w, d: b.d, door: b.door, style: townStyle(b) }, 'dynamic', bm);
       });
       (world.cityProps || []).forEach((p) => {
         const k = p.kind || 'osm_building';
@@ -5658,7 +6880,7 @@
       (world.explorerBlueprints || []).forEach((bp) => {
         const bw = Math.max(1.0, Number(bp.width_m) || 2.0), bd = Math.max(1.0, Number(bp.depth_m) || 2.0), bh = Math.max(1.4, Number(bp.height_m) || 3.0);
         const ghost = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), wfMat);
-        ghost.position.set(bp.x || 0, bh / 2, bp.z || 0);
+        ghost.position.set(bp.x || 0, getStandHeight(bp.x || 0, bp.z || 0) + bh / 2, bp.z || 0);
         world.blueprintGroup.add(ghost);
       });
     }
@@ -5671,7 +6893,7 @@
           new THREE.CylinderGeometry(1.3, 1.3, 18, 16, 1, true),
           new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.28, side: THREE.DoubleSide })
         );
-        beam.position.set(m.x, getTerrainHeight(m.x, m.z + 10) + 9, m.z + 10);
+        beam.position.set(m.x, getGroundHeight(m.x, m.z + 10) + 9, m.z + 10);
         world.missionGroup.add(beam);
       });
     }
@@ -5687,7 +6909,7 @@
           bm.userData.plumbMat.emissive.set('#38bdf8');
         }
         const bx = Number(b.x) || 0, bz = Number(b.z) || 24;
-        bm.position.set(bx, getTerrainHeight(bx, bz), bz);
+        bm.position.set(bx, getStandHeight(bx, bz), bz);
         world.builderGroup.add(bm);
         const cm = buildVehicleMesh(b.color || '#38bdf8', false, b.vehicle_class || 'pickup_truck');
         cm.rotation.order = 'YXZ';
@@ -5728,7 +6950,7 @@
             dm.userData.plumbMat.color.set('#ef4444');
             dm.userData.plumbMat.emissive.set('#ef4444');
           }
-          dm.position.set(dt.x || 18, 0, dt.z || -96);
+          dm.position.set(dt.x || 18, getStandHeight(dt.x || 18, dt.z || -96), dt.z || -96);
           world.visitorGroup.add(dm);
           world.visitorMeshes['jail_' + dt.handle] = dm;
         }
@@ -5758,11 +6980,11 @@
       Object.entries(world.interiorStyles || {}).forEach(([sid, st]) => {
         const meta = interiorSpaceDrawn(sid);
         if (!meta || !st) return;
-        const mGy = getTerrainHeight(meta.x, meta.z);
+        const mGy = siteOf(meta).base;
         const fw = (meta.w || 13) - 0.6, fd = (meta.d || 11) - 0.6;
         const flMat = new THREE.MeshStandardMaterial({ color: st.floor_color || '#334155', roughness: st.floor_style === 'carrara_marble' ? 0.18 : 0.65, metalness: 0.15 });
         const fl = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.06, fd), flMat);
-        fl.position.set(meta.x, mGy + 0.21, meta.z); fl.receiveShadow = true;
+        fl.position.set(meta.x, mGy + 0.19, meta.z); fl.receiveShadow = true;
         roomGroup(sid, meta).add(fl);
         if (st.lighting_color) {
           const coveMat = new THREE.MeshBasicMaterial({ color: st.lighting_color });
@@ -5773,6 +6995,7 @@
       });
       let shown = 0, hidden = 0;
       const spots = [];
+      world.roomColliders = [];
       Object.entries(world.interiors || {}).forEach(([sid, items]) => {
         if (!Array.isArray(items)) return;
         const room = interiorSpaceDrawn(sid);
@@ -5780,9 +7003,10 @@
           const at = room ? interiorPieceSpot(room, it) : null;
           if (!at) { hidden++; return; }
           const mesh = bakeGroup(buildDetailedInteriorMesh({ ...it, x: at[0], z: at[1] }));
-          mesh.userData.piece = it;                       // its tag is read from this when it is pointed at
+          mesh.userData.piece = it;                       // (the piece a mesh is, for whoever looks into the scene)
           roomGroup(sid, room).add(mesh);
           spots.push({ x: at[0], z: at[1], it, sid });
+          solidPiece(room, it, at[0], at[1]);
           shown++;
         });
       });
@@ -5801,6 +7025,75 @@
     if (world.rainPoints) world.rainPoints.visible = (w === 'rain');
   }
 
+  // The town's colours were picked while they came out bleached (see `initThreeScene`). In their true colours the
+  // light has to be fuller for the same town: more of it from the sky all round, and a brighter picture.
+  const SKY_FILL = 1.7, PICTURE_LIFT = 1.32;
+
+  function skyWay() {
+    // which way the picture is taken: {turn, tilt}, as the camera stands (it looks down on the one being played)
+    if (!world.camera) return { turn: world.cam.yaw || 0, tilt: world.cam.pitch || 0 };
+    const d = world.camera.getWorldDirection(world.skyDir || (world.skyDir = new THREE.Vector3()));
+    return { turn: Math.atan2(d.x, d.z), tilt: Math.asin(Math.max(-1, Math.min(1, d.y))) };
+  }
+  function skyRows(tilt, high) {
+    // -> the row of the screen each of the four colours of the sky is at: overhead, half way, low down, the horizon
+    const tanV = Math.tan((CAMERA_FOV_DEG * Math.PI) / 360);
+    return [0.95, 0.42, 0.14, 0].map((up) => (high / 2) * (1 - Math.tan(Math.max(-1.45, Math.min(1.45, up - tilt))) / tanV));
+  }
+
+  function lightFromSky(look) {
+    // What shines things reflect, and the light that comes from all round, is the sky as it is now: made again when
+    // the sky has changed enough to tell.
+    if (!world.renderer || !world.scene) return;
+    const key = [look.day, look.glow, look.dull].map((v) => Math.round((v || 0) * 8)).join('|');
+    if (world.skyLightKey === key) return;
+    const made = buildProceduralSkyEnvMap(world.renderer, look);
+    if (!made) return;
+    if (world.skyLight) world.skyLight.dispose();
+    world.skyLight = made; world.skyLightKey = key;
+    world.scene.environment = made.texture;
+  }
+
+  // How far round the view shadows fall, in metres to each side: as little as the view needs, for the same picture
+  // of them is spread over it. From the street they are twice as sharp as they were; from high up they reach further.
+  const SHADOW_REACH = [[25, 80], [70, 120], [150, 180], [1e9, 280]];
+  function shadowReach(zoom) { return SHADOW_REACH.find((s) => zoom <= s[0])[1]; }
+
+  function aimShadows(x, y, z) {
+    const sun = world.sunLight, cam = sun.shadow.camera, dir = (world.look || applyCityLook(false)).sun.dir;
+    const third = world.camPose || world.camMode === 'explorer', reach = shadowReach(third ? (world.zoomDist || 0) : 0);
+    const texel = (reach * 2) / sun.shadow.mapSize.x, back = reach + 170;
+    if (world.shadowReach !== reach) {
+      world.shadowReach = reach;
+      cam.left = -reach; cam.right = reach; cam.top = reach; cam.bottom = -reach;
+      cam.near = 10; cam.far = back * 2 + 60;
+      cam.updateProjectionMatrix();
+      sun.shadow.normalBias = 0.03 + texel * 0.9;
+      world.shadowAt = '';
+    }
+    // most of what is seen lies ahead: the middle of the shadows does too
+    const way = skyWay(), ahead = reach * 0.55 * Math.cos(way.tilt);
+    x += Math.sin(way.turn) * ahead; z += Math.cos(way.turn) * ahead;
+    // It is moved by whole dots of the picture only (across it and up it, as the sun looks at it), so that the edges
+    // of the shadows do not crawl as one walks.
+    const rl = Math.hypot(dir[2], dir[0]) || 1, r = [dir[2] / rl, 0, -dir[0] / rl];
+    const u = [dir[1] * r[2] - dir[2] * r[1], dir[2] * r[0] - dir[0] * r[2], dir[0] * r[1] - dir[1] * r[0]];
+    const snap = (v, step) => Math.round(v / step) * step, step = texel * 8;
+    const a = snap(x * r[0] + z * r[2], step), b = snap(x * u[0] + y * u[1] + z * u[2], step), c = snap(x * dir[0] + y * dir[1] + z * dir[2], 8);
+    const at = `${a}|${b}|${c}|${dir}`, tx = r[0] * a + u[0] * b + dir[0] * c, ty = r[1] * a + u[1] * b + dir[1] * c, tz = r[2] * a + u[2] * b + dir[2] * c;
+    // What casts them is drawn a second time for it, so that is done every other frame (less often on a machine that
+    // is falling behind), and at once when the picture has moved.
+    world.shadowAge = (world.shadowAge || 0) + 1;
+    const every = 2 + Math.min(2, (world.sharp && world.sharp.step) || 0);
+    if (at !== world.shadowAt || world.shadowAge >= every) {
+      world.shadowAt = at; world.shadowAge = 0;
+      sun.position.set(tx + dir[0] * back, ty + dir[1] * back, tz + dir[2] * back);
+      sun.target.position.set(tx, ty, tz);
+      sun.target.updateMatrixWorld();
+      world.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   function applyCityLook(force) {
     // The light on the town, by its own hour and its weather (`cityLook`): the sun or the moon, the sky's light,
     // the haze, the street lamps and the windows. Worked out afresh a few times a minute; -> the look.
@@ -5810,10 +7103,11 @@
     world.look = look; world.lookStamp = stamp;
     if (world.sunLight && world.hemiLight && world.scene && world.scene.fog) {
       world.sunLight.color.set(look.sun.color); world.sunLight.intensity = look.sun.intensity;
-      world.hemiLight.intensity = look.hemi;
+      world.hemiLight.intensity = look.hemi * SKY_FILL;
       world.scene.fog.color.set(look.fog.color); world.scene.fog.density = look.fog.density;
+      lightFromSky(look);
     }
-    if (world.renderer) world.renderer.toneMappingExposure = ((world.graphics && Number(world.graphics.exposure)) || 1.14) * look.exposure;
+    if (world.renderer) world.renderer.toneMappingExposure = ((world.graphics && Number(world.graphics.exposure)) || 1.14) * look.exposure * PICTURE_LIFT;
     if (world.lampBulbMat) {
       world.lampBulbMat.color.set(look.lamps ? '#fff3b0' : '#8b8f86');
     }
@@ -5832,61 +7126,130 @@
     // building is not drawn
     const hm = (world.streamedRealHomes || []).find((x) => x.id === sid);
     if (hm) return hm;
+    if (world.townHidden) return null;
     if (!world.earthFlyActive) {
       const v = VENUES.find((x) => x.id === sid);
       if (v) return v;
     }
     const b = (world.buildings || []).find((x) => (x.id || x.kind) === sid);
-    return b ? { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, h: b.h } : null;
+    return b ? { x: b.x, z: b.z, w: b.w || 14, d: b.d || 12, h: b.h, door: b.door || 'south' } : null;
   }
 
-  function showPieceTag(it, pinned) {
-    // Shows the tag of a piece (or of a bare kind, {kind}) in the card at the corner of the view; null hides it.
-    // A card that was asked for (a tap, a kind chosen) stays until it is closed; one shown by walking up to a
-    // piece goes when the piece is left behind.
+  function showObjectTag(spot) {
+    // Shows the tag of an object in the card at the corner of the view; null puts the card down. A tag is shown
+    // only when it is asked for: by the (i) button of an object that has been walked up to, or by the tag
+    // button of the furnishing strip (a bare kind, before a piece of it is placed). It stays until it is closed,
+    // its button is pressed again, or its object is left behind (`lookForInfo`).
     const el = world.tagCardEl;
     if (!el) return;
-    const card = it ? pieceTagCard(it, world.interiorCatalog) : null;
+    const card = spot ? objectCard(spot, world.itemLibrary, world.interiorCatalog) : null;
     if (!card) {
-      el.style.display = 'none'; world.tagCardFor = null; world.tagCardPinned = false;
+      el.style.display = 'none'; world.tagCardFor = null; world.tagCardKey = '';
       return;
     }
-    world.tagCardFor = it; world.tagCardPinned = !!pinned;
+    const placed = Number.isFinite(spot.x) && Number.isFinite(spot.z);
+    world.tagCardFor = { kind: card.kind, x: placed ? spot.x : null, z: placed ? spot.z : null };
+    world.tagCardKey = placed ? infoSpotKey(spot) : '';
     const line = (head, body) => h('div', { style: 'margin-top:5px' },
       h('span', { style: 'font-weight:700;color:#7dd3fc', text: head }), h('span', { text: ' ' + body }));
     el.replaceChildren(...[
       h('div', { style: 'display:flex;align-items:flex-start;gap:8px' },
-        h('div', { style: 'flex:1 1 auto;font-weight:800;font-size:13px', text: '🏷️ ' + card.title }),
-        h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => showPieceTag(null) }, '✕')),
+        h('div', { style: 'flex:1 1 auto;font-weight:800;font-size:13px', text: card.title }),
+        h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => showObjectTag(null) }, '✕')),
       card.name ? h('div', { style: 'color:#fbbf24;font-size:11px', text: '“' + card.name + '”' + (card.by ? ' · placed by ' + card.by : '') }) : null,
-      line('What it is for:', card.what),
-      line('Where it goes:', card.where),
+      card.what ? line('What it is:', card.what) : null,
+      card.where ? line('Where it goes:', card.where) : null,
       card.rules.length ? h('div', { style: 'margin-top:5px;font-weight:700;color:#7dd3fc', text: 'Its rules:' }) : null,
       card.rules.length ? h('ul', { style: 'margin:2px 0 0 16px;padding:0' }, ...card.rules.map((r) => h('li', { text: r }))) : null,
     ].filter(Boolean));
     el.style.display = 'block';
   }
 
-  function pieceAtPointer(clientX, clientY) {
-    // -> the piece of furniture that is seen at a point of the view (nothing nearer is in front of it), or null
-    if (!world.camera || !world.canvas || !world.decorGroup) return null;
-    const box = world.canvas.getBoundingClientRect();
-    if (!box.width || !box.height) return null;
-    const ray = world.tagRay || (world.tagRay = new THREE.Raycaster());
-    ray.setFromCamera({ x: ((clientX - box.left) / box.width) * 2 - 1, y: -((clientY - box.top) / box.height) * 2 + 1 }, world.camera);
-    const seen = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
-    const pieceOf = (o) => { for (let p = o; p; p = p.parent) if (p.userData && p.userData.piece) return p.userData.piece; return null; };
-    const groups = [world.decorGroup, world.dynamicGroup, world.propsGroup, world.earthGroup].filter(Boolean);
-    const hits = ray.intersectObjects(groups, true).filter((ht) => ht.object.isMesh && seen(ht.object)
-      && (pieceOf(ht.object) || !(ht.object.material && ht.object.material.transparent && ht.object.material.opacity < 0.5)));
-    return hits.length ? pieceOf(hits[0].object) : null;
+  function showPieceTag(it) {
+    // the tag of a kind of furniture chosen in the furnishing strip, before a piece of it is placed
+    showObjectTag(it ? { kind: it.mesh_kind || it.kind, it } : null);
   }
 
-  function tapForPieceTag(clientX, clientY) {
-    // A tap or a click that was not a drag: the tag of the piece under it, if there is one
-    let it = null;
-    try { it = pieceAtPointer(clientX, clientY); } catch (e) { it = null; }     // looking never breaks moving about
-    if (it) showPieceTag(it, true);
+  function infoSpotsHere() {
+    // Every object within reach of whoever is played that the library has an entry for:
+    // [{kind, x, z, top, it?, label?, by?}]. None while they drive, while the view is the map from above, or
+    // while they dress: an object is read by walking up to it.
+    const lib = world.itemLibrary;
+    if (!lib || !lib.items || !world.cam || world.inCarId || world.camMode === 'explorer' || world.wardrobe) return [];
+    const px = world.cam.x, pz = world.cam.z, reach = INFO_NEAR_M, out = [];
+    const take = (kind, x, z, more) => {
+      const k = libraryKind(kind, lib);
+      if (!k || !Number.isFinite(x) || !Number.isFinite(z) || Math.hypot(x - px, z - pz) > reach) return;
+      out.push({ kind: k, x, z, top: Math.min(Number(lib.items[k][2]) || 1, INFO_BUTTON_UP_M) + 0.3, ...(more || {}) });
+    };
+    if (world.insideBuilding) {
+      (world.decorSpots || []).forEach((s) => { if (s.sid === world.insideBuilding.id) take(s.it.mesh_kind || s.it.kind, s.x, s.z, { it: s.it }); });
+      return out;
+    }
+    if (!world.townHidden) (world.cityProps || []).forEach((p) => { if (p.kind !== 'osm_building') take(p.kind, Number(p.x), Number(p.z), { label: p.label, by: p.built_by || p.by || '' }); });
+    let lots = null;
+    Object.values(world.loadedChunks || {}).forEach((grp) => {
+      const u = (grp && grp.userData) || {};
+      (u.tagged || []).forEach((o) => take(o[0], o[1], o[2]));
+      if (!u.dress) return;
+      u.dress.quarters.forEach((q) => {
+        if (px < q.box[0] - reach || pz < q.box[1] - reach || px > q.box[2] + reach || pz > q.box[3] + reach) return;
+        q.ground.forEach((it) => {
+          const kind = u.dress.kinds[it[0]], x = Number(it[1]), z = Number(it[2]);
+          if (!(Math.hypot(x - px, z - pz) <= reach)) return;
+          lots = lots || builtLots();
+          if (!DRESS_FLAT[kind] && inAnyBox(lots, x, z)) return;        // (not drawn: a builder's thing stands there)
+          take(kind, x, z);
+        });
+      });
+    });
+    return out;
+  }
+
+  function lookForInfo() {
+    // (a few times a second) which objects are near enough to show their (i) button. An open tag whose object
+    // has been left behind is put down.
+    const cam = world.cam;
+    world.infoSpots = cam ? infoSpotsNear(infoSpotsHere(), cam.x, cam.z, INFO_NEAR_M, INFO_MOST) : [];
+    const open = world.tagCardFor;
+    if (open && open.x !== null && cam && Math.hypot(open.x - cam.x, open.z - cam.z) > INFO_AWAY_M) showObjectTag(null);
+  }
+
+  function placeInfoButtons() {
+    // (every frame) each (i) button on its object, where the camera sees it now
+    const els = world.infoBtnEls || [];
+    if (!els.length || !world.camera || !world.viewportEl) return;
+    const spots = world.infoSpots || [];
+    const wide = world.viewportEl.clientWidth, high = world.viewportEl.clientHeight;
+    const v = world.infoVec || (world.infoVec = new THREE.Vector3());
+    let shown = 0;
+    els.forEach((el, i) => {
+      const s = spots[i];
+      let at = null;
+      if (s) {
+        v.set(s.x, getStandHeight(s.x, s.z) + s.top, s.z).project(world.camera);
+        at = infoButtonSpot(v.x, v.y, v.z, wide, high, (world.touchUi ? 36 : 28) / 2 + 2);
+      }
+      if (!at) {
+        if (el.style.display !== 'none') el.style.display = 'none';
+        return;
+      }
+      shown++;
+      const open = !!world.tagCardKey && world.tagCardKey === infoSpotKey(s);
+      el.style.display = 'flex';
+      el.style.transform = `translate(${Math.round(at[0])}px, ${Math.round(at[1])}px) translate(-50%, -50%)`;
+      el.style.background = open ? '#0ea5e9' : 'rgba(13,17,23,.86)';
+      el.setAttribute('aria-pressed', open ? 'true' : 'false');
+    });
+    world.infoShown = shown;
+  }
+
+  function pressInfo(i) {
+    // the (i) button of an object: its tag. Pressed again, the tag is put down.
+    const s = (world.infoSpots || [])[i];
+    if (!s) return;
+    if (world.tagCardKey && world.tagCardKey === infoSpotKey(s)) showObjectTag(null);
+    else showObjectTag(s);
   }
 
   function interiorPieceSpot(room, it) {
@@ -5899,6 +7262,7 @@
     for (const hm of (world.streamedRealHomes || [])) {
       if (Math.abs(px - hm.x) < hm.w / 2 - 0.4 && Math.abs(pz - hm.z) < hm.d / 2 - 0.4) return hm;
     }
+    if (world.townHidden) return null;
     if (!world.earthFlyActive) {
       for (const v of VENUES) { if (Math.abs(px - v.x) < v.w / 2 - 0.4 && Math.abs(pz - v.z) < v.d / 2 - 0.4) return v; }
     }
@@ -5942,7 +7306,7 @@
         (world.builderSquad || []).forEach((ob) => { if (ob && ob.id) prevById[ob.id] = ob; });
         world.builderSquad = wData.builder_squad.map((nb) => {
           const old = prevById[nb.id];
-          return old ? { ...nb, x: old.x, z: old.z, yaw: old.yaw || nb.yaw || 0, walking: old.walking || false } : { ...nb };
+          return old ? { ...nb, x: old.x, z: old.z, yaw: old.yaw || nb.yaw || 0, walking: old.walking || false, aim: old.aim, trail: old.trail, trailFor: old.trailFor } : { ...nb };
         });
       }
       if (wData.world_build_stats) world.worldBuildStats = wData.world_build_stats;
@@ -5959,6 +7323,7 @@
       if (Array.isArray(wData.interior_proposals)) world.interiorProposals = wData.interior_proposals;
       if (officeData.interior_themes) world.interiorThemes = officeData.interior_themes;
       if (officeData.interior_catalog) world.interiorCatalog = officeData.interior_catalog;
+      if (officeData.item_library && officeData.item_library.items) world.itemLibrary = officeData.item_library;
       if (Array.isArray(officeData.real_homes)) world.realHomes = officeData.real_homes;
       if (officeData.online_lobby) world.onlineLobby = officeData.online_lobby;
       if (officeData.megaworld_storage) world.storageInfo = officeData.megaworld_storage;
@@ -6111,17 +7476,17 @@
   function teleportTo(x, z, label) {
     world.inCarId = null; world.cam.speed = 0;
     world.panOffset.x = 0; world.panOffset.z = 0;
-    world.cam.x = x; world.cam.z = z; world.cam.y = getTerrainHeight(x, z) + 1.75; world.cam.yaw = Math.PI;
+    world.cam.x = x; world.cam.z = z; world.cam.y = getStandHeight(x, z) + 1.75; world.cam.yaw = Math.PI;
     CBM.toast(`📍 Teleported to ${label}`);
   }
   function toggleCar() {
     if (world.wardrobe) closeWardrobe();
-    if (world.inCarId) { world.inCarId = null; world.cam.y = getTerrainHeight(world.cam.x, world.cam.z) + 1.75; world.cam.speed = 0; CBM.toast('Exited vehicle'); return; }
+    if (world.inCarId) { world.inCarId = null; world.cam.y = getStandHeight(world.cam.x, world.cam.z) + 1.75; world.cam.speed = 0; CBM.toast('Exited vehicle'); return; }
     const allCars = [...world.cars, ...(world.streamedCars || [])];
     let best = allCars[0], bestD = 9999;
     allCars.forEach((c) => { const d = Math.hypot(c.x - world.cam.x, c.z - world.cam.z); if (d < bestD) { bestD = d; best = c; } });
     if (bestD > 18) { best.x = world.cam.x + 3.2; best.z = world.cam.z + 2.0; }
-    world.inCarId = best.id; world.cam.x = best.x; world.cam.z = best.z; world.cam.y = getTerrainHeight(best.x, best.z) + 1.5; world.cam.speed = 0;
+    world.inCarId = best.id; world.cam.x = best.x; world.cam.z = best.z; world.cam.y = getStandHeight(best.x, best.z) + 1.5; world.cam.speed = 0;
     CBM.toast(`🚗 Driving ${best.label}!`);
   }
   async function buildNewStructure(kind) {
@@ -6295,6 +7660,27 @@
         CBM.toast(`🧭 Explorer: ${r.intersection} · ${r.parcel_coverage_pct}% modeled · ${r.missing_count} street blueprints marked!`);
       }
     } catch (e) { CBM.toast(e.message || 'Explorer scan failed'); }
+  }
+  function buildingsBetween(x0, z0, x1, z1) {
+    // the buildings the eye can meet between two places, as `eyeReach` takes them
+    const a = Math.min(x0, x1) - 1.5, b = Math.max(x0, x1) + 1.5, c = Math.min(z0, z1) - 1.5, d = Math.max(z0, z1) + 1.5;
+    const out = [];
+    const room = (v, roof) => {
+      if (v.x + v.w / 2 < a || v.x - v.w / 2 > b || v.z + v.d / 2 < c || v.z - v.d / 2 > d) return;
+      if (v.room) { out.push(v); return; }
+      const ground = siteOf(v).base;
+      out.push({ x: v.x, z: v.z, w: v.w, d: v.d, top: ground + v.h + (roof || 0.75), ceiling: ground + v.h - 0.45, room: true });
+    };
+    (world.earthColliders || []).forEach((v) => {
+      if (v.top === null || v.top === undefined || v.maxX < a || v.minX > b || v.maxZ < c || v.minZ > d) return;
+      out.push(v.rings ? { rings: v.rings, top: v.top } : { x: v.cx, z: v.cz, w: v.maxX - v.minX, d: v.maxZ - v.minZ, top: v.top });
+    });
+    Object.values(world.loadedChunks || {}).forEach((g) => { ((g && g.userData && g.userData.homes) || []).forEach((v) => room(v)); });
+    if (!world.townHidden) {
+      if (!world.earthFlyActive) VENUES.forEach((v) => room(v));
+      (world.buildings || []).forEach((v) => room({ x: Number(v.x) || 0, z: Number(v.z) || 0, w: v.w || 14, d: v.d || 12, h: v.h || 6.6 }, v.zone === 'residential' || v.owner ? 2.9 : 0.75));
+    }
+    return out;
   }
   function getFocusXZ() {
     return [
@@ -6557,6 +7943,7 @@
     (world.navBtnEls || []).forEach((b) => round(b, touch ? 42 : 32, touch ? 16 : 13));
     (world.zoomBtnEls || []).forEach((b) => { b.style.display = touch ? 'none' : 'flex'; });
     (world.actBtnEls || []).forEach((b) => round(b, touch ? 46 : 38, touch ? 15 : 11.5));
+    (world.infoBtnEls || []).forEach((b) => round(b, touch ? 36 : 28, touch ? 20 : 17));
     if (world.navClusterEl) world.navClusterEl.style.bottom = touch ? '62px' : '56px';
     const ring = touch ? 84 : 70;
     world.joyReach = touch ? 28 : 23;
@@ -7135,7 +8522,7 @@
             h('button', { class: 'small', onclick: () => flyToUsLocation(flyInp.value, true) }, '🛰️ Aerial Fly-In'),
             world.earthFlyActive ? h('button', { class: 'small', onclick: () => {
               world.earthFlyActive = false;
-              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              if (world.townHidden) setTownHidden(false); else showTownGroups();   // (it is in the town)
               clearEarthCache();
               world.cam.x = -18; world.cam.z = 35; world.cam.y = 1.75; world.cam.yaw = Math.PI;
               streamEarthAroundCamera(true);
@@ -7315,7 +8702,7 @@
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: () => {
               world.earthFlyActive = false;
-              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              if (world.townHidden) setTownHidden(false); else showTownGroups();   // (it is in the town)
               teleportTo(18, -112, '🔒 Sentinel Detention & Integrity Jail');
               toggleDrawer('');
             } }, '📍 Visit 3D Jail Cells'),
@@ -7410,7 +8797,7 @@
           h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' },
             h('button', { class: 'small primary', onclick: () => {
               world.earthFlyActive = false;
-              if (world.viceBackdropGroup) world.viceBackdropGroup.visible = true;
+              if (world.townHidden) setTownHidden(false); else showTownGroups();   // (it is in the town)
               teleportTo(56, -112, '⚖️ Sentinel Court & Log-Proof Hall');
               toggleDrawer('');
             } }, '📍 Visit 3D Court'),
@@ -7542,6 +8929,136 @@
     }
   }
 
+  // ---- Everybody who moves keeps out of the walls (the rules are in world-ground.js).
+  const WALKER_R = 0.35;
+
+  function walkInRooms() {
+    // the buildings that can be walked into and are there now, each with `out`, how far outside its door the foot of its ramp is
+    const key = `${world.groundRev || 0}|${world.dynamicSig ? world.dynamicSig.length : 0}|${!!world.townHidden}|${!!world.earthFlyActive}|${(world.streamedRealHomes || []).length}|${(world.earthColliders || []).length}`;
+    if (world.rooms && world.roomsKey === key && world.roomsOf === world.dynamicFloors) return world.rooms;
+    const list = (world.streamedRealHomes || []).slice();
+    if (!world.townHidden) list.push(...(world.buildings || []), ...(world.earthFlyActive ? [] : VENUES));
+    world.roomsKey = key; world.roomsOf = world.dynamicFloors;
+    world.rooms = list.map((b) => {
+      const at = { x: Number(b.x) || 0, z: Number(b.z) || 0, w: b.w || 14, d: b.d || 12, door: b.door || 'south' }, ramp = doorRamp(at, siteOf(at).floor, getStreetHeight);
+      // (a rail or a post can stand there: then it is as near the door as is clear)
+      const outs = [ramp ? ramp.long + 0.9 : 1.6, 1.2, 0.85, 2.4];
+      return { ...at, out: outs.find((o) => !isBlocked(...doorPoint(at, o), WALKER_R)) || outs[0] };
+    });
+    return world.rooms;
+  }
+
+  function aimOf(rec, gx, gz) {
+    // -> where somebody can stand who wants to be at (gx, gz): there, or by the nearest clear place when a wall is there
+    const was = rec.aim, walls = world.earthColliders, n = walls.length;
+    if (was && was.gx === gx && was.gz === gz && was.walls === walls && was.n === n && was.town === world.dynamicColliders && was.rooms === world.roomColliders) return was;
+    const [x, z] = clearSpotNear(gx, gz, WALKER_R, isBlocked);
+    rec.trail = null;
+    rec.aim = { gx, gz, walls, n, town: world.dynamicColliders, rooms: world.roomColliders, x, z, gone: 0 };
+    return rec.aim;
+  }
+
+  const PLANS_A_STEP = 1;                                        // ways looked for in one step of the world, by all of them together
+  // (what somebody hemmed in gets over or squeezes past: never a wall)
+  const LOW_THINGS = { furniture: 1, planter: 1, guardrail: 1, bench: 1, bike_rack: 1 };
+  function onlyWalls(x, z) {
+    return !queryObstacleHit(x, z, 0.25, LOW_THINGS);
+  }
+  function planWay(rec, aim, from, to, rooms, r) {
+    // The way by the doors as they should be; and failing that (two buildings stand in one another, a rail runs across
+    // a doorway) by whatever opening there is.
+    return doorWay(rec, aim, from, to, rooms, r)
+      || findWay(rec.x, rec.z, aim.x, aim.z, 0.4, 26, onlyWalls, (x, z, fx, fz) => { const up = floorHeight(floorLists(), x, z); return up === null || up - getStandHeight(fx, fz) <= STEP_UP_M; });
+  }
+  function doorWay(rec, aim, from, to, rooms, r) {
+    // -> the places to go by, one after another, to get from where somebody stands on towards `aim`; null when they are
+    // shut in. Out of a building and into one it is by the door; inside, round the furniture.
+    const lists = floorLists(), cars = carsBy(rec.x, rec.z, 34);
+    const step = (x, z, fx, fz) => { const up = floorHeight(lists, x, z); return up === null || up - getStandHeight(fx, fz) <= STEP_UP_M; };
+    if (from) {
+      const [sx, sz] = { north: [0, -1], east: [1, 0], west: [-1, 0] }[from.door] || [0, 1], leaves = from !== to;
+      const goal = leaves ? doorPoint(from, from.out) : [aim.x, aim.z];
+      const isIn = (x, z) => roomAt([from], x, z) || (Math.abs(sx ? z - from.z : x - from.x) < DOOR_WIDE_M / 2 && (x - from.x) * sx + (z - from.z) * sz > 0);
+      const half = Math.max(Math.abs(goal[0] - rec.x), Math.abs(goal[1] - rec.z), leaves ? 0 : 6) + 6;
+      // (nobody is held in a room by a sofa)
+      for (const open of [(x, z) => !isBlocked(x, z, r), (x, z) => !isBlocked(x, z, 0.25), onlyWalls]) {
+        const way = findWay(rec.x, rec.z, goal[0], goal[1], 0.3, half, (x, z) => isIn(x, z) && open(x, z), step);
+        if (way) return way;
+      }
+      return null;
+    }
+    const goal = to ? doorPoint(to, to.out) : [aim.x, aim.z];
+    if (to && Math.hypot(goal[0] - rec.x, goal[1] - rec.z) < 1.2) {              // (at the door: in, as straight as it is wide)
+      for (const [x, z] of [doorPoint(to, 0), doorPoint(to, -1.2)]) if (isBlocked(x, z, 0.3)) return null;
+      return [goal, doorPoint(to, -1.2)];
+    }
+    // (nobody cuts through a building they have no business in)
+    const open = (wide) => (x, z) => !isBlocked(x, z, wide) && !roomAt(rooms, x, z) && !cars.some((c) => inCarBox(c, x, z, 0.25) && !inCarBox(c, rec.x, rec.z, 0.25));
+    // (no nearer than the last time: something wider than that stands there, and it is looked for much farther about)
+    const left = Math.hypot(goal[0] - rec.x, goal[1] - rec.z), wide = aim.nearest !== undefined && left > aim.nearest - 4 && left > 20;
+    aim.nearest = Math.min(left, aim.nearest ?? left);
+    return (wide && findWay(rec.x, rec.z, goal[0], goal[1], 1.5, 120, open(r), step)) || findWay(rec.x, rec.z, goal[0], goal[1], 0.7, 32, open(r), step) || findWay(rec.x, rec.z, goal[0], goal[1], 0.4, 16, open(0.25), step);
+  }
+
+  function goTowards(rec, gx, gz, metres, drives) {
+    // Moves somebody who goes by themselves (an agent, a builder) on towards a place: by the doors, and round what
+    // stands in the way. -> true while they are on their way.
+    const aim = aimOf(rec, gx, gz), left = Math.hypot(aim.x - rec.x, aim.z - rec.z);
+    if (left <= 0.45) return false;
+    const r = drives ? 0.7 : WALKER_R;
+    if (isBlocked(rec.x, rec.z, 0.15)) {                         // (a wall came up where they stood)
+      const at = clearSpotNear(rec.x, rec.z, r, isBlocked);
+      rec.x = at[0]; rec.z = at[1]; rec.trail = null;
+    }
+    if (rec.trailFor !== aim) { rec.trail = null; rec.trailFor = aim; aim.shut = 0; }
+    if (!rec.trail || !rec.trail.length) {
+      const rooms = walkInRooms(), from = roomAt(rooms, rec.x, rec.z), to = roomAt(rooms, aim.x, aim.z);
+      if (aim.shut > 0) aim.shut -= metres;
+      if (aim.shut > 0 || world.plansLeft <= 0) return false;
+      world.plansLeft -= 1;
+      rec.trail = planWay(rec, aim, from, to, rooms, r);
+      if (!rec.trail || !rec.trail.length) {
+        // Shut in, or no way there: they are there once nobody is looking; until then they stand, and look again now and then.
+        const eye = world.camera ? world.camera.position : world.cam;
+        if (Math.hypot(eye.x - rec.x, eye.z - rec.z) > 60 && Math.hypot(eye.x - aim.x, eye.z - aim.z) > 60) { rec.x = aim.x; rec.z = aim.z; }
+        rec.trail = null; aim.tries = (aim.tries || 0) + 1; aim.shut = Math.min(200, 12 * aim.tries * aim.tries);
+        return false;
+      }
+    }
+    const fx = rec.x, fz = rec.z, way = goAlong(rec, rec.trail, metres);
+    if (way !== null) rec.yaw = way;
+    aim.gone += Math.hypot(rec.x - fx, rec.z - fz);
+    if (aim.gone > left * 6 + 400) { rec.trail = null; aim.gone = 0; aim.shut = 40; }     // (going to and fro: a rest)
+    return true;
+  }
+
+  function driveOn(cam, nx, nz) {
+    // Takes the car being driven to (nx, nz) in steps shorter than a wall is thick -> what it ran into
+    // (`queryObstacleHit`, and `held` when it was in it already), or null.
+    const held = queryObstacleHit(cam.x, cam.z, CAR_R);
+    if (held) {
+      if (queryObstacleHit(nx, nz, CAR_R)) return { ...held, held: true };
+      cam.x = nx; cam.z = nz;                                   // (on its way out)
+      return null;
+    }
+    const dx = nx - cam.x, dz = nz - cam.z, n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.6));
+    for (let i = 0; i < n; i++) {
+      const x = cam.x + dx / n, z = cam.z + dz / n, hit = queryObstacleHit(x, z, CAR_R);
+      if (hit) return hit;
+      const floor = floorHeight(floorLists(), x, z);
+      if (floor !== null && floor - getStandHeight(cam.x, cam.z) > STEP_UP_M + 0.3) { cam.speed *= -0.2; return null; }    // the side of a ramp
+      cam.x = x; cam.z = z;
+    }
+    return null;
+  }
+  const CAR_R = 1.42;
+
+  function shoveCar(cam, dx, dz) {
+    // the car being driven is pushed by another: along a wall, not through it
+    const got = slideStep(cam, dx, dz, (x, z) => !isBlocked(x, z, CAR_R - 0.1), 0.5);
+    cam.x = got.x; cam.z = got.z;
+  }
+
   function stepWorld(dt, nowSec) {
     const cam = world.cam;
     // Combine Keyboard WASD + Mobile Analog Thumbstick seamlessly!
@@ -7588,10 +9105,8 @@
       const fwdX = Math.sin(cam.yaw), fwdZ = Math.cos(cam.yaw);
       const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + fwdX * cam.speed * dt));
       const nz = Math.max(-roamBound, Math.min((world.earthFlyActive || world.earthMode) ? roamBound : 350, cam.z + fwdZ * cam.speed * dt));
-      const obsHit = queryObstacleHit(nx, nz, 1.42);
-      if (!obsHit) {
-        cam.x = nx; cam.z = nz;
-      } else {
+      const obsHit = driveOn(cam, nx, nz);
+      if (obsHit) {
         const impMph = Math.round(Math.abs(cam.speed) * 2.23);
         const colObj = obsHit.collider;
         if (impMph >= 4) {
@@ -7630,11 +9145,10 @@
           });
         }
         if (colObj.destroyed && colObj.passWhenDestroyed) {
-          cam.x = nx; cam.z = nz;
-          cam.speed *= 0.58;
+          cam.speed *= 0.58;                                     // (it is down: the next step goes over it)
         } else {
-          cam.x += obsHit.nx * 0.36;
-          cam.z += obsHit.nz * 0.36;
+          const bx = cam.x + obsHit.nx * 0.36, bz = cam.z + obsHit.nz * 0.36;
+          if (obsHit.held || !isBlocked(bx, bz, CAR_R - 0.1)) { cam.x = bx; cam.z = bz; }
           cam.speed *= -0.34;
         }
       }
@@ -7651,7 +9165,7 @@
           const nxC = dxC / distC, nzC = dzC / distC;
           const relMph = Math.max(5, Math.round(Math.abs(cam.speed) * 2.23));
           const overlap = 2.68 - distC;
-          cam.x += nxC * overlap * 0.55; cam.z += nzC * overlap * 0.55;
+          shoveCar(cam, nxC * overlap * 0.55, nzC * overlap * 0.55);
           oc.knockVx = (oc.knockVx || 0) - nxC * Math.min(16, 3.5 + Math.abs(cam.speed) * 0.65);
           oc.knockVz = (oc.knockVz || 0) - nzC * Math.min(16, 3.5 + Math.abs(cam.speed) * 0.65);
           if (relMph >= 6) {
@@ -7688,7 +9202,7 @@
         if (distT < 2.75 && distT > 0.001) {
           const nxT = dxT / distT, nzT = dzT / distT;
           const relMph = Math.round((Math.abs(cam.speed) + (tc.speed || 8)) * 2.23);
-          cam.x += nxT * (2.8 - distT); cam.z += nzT * (2.8 - distT);
+          shoveCar(cam, nxT * (2.8 - distT), nzT * (2.8 - distT));
           tc.knockTimer = 1.6;
           tc.mesh.position.x -= nxT * 1.4; tc.mesh.position.z -= nzT * 1.4;
           tc.health = Math.max(0, Number(tc.health ?? 100) - Math.round(relMph * 0.45));
@@ -7746,8 +9260,9 @@
     } else if (world.playerKnockTimer > 0) {
       // On-foot player / piloted agent knocked down by moving street traffic!
       world.playerKnockTimer = Math.max(0, world.playerKnockTimer - dt);
-      cam.x = Math.max(-roamBound, Math.min(roamBound, cam.x + world.playerKnockVx * dt));
-      cam.z = Math.max(-roamBound, Math.min(roamBound, cam.z + world.playerKnockVz * dt));
+      const thrown = slideStep(cam, world.playerKnockVx * dt, world.playerKnockVz * dt, (x, z, fx, fz) => mayStep(x, z, fx, fz, 0.45, 0, null));
+      cam.x = Math.max(-roamBound, Math.min(roamBound, thrown.x));
+      cam.z = Math.max(-roamBound, Math.min(roamBound, thrown.z));
       const drag = Math.pow(0.06, dt);
       world.playerKnockVx *= drag; world.playerKnockVz *= drag;
       const kdGy = getStandHeight(cam.x, cam.z);
@@ -7767,8 +9282,14 @@
       }, dt);
       const nx = Math.max(-roamBound, Math.min(roamBound, cam.x + w.vx * dt));
       const nz = Math.max(-roamBound, Math.min((world.earthFlyActive || world.earthMode) ? roamBound : 360, cam.z + w.vz * dt));
-      if (!isBlocked(nx, cam.z, 0.45)) cam.x = nx; else w.vx = 0;
-      if (!isBlocked(cam.x, nz, 0.45)) cam.z = nz; else w.vz = 0;
+      if (isBlocked(cam.x, cam.z, 0.3)) stepClearOfWalls();        // (a wall came up where they stood)
+      else {
+        const about = carsBy(cam.x, cam.z, 6), high = w.y || 0;
+        const got = slideStep(cam, nx - cam.x, nz - cam.z, (x, z, fx, fz) => mayStep(x, z, fx, fz, 0.45, high, about));
+        cam.x = got.x; cam.z = got.z;
+        if (got.hitX) w.vx = 0;
+        if (got.hitZ) w.vz = 0;
+      }
       w.speed = Math.hypot(w.vx, w.vz);
       world.speedMph = Math.round(w.speed * 2.237);
       const fig = figureOf(world.controlWho);
@@ -7822,10 +9343,10 @@
         vc.knockVx *= damp; vc.knockVz *= damp;
       }
       if (vc.mesh) {
-        const vYaw = vc.yaw || 0;
+        const vYaw = vc.yaw || 0, seat = seatCar(vc, vc.x, vc.z, vYaw, null);
         vc.mesh.rotation.order = 'YXZ';
-        vc.mesh.position.set(vc.x, getStandHeight(vc.x, vc.z) + 0.10, vc.z);
-        vc.mesh.rotation.set(getTerrainSlopePitch(vc.x, vc.z, vYaw, 2.1), vYaw, 0);
+        vc.mesh.position.set(vc.x, seat.y + 0.10, vc.z);
+        vc.mesh.rotation.set(seat.tip, vYaw, 0);
       }
     });
     if ((Math.abs(inFwd) > 0.04 || Math.abs(inRight) > 0.04) && (Math.abs(world.panOffset.x) > 0.05 || Math.abs(world.panOffset.z) > 0.05)) {
@@ -7836,7 +9357,7 @@
     const [focusGX, focusGZ] = getFocusXZ();
     if (world.groundMesh) {
       const tpSkirt = getEffectiveTerrainParams();
-      const skirtY = (Number(tpSkirt.min_y_m) ?? -1.5) - 2.4;
+      const skirtY = backdropLevel(tpSkirt.min_y_m, world.demChunks);
       world.groundMesh.position.set(Math.round(focusGX / 64) * 64, skirtY, Math.round(focusGZ / 64) * 64);
     }
     if (world.horizonGroup) {
@@ -7848,16 +9369,12 @@
     const prevId = world.insideBuilding ? world.insideBuilding.id : '';
     world.insideBuilding = detectInsideBuilding(cam.x, cam.z);
     const curId = world.insideBuilding ? world.insideBuilding.id : '';
-    // Walking up to a piece inside a building shows its tag; walking away puts the card down again (a card that
-    // was asked for by a tap stays until it is closed).
+    // Walking up to an object shows nothing but its (i) button; its tag is shown when that is pressed
+    // (`lookForInfo`, `pressInfo`).
     world.roomsLookAt = (world.roomsLookAt || 0) + dt;
     if (world.roomsLookAt > 0.25) { world.roomsLookAt = 0; showRoomsNear(); showDressingNear(); }
     world.tagLookAt = (world.tagLookAt || 0) + dt;
-    if (world.tagLookAt > 0.3 && !world.tagCardPinned) {
-      world.tagLookAt = 0;
-      const near = world.insideBuilding ? nearestPiece((world.decorSpots || []).filter((s) => s.sid === world.insideBuilding.id), cam.x, cam.z, 2.4) : null;
-      if ((near ? near.it.id : null) !== ((world.tagCardFor && world.tagCardFor.id) || null)) showPieceTag(near ? near.it : null, false);
-    }
+    if (world.tagLookAt > 0.25) { world.tagLookAt = 0; lookForInfo(); }
     if (curId !== prevId && world.decorBarEl) {
       world.decorBarEl.style.display = world.insideBuilding ? 'flex' : 'none';
       if (world.insideBuilding && world.decorLabelEl) {
@@ -7873,7 +9390,7 @@
     }
 
     const offDoorV = VENUES.find((v) => v.id === 'office') || { x: -18, z: 22, d: 15 };
-    if (world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x - offDoorV.x) < 2.2 && Math.abs(cam.z - (offDoorV.z + offDoorV.d * 0.5)) < 1.1) {
+    if (!world.townHidden && world.doorCooldown <= 0 && !world.inCarId && Math.abs(cam.x - offDoorV.x) < 2.2 && Math.abs(cam.z - (offDoorV.z + offDoorV.d * 0.5)) < 1.1) {
       returnToOfficeDoor(); return;
     }
 
@@ -7881,7 +9398,7 @@
       const ag = world.agents.find((a) => a.name === world.controlWho);
       if (ag && !ag.busy) {
         ag.x = cam.x; ag.z = cam.z; ag.tx = cam.x; ag.tz = cam.z; ag.yaw = world.inCarId ? cam.yaw : world.walker.heading; ag.walking = world.speedMph > 0;
-        const near = VENUES.find((v) => v.id !== 'office' && Math.hypot(v.x - cam.x, v.z - cam.z) < 16);
+        const near = !world.townHidden && VENUES.find((v) => v.id !== 'office' && Math.hypot(v.x - cam.x, v.z - cam.z) < 16);
         if (near && near.id !== world.lastZoneId) {
           world.lastZoneId = near.id;
           CBM.api('/api/office/lounge', { action: 'world_control', agent: ag.name, visit_zone: near.id, activity: `Visited ${near.label}` }).catch(() => {});
@@ -7956,9 +9473,10 @@
         ct.knockTimer = Math.max(0, ct.knockTimer - dt);
         ct.mesh.position.y = getStandHeight(ct.mesh.position.x, ct.mesh.position.z) + 0.10;
       } else {
+        const seat = seatCar(ct, tx, tz, tyaw, eyeAt);
         ct.mesh.rotation.order = 'YXZ';
-        ct.mesh.position.set(tx, getStandHeight(tx, tz) + 0.10, tz);
-        ct.mesh.rotation.set(getTerrainSlopePitch(tx, tz, tyaw, 2.1), tyaw, 0);
+        ct.mesh.position.set(tx, seat.y + 0.10, tz);
+        ct.mesh.rotation.set(seat.tip, tyaw, 0);
       }
       (ct.mesh.userData.wheels || []).forEach((w) => { w.rotation.x += ct.speed * dt * 2.2; });
       const tMph = Math.round((ct.speed || 0) * 2.23);
@@ -8016,11 +9534,12 @@
       }).catch(() => {});
     }
 
+    world.plansLeft = PLANS_A_STEP;
     world.agents.forEach((a) => {
       if ((a.knockdownTimer || 0) > 0) {
         a.knockdownTimer = Math.max(0, a.knockdownTimer - dt);
-        const kx = a.x + (a.knockVx || 0) * dt, kz = a.z + (a.knockVz || 0) * dt;
-        if (!isBlocked(kx, kz, 0.55)) { a.x = kx; a.z = kz; }
+        const got = slideStep(a, (a.knockVx || 0) * dt, (a.knockVz || 0) * dt, (x, z, fx, fz) => mayStep(x, z, fx, fz, WALKER_R, 0, null));
+        a.x = got.x; a.z = got.z;
         const drag = Math.pow(0.05, dt);
         a.knockVx = (a.knockVx || 0) * drag;
         a.knockVz = (a.knockVz || 0) * drag;
@@ -8034,14 +9553,11 @@
       let gx = a.tx, gz = a.tz;
       if (a.route && a.route.length) {
         gx = a.route[0][0]; gz = a.route[0][1];
-        if (Math.hypot(gx - a.x, gz - a.z) < 2.4) a.route.shift();
+        const by = aimOf(a, gx, gz);
+        if (Math.hypot(by.x - a.x, by.z - a.z) < 2.4) a.route.shift();
       }
-      const dx = gx - a.x, dz = gz - a.z, dist = Math.hypot(dx, dz);
-      if (dist > 0.45) {
-        const sp = a.busy ? 32.0 : (a.in_car ? 24.0 : 6.2);
-        a.x += (dx / dist) * Math.min(dist, sp * dt);
-        a.z += (dz / dist) * Math.min(dist, sp * dt);
-        a.yaw = Math.atan2(dx, dz); a.walking = true;
+      if (goTowards(a, gx, gz, (a.busy ? 32.0 : (a.in_car ? 24.0 : 6.2)) * dt, a.in_car && !a.busy)) {
+        a.walking = true;
         // Autonomous driving agent can knock down other walking agents in its path
         if (a.in_car && !a.busy) {
           world.agents.forEach((other) => {
@@ -8055,8 +9571,8 @@
     (world.visitors || []).forEach((v) => {
       if ((v.knockdownTimer || 0) > 0) {
         v.knockdownTimer = Math.max(0, v.knockdownTimer - dt);
-        const kx = (v.x || 0) + (v.knockVx || 0) * dt, kz = (v.z || 140) + (v.knockVz || 0) * dt;
-        if (!isBlocked(kx, kz, 0.55)) { v.x = kx; v.z = kz; }
+        const got = slideStep({ x: v.x || 0, z: v.z || 140 }, (v.knockVx || 0) * dt, (v.knockVz || 0) * dt, (x, z, fx, fz) => mayStep(x, z, fx, fz, WALKER_R, 0, null));
+        v.x = got.x; v.z = got.z;
         const drag = Math.pow(0.05, dt);
         v.knockVx = (v.knockVx || 0) * drag;
         v.knockVz = (v.knockVz || 0) * drag;
@@ -8066,25 +9582,195 @@
     });
     // Smoothly step all 12 Specialist 3D World Builder Corps agents toward active build parcels!
     (world.builderSquad || []).forEach((b) => {
-      const bx = Number(b.x) || 0, bz = Number(b.z) || 0;
-      const gx = Number(b.tx ?? bx), gz = Number(b.tz ?? bz);
-      const dx = gx - bx, dz = gz - bz, dist = Math.hypot(dx, dz);
-      if (dist > 0.45) {
-        const sp = b.in_car ? 20.0 : 6.8;
-        b.x = bx + (dx / dist) * Math.min(dist, sp * dt);
-        b.z = bz + (dz / dist) * Math.min(dist, sp * dt);
-        b.yaw = Math.atan2(dx, dz);
-        b.walking = true;
-      } else {
-        b.walking = false;
-      }
+      b.x = Number(b.x) || 0; b.z = Number(b.z) || 0;
+      b.walking = goTowards(b, Number(b.tx ?? b.x), Number(b.tz ?? b.z), (b.in_car ? 20.0 : 6.8) * dt, b.in_car);
     });
 
     world.pollTimer += dt;
-    if (world.pollTimer >= 2.4) {
-      world.pollTimer = 0;
+    // (the item library comes with the town's state: until it is here, the state is asked for at once)
+    if (world.pollTimer >= 2.4 || (!world.itemLibrary && !world.libraryAsked)) {
+      world.pollTimer = 0; world.libraryAsked = true;
       CBM.api('/api/world/state').then((r) => { if (r && r.ok) syncFromOfficeData(r); }).catch(() => {});
     }
+  }
+
+  // ---- Campfires in the world: a fire (or its ashes) at the spot, a button on the near ones, and a panel that
+  // loads the summary first and the whole talk only when it is asked for
+  function campfireState() {
+    return world.campfires || (world.campfires = { rows: [], digest: '', askedAt: -1e9, asking: false, seatedAt: -1e9, meshes: {}, shown: [], openId: '', detail: null, note: '' });
+  }
+
+  function campfireKit() {
+    if (world.campfireKit) return world.campfireKit;
+    world.campfireKit = {
+      log: new THREE.BoxGeometry(0.95, 0.16, 0.16),
+      flame: new THREE.ConeGeometry(0.34, 0.95, 6),
+      core: new THREE.ConeGeometry(0.17, 0.6, 6),
+      ash: new THREE.CylinderGeometry(0.5, 0.56, 0.06, 10),
+      wood: new THREE.MeshLambertMaterial({ color: '#5b3a1e' }),
+      burnt: new THREE.MeshLambertMaterial({ color: '#2b2622' }),
+      grey: new THREE.MeshLambertMaterial({ color: '#6b7280' }),
+      fire: new THREE.MeshBasicMaterial({ color: '#fb923c' }),
+      glow: new THREE.MeshBasicMaterial({ color: '#fde68a' }),
+    };
+    return world.campfireKit;
+  }
+
+  function campfireMesh(row) {
+    const kit = campfireKit(), g = new THREE.Group();
+    for (let i = 0; i < 3; i++) {
+      const log = new THREE.Mesh(kit.log, row.open ? kit.wood : kit.burnt);
+      log.position.y = 0.1; log.rotation.y = (i * Math.PI) / 3;
+      g.add(log);
+    }
+    if (row.open) {
+      const flame = new THREE.Mesh(kit.flame, kit.fire), core = new THREE.Mesh(kit.core, kit.glow);
+      flame.position.y = 0.62; core.position.y = 0.46;
+      g.add(flame, core);
+      g.userData.flame = flame; g.userData.core = core;
+    } else {
+      const ash = new THREE.Mesh(kit.ash, kit.grey);
+      ash.position.y = 0.04;
+      g.add(ash);
+    }
+    g.position.set(row.x, getStandHeight(row.x, row.z), row.z);
+    g.userData.open = row.open;
+    return g;
+  }
+
+  function syncCampfireMeshes() {
+    const cf = campfireState();
+    if (!world.campfireGroup || world.campfireGroup.parent !== world.scene) {
+      world.campfireGroup = new THREE.Group();
+      world.scene.add(world.campfireGroup);
+      cf.meshes = {};
+    }
+    const want = {};
+    cf.rows.forEach((r) => { want[r.id] = r; });
+    Object.keys(cf.meshes).forEach((id) => {
+      const m = cf.meshes[id], r = want[id];
+      if (!r || r.open !== m.userData.open || Math.hypot(r.x - m.position.x, r.z - m.position.z) > 0.5) {
+        world.campfireGroup.remove(m);
+        delete cf.meshes[id];
+      }
+    });
+    cf.rows.forEach((r) => {
+      if (!cf.meshes[r.id]) { cf.meshes[r.id] = campfireMesh(r); world.campfireGroup.add(cf.meshes[r.id]); }
+    });
+  }
+
+  function askCampfires(nowSec) {
+    const cf = campfireState();
+    if (cf.asking || nowSec - cf.askedAt < CAMPFIRE_ASK_S) return;
+    cf.asking = true; cf.askedAt = nowSec;
+    const q = `x=${world.cam.x.toFixed(0)}&z=${world.cam.z.toFixed(0)}&reach=${CAMPFIRE_REACH_M}` + (cf.digest ? `&known=${cf.digest}` : '');
+    CBM.api('/api/world-hub/campfires?' + q).then((r) => {
+      if (r && r.ok && !r.unchanged) {
+        cf.rows = campfireRows(r); cf.digest = String(r.digest || '');
+        if (world.scene) syncCampfireMeshes();
+      }
+    }).catch(() => {}).then(() => { cf.asking = false; });
+  }
+
+  // Called every frame: asks now and then, keeps the flames moving, and puts each near campfire's button on it.
+  function tendCampfires(nowSec) {
+    if (!world.scene || !world.camera || !world.campfireLayerEl) return;
+    const cf = campfireState();
+    askCampfires(nowSec);
+    if (cf.rows.length && (!world.campfireGroup || world.campfireGroup.parent !== world.scene)) syncCampfireMeshes();
+    if (nowSec - cf.seatedAt >= 1) {
+      // the ground, roads and floors of a block can be drawn after its fire: set on what is there now
+      cf.seatedAt = nowSec;
+      Object.values(cf.meshes).forEach((m) => { m.position.y = getStandHeight(m.position.x, m.position.z); });
+    }
+    Object.keys(cf.meshes).forEach((id, i) => {
+      const u = cf.meshes[id].userData;
+      if (!u.flame) return;
+      const f = 1 + 0.16 * Math.sin(nowSec * 9 + i * 1.7) + 0.08 * Math.sin(nowSec * 23 + i);
+      u.flame.scale.set(1, f, 1); u.core.scale.set(1, 2 - f, 1);
+      u.flame.rotation.y = nowSec * 1.3 + i;
+    });
+    const near = world.wardrobe ? [] : campfiresInReach(cf.rows, world.cam.x, world.cam.z, CAMPFIRE_BUTTON_M, CAMPFIRE_BUTTONS);
+    const btns = world.campfireBtnEls || [];
+    const wide = world.viewportEl ? world.viewportEl.clientWidth : 0, high = world.viewportEl ? world.viewportEl.clientHeight : 0;
+    const size = world.touchUi ? 38 : 30;
+    if (!world.campfireVec) world.campfireVec = new THREE.Vector3();
+    const v = world.campfireVec;
+    cf.shown = [];
+    btns.forEach((b, i) => {
+      const c = near[i];
+      let spot = null;
+      if (c && wide && high) {
+        const fire = cf.meshes[c.row.id];
+        v.set(c.row.x, (fire ? fire.position.y : getStandHeight(c.row.x, c.row.z)) + CAMPFIRE_BUTTON_UP_M, c.row.z).project(world.camera);
+        spot = campfireScreenSpot(v.x, v.y, v.z, wide, high, size / 2);
+      }
+      if (!spot) { if (b.style.display !== 'none') b.style.display = 'none'; return; }
+      b.dataset.campfire = c.row.id;
+      b.title = (c.row.open ? 'Campfire: ' : 'A campfire was here: ') + c.row.headline;
+      b.textContent = c.row.open ? '🔥' : '🪵';
+      b.style.width = b.style.height = size + 'px';
+      b.style.transform = `translate(${Math.round(spot[0] - size / 2)}px, ${Math.round(spot[1] - size / 2)}px)`;
+      b.style.borderColor = cf.openId === c.row.id ? '#fde68a' : 'rgba(251,146,60,.8)';
+      if (b.style.display !== 'flex') b.style.display = 'flex';
+      cf.shown.push(c.row.id);
+    });
+  }
+
+  function paintCampfirePanel() {
+    const cf = campfireState(), el = world.campfirePanelEl;
+    if (!el) return;
+    el.replaceChildren();
+    if (!cf.openId) { el.style.display = 'none'; return; }
+    el.style.display = 'block';
+    const lines = campfirePanelLines(cf.detail);
+    const row = (label, text) => h('div', { style: 'margin-top:5px' },
+      h('span', { style: 'color:#fdba74;font-weight:700', text: label + ' ' }), h('span', { text }));
+    el.append(h('div', { style: 'display:flex;gap:8px;align-items:flex-start;justify-content:space-between' },
+      h('div', { style: 'font-weight:800;font-size:13px', text: '🔥 ' + (lines ? lines.title : 'Campfire') }),
+      h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => openCampfire('') }, '✕')));
+    if (cf.note) el.append(h('div', { class: 'muted', style: 'margin-top:5px', text: cf.note }));
+    if (!lines) return;
+    el.append(h('div', { class: 'muted', style: 'margin-top:3px;font-size:11px', text: lines.state }));
+    if (lines.headline) el.append(h('div', { style: 'margin-top:6px;font-weight:700', text: lines.headline }));
+    if (lines.summary) el.append(h('div', { style: 'margin-top:5px' + (lines.written ? '' : ';color:#9aa4b2;font-style:italic'), text: lines.summary }));
+    if (lines.who) el.append(row('Who:', lines.who));
+    if (lines.tags) el.append(row('Tags:', lines.tags));
+    if (lines.talk) {
+      el.append(h('div', { style: 'margin-top:8px;border-top:1px solid rgba(255,255,255,.12);padding-top:6px;font-weight:700', text: 'The whole talk' }));
+      lines.talk.forEach((t) => el.append(row(`${t.n}. ${t.by}:`, t.text)));
+    } else if (lines.turns) {
+      el.append(h('button', {
+        class: 'small', style: 'margin-top:8px;border-radius:999px',
+        title: 'Load every turn of this talk', onclick: () => loadCampfire(cf.openId, true),
+      }, `Read the whole talk (${lines.turns} ${lines.turns === 1 ? 'turn' : 'turns'})`));
+    }
+  }
+
+  function loadCampfire(id, full) {
+    const cf = campfireState();
+    cf.note = full ? 'Loading the talk…' : 'Loading…';
+    paintCampfirePanel();
+    CBM.api(`/api/world-hub/campfires?id=${encodeURIComponent(id)}` + (full ? '&full=1' : '')).then((r) => {
+      if (cf.openId !== id) return;
+      cf.note = r && r.ok ? '' : 'That campfire could not be read.';
+      if (r && r.ok) cf.detail = r.campfire;
+      paintCampfirePanel();
+    }).catch(() => {
+      if (cf.openId !== id) return;
+      cf.note = 'That campfire could not be read just now.';
+      paintCampfirePanel();
+    });
+  }
+
+  // Open the panel on one campfire (its summary is asked for, not its talk); '' or the open one again closes it.
+  function openCampfire(id) {
+    const cf = campfireState();
+    if (!id || id === cf.openId) { cf.openId = ''; cf.detail = null; cf.note = ''; paintCampfirePanel(); return; }
+    cf.openId = id;
+    const known = cf.rows.find((r) => r.id === id);
+    cf.detail = known ? { topic: known.topic, headline: known.headline, open: known.open, turns: 0, people: [] } : null;
+    loadCampfire(id, false);
   }
 
   function renderFrame(ts) {
@@ -8132,12 +9818,19 @@
     if (scv) {
       const sctx = scv.getContext('2d'), SW = scv.width, SH = scv.height;
       const look = applyCityLook(false);
-      const g = sctx.createLinearGradient(0, 0, 0, SH);
-      [0, 0.38, 0.72, 1].forEach((at, i) => g.addColorStop(at, look.sky[i]));
-      sctx.fillStyle = g; sctx.fillRect(0, 0, SW, SH);
+      const eyeWay = skyWay();
+      const skySig = `${SW}|${SH}|${world.lookStamp}|${eyeWay.tilt.toFixed(4)}|${look.dull < 0.6 ? eyeWay.turn.toFixed(4) : ''}`;
+      if (skySig !== world.skySig || world.skyLook !== look) {       // (it is the whole screen, painted by hand)
+      world.skySig = skySig; world.skyLook = look;
+      // the sky goes from the horizon up, wherever on the screen the horizon is; below it lies the haze
+      const rows = skyRows(eyeWay.tilt, SH);
+      const g = sctx.createLinearGradient(0, rows[0], 0, rows[3]);
+      rows.forEach((row, i) => g.addColorStop(Math.max(0, Math.min(1, (row - rows[0]) / (rows[3] - rows[0]))), i === 3 ? mixHex(look.sky[3], look.fog.color, 0.55) : look.sky[i]));
+      sctx.fillStyle = look.fog.color; sctx.fillRect(0, 0, SW, SH);
+      sctx.fillStyle = g; sctx.fillRect(0, 0, SW, Math.max(0, Math.min(SH, rows[3])));
       if (world.camera && look.dull < 0.6) {
         // what stands in the sky is seen where the camera looks: a turn of the camera slides the stars along
-        const turn = world.cam.yaw || 0, tilt = world.cam.pitch || 0;
+        const turn = eyeWay.turn, tilt = eyeWay.tilt;
         const tanV = Math.tan((CAMERA_FOV_DEG * Math.PI) / 360), tanH = tanV * (SW / SH);
         const spot = (around, high) => {
           let dx = around - turn; dx = Math.atan2(Math.sin(dx), Math.cos(dx));
@@ -8167,6 +9860,7 @@
           sctx.fillStyle = look.sun.moon ? '#e2e8f0' : mixHex('#fffbe6', '#ff9e64', look.glow);
           sctx.beginPath(); sctx.arc(at[0], at[1], r, 0, Math.PI * 2); sctx.fill();
         }
+      }
       }
     }
 
@@ -8322,14 +10016,33 @@
     if (isOrbitCamera) {
       const ward = world.wardrobe;
       const dist = ward ? ward.dist : Math.max(1.6, world.zoomDist || (world.camMode === 'explorer' ? (world.earthAlt || 88) : (world.inCarId ? 8.2 : 6.8)));
-      const targetY = ward ? focusGy + ward.y : focusGy + (world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45));
+      let targetY = ward ? focusGy + ward.y : focusGy + (world.inCarId ? 1.15 : (world.playerKnockTimer > 0 ? 0.55 : 1.45));
       const elevAngle = Math.max(-ORBIT_PITCH_MAX, Math.min(-ORBIT_PITCH_MIN, -world.cam.pitch));
-      const horiz = dist * Math.cos(elevAngle);
-      eyeX = focusX - Math.sin(world.cam.yaw) * horiz + shkX;
+      let horiz = dist * Math.cos(elevAngle), upBy = dist * Math.sin(elevAngle);
+      eyeX = focusX - Math.sin(world.cam.yaw) * horiz;
       eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
+      // kept clear of the buildings (see "The eye and the walls")
+      const walkerAt = [world.cam.x, world.cam.z], stood = buildingsBetween(focusX, focusZ, eyeX, eyeZ);
+      if (dist <= EYE_CLOSE_VIEW_M) {
+        const roof = roofUnder(focusX, focusZ, stood, walkerAt);              // (the map was dragged onto a building)
+        if (roof !== null) targetY = Math.max(targetY, roof + 1.0);
+        const share = eyeReach([focusX, targetY, focusZ], [eyeX, targetY + upBy, eyeZ], stood, walkerAt) / dist;
+        // it comes in at once and goes out again gently
+        world.eyeShare = share < (world.eyeShare ?? 1) ? share : Math.min(share, (world.eyeShare ?? 1) + (share - (world.eyeShare ?? 1)) * Math.min(1, dt * 6) + 0.002);
+        horiz *= world.eyeShare; upBy *= world.eyeShare;
+        eyeX = focusX - Math.sin(world.cam.yaw) * horiz;
+        eyeZ = focusZ - Math.cos(world.cam.yaw) * horiz;
+      } else {
+        world.eyeShare = 1;
+        const roof = roofUnder(eyeX, eyeZ, stood, null);
+        if (roof !== null) upBy = Math.max(upBy, roof + 1.2 - targetY);
+      }
+      eyeX += shkX;
+      // (who is being followed is not drawn while the eye is as good as in their head)
+      if (world.ownerMesh && !ward && Math.hypot(horiz, upBy) < 1.0) world.ownerMesh.visible = false;
       const eyeGroundFloor = getStandHeight(eyeX, eyeZ) + 0.65;
-      eyeY = Math.max(eyeGroundFloor, targetY + dist * Math.sin(elevAngle) + shkY);
-      const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 : 0;
+      eyeY = Math.max(eyeGroundFloor, targetY + upBy + shkY);
+      const lookUpOffset = elevAngle < 0 ? Math.sin(-elevAngle) * dist * 0.55 * (world.eyeShare ?? 1) : 0;
       world.camera.position.set(eyeX, eyeY, eyeZ);
       world.camera.lookAt(focusX, targetY + lookUpOffset, focusZ);
       // where the camera is, for working out what ground lies under the pointer (zoom and pan)
@@ -8345,12 +10058,7 @@
         eyeZ + Math.cos(world.cam.yaw) * Math.cos(lookPitch) * 20
       );
     }
-    // Texel-snapped (4m grid) sun shadow tracking + 3-tier chunk LOD culling (Three.js Open-World GameDev Skill)
-    const snapSX = Math.round(focusX / 4) * 4, snapSZ = Math.round(focusZ / 4) * 4;
-    const sunFrom = (world.look || applyCityLook(false)).sun.dir;
-    world.sunLight.position.set(snapSX + sunFrom[0] * 182, focusGy + sunFrom[1] * 182, snapSZ + sunFrom[2] * 182);
-    world.sunLight.target.position.set(snapSX, focusGy, snapSZ);
-    world.sunLight.target.updateMatrixWorld();
+    aimShadows(focusX, focusGy, focusZ);
 
     let lod0N = 0, lod1N = 0, culledN = 0;
     const lodCut0 = world.camMode === 'explorer' ? 380 : 250;
@@ -8370,8 +10078,10 @@
       }
     });
 
+    if (world.gridShown) tendGrid();
     drawCarsTogether();
     renderer.render(world.scene, world.camera);
+    placeInfoButtons();
     if (renderer.info && renderer.info.render) {
       world.renderStats.drawCalls = renderer.info.render.calls || 0;
       world.renderStats.triangles = renderer.info.render.triangles || 0;
@@ -8379,6 +10089,8 @@
       world.renderStats.lod1Chunks = lod1N;
       world.renderStats.culledChunks = culledN;
     }
+
+    tendCampfires(nowSec);
 
     // Clean Mobile-Friendly 2D HUD (Zero-GC pre-allocated scratch Vector3!)
     if (hcv) {
@@ -8408,8 +10120,21 @@
         ctx.fillStyle = col || '#38bdf8'; ctx.fillText(txt, pt.x, pt.y + Math.round(fpx * 0.34));
         ctx.restore();
       };
+      if (world.gridShown && !world.insideBuilding) {
+        // (read from high up too, so these tags carry further than the others)
+        squaresNear(world.cam.x, world.cam.z, 320).slice(0, 24).forEach((q) => {
+          const pt = proj2d(q.at[0], getGroundHeight(q.at[0], q.at[1]) + 5, q.at[1]);
+          if (!pt || pt.d > 480 || world.wardrobe) return;
+          const txt = pt.d < 45 ? squareText(q) : q.square.split(' ').slice(-2).join(' ');
+          ctx.font = `700 ${Math.round((pt.d < 160 ? 9 : 7.5) * dpr)}px ui-monospace, monospace`; ctx.textAlign = 'center';
+          const tw = ctx.measureText(txt).width + 8 * dpr, bh = Math.round(13 * dpr);
+          ctx.fillStyle = 'rgba(13,17,23,0.72)'; ctx.fillRect(pt.x - tw / 2, pt.y - bh / 2, tw, bh);
+          ctx.fillStyle = GRID_COLOURS[squareState(q)]; ctx.fillText(txt, pt.x, pt.y + 3 * dpr);
+        });
+        ctx.textAlign = 'left';
+      }
       if (!world.insideBuilding) {
-        if (!world.earthFlyActive) {
+        if (!world.earthFlyActive && !world.townHidden) {
           VENUES.forEach((v) => {
             const vLv = getBuildingDetailLevel(v.id, v);
             const lvTag = vLv >= 2 ? ` · Lv.${vLv}` : '';
@@ -8417,13 +10142,13 @@
           });
         }
         (world.streamedRealHomes || []).forEach((hm) => drawTag(hm.x, getStandHeight(hm.x, hm.z) + (hm.h || 6.8) + 3.4, hm.z, hm.label, `🏡 ${hm.short}`, '#4ade80'));
-        (world.buildings || []).forEach((b) => {
+        (world.townHidden ? [] : (world.buildings || [])).forEach((b) => {
           const bLv = getBuildingDetailLevel(b.id, b);
           const lvTag = bLv >= 2 ? ` · Lv.${bLv}` : '';
           drawTag(b.x, getStandHeight(b.x, b.z) + (b.h || 6.6) + 2.2 + (bLv >= 5 ? 2.4 : 0), b.z, `${b.emoji || '🏗️'} ${b.label}${lvTag}`, `${b.label}${lvTag}`, b.accent || '#38bdf8');
         });
         (world.missions || []).filter((m) => m.status !== 'completed').forEach((m) => drawTag(m.x, getStandHeight(m.x, m.z + 10) + 12, m.z + 10, `🎯 ${m.title} (+$${m.reward_credits})`, `🎯 ${m.title}`, '#fbbf24'));
-        if (world.camMode === 'explorer') {
+        if (world.camMode === 'explorer' && !world.townHidden) {
           (world.explorerBlueprints || []).slice(0, 14).forEach((bp) => drawTag(bp.x, getStandHeight(bp.x, bp.z) + (bp.height_m || 3) + 2.0, bp.z, `📐 MISSING: ${bp.label}`, `📐 ${bp.kind}`, '#fbbf24'));
           (world.cityProps || []).slice(-18).forEach((p) => {
             const pLv = getBuildingDetailLevel(p.id, p);
@@ -8592,6 +10317,15 @@
         nextHudY += 17 * dpr;
       }
 
+      const here = world.gridShown && !world.insideBuilding ? squaresNear(world.cam.x, world.cam.z, 75)[0] : null;
+      if (here) {                                               // the square one stands in, with what is known of it
+        const gTxt = `▦ ${squareText(here)}`;
+        ctx.font = `700 ${Math.round(8 * dpr)}px ui-monospace, monospace`;
+        const gw = ctx.measureText(gTxt).width + 12 * dpr;
+        ctx.fillStyle = 'rgba(13,17,23,0.82)'; ctx.fillRect(8 * dpr, nextHudY, gw, 15 * dpr);
+        ctx.fillStyle = GRID_COLOURS[squareState(here)]; ctx.fillText(gTxt, 14 * dpr, nextHudY + 11 * dpr);
+        nextHudY += 17 * dpr;
+      }
       if (!world.insideBuilding && (world.decisions || []).length) {
         const latest = world.decisions[world.decisions.length - 1];
         const dl = `🧠 ${latest.agent}: ${latest.reason || latest.activity}`.slice(0, 46);
@@ -8609,7 +10343,7 @@
       ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1 * dpr; ctx.stroke();
       ctx.clip();
       const mapPt = (wx, wz) => [mx + (wx / 620 + 0.5) * mm, my + (wz / 620 + 0.5) * mm];
-      VENUES.forEach((v) => { const [rx, ry] = mapPt(v.x, v.z); ctx.fillStyle = v.col; ctx.fillRect(rx - 2 * dpr, ry - 2 * dpr, 4 * dpr, 4 * dpr); });
+      if (!world.townHidden) VENUES.forEach((v) => { const [rx, ry] = mapPt(v.x, v.z); ctx.fillStyle = v.col; ctx.fillRect(rx - 2 * dpr, ry - 2 * dpr, 4 * dpr, 4 * dpr); });
       (world.builderSquad || []).forEach((b) => { const [bx, by] = mapPt(b.x || 0, b.z || 0); ctx.fillStyle = b.color || '#38bdf8'; ctx.beginPath(); ctx.arc(bx, by, 2.0 * dpr, 0, Math.PI * 2); ctx.fill(); });
       (world.visitors || []).forEach((v) => { const [vx, vy] = mapPt(v.x || 0, v.z || 140); ctx.fillStyle = '#f472b6'; ctx.beginPath(); ctx.arc(vx, vy, 2.4 * dpr, 0, Math.PI * 2); ctx.fill(); });
       world.agents.forEach((a, i) => { const [ax, ay] = mapPt(a.x, a.z); ctx.fillStyle = AGENT_HEX[i]; ctx.beginPath(); ctx.arc(ax, ay, 2.5 * dpr, 0, Math.PI * 2); ctx.fill(); });
@@ -8633,6 +10367,14 @@
       world.skyCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:0' });
       world.canvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;background:transparent;z-index:1' });
       world.hudCanvas = h('canvas', { style: 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:2' });
+      // said while made-up blocks stand in for a place whose real streets have not come (`noteStandIns`)
+      world.standInEl = h('div', {
+        role: 'status',
+        style: 'position:absolute;left:50%;top:58px;transform:translateX(-50%);z-index:4;display:none;max-width:min(86%,560px);'
+          + 'padding:7px 12px;border-radius:10px;background:rgba(120,53,15,.92);color:#fef3c7;border:1px solid rgba(251,191,36,.55);'
+          + 'font:600 12px/1.35 system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.35)',
+      });
+      showStandInNotice(world.standInText || '');
 
       // Desktop Mouse Orbit, Tilt, Ground Pan (Right-drag / Middle-drag / Shift+drag / Pan Mode) & Smooth Wheel Zoom
       world.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -8643,12 +10385,7 @@
         world.tapFrom = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
         world.canvas.style.cursor = isPan ? 'move' : 'grabbing';
       });
-      world.canvas.addEventListener('mouseup', (e) => {
-        // a click that did not drag the view: the tag of the piece of furniture under it
-        const from = world.tapFrom;
-        world.tapFrom = null;
-        if (from && e.button === 0 && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 5) tapForPieceTag(e.clientX, e.clientY);
-      });
+      world.canvas.addEventListener('mouseup', () => { world.tapFrom = null; });
       window.addEventListener('mousemove', (e) => {
         if (!world.lookDrag) return;
         if (e.buttons === 0) {                                  // the button was let go somewhere this page did not see
@@ -8789,9 +10526,8 @@
               world.lastTap = null;
               zoomAtPointer(0.6, up.clientX, up.clientY);
             } else {
-              // one finger put down and lifted where it was: the tag of the piece of furniture under it
+              // one finger put down and lifted where it was: remembered, in case a second tap follows
               world.lastTap = { t: now, x: up.clientX, y: up.clientY };
-              tapForPieceTag(up.clientX, up.clientY);
             }
           } else if (up && e.type === 'touchend' && !wasPinch) {
             // a finger lifted while it was still moving: the view glides on (`stepGlide`)
@@ -8854,6 +10590,8 @@
       onkeydown: (e) => { if (e.key === 'Enter' && topJumpInp.value.trim()) flyToUsLocation(topJumpInp.value.trim(), false); },
     });
 
+    world.townHidden = readStored(TOWN_HIDDEN_KEY, false) === true;
+    world.gridShown = readStored(GRID_SHOWN_KEY, false) === true;
     const topControls = h('div', {
       style: 'display:flex;align-items:center;gap:5px;padding:5px 8px;background:rgba(11,15,24,.95);border-bottom:1px solid rgba(255,255,255,.08);overflow-x:auto;white-space:nowrap;flex:none',
     },
@@ -8862,6 +10600,8 @@
       topJumpInp,
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => { if (topJumpInp.value.trim()) flyToUsLocation(topJumpInp.value.trim(), false); else toggleDrawer('earth'); } }, '✈️ Go'),
       h('button', { class: 'small', style: 'border-radius:999px;color:#86efac;border-color:rgba(74,222,128,.5)', onclick: () => toggleDrawer('earth') }, '🏡 Real Home'),
+      (world.townBtnEl = h('button', { class: 'small', style: 'border-radius:999px;color:#fde68a;border-color:rgba(253,230,138,.5)', title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(world.detailEl); } }, townButtonText())),
+      (world.gridBtnEl = h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(56,189,248,.5)', title: GRID_BUTTON_TITLE, onclick: () => { setGridShown(!world.gridShown); paintWorldSidebar(world.detailEl); } }, gridButtonText())),
       h('button', { class: 'small', style: 'border-radius:999px;color:#7dd3fc;border-color:rgba(56,189,248,.5)', onclick: () => toggleDrawer('devs') }, `🧠 AI Devs (${(world.devLessons && (world.devLessons.lessons || []).length) || 6})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#fbbf24;border-color:rgba(245,158,11,.55)', onclick: () => toggleDrawer('jail') }, `🔒 Jail (${((world.sentinelJail && world.sentinelJail.active_detainees) || []).length})`),
       h('button', { class: 'small', style: 'border-radius:999px;color:#4ade80;border-color:rgba(74,222,128,.45)', onclick: () => toggleDrawer('vault') }, '💾 D:\\ Vault'),
@@ -8892,28 +10632,53 @@
       h('option', { value: 'indoor_palm_planter', text: '🪴 Palm Planter' }),
       h('option', { value: 'floor_arc_lamp', text: '💡 Brass Arc Lamp' }),
       h('option', { value: 'persian_rug', text: '🧶 Geometric Rug' }));
-    decorKind.addEventListener('change', () => showPieceTag({ kind: decorKind.value }, true));
+    // (choosing another kind changes a tag that is open; it does not open one)
+    decorKind.addEventListener('change', () => { if (world.tagCardFor) showPieceTag({ kind: decorKind.value }); });
     world.decorLabelEl = h('span', { style: 'font-size:11px;font-weight:700;color:#38bdf8' }, '🛋️ Decor:');
     world.decorBarEl = h('div', {
       style: `position:absolute;top:8px;left:50%;transform:translateX(-50%);display:${world.insideBuilding ? 'flex' : 'none'};align-items:center;gap:5px;padding:5px 9px;border-radius:999px;background:rgba(13,17,23,.90);border:1px solid rgba(56,189,248,.45);z-index:6`,
     },
       world.decorLabelEl, decorKind,
-      h('button', { class: 'small', style: 'border-radius:999px', title: 'What this piece is for, where it goes and its rules', onclick: () => showPieceTag({ kind: decorKind.value }, true) }, '🏷️'),
+      h('button', { class: 'small', style: 'border-radius:999px', title: 'What this piece is for, where it goes and its rules', onclick: () => showPieceTag({ kind: decorKind.value }) }, '🏷️'),
       h('button', { class: 'small primary', style: 'border-radius:999px', onclick: () => placeInteriorDecor(decorKind.value) }, '+'),
       h('button', { class: 'small', style: 'border-radius:999px', onclick: undoInteriorDecor }, '↩'));
 
-    // The tag of a piece of furniture: shown for a piece that is tapped or walked up to, and for a kind chosen
-    // in the strip above (`showPieceTag`)
+    // The tag of an object: shown when its (i) button is pressed, and for a kind of furniture when the tag button
+    // of the strip above is (`showObjectTag`)
     world.tagCardEl = h('div', {
       style: 'position:absolute;left:10px;bottom:158px;width:min(300px, calc(100% - 20px));max-height:42%;overflow-y:auto;display:none;padding:9px 11px;border-radius:12px;background:rgba(13,17,23,.93);border:1px solid rgba(125,211,252,.5);z-index:7;color:#e6edf3;font-size:11.5px;line-height:1.35',
     });
-    world.tagCardFor = null; world.tagCardPinned = false;
+    world.tagCardFor = null; world.tagCardKey = '';
+    // The (i) buttons: one on each of the nearest objects whoever is played has walked right up to (`lookForInfo`
+    // chooses them, `placeInfoButtons` keeps each on its object). The layer itself takes no touches.
+    world.infoBtnEls = [0, 1, 2].slice(0, INFO_MOST).map((i) => h('button', {
+      type: 'button', title: 'What is this?', 'aria-label': 'What is this?',
+      style: 'position:absolute;left:0;top:0;display:none;align-items:center;justify-content:center;padding:0;border-radius:50%;border:1.5px solid #7dd3fc;background:rgba(13,17,23,.86);color:#e0f2fe;font:italic 700 17px Georgia,serif;line-height:1;cursor:pointer;pointer-events:auto;touch-action:manipulation;box-shadow:0 1px 6px rgba(0,0,0,.5)',
+      onclick: (e) => { e.stopPropagation(); pressInfo(i); },
+    }, 'i'));
+    world.infoLayerEl = h('div', { style: 'position:absolute;inset:0;z-index:5;overflow:hidden;pointer-events:none' }, ...world.infoBtnEls);
+    world.infoSpots = [];
 
     // Slide-Over Glass Drawer Container
     world.drawerEl = h('div', {
       style: 'position:absolute;top:8px;right:8px;bottom:78px;width:min(340px, calc(100% - 16px));display:none;flex-direction:column;overflow-y:auto;padding:11px;border-radius:14px;background:rgba(11,15,25,.93);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(10px);z-index:8;color:#e6edf3',
     });
     paintDrawer();
+
+    // Campfires: a button on each near one (placed every frame by `tendCampfires`), and the panel it opens
+    world.campfireBtnEls = [];
+    world.campfireLayerEl = h('div', { style: 'position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden' });
+    for (let i = 0; i < CAMPFIRE_BUTTONS; i++) {
+      const b = h('button', {
+        style: 'position:absolute;left:0;top:0;display:none;align-items:center;justify-content:center;padding:0;border-radius:999px;border:2px solid rgba(251,146,60,.8);background:rgba(17,12,8,.82);font-size:15px;line-height:1;cursor:pointer;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.5)',
+        onclick: () => openCampfire(b.dataset.campfire || ''),
+      }, '🔥');
+      world.campfireBtnEls.push(b);
+      world.campfireLayerEl.append(b);
+    }
+    world.campfirePanelEl = h('div', {
+      style: 'position:absolute;top:8px;left:10px;width:min(320px, calc(100% - 20px));max-height:58%;overflow-y:auto;display:none;padding:10px 12px;border-radius:12px;background:rgba(17,12,8,.94);border:1px solid rgba(251,146,60,.55);z-index:8;color:#e6edf3;font-size:11.5px;line-height:1.4',
+    });
 
     // "Talk to Nova": shown while an agent is within talking distance of the Owner's character
     world.talkPillEl = h('button', {
@@ -8987,9 +10752,7 @@
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier !== world.joyTouchId) continue;
-        const down = world.joyDown;
         resetJoy();
-        if (down && down.moved < 10 && performance.now() - down.t < 300) tapForPieceTag(t.clientX, t.clientY);
       }
     });
     joyZone.addEventListener('touchcancel', resetJoy);
@@ -9048,6 +10811,8 @@
       world.skyCanvas,
       world.canvas,
       world.hudCanvas,
+      world.infoLayerEl,
+      world.standInEl,
       world.decorBarEl,
       world.tagCardEl,
       world.drawerEl,
@@ -9056,6 +10821,8 @@
       joyZone,
       navCluster,
       bottomHud);
+    world.viewportEl.append(world.campfireLayerEl, world.campfirePanelEl);
+    paintCampfirePanel();
     world.touchUi = world.touchUi || touchScreen();
     world.joyTouchId = null; world.joyVec.x = 0; world.joyVec.y = 0;
     sizeTouchUi();
@@ -9295,6 +11062,20 @@
     const cars = (world.chunkTraffic || []).filter((c) => c.lane && c.mesh);
     return {
       chunks: Object.keys(world.loadedChunks || {}).length,
+      // campfires: how many the view knows of, how many are drawn, which carry a button, which one is open
+      campfires: world.campfires ? {
+        known: world.campfires.rows.length, drawn: Object.keys(world.campfires.meshes).length,
+        buttons: world.campfires.shown.slice(), open: world.campfires.openId || null,
+        read: world.campfires.detail ? (world.campfires.detail.talk ? 'talk' : 'summary') : null,
+      } : null,
+      standIns: Object.values(world.loadedChunks || {}).filter((g) => chunkIsStandIn(g && g.userData && g.userData.chunkData)).length,
+      standInNotice: world.standInText || '',
+      town: { hidden: !!world.townHidden, standsOn: Object.values(world.loadedChunks || {}).reduce((n, g) => n + (((g && g.userData && g.userData.chunkData) || {}).under_town || []).length, 0) },
+      grid: { shown: !!world.gridShown, blocks: Object.values(world.loadedChunks || {}).filter((g) => g && g.userData && g.userData.gridMesh).length,
+        here: ((world.gridShown && squaresNear(world.cam.x, world.cam.z, 75)[0]) || {}).square || '' },
+      chunkSources: Object.values(world.loadedChunks || {}).reduce((n, g) => {
+        const s = String((g && g.userData && g.userData.chunkData && g.userData.chunkData.source) || '?'); n[s] = (n[s] || 0) + 1; return n;
+      }, {}),
       roadsInNetwork: world.trafficNet.lanes.length,
       roadKinds: world.trafficNet.lanes.reduce((n, l) => { n[l.hw] = (n[l.hw] || 0) + 1; return n; }, {}),
       // what one frame costs to draw (as the last one was drawn)
@@ -9339,7 +11120,9 @@
         const near = (world.decorSpots || []).reduce((best, s) => { const far = Math.hypot(s.x - ex, s.z - ez); return !best || far < best.far ? { far, s } : best; }, null);
         return near ? { kind: near.s.it.kind, far: Math.round(near.far * 10) / 10, east: Math.round((near.s.x - ex) * 10) / 10, south: Math.round((near.s.z - ez) * 10) / 10 } : null;
       })(),
-      tagShown: world.tagCardFor ? { kind: world.tagCardFor.kind || null, pinned: !!world.tagCardPinned } : null,
+      tagShown: world.tagCardFor ? { kind: world.tagCardFor.kind || null, placed: world.tagCardFor.x !== null } : null,
+      // (the objects near enough to be asked about, and how many of their (i) buttons are in view)
+      info: { library: world.itemLibrary ? Object.keys(world.itemLibrary.items || {}).length : 0, near: (world.infoSpots || []).map((s) => ({ kind: s.kind, far: Math.round(s.far * 10) / 10 })), buttons: world.infoShown || 0 },
       player: (() => {
         const w = world.walker || newWalker(world.cam.yaw), fig = figureOf(world.controlWho);
         const r = (v) => Math.round(v * 100) / 100;
@@ -9446,6 +11229,8 @@
       streetObjects: Object.values(world.streetObjectCounts || {}).reduce((all, one) => {
         Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
       }, {}),
+      backdropY: world.groundMesh ? Math.round(world.groundMesh.position.y * 10) / 10 : null,
+      lowestGroundY: Math.round(Math.min(0, ...Object.values(world.demChunks || {}).map((g) => g.low)) * 10) / 10,
       land: Object.values(world.landCounts || {}).reduce((all, one) => {
         Object.keys(one).forEach((k) => { all[k] = (all[k] || 0) + one[k]; }); return all;
       }, {}),
@@ -9453,6 +11238,10 @@
         x: Math.round(world.cam.x), z: Math.round(world.cam.z), focus: getFocusXZ().map((v) => Math.round(v * 10) / 10),
         yaw: Math.round(world.cam.yaw * 1000) / 1000, pitch: Math.round(world.cam.pitch * 1000) / 1000,
         zoom: Math.round((world.zoomDist || 0) * 100) / 100, mode: world.camMode, drag: world.navMode, earth: !!world.earthMode,
+        eyeShare: Math.round((world.eyeShare ?? 1) * 100) / 100,
+        // whether the eye is inside a building nobody being followed is in
+        eyeInWall: !!(world.camera && buildingsBetween(world.camera.position.x, world.camera.position.z, world.cam.x, world.cam.z)
+          .some((v) => world.camera.position.y < v.top && inBuilding(v, world.camera.position.x, world.camera.position.z, 0) && !inBuilding(v, world.cam.x, world.cam.z, 0))),
         eye: world.camera ? world.camera.position.toArray().map((v) => Math.round(v * 10) / 10) : null,
       },
     };
@@ -9845,7 +11634,7 @@
         h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px' },
           h('div', {},
             h('div', { style: 'font-weight:800;font-size:13.5px', text: '🌍 3D World Controls' }),
-            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt (a swipe glides on) · 2-finger pinch zoom & pan · double-tap closer · ⛶ full screen · Thumbstick/WASD move (held right over: sprint) · Shift sprint · Z walk · X crouch · Space jump · O wardrobe' })),
+            h('div', { class: 'muted', style: 'font-size:11px', text: '1-finger orbit/tilt (a swipe glides on) · 2-finger pinch zoom & pan · double-tap closer · ⛶ full screen · Thumbstick/WASD move (held right over: sprint) · Shift sprint · Z walk · X crouch · Space jump · O wardrobe · walk right up to an object and press its (i) to read what it is' })),
           h('button', { class: 'small', onclick: returnToOfficeDoor }, '🏢 Office')),
 
         h('div', { style: cardS },
@@ -9865,6 +11654,8 @@
             h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
             h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'),
+            h('button', { class: 'small' + (world.townHidden ? ' primary' : ''), title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(box); } }, townButtonText()),
+            h('button', { class: 'small' + (world.gridShown ? ' primary' : ''), title: GRID_BUTTON_TITLE, onclick: () => { setGridShown(!world.gridShown); paintWorldSidebar(box); } }, gridButtonText()),
             h('button', { class: 'small', title: 'The sounds of the town: engines, footsteps, birds, rain', onclick: () => { setTownSound(!townSoundOn()); paintWorldSidebar(box); } }, townSoundOn() ? '🔊 Sound: ON' : '🔇 Sound: OFF'))),
 
         (() => {
@@ -10155,6 +11946,7 @@
         paintWorldSidebar(detail);
         refreshStandaloneWorld();
       },
+      restWhenHidden: true,
       poll() {
         if (world.mainEl && world.mainEl.isConnected) refreshStandaloneWorld();
       },

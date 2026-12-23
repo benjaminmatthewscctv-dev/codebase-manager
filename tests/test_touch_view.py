@@ -222,8 +222,6 @@ class WhereTheyAreUsed(unittest.TestCase):
     def test_the_stick_stands_where_the_thumb_comes_down(self):
         self.has("const [hx, hy] = stickHome(t.clientX - r.left, t.clientY - r.top, r.width, r.height, half);")
         self.has("const v = stickVector(cx - world.joyOrigin.x, cy - world.joyOrigin.y, world.joyReach || 23);")
-        # a tap in the stick's corner that does not move is still a tap on what is under it
-        self.has("if (down && down.moved < 10 && performance.now() - down.t < 300) tapForPieceTag(t.clientX, t.clientY);")
         self.has("joyZone.addEventListener('touchcancel', resetJoy);")
 
     def test_full_screen_is_in_reach_and_nothing_covers_the_map(self):

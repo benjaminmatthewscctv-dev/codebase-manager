@@ -145,7 +145,7 @@
           h('span', { class: 'tb-sev ' + (ig.github_token_set ? 'low' : 'medium'), text: ig.github_token_set ? 'configured' : 'not set' })),
         h('div', { class: 'tb-form' },
           h('input', { class: 'tb-in', type: 'password', autocomplete: 'new-password', value: st.ghTok,
-            placeholder: 'ghp_... (stored locally in data/integrations/secrets.json, never shown back)',
+            placeholder: 'ghp_... (kept encrypted on this PC, never shown back)',
             oninput: (e) => { st.ghTok = e.target.value; } }),
           h('button', { class: 'small primary', disabled: dis, onclick: () => saveGhToken(false) }, 'Save token'),
           ig.github_token_set ? h('button', { class: 'small danger', disabled: dis, onclick: () => saveGhToken(true) }, 'Clear') : null)));

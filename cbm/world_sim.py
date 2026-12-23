@@ -860,14 +860,17 @@ def street_spot(world, seed, t, edge_m, taken, clear_m, size_m=0.0, deep_m=None,
     if deep_m is not None:
         about = _chunks_about(world, x, z)
         shape = _footprint(x, z, ux, uz, size_m, deep_m)
+        round_m = math.hypot(size_m, deep_m) / 2.0 + 0.01       # nothing further off than this can touch it
         if edge_m > 0 and _on_a_carriageway(shape, [r for c in about for r in (c.get("roads") or [])]):
             return None
         if any(abs(px - bx) <= bw / 2.0 + 0.4 and abs(pz - bz) <= bd / 2.0 + 0.4
-               for bx, bz, bw, bd in _building_boxes(world, about) for px, pz in shape):
+               for bx, bz, bw, bd in _building_boxes(world, about)
+               if abs(x - bx) <= bw / 2.0 + 0.4 + round_m and abs(z - bz) <= bd / 2.0 + 0.4 + round_m for px, pz in shape):
             return None
         fixed = [(float(o.get("x") or 0.0), float(o.get("z") or 0.0), 1.2) for o in (chk.get("world_objects") or [])]
         fixed += [(float(o.get("x") or 0.0), float(o.get("z") or 0.0), 0.9) for o in (chk.get("flora") or [])]
-        if any(math.hypot(px - ox, pz - oz) < gap for ox, oz, gap in fixed for px, pz in shape):
+        if any(math.hypot(px - ox, pz - oz) < gap for ox, oz, gap in fixed
+               if abs(x - ox) <= gap + round_m and abs(z - oz) <= gap + round_m for px, pz in shape):
             return None
     elif edge_m > 0:
         reach = size_m / 2.0 + 0.6
@@ -1030,10 +1033,12 @@ def prop_misplaced(world, prop):
     if kind in ("osm_building", "custom_item_pack"):
         wide, deep = float(prop.get("width_m") or wide), float(prop.get("depth_m") or deep)
     shape = _footprint(x, z, ax, az, wide, deep)
+    round_m = math.hypot(wide, deep) / 2.0 + 0.01               # nothing further off than this can touch it
     if _on_a_carriageway(shape, [r for c in about for r in (c.get("roads") or [])]):
         return "road"
     if kind != "osm_building" and any(abs(px - bx) <= bw / 2.0 and abs(pz - bz) <= bd / 2.0
-                                      for bx, bz, bw, bd in _building_boxes(world, about, but=prop) for px, pz in shape):
+                                      for bx, bz, bw, bd in _building_boxes(world, about, but=prop)
+                                      if abs(x - bx) <= bw / 2.0 + round_m and abs(z - bz) <= bd / 2.0 + round_m for px, pz in shape):
         return "building"                                       # (a building that is a prop is often the map's own, drawn again)
     chk = about[0]
     made_up = str(chk.get("source") or "").startswith("us_") and not (chk.get("elevation") or {}).get("is_real_dem")
@@ -1200,7 +1205,7 @@ def ensure_builder_squad(world):
         "simultaneous_builders_active": MAX_SIMULTANEOUS_WORLD_BUILDERS,
         "max_agent_capacity": 32,
         "buildings_built": len(world.get("buildings") or []),
-        "upgrades_completed": len(world.get("building_upgrades") or {}),
+        "upgrades_completed": upgrades_made(world),
         "props_placed": len(world.get("city_props") or []),
         "chunks_detailed": 0,
         "waves_executed": 0,
@@ -1455,7 +1460,7 @@ def run_parallel_world_build_wave(world, pets, idle_leads=None, seed=None, actio
             actions_log.append(f"✅ Completed [{done.get('track_badge', 'R&D')}] '{done['title']}' (+{done['reward_xp']} XP)")
 
     stats["buildings_built"] = len(world.get("buildings") or [])
-    stats["upgrades_completed"] = len(world.get("building_upgrades") or {})
+    stats["upgrades_completed"] = upgrades_made(world)
     stats["props_placed"] = len(world.get("city_props") or [])
     stats["vehicles_placed"] = len(world.get("placed_vehicles") or [])
     stats["interior_pieces"] = sum(1 for room in (world.get("interiors") or {}).values() for it in room if it.get("fit_out"))
@@ -2064,6 +2069,9 @@ def register_visitor(world, payload):
 
 
 
+CITY_PROPS_MAX = 220        # how many the town keeps while it runs, and so how many it is given back at a start
+
+
 def keep_newest_props(props, cap):
     """Drops the oldest props beyond `cap`, in place. An item that came from an item pack (it carries its own
     parts) is never dropped for its age: agents build several props a minute, and it would be gone within the hour."""
@@ -2137,7 +2145,7 @@ def spawn_city_prop(
         if not found and settle == "street":
             return None
     props.append(rec)
-    keep_newest_props(props, 220)
+    keep_newest_props(props, CITY_PROPS_MAX)
     world.setdefault("graphics", {})["build_score"] = len(world.get("buildings") or []) * 15 + len(props) * 8 + 100
     return rec
 
@@ -2333,6 +2341,35 @@ BUILDING_UPGRADE_TIERS = {
     4: {"level": 4, "name": "Rooftop Solar Array, HVAC Chillers & Sky-Pergola", "features": ["soft_bevel_shell", "beveled_cornice", "entrance_canopy", "recessed_mullions", "glass_balconies", "curb_planters", "rooftop_solar_hvac", "sky_pergola"]},
     5: {"level": 5, "name": "Sculpted Penthouse Crown, Facade Uplights & Wi-Fi CSI Dome", "features": ["soft_bevel_shell", "beveled_cornice", "entrance_canopy", "recessed_mullions", "glass_balconies", "curb_planters", "rooftop_solar_hvac", "sky_pergola", "penthouse_crown", "architectural_uplights", "wifi_sensing_dome"]},
 }
+
+
+def upgrades_made(world):
+    """How many buildings have been improved so far, those that have since gone from the town among them."""
+    return len(world.get("building_upgrades") or {}) + int(world.get("upgrades_of_gone") or 0)
+
+
+def drop_upgrades_of_gone(world):
+    """Take out the improvement records of buildings the town no longer has -> those records.
+
+    The town keeps its newest props and builders' buildings (`city_props`, `buildings`), and the record of what was
+    done to one that had gone stayed for ever: 3,282 records for 130 things, over half of the town's file, sent
+    whole to every open page every three seconds."""
+    upgrades = world.get("building_upgrades")
+    if not isinstance(upgrades, dict) or not upgrades:
+        return []
+    here = set(CITY_VENUES)
+    here.update(str(b.get("id") or b.get("kind") or "bldg") for b in (world.get("buildings") or []) if isinstance(b, dict))
+    here.update(str(p.get("id") or "prop") for p in (world.get("city_props") or []) if isinstance(p, dict))
+    gone = [k for k in upgrades if k not in here]
+    if gone:
+        world["upgrades_of_gone"] = int(world.get("upgrades_of_gone") or 0) + len(gone)
+    return [upgrades.pop(k) for k in gone]
+
+
+def upgrades_for_view(world):
+    """What a page draws of the improvements: each building's level (what was done when is in the review vault)."""
+    return {k: {"detail_level": v.get("detail_level") or 1} for k, v in (world.get("building_upgrades") or {}).items()
+            if isinstance(v, dict)}
 
 
 def improve_existing_building(world, pets=None, agent_name="Atlas", building_id="", note="", handle="@dispatch_local", is_visitor=False):

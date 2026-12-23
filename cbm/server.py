@@ -482,7 +482,21 @@ class Handler(BaseHTTPRequestHandler):
         target = (config.WEB_DIR / name).resolve()
         if not ctype or config.WEB_DIR.resolve() not in target.parents or not target.is_file():
             return False
-        self._send(200, target.read_bytes(), ctype)
+        if name == "index.html":
+            self._send(200, target.read_bytes(), ctype)
+            return True
+        # A script or a style sheet the page already has is not sent again: the browser asks each time whether it
+        # has changed (so an edited file is seen at once), and is told "no" in a few bytes instead of 2.6 MB.
+        st = target.stat()
+        tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        if tag in (self.headers.get("If-None-Match") or ""):
+            self.send_response(304)
+            self.send_header("ETag", tag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            return True
+        self._send(200, target.read_bytes(), ctype, tag=tag)
         return True
 
     def log_message(self, *a):
@@ -493,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
         name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
         return name in LOCAL_HOSTS
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", tag=None):
         if isinstance(body, dict) and isinstance(body.get("id"), str):
             self._sec["made"] = body["id"][:80]         # what this request created (a task), for the security log
         if isinstance(body, (dict, list)):
@@ -508,7 +522,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-cache" if tag else "no-store")
+        if tag:
+            self.send_header("ETag", tag)
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")

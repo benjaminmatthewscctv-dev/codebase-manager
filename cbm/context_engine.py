@@ -781,9 +781,12 @@ def train_intent_from_downtime(cfg, user_id=None, actor="Nova", max_tasks=10):
             + "\n\nExtract the top 1-4 high-value word/phrase -> meaning -> intended_result mappings so future requests are understood accurately."
         )
 
-        # Pick fast local model (gemma4:12b) so downtime training is snappy and never blocks heavy GPU work
-        models = [{"name": m, "size": 0, "params": None, "caps": []} for m in (dispatch._ollama_models(cfg) or [])]
-        model = modelpick.pick_fast_router(models, fallback=dispatch._opt(cfg, "local_model") or "gemma4:12b")
+        # Training is downtime work: it uses the model that is loaded already and never throws out another one for
+        # itself. Only with nothing loaded does it pick a fast local model (gemma4:12b) to load.
+        model = dispatch._ollama_resident(cfg) or ""
+        if not model or ":cloud" in model.lower():
+            models = [{"name": m, "size": 0, "params": None, "caps": []} for m in (dispatch._ollama_models(cfg) or [])]
+            model = modelpick.pick_fast_router(models, fallback=dispatch._opt(cfg, "local_model") or "gemma4:12b")
         url = dispatch._opt(cfg, "ollama_url") + "/api/chat"
         opts = dispatch._ollama_options_for(cfg, model, desired_ctx=4096, compute="gpu", temperature=0.3, num_predict=550)
         body = {
