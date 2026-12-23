@@ -460,7 +460,7 @@
     earthMode: true, earthFlyActive: false, earthAlt: 82.0, loadedChunks: {}, loadedChunkDigests: {}, loadedAerials: {}, demChunks: {}, earthStreamKey: '',
     orthoOverlay: false,
     autoRegionalWeather: true,
-    deliveryMode: (typeof location !== 'undefined' && (location.port === '8775' || (location.hostname && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' && !location.hostname.startsWith('192.168.') && !location.hostname.startsWith('10.')))) ? 'fast' : 'ultra',
+    deliveryMode: (typeof location !== 'undefined' && (location.port === '8775' || location.port === '8776' || (location.hostname && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' && !location.hostname.startsWith('192.168.') && !location.hostname.startsWith('10.')))) ? 'fast' : 'ultra',
     activeBiome: { id: 'subtropical_coastal', label: '🌴 Subtropical Coastal & Gulf (FL / Gulf Coast)', ground_primary: '#3d6b38', ground_secondary: '#5c8549', ground_soil: '#d9cdb4', lot_residential: '#45733d', lot_commercial: '#8e98a4', sidewalk_color: '#b8b4a8', asphalt_color: '#20252f', horizon_type: 'coastal_bay', horizon_color: '#0ea5e9', arch_style: 'coastal_deco' },
     terrainParams: null,
     sceneryOverride: 'auto_regional',
@@ -1478,11 +1478,12 @@
     }
     return s;
   }
-  function sharpnessOf(step, screenRatio) {
+  function sharpnessOf(step, screenRatio, least) {
     // -> the dots drawn for each dot of the page: never more than twice, and never under one (or under the
-    // screen's own, where that is less), so a screen that is not a sharp one is left as it is.
+    // screen's own, where that is less), so a screen that is not a sharp one is left as it is. `least`: a page made for
+    // a small machine may say how far under one it lets the town go (web/world-window.js).
     const full = Math.min(Number(screenRatio) || 1, 2);
-    return Math.max(Math.min(full, 1), full * SHARP_STEPS[Math.max(0, Math.min(SHARP_STEPS.length - 1, step | 0))]);
+    return Math.max(Math.min(full, least > 0 ? Math.min(1, least) : 1), full * SHARP_STEPS[Math.max(0, Math.min(SHARP_STEPS.length - 1, step | 0))]);
   }
 
   // ---- The character: how they look (the wardrobe) and how they move. Plain numbers and lists (no three.js),
@@ -7971,7 +7972,7 @@
   }
   function sharpnessNow(screenRatio, away) {
     // -> the dots to draw for each dot of the page, this frame. `away`: seconds since the frame before.
-    if (SHARP_FIXED !== null) return sharpnessOf(SHARP_FIXED, screenRatio);
+    if (SHARP_FIXED !== null) return sharpnessOf(SHARP_FIXED, screenRatio, CBM.sharpLeast);
     // (a gap of half a second or more is a page that was not being looked at, not a slow phone)
     if (away > 0 && away < 0.5 && !(typeof document !== 'undefined' && document.hidden)) {
       world.sharpGapMs = world.sharpGapMs ? world.sharpGapMs * 0.95 + away * 1000 * 0.05 : away * 1000;
@@ -7979,7 +7980,7 @@
       // (the first moments of a view are spent loading, and say nothing of what the phone can draw)
       if (world.sharpSeenFor > 4) world.sharp = sharpnessStep(world.sharp, world.sharpGapMs, world.frameMs || 0, away);
     }
-    return sharpnessOf(world.sharp ? world.sharp.step : 0, screenRatio);
+    return sharpnessOf(world.sharp ? world.sharp.step : 0, screenRatio, CBM.sharpLeast);
   }
   function stepGlide(dt) {
     // The view goes on a little after a swipe, as a thing pushed does: round the one being played, or along the

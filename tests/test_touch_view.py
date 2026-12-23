@@ -89,6 +89,7 @@ out.of = {
   phone: api.SHARP_STEPS.map((_, i) => api.sharpnessOf(i, 3)),
   two: api.SHARP_STEPS.map((_, i) => api.sharpnessOf(i, 2)),
   plain: api.SHARP_STEPS.map((_, i) => api.sharpnessOf(i, 1)),
+  small: api.SHARP_STEPS.map((_, i) => api.sharpnessOf(i, 1, 0.6)),
   zoomedOut: api.SHARP_STEPS.map((_, i) => api.sharpnessOf(i, 0.8)),
   wild: [api.sharpnessOf(-3, 2), api.sharpnessOf(99, 2), api.sharpnessOf(0, undefined)],
 };
@@ -199,6 +200,7 @@ class TheSums(unittest.TestCase):
         self.assertEqual(o["two"][-1], 1)
         self.assertTrue(all(a > b for a, b in zip(o["two"], o["two"][1:])))
         self.assertEqual(o["plain"], [1] * len(steps))           # a plain screen is left as it is
+        self.assertEqual(o["small"], [1, 0.85, 0.72, 0.6, 0.6])  # a page for a small machine lets the town go under one
         self.assertEqual(o["zoomedOut"], [0.8] * len(steps))
         self.assertEqual(o["wild"], [2, 1, 1])
 
