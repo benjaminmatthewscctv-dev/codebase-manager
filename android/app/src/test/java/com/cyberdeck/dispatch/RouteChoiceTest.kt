@@ -14,10 +14,10 @@ import java.util.concurrent.Executors
 class RouteChoiceTest {
     private val pool = Executors.newCachedThreadPool()
     private val pin = "ab".repeat(32)
-    private val paired = Pairing("http://100.101.188.108:8766", "good-token")
+    private val paired = Pairing("http://100.101.200.10:8766", "good-token")
 
-    private val tailscale = "http://100.101.188.108:8766"
-    private val lanA = "https://192.168.1.32:8768"
+    private val tailscale = "http://100.101.200.10:8766"
+    private val lanA = "https://192.168.1.30:8768"
     private val lanB = "https://10.66.66.1:8768"
     private val lanC = "https://laptop-r4uvue36.local:8768"
     private val web = "https://example.com/dispatch"
@@ -142,7 +142,7 @@ class RouteChoiceTest {
 
     @Test
     fun thePcsAnswerBecomesTheListToKeep() {
-        val newer = listJson.replace("192.168.1.32", "192.168.1.77").replace(pin, "cd".repeat(32))
+        val newer = listJson.replace("192.168.1.30", "192.168.1.77").replace(pin, "cd".repeat(32))
         val r = chooser(mapOf(tailscale to ok(body = newer))).choose(paired, table, false, null)
         assertEquals("cd".repeat(32), r.table!!.pin)
         assertTrue(r.table!!.routes.any { it.url == "https://192.168.1.77:8768" })

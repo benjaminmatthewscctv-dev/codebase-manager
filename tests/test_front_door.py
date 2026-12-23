@@ -39,7 +39,7 @@ def tearDownModule():
 
 
 def _boom(app, q, ctx):
-    raise RuntimeError("could not open D:\\private\\place.db for user benmr")
+    raise RuntimeError("could not open D:\\private\\place.db for user pcowner")
 
 
 class _App:
@@ -114,7 +114,7 @@ class Listeners(unittest.TestCase):
             status, body, _ = self.ask("web", "/api/boom", {"X-Request-Id": "abc12345-proxy-id"}, token=True)
         self.assertEqual(status, 500)
         self.assertEqual(json.loads(body), {"error": "something went wrong on the PC", "request": "abc12345-proxy-id"})
-        for word in ("RuntimeError", "private", "benmr", "place.db"):
+        for word in ("RuntimeError", "private", "pcowner", "place.db"):
             self.assertNotIn(word, body)
         self.assertIn("abc12345-proxy-id", out.getvalue())     # the detail is in the manager's log, under the ID
         self.assertIn("place.db", out.getvalue())
@@ -204,8 +204,8 @@ class HomeNetworkAddress(unittest.TestCase):
     def test_the_listener_binds_to_the_first_home_address_only(self):
         real = remote.lan_addresses
         try:
-            remote.lan_addresses = lambda: ["192.168.1.32", "10.66.66.1", "172.26.208.1"]
-            self.assertEqual(remote.lan_bind(), "192.168.1.32")
+            remote.lan_addresses = lambda: ["192.168.1.30", "10.66.66.1", "172.26.208.1"]
+            self.assertEqual(remote.lan_bind(), "192.168.1.30")
             remote.lan_addresses = lambda: []
             self.assertIsNone(remote.lan_bind())
         finally:
@@ -220,7 +220,7 @@ class HomeNetworkAddress(unittest.TestCase):
                 stopped.set()
         try:
             remote.lan_bind = lambda: "192.168.1.77"
-            threading.Thread(target=server._stop_when_moved, args=(_Server(), "192.168.1.32", 0.01),
+            threading.Thread(target=server._stop_when_moved, args=(_Server(), "192.168.1.30", 0.01),
                              daemon=True).start()
             self.assertTrue(stopped.wait(5))
         finally:

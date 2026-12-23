@@ -153,7 +153,7 @@ class ApiTest {
         val to = java.io.File.createTempFile("dispatch", ".apk")
         try {
             val before = connections
-            val r = Api.download(Pairing("http://192.168.1.32:${server.localPort}", "good-token"), "/api/app/apk?code=9", to, 200_000)
+            val r = Api.download(Pairing("http://192.168.1.30:${server.localPort}", "good-token"), "/api/app/apk?code=9", to, 200_000)
             assertEquals(0, r.code)
             assertEquals(Api.Fault.BLOCKED, r.fault)
             assertEquals(before, connections)
@@ -280,14 +280,14 @@ class ApiTest {
         assertEquals(Api.Fault.BLOCKED, Api.post(Pairing(base, "good-token"), "/api/dispatch", JSONObject().put("text", "x"), 1500).fault)
         assertEquals(Api.Fault.BLOCKED, Api.postBytes(Pairing(base, "good-token"), "/api/talk/hear", ByteArray(100), "audio/wav").fault)
         // Nor to a home address, a public name, or an address that only looks like a tailnet one.
-        for (host in listOf("192.168.1.32:8766", "example.com", "100.64.0.1.example.com", "100.128.0.1:8766", "localhost:${server.localPort}")) {
+        for (host in listOf("192.168.1.30:8766", "example.com", "100.64.0.1.example.com", "100.128.0.1:8766", "localhost:${server.localPort}")) {
             assertEquals(host, Api.Fault.BLOCKED, Api.get(Pairing("http://$host", "good-token"), "/api/state", 300).fault)
         }
         assertEquals(0, connections)
         assertEquals("", lastAuth)
         // What the tests are allowed is this machine's 127.0.0.1 and nothing wider.
         Api.allowLoopback = true
-        assertEquals(Api.Fault.BLOCKED, Api.get(Pairing("http://192.168.1.32:8766", "good-token"), "/api/state", 300).fault)
+        assertEquals(Api.Fault.BLOCKED, Api.get(Pairing("http://192.168.1.30:8766", "good-token"), "/api/state", 300).fault)
         assertEquals(Api.Fault.BLOCKED, Api.get(Pairing("http://localhost:${server.localPort}", "good-token"), "/api/state", 300).fault)
         assertEquals(200, Api.get(Pairing(base, "good-token"), "/api/state").code)
     }

@@ -18,8 +18,8 @@ class RoutesTest {
     private fun reply(pin: String? = this.pin): JSONObject = JSONObject(
         """{"host": "LAPTOP-R4UVUE36",
             "routes": [
-             {"kind": "tailscale", "urls": ["http://100.101.188.108:8766"]},
-             {"kind": "lan", "urls": ["https://192.168.1.32:8768", "https://10.66.66.1:8768", "https://LAPTOP-R4UVUE36.local:8768"]},
+             {"kind": "tailscale", "urls": ["http://100.101.200.10:8766"]},
+             {"kind": "lan", "urls": ["https://192.168.1.30:8768", "https://10.66.66.1:8768", "https://LAPTOP-R4UVUE36.local:8768"]},
              {"kind": "web", "urls": ["https://example.com/dispatch"]}
             ]}"""
     ).also { if (pin != null) it.getJSONArray("routes").getJSONObject(1).put("cert_sha256", pin) }
@@ -45,14 +45,14 @@ class RoutesTest {
         assertEquals(pin, t.pin)
         assertEquals(
             listOf(
-                "tailscale http://100.101.188.108:8766",
-                "lan https://192.168.1.32:8768", "lan https://10.66.66.1:8768", "lan https://laptop-r4uvue36.local:8768",
+                "tailscale http://100.101.200.10:8766",
+                "lan https://192.168.1.30:8768", "lan https://10.66.66.1:8768", "lan https://laptop-r4uvue36.local:8768",
                 "web https://example.com/dispatch",
             ),
             t.routes.map { it.toString() },
         )
         val lan = t.routes[1]
-        assertEquals("192.168.1.32:8768", lan.address)
+        assertEquals("192.168.1.30:8768", lan.address)
         assertEquals(8768, lan.port)
         assertEquals("", lan.path)
         val web = t.routes[4]
@@ -86,9 +86,9 @@ class RoutesTest {
             assertTrue(url, accepted("tailscale", url))
         }
         for (url in listOf(
-            "http://192.168.1.32:8766", "http://10.0.0.5:8766", "http://100.63.255.255:8766", "http://100.128.0.1:8766",
+            "http://192.168.1.30:8766", "http://10.0.0.5:8766", "http://100.63.255.255:8766", "http://100.128.0.1:8766",
             "http://example.com:8766", "http://evil-ts.net:8766", "http://100.64.0.1.example.com:8766",
-            "https://example.com", "https://192.168.1.32:8768",
+            "https://example.com", "https://192.168.1.30:8768",
             // an address not written the plain way could be read as another one by whatever resolves it
             "http://100.064.0.1:8766", "http://0x64.64.0.1:8766", "http://1681915905:8766",
             "http://100.64.0.1:8766/somewhere", "ftp://100.64.0.1", "//100.64.0.1:8766", "100.64.0.1:8766",
@@ -99,17 +99,17 @@ class RoutesTest {
 
     @Test
     fun theHomeNetworkIsHttpsOnlyAndPrivateAddressesOnly() {
-        for (url in listOf("https://192.168.1.32:8768", "https://10.66.66.1:8768", "https://172.16.0.9:8768",
+        for (url in listOf("https://192.168.1.30:8768", "https://10.66.66.1:8768", "https://172.16.0.9:8768",
             "https://172.31.255.1:8768", "https://LAPTOP-R4UVUE36.local:8768", "https://[fd12:3456:789a::1]:8768")) {
             assertTrue(url, accepted("lan", url))
         }
         for (url in listOf(
-            "http://192.168.1.32:8768",                 // never plain http, whatever the PC says
-            "http://192.168.1.32:8766", "ws://192.168.1.32:8768",
+            "http://192.168.1.30:8768",                 // never plain http, whatever the PC says
+            "http://192.168.1.30:8766", "ws://192.168.1.30:8768",
             // addresses a certificate authority could vouch for, where the pin would not be the whole check
             "https://example.com:8768", "https://8.8.8.8:8768", "https://172.32.0.1:8768", "https://192.169.1.1:8768",
-            "https://100.101.188.108:8768", "https://local:8768", "https://evil.local.example.com:8768",
-            "https://192.168.1.32:8768/x", "https://192.168.1.032:8768", "https://[2001:db8::1]:8768", "https://[fd::1]:8768",
+            "https://100.101.200.10:8768", "https://local:8768", "https://evil.local.example.com:8768",
+            "https://192.168.1.30:8768/x", "https://192.168.1.030:8768", "https://[2001:db8::1]:8768", "https://[fd::1]:8768",
         )) {
             assertFalse(url, accepted("lan", url))
         }
@@ -126,7 +126,7 @@ class RoutesTest {
         // Capitals are the same digits.
         assertEquals(pin, Routes.parse(reply(pin.uppercase()))!!.pin)
         // A pin with no address that passes is no pin at all.
-        assertNull(one("lan", "http://192.168.1.32:8768")!!.pin)
+        assertNull(one("lan", "http://192.168.1.30:8768")!!.pin)
     }
 
     @Test
@@ -135,12 +135,12 @@ class RoutesTest {
             JSONObject().put(
                 "routes",
                 JSONArray()
-                    .put(JSONObject().put("kind", "lan").put("urls", JSONArray().put("https://192.168.1.32:8768")).put("cert_sha256", pin))
+                    .put(JSONObject().put("kind", "lan").put("urls", JSONArray().put("https://192.168.1.30:8768")).put("cert_sha256", pin))
                     .put(JSONObject().put("kind", "lan").put("urls", JSONArray().put("https://192.168.1.99:8768")).put("cert_sha256", otherPin)),
             )
         )!!
         assertEquals(pin, t.pin)
-        assertEquals(listOf("https://192.168.1.32:8768"), urls(t.routes))
+        assertEquals(listOf("https://192.168.1.30:8768"), urls(t.routes))
     }
 
     @Test
@@ -172,18 +172,18 @@ class RoutesTest {
         assertFalse(Routes.same(t, null))
         assertTrue(Routes.same(null, null))
         // A stored list that was tampered with is checked like any other: the http address does not come back.
-        val spoiled = Routes.write(t).replace("https://192.168.1.32:8768", "http://192.168.1.32:8768")
+        val spoiled = Routes.write(t).replace("https://192.168.1.30:8768", "http://192.168.1.30:8768")
         assertFalse(urls(Routes.parse(JSONObject(spoiled))!!.routes).any { it.startsWith("http://192") })
     }
 
     @Test
     fun thePairedAddressIsARouteOfItsOwn() {
-        assertEquals("tailscale http://100.101.188.108:8766", Routes.paired("http://100.101.188.108:8766").toString())
+        assertEquals("tailscale http://100.101.200.10:8766", Routes.paired("http://100.101.200.10:8766").toString())
         assertEquals("tailscale http://pc.tail1234.ts.net:8766", Routes.paired("http://PC.tail1234.ts.net:8766").toString())
         assertEquals("tailscale https://pc.tail1234.ts.net", Routes.paired("https://pc.tail1234.ts.net").toString())
         assertEquals("web https://example.com", Routes.paired("https://example.com").toString())
         // PairLink never stores such a pairing; if one were there, it would not be used.
-        assertNull(Routes.paired("http://192.168.1.32:8766"))
+        assertNull(Routes.paired("http://192.168.1.30:8766"))
         assertNull(Routes.paired("not a url"))
     }
 
@@ -208,31 +208,31 @@ class RoutesTest {
 
     @Test
     fun homeFirstThenTailscaleThenTheWebsite() {
-        val paired = Routes.paired("http://100.101.188.108:8766")
+        val paired = Routes.paired("http://100.101.200.10:8766")
         assertEquals(
-            listOf("https://192.168.1.32:8768", "https://10.66.66.1:8768", "https://laptop-r4uvue36.local:8768",
-                "http://100.101.188.108:8766", "https://example.com/dispatch"),
+            listOf("https://192.168.1.30:8768", "https://10.66.66.1:8768", "https://laptop-r4uvue36.local:8768",
+                "http://100.101.200.10:8766", "https://example.com/dispatch"),
             urls(Routes.candidates(table(), paired, onLocalNet = true, last = null)),
         )
     }
 
     @Test
     fun homeIsTriedOnlyOnWifiOrEthernet() {
-        val paired = Routes.paired("http://100.101.188.108:8766")
+        val paired = Routes.paired("http://100.101.200.10:8766")
         assertEquals(
-            listOf("http://100.101.188.108:8766", "https://example.com/dispatch"),
+            listOf("http://100.101.200.10:8766", "https://example.com/dispatch"),
             urls(Routes.candidates(table(), paired, onLocalNet = false, last = null)),
         )
     }
 
     @Test
     fun theRouteThatWorkedLastIsFirstOfItsKindButNeverJumpsTheOrderOfKinds() {
-        val paired = Routes.paired("http://100.101.188.108:8766")
+        val paired = Routes.paired("http://100.101.200.10:8766")
         val c = urls(Routes.candidates(table(), paired, true, "https://10.66.66.1:8768"))
         assertEquals("https://10.66.66.1:8768", c[0])
-        assertEquals("https://192.168.1.32:8768", c[1])
+        assertEquals("https://192.168.1.30:8768", c[1])
         // Tailscale worked last, and the phone is now at home: home is still tried first.
-        assertEquals("https://192.168.1.32:8768", urls(Routes.candidates(table(), paired, true, "http://100.101.188.108:8766"))[0])
+        assertEquals("https://192.168.1.30:8768", urls(Routes.candidates(table(), paired, true, "http://100.101.200.10:8766"))[0])
     }
 
     @Test
@@ -240,12 +240,12 @@ class RoutesTest {
         val paired = Routes.paired("http://100.99.99.99:8766")       // the PC's tailnet address has changed since
         assertEquals(listOf("http://100.99.99.99:8766"), urls(Routes.candidates(null, paired, true, null)))
         assertEquals(
-            listOf("http://100.101.188.108:8766", "http://100.99.99.99:8766", "https://example.com/dispatch"),
+            listOf("http://100.101.200.10:8766", "http://100.99.99.99:8766", "https://example.com/dispatch"),
             urls(Routes.candidates(table(), paired, false, null)),
         )
         // Listed by the PC as well: tried once.
-        val same = Routes.paired("http://100.101.188.108:8766")
-        assertEquals(1, Routes.candidates(table(), same, false, null).count { it.url == "http://100.101.188.108:8766" })
+        val same = Routes.paired("http://100.101.200.10:8766")
+        assertEquals(1, Routes.candidates(table(), same, false, null).count { it.url == "http://100.101.200.10:8766" })
         // A pairing made with a website's address stands with the websites, after Tailscale.
         val site = Routes.paired("https://pc.example.org")
         assertEquals("https://pc.example.org", urls(Routes.candidates(table(), site, false, null)).last())
@@ -254,9 +254,9 @@ class RoutesTest {
     @Test
     fun aRequestForAHomeRouteCarriesThePinAndNoOtherDoes() {
         val t = table()
-        val paired = Pairing("http://100.101.188.108:8766", "good-token")
+        val paired = Pairing("http://100.101.200.10:8766", "good-token")
         val lan = Routes.target(paired, t.routes[1], t)
-        assertEquals("https://192.168.1.32:8768", lan.baseUrl)
+        assertEquals("https://192.168.1.30:8768", lan.baseUrl)
         assertEquals("good-token", lan.token)
         assertEquals(pin, lan.pin)
         assertNull(Routes.target(paired, t.routes[0], t).pin)
@@ -283,17 +283,17 @@ class RoutesTest {
 
     @Test
     fun theTokenNeverGoesOverPlainHttpOutsideTheTailnet() {
-        assertTrue(Routes.mayCarryToken("http", "100.101.188.108"))
+        assertTrue(Routes.mayCarryToken("http", "100.101.200.10"))
         assertTrue(Routes.mayCarryToken("HTTP", "pc.tail1234.ts.net"))
-        assertTrue(Routes.mayCarryToken("https", "192.168.1.32"))
+        assertTrue(Routes.mayCarryToken("https", "192.168.1.30"))
         assertTrue(Routes.mayCarryToken("https", "example.com"))
-        for (host in listOf("192.168.1.32", "10.0.0.5", "127.0.0.1", "localhost", "example.com", "100.63.0.1", "100.128.0.1", "100.064.0.1")) {
+        for (host in listOf("192.168.1.30", "10.0.0.5", "127.0.0.1", "localhost", "example.com", "100.63.0.1", "100.128.0.1", "100.064.0.1")) {
             assertFalse(host, Routes.mayCarryToken("http", host))
         }
         assertFalse(Routes.mayCarryToken("http", null))
         assertFalse(Routes.mayCarryToken("https", ""))
-        assertFalse(Routes.mayCarryToken("ftp", "100.101.188.108"))
-        assertFalse(Routes.mayCarryToken(null, "100.101.188.108"))
+        assertFalse(Routes.mayCarryToken("ftp", "100.101.200.10"))
+        assertFalse(Routes.mayCarryToken(null, "100.101.200.10"))
     }
 
     @Test
@@ -313,23 +313,23 @@ class RoutesTest {
         val t = table()
         val (tailscale, lan, web) = Triple(t.routes[0], t.routes[1], t.routes[4])
         val verified = listOf(lan)
-        assertEquals(lan, Routes.pageRoute(verified, "https", "192.168.1.32", 8768))
-        assertEquals(lan, Routes.pageRoute(verified, "HTTPS", "192.168.1.32", 8768))
+        assertEquals(lan, Routes.pageRoute(verified, "https", "192.168.1.30", 8768))
+        assertEquals(lan, Routes.pageRoute(verified, "HTTPS", "192.168.1.30", 8768))
         // Stored is not verified: the other routes have not been used in this run of the app.
-        assertNull(Routes.pageRoute(verified, "http", "100.101.188.108", 8766))
+        assertNull(Routes.pageRoute(verified, "http", "100.101.200.10", 8766))
         assertNull(Routes.pageRoute(verified, "https", "10.66.66.1", 8768))
         assertNull(Routes.pageRoute(verified, "https", "example.com", -1))
         // Same host is not same origin.
-        assertNull(Routes.pageRoute(verified, "http", "192.168.1.32", 8768))
-        assertNull(Routes.pageRoute(verified, "https", "192.168.1.32", 8769))
-        assertNull(Routes.pageRoute(verified, "https", "192.168.1.32", -1))
-        assertNull(Routes.pageRoute(verified, "https", "192.168.1.32.example.com", 8768))
-        assertNull(Routes.pageRoute(verified, null, "192.168.1.32", 8768))
+        assertNull(Routes.pageRoute(verified, "http", "192.168.1.30", 8768))
+        assertNull(Routes.pageRoute(verified, "https", "192.168.1.30", 8769))
+        assertNull(Routes.pageRoute(verified, "https", "192.168.1.30", -1))
+        assertNull(Routes.pageRoute(verified, "https", "192.168.1.30.example.com", 8768))
+        assertNull(Routes.pageRoute(verified, null, "192.168.1.30", 8768))
         assertNull(Routes.pageRoute(verified, "https", null, 8768))
-        assertNull(Routes.pageRoute(emptyList(), "https", "192.168.1.32", 8768))
+        assertNull(Routes.pageRoute(emptyList(), "https", "192.168.1.30", 8768))
         // Any verified route, not only the one in use.
         val both = listOf(lan, tailscale, web)
-        assertEquals(tailscale, Routes.pageRoute(both, "http", "100.101.188.108", 8766))
+        assertEquals(tailscale, Routes.pageRoute(both, "http", "100.101.200.10", 8766))
         assertEquals(web, Routes.pageRoute(both, "https", "example.com", -1))
         assertEquals(web, Routes.pageRoute(both, "https", "EXAMPLE.com", 443))
     }
@@ -362,38 +362,38 @@ class RoutesTest {
         val t = table()
         val (tailscale, lan) = t.routes[0] to t.routes[1]
         // On Tailscale: Studio's media on :8200 over plain http, as before.
-        assertTrue(Routes.onPc(listOf(tailscale), "http", "100.101.188.108"))
-        assertTrue(Routes.onPc(listOf(tailscale), "https", "100.101.188.108"))
-        assertFalse(Routes.onPc(listOf(tailscale), "http", "192.168.1.32"))
+        assertTrue(Routes.onPc(listOf(tailscale), "http", "100.101.200.10"))
+        assertTrue(Routes.onPc(listOf(tailscale), "https", "100.101.200.10"))
+        assertFalse(Routes.onPc(listOf(tailscale), "http", "192.168.1.30"))
         // On the home network: https only. Plain http to a home address is never the PC.
-        assertTrue(Routes.onPc(listOf(lan), "https", "192.168.1.32"))
-        assertFalse(Routes.onPc(listOf(lan), "http", "192.168.1.32"))
-        assertFalse(Routes.onPc(listOf(lan), "http", "100.101.188.108"))
-        assertFalse(Routes.onPc(listOf(lan, tailscale), "http", "192.168.1.32"))
-        assertFalse(Routes.onPc(listOf(lan), "ftp", "192.168.1.32"))
-        assertFalse(Routes.onPc(emptyList(), "https", "192.168.1.32"))
+        assertTrue(Routes.onPc(listOf(lan), "https", "192.168.1.30"))
+        assertFalse(Routes.onPc(listOf(lan), "http", "192.168.1.30"))
+        assertFalse(Routes.onPc(listOf(lan), "http", "100.101.200.10"))
+        assertFalse(Routes.onPc(listOf(lan, tailscale), "http", "192.168.1.30"))
+        assertFalse(Routes.onPc(listOf(lan), "ftp", "192.168.1.30"))
+        assertFalse(Routes.onPc(emptyList(), "https", "192.168.1.30"))
     }
 
     @Test
     fun aCertificateErrorIsPassedOnlyForAStoredHomeAddressShowingThePinnedCertificate() {
         val der = byteArrayOf(9, 8, 7)
         val t = Routes.parse(reply(Routes.sha256(der)))!!
-        assertTrue(Routes.mayProceed(t, "https", "192.168.1.32", 8768, der))
+        assertTrue(Routes.mayProceed(t, "https", "192.168.1.30", 8768, der))
         assertTrue(Routes.mayProceed(t, "https", "laptop-r4uvue36.local", 8768, der))
         // Another certificate at the PC's address.
-        assertFalse(Routes.mayProceed(t, "https", "192.168.1.32", 8768, byteArrayOf(9, 8, 6)))
-        assertFalse(Routes.mayProceed(t, "https", "192.168.1.32", 8768, null))
-        assertFalse(Routes.mayProceed(t, "https", "192.168.1.32", 8768, ByteArray(0)))
+        assertFalse(Routes.mayProceed(t, "https", "192.168.1.30", 8768, byteArrayOf(9, 8, 6)))
+        assertFalse(Routes.mayProceed(t, "https", "192.168.1.30", 8768, null))
+        assertFalse(Routes.mayProceed(t, "https", "192.168.1.30", 8768, ByteArray(0)))
         // The PC's certificate anywhere else: another port, another host, the website, the tailnet address.
-        assertFalse(Routes.mayProceed(t, "https", "192.168.1.32", 8200, der))
-        assertFalse(Routes.mayProceed(t, "https", "192.168.1.32", -1, der))
+        assertFalse(Routes.mayProceed(t, "https", "192.168.1.30", 8200, der))
+        assertFalse(Routes.mayProceed(t, "https", "192.168.1.30", -1, der))
         assertFalse(Routes.mayProceed(t, "https", "192.168.1.33", 8768, der))
         assertFalse(Routes.mayProceed(t, "https", "example.com", -1, der))
-        assertFalse(Routes.mayProceed(t, "https", "100.101.188.108", 8768, der))
-        assertFalse(Routes.mayProceed(t, "wss", "192.168.1.32", 8768, der))
+        assertFalse(Routes.mayProceed(t, "https", "100.101.200.10", 8768, der))
+        assertFalse(Routes.mayProceed(t, "wss", "192.168.1.30", 8768, der))
         // Nothing stored, or no home routes: every certificate error ends the request.
-        assertFalse(Routes.mayProceed(null, "https", "192.168.1.32", 8768, der))
-        assertFalse(Routes.mayProceed(Routes.parse(reply(null)), "https", "192.168.1.32", 8768, der))
+        assertFalse(Routes.mayProceed(null, "https", "192.168.1.30", 8768, der))
+        assertFalse(Routes.mayProceed(Routes.parse(reply(null)), "https", "192.168.1.30", 8768, der))
         assertNotNull(t.pin)
     }
 }

@@ -39,19 +39,19 @@ class HubListensOnThisPcOnly(unittest.TestCase):
     def test_owner_can_name_another_address_and_nonsense_falls_back(self):
         self.assertEqual(world_hub._hub_bind({"world_hub_bind": "0.0.0.0"}), "0.0.0.0")
         self.assertFalse(world_hub._hub_is_local_only({"world_hub_bind": "0.0.0.0"}))
-        self.assertEqual(world_hub._hub_bind({"world_hub_bind": "192.168.1.32"}), "192.168.1.32")
+        self.assertEqual(world_hub._hub_bind({"world_hub_bind": "192.168.1.30"}), "192.168.1.30")
         for junk in ("everywhere", "0.0.0.0; rm", 12, ""):
             self.assertEqual(world_hub._hub_bind({"world_hub_bind": junk}), "127.0.0.1", junk)
 
     def test_no_address_of_another_device_is_advertised_while_local_only(self):
         with mock.patch.object(world_hub.remote, "tailscale_ip", return_value="100.64.0.9"), \
-                mock.patch.object(world_hub.remote, "lan_addresses", return_value=["192.168.1.32"]), \
+                mock.patch.object(world_hub.remote, "lan_addresses", return_value=["192.168.1.30"]), \
                 mock.patch.dict(world_hub._state["settings"], {"public_url": ""}):
             _, local = world_hub._hub_urls({"world_hub_port": 8775})
             _, opened = world_hub._hub_urls({"world_hub_port": 8775, "world_hub_bind": "0.0.0.0"})
         self.assertEqual(local, ["http://127.0.0.1:8775"])
         self.assertIn("http://100.64.0.9:8775", opened)
-        self.assertIn("http://192.168.1.32:8775", opened)
+        self.assertIn("http://192.168.1.30:8775", opened)
 
     def test_the_listener_is_started_on_the_address_from_the_config(self):
         started = {}
