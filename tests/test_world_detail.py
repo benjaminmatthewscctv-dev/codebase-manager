@@ -511,7 +511,7 @@ ONE_WAY_RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 // the rules of the roads, the traffic, the people on foot and the town are files of their own, loaded before the viewer
-['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
+['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js', 'world-ground.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
 const a = src.indexOf('  // ---- The rules of the town');
 const b = src.indexOf('  // ---- Land and street objects read from the map');
 if (a < 0 || b < a) throw new Error('the traffic functions were not found in world.js');
@@ -542,10 +542,11 @@ const out = {
   },
   fromSide: api.trafficExits(net, side, side.pts.length - 1).map((w) => w.lane.id + (w.dir > 0 ? '+' : '-')).sort(),
 };
-// a car at the end of a one-way street that leads nowhere: it does not come back the wrong way
+// a car at the end of a one-way street that leads nowhere: it drives out of the town there. It does not come back the
+// wrong way, and it is not put back at the street's own start, which is often in the middle of a junction
 const car = { id: 'x', lane: east, d: east.total - 0.5, dir: 1, laneIdx: 0, speed: 5, pace: 1, ox: 0, oz: 0 };
 api.trafficStep(net, car, 1.0, () => 0.3);
-out.atTheEnd = { lane: car.lane.id, dir: car.dir, d: car.d, cameIn: car.cameIn || 0, turnsBack: car.turnsBack || 0 };
+out.atTheEnd = { lane: car.lane.id, dir: car.dir, d: car.d, cameIn: car.cameIn || 0, turnsBack: car.turnsBack || 0, off: !!car.off };
 console.log(JSON.stringify(out));
 """
 
@@ -585,7 +586,7 @@ class OneWayStreets(unittest.TestCase):
 
     def test_nobody_turns_into_a_one_way_street_the_wrong_way_or_turns_round_in_one(self):
         self.assertEqual(self.out["fromSide"], ["t_east+"])
-        self.assertEqual(self.out["atTheEnd"], {"lane": "t_east", "dir": 1, "d": 0, "cameIn": 1, "turnsBack": 0})
+        self.assertEqual(self.out["atTheEnd"], {"lane": "t_east", "dir": 1, "d": 400, "cameIn": 0, "turnsBack": 0, "off": True})
 
 
 if __name__ == "__main__":

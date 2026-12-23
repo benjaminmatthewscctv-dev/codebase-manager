@@ -307,12 +307,22 @@ def sync_world_state_to_d_drive(world_dict, canonical_venues=None, force=False):
     }
 
 
+DIRS_SEEN_S = 20.0
+_dirs_seen = ((), 0.0)          # the folders made sure of last, and until when that holds
+
+
 def ensure_vault_dirs():
     """Ensure `D:\\TerraTwinMegaWorld` directories exist and migrate any legacy `data/dispatch/earth_cache` files."""
-    global _initialized, _last_backup_at, _last_backup_file
+    global _initialized, _last_backup_at, _last_backup_file, _dirs_seen
+    dirs = (WORLD_DB_DIR, CHUNKS_VAULT_DIR, TILES_VAULT_DIR, MESHES_VAULT_DIR, HOMES_FILE.parent, LOBBY_FILE.parent, BACKUPS_DIR)
+    # One step of the town asks for this over a thousand times, each time seven looks at the disk: made sure of
+    # once every so often instead.
+    if _initialized and _dirs_seen[0] == dirs and time.monotonic() < _dirs_seen[1]:
+        return
     with _lock:
-        for d in (WORLD_DB_DIR, CHUNKS_VAULT_DIR, TILES_VAULT_DIR, MESHES_VAULT_DIR, HOMES_FILE.parent, LOBBY_FILE.parent, BACKUPS_DIR):
+        for d in dirs:
             d.mkdir(parents=True, exist_ok=True)
+        _dirs_seen = (dirs, time.monotonic() + DIRS_SEEN_S)
         if _initialized:
             return
         _initialized = True
@@ -562,6 +572,8 @@ def _shift_chunk_geom(geom, dx, dz):
         nb["cz"] = round(float(nb.get("cz") or 0.0) + dz, 2)
         if nb.get("footprint"):
             nb["footprint"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nb["footprint"]]
+        if nb.get("holes"):
+            nb["holes"] = [[[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in hole] for hole in nb["holes"]]
         bldgs.append(nb)
     out["buildings"] = bldgs
 
@@ -580,6 +592,8 @@ def _shift_chunk_geom(geom, dx, dz):
         nzn = dict(zn)
         if nzn.get("points"):
             nzn["points"] = [[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in nzn["points"]]
+        if nzn.get("holes"):
+            nzn["holes"] = [[[round(pt[0] + dx, 2), round(pt[1] + dz, 2)] for pt in hole] for hole in nzn["holes"]]
         zones.append(nzn)
     out["zones"] = zones
     if geom.get("waterways"):
@@ -650,6 +664,16 @@ def _tower_posts(rows, least_m):
     return towers, mid
 
 
+def _window_ends(rows, reach):
+    """-> (the lowest, the highest) of the posts within `reach` of each post, each way"""
+    out = []
+    for pick in (min, max):
+        across = [[pick(r[max(0, x - reach):x + reach + 1]) for x in range(len(r))] for r in ([float(v) for v in q] for q in rows)]
+        down = [[pick(c[max(0, z - reach):z + reach + 1]) for z in range(len(c))] for c in zip(*across)]
+        out.append([list(r) for r in zip(*down)])
+    return out[0], out[1]
+
+
 def despike_heights(rows, reach=3, least_m=3.0):
     """A grid of ground heights with its spikes taken out. The elevation tiles a pack is built from have towers
     left in them in a city centre: posts standing 50 or 200 m over flat streets, with a dip round the foot, and
@@ -679,8 +703,11 @@ def despike_heights(rows, reach=3, least_m=3.0):
         rows, touched = out, set(towers)
     for _ in range(4):                 # what is left of a tower's flanks shows only once its top is out of the way
         out, again = [list(r) for r in rows], False
+        lows, highs = _window_ends(rows, reach)
         for z in range(n):
             for x in range(m):
+                if highs[z][x] - lows[z][x] <= least_m:
+                    continue           # nothing round here is `least_m` from anything else: no spike
                 around = sorted(float(rows[j][i]) for j in range(max(0, z - reach), min(n, z + reach + 1))
                                 for i in range(max(0, x - reach), min(m, x + reach + 1)))
                 mid = around[len(around) // 2]
@@ -708,6 +735,10 @@ def _with_clean_ground(geom):
                                   "relief_span_m": round(hi - lo, 2), "despiked": changed}}
 
 
+def _ring_m2(pts):
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2.0 if pts else 0.0
+
+
 def _empty_pack_cell(pack_name, near, near_x, near_z, clat, clon, olat, olon):
     """The cell a pack does not hold because nothing is mapped there (open water, bare land): level ground with
     nothing on it, where that cell lies in the pack's grid, at the height of the nearest cell's nearest edge. It
@@ -732,6 +763,12 @@ def _empty_pack_cell(pack_name, near, near_x, near_z, clat, clon, olat, olon):
     out = {"source": f"world_pack:{pack_name}", "empty_cell": True, "biome_id": near.get("biome_id"),
            "buildings": [], "roads": [], "zones": [], "waterways": [], "world_objects": [], "flora": [],
            "guardrails": [], "crosswalks": [], "parked_cars": [], "traffic_lanes": []}
+    seas = [z for z in near.get("zones") or [] if str(z.get("id") or "").startswith("zn-sea")]
+    if seas and not near.get("roads") and not near.get("buildings") and sum(_ring_m2(z.get("points")) for z in seas) > 0.98 * PACK_CELL_M ** 2:
+        sea = seas[0]
+        half = PACK_CELL_M / 2.0                               # beyond the last cell of open sea there is more of it
+        out["zones"] = [{**{k: v for k, v in sea.items() if k != "holes"}, "id": f"zn-sea-{_gx}.{_gz}",
+                         "points": [[round(mid_x + x, 2), round(mid_z + z, 2)] for x, z in ((-half, half), (half, half), (half, -half), (-half, -half))]}]
     if rows:
         out["elevation"] = {**{k: v for k, v in grid.items() if k != "heights"},
                             "subdivisions": 1, "step_m": PACK_CELL_M, "heights": [[level, level], [level, level]],
@@ -750,19 +787,23 @@ def lookup_world_pack_chunk(clat, clon, cx, cz, olat, olon, packs_dir=None):
     reach = PACK_EMPTY_REACH_DEG
     cos_lat = max(0.25, math.cos(math.radians(float(olat))))
     empty = None
+    from . import world_pack
+    _gx, _gz, own_lat, own_lon = world_pack.cell_of(float(clat), float(clon))
     for db_file in sorted(pdir.glob("*.sqlite")):
         try:
             conn = _get_pack_conn(db_file)
             row = None
-            # close by first (the cell itself, or the one next door); only when there is none, the wider look that
-            # tells a place the pack has nothing for from a place the pack does not reach
-            for lat_pad, lon_pad in ((0.0022, 0.0026), (reach, reach)):
+            # The cell the point lies in, by its own middle: near a corner of it the middle of a cell next door is
+            # closer by, as the rows are not in step. Then what is close by (a pack on another grid); only when there
+            # is none, the wider look that tells a place the pack has nothing for from a place it does not reach.
+            for at_lat, at_lon, lat_pad, lon_pad in ((own_lat, own_lon, 0.00002, 0.00002), (clat, clon, 0.0022, 0.0026),
+                                                     (clat, clon, reach, reach)):
                 with _pack_lock:
                     row = conn.execute(
                         "SELECT lat, lon, payload_zlib FROM chunks "
                         "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
                         "ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC LIMIT 1",
-                        (clat - lat_pad, clat + lat_pad, clon - lon_pad, clon + lon_pad, clat, clat, clon, clon),
+                        (at_lat - lat_pad, at_lat + lat_pad, at_lon - lon_pad, at_lon + lon_pad, clat, clat, clon, clon),
                     ).fetchone()
                 if row:
                     break

@@ -3,7 +3,7 @@
 Gives the owner clean feature switches to enable or disable external capabilities for Dispatch & local agents:
   - internet_api      Outbound HTTP API calls (SSRF-checked via webtools, gated by Toolbox Agent)
   - device_access     Direct PC file writes & Windows app launches (gated by Toolbox Agent)
-  - coding_platforms  GitHub REST API integration (token stored in data/integrations/secrets.json, never exposed)
+  - coding_platforms  GitHub REST API integration (token kept encrypted in data/integrations/secrets.json, never exposed)
   - mcp_client        Connect Dispatch to external/local MCP servers over stdio or HTTP (JSON-RPC 2.0)
 
 Every external or mutating call passes through toolbox.broker.request() for severity scoring, working memory
@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import audit, config, index, remote, toolbox, webtools
+from . import audit, config, dpapi, index, remote, toolbox, webtools
 from .workroom import Refused
 
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
@@ -59,9 +59,24 @@ class _Hub:
                         feats[k] = bool(raw["features"][k])
             servers = raw.get("mcp_servers") if isinstance(raw, dict) and isinstance(raw.get("mcp_servers"), dict) else {}
             self.cfg = {"features": feats, "mcp_servers": servers}
-            sec = index._read_json(self._dir() / "secrets.json", {})
-            self.secrets = sec if isinstance(sec, dict) else {}
+            self.secrets, readable = self._read_secrets()
             self._loaded = True
+        if readable:   # written before they were encrypted: not left lying there
+            self._save_secrets()
+
+    def _read_secrets(self):
+        """-> (the keys the owner saved, whether the file still holds them as readable text)"""
+        raw = index._read_json(self._dir() / "secrets.json", {})
+        if not isinstance(raw, dict):
+            return {}, False
+        if "sealed" not in raw:
+            return raw, bool(raw)
+        try:
+            got = json.loads(dpapi.unseal(str(raw["sealed"])))
+        except (OSError, ValueError, AttributeError) as e:   # another user's or another PC's: to be entered again
+            audit.log("integrations.secrets_unreadable", why=type(e).__name__)
+            return {}, False
+        return (got if isinstance(got, dict) else {}), False
 
     def _ensure(self):
         if not self._loaded:
@@ -74,11 +89,16 @@ class _Hub:
             index._write_json(self._dir() / "config.json", snap)
 
     def _save_secrets(self):
+        """Encrypted by Windows for this user on this PC. Where that is not to be had they are kept in memory only,
+        and have to be entered again after a restart: never written down readable."""
         with self.io:
             with self.lock:
-                snap = dict(self.secrets)
+                text = json.dumps(self.secrets)
             p = self._dir() / "secrets.json"
-            index._write_json(p, snap)
+            if dpapi.available():
+                index._write_json(p, {"v": 1, "sealed": dpapi.seal(text)})
+            else:
+                p.unlink(missing_ok=True)
 
     def enabled(self, feature):
         self._ensure()
