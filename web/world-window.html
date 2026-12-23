@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Open Range — 3D world</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/office.css">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #0b101b; color: #eaf2ff; }
+  body { display: flex; flex-direction: column; font: 16px/1.4 "Ubuntu", "Segoe UI", system-ui, sans-serif; }
+  #bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #0b0f18; border-bottom: 1px solid rgba(255, 255, 255, .12); }
+  #bar button { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #303a43; background: #1b2127; color: #e9edf0; font: inherit; cursor: pointer; }
+  #bar button[aria-pressed=true] { border-color: #6fb1ff; color: #6fb1ff; }
+  #said { flex: 1; color: #9aa7b2; }
+  #world { flex: 1; min-height: 0; position: relative; }
+  #toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 50; }
+  .view-hide { display: none !important; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button type="button" id="back">← Dispatcher</button>
+  <button type="button" id="camera">Camera</button>
+  <button type="button" id="grid" aria-pressed="false">Grid</button>
+  <span id="said" role="status">Loading the world…</span>
+</div>
+<div id="world"></div>
+<div id="toast" hidden></div>
+<script src="/world-window.js"></script>
+<script src="/vendor/three.min.js"></script>
+<script src="/world-roads.js"></script>
+<script src="/world-traffic.js"></script>
+<script src="/world-people.js"></script>
+<script src="/world-town.js"></script>
+<script src="/world-ground.js"></script>
+<script src="/world.js"></script>
+</body>
+</html>
