@@ -402,14 +402,16 @@ def _ollama_models(cfg):
     return out
 
 
-def _ollama_resident_info(cfg):
-    """Details of the model already loaded in Ollama (/api/ps), or None."""
+def _ollama_resident_info(cfg, model=None):
+    """Details of the model already loaded in Ollama (/api/ps), or None. With `model`, only if that one is loaded
+    (Ollama can hold more than one)."""
     try:
         ps = _http(_opt(cfg, "ollama_url") + "/api/ps", timeout=3)
     except (OSError, ValueError):
         return None
     for m in ps.get("models") or []:
-        if "embed" not in m.get("name", ""):
+        name = m.get("name", "")
+        if "embed" not in name and (not model or name in (model, model + ":latest")):
             return {"name": m["name"], "context_length": int(m.get("context_length") or 0),
                     "size": int(m.get("size") or 0), "size_vram": int(m.get("size_vram") or 0)}
     return None
@@ -422,15 +424,19 @@ def _ollama_resident(cfg):
 
 
 def _ollama_options_for(cfg, model, desired_ctx=None, compute="gpu", cpu_lanes=1, **extra):
-    """Options for an Ollama call. Runs on GPU primarily (`num_gpu: 999`), keeping the resident model's exact
-    context_length so Ollama never reloads it; when `compute == 'cpu'` (small concurrent tasks while the GPU is
-    busy), runs on CPU (`num_gpu: 0`) with bounded context so the active GPU model is never evicted."""
-    info = _ollama_resident_info(cfg)
-    is_resident = bool(info and info["name"] == model and info["context_length"] >= 2048)
-    if is_resident:
-        ctx = info["context_length"]
-    else:
-        ctx = int(desired_ctx or OLLAMA_OPTIONS["num_ctx"])
+    """Options for an Ollama call. A model that is loaded already is used exactly as it was loaded, whatever
+    `compute` asks: its own context_length and nothing about where it runs. Ollama reloads a model when a request
+    names another `num_gpu` than it was loaded with, and the household robot shares this Ollama and names none, so
+    each side kept throwing the other's copy out (22 December 2026: 42 reloads in a morning, the last of which
+    never finished, and every request that asked for another one waited behind it for good).
+    A model that has to be loaded runs on the GPU (`num_gpu: 999`), or with `compute == 'cpu'` (small concurrent
+    tasks while the GPU is busy) on the CPU (`num_gpu: 0`) with a bounded context, so the active GPU model is
+    never evicted. One that sits wholly on the CPU is loaded anew when the GPU is asked for: it was put there for
+    a small task, and the main work is not left to run on it."""
+    info = _ollama_resident_info(cfg, model) if model else None
+    if info and info["context_length"] >= 2048 and (compute == "cpu" or info["size_vram"] or not info["size"]):
+        return {**OLLAMA_OPTIONS, "num_ctx": info["context_length"], **extra}
+    ctx = int(desired_ctx or OLLAMA_OPTIONS["num_ctx"])
     opts = {**OLLAMA_OPTIONS, "num_ctx": ctx}
     if compute == "cpu":
         raw_th = int(_opt(cfg, "cpu_threads") or 0)
@@ -439,7 +445,7 @@ def _ollama_options_for(cfg, model, desired_ctx=None, compute="gpu", cpu_lanes=1
         opts.update(num_gpu=0, num_thread=per_lane, num_ctx=min(ctx, 4096))
     elif _opt(cfg, "gpu_primary"):
         opts["num_gpu"] = 999
-        if not is_resident and _opt(cfg, "hot_ram_cache"):
+        if _opt(cfg, "hot_ram_cache"):
             vram_opts = ram_cache.plan_vram_options(cfg, model, desired_ctx=ctx)
             opts["num_ctx"] = vram_opts.get("num_ctx", ctx)
     opts.update(extra)

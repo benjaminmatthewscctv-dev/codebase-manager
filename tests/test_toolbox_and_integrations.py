@@ -166,6 +166,9 @@ class GpuPrimaryCpuConcurrentTests(unittest.TestCase):
     def test_gpu_primary_and_cpu_small_task_options(self):
         from cbm import dispatch
         cfg = {"dispatch": {"gpu_primary": True, "cpu_small_concurrent": True, "cpu_threads": 12}}
+        asked = mock.patch.object(dispatch, "_ollama_resident_info", lambda cfg, model=None: None)   # nothing loaded
+        asked.start()
+        self.addCleanup(asked.stop)
         gpu_opts = dispatch._ollama_options_for(cfg, "qwen3:14b", desired_ctx=8192, compute="gpu")
         self.assertEqual(gpu_opts["num_gpu"], 999)
         cpu_opts = dispatch._ollama_options_for(cfg, "qwen3:14b", desired_ctx=8192, compute="cpu")

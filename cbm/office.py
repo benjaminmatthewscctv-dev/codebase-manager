@@ -2215,6 +2215,29 @@ def _fit_lounge_prompt(system, parts, window, tight=False):
     return "\n\n".join(_part_text(pt) for pt in kept)
 
 
+MODEL_TROUBLE_EVERY_S = 1800    # the same trouble is written to the log again after this long, not on every turn
+_model_trouble = {"what": "", "at": 0.0}
+
+
+def _note_model_trouble(model, error):
+    """Write down that the local model did not answer the office, or (error None) that it does again. The turns
+    themselves carry on without a line, so without this a chat that has gone silent leaves no reason behind."""
+    what = _short(str(error), 240) if error is not None else ""
+    now = time.time()
+    with _lock:
+        before, at = _model_trouble["what"], _model_trouble["at"]
+        if what == before and (not what or now - at < MODEL_TROUBLE_EVERY_S):
+            return
+        _model_trouble.update(what=what, at=now)
+    try:
+        if what:
+            audit.log("office.model_trouble", model=model, error=what)
+        else:
+            audit.log("office.model_answers_again", model=model, after=before)
+    except Exception:
+        pass
+
+
 def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45, temperature=0.88, parts=None):
     """Ask a local Ollama model for one JSON lounge turn. Never throws on network/model hiccups.
 
@@ -2239,14 +2262,26 @@ def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45, tempe
         ],
     }
     try:
-        r = dispatch._http(url, body, timeout=timeout)
+        try:
+            r = dispatch._http(url, body, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or not parts:
+                raise
+            e.close()
+            # the size was an estimate: if the server still finds the request too long, send the least
+            body["messages"][1]["content"] = _fit_lounge_prompt(system, parts, opts.get("num_ctx"), tight=True)
+            r = dispatch._http(url, body, timeout=timeout)
     except urllib.error.HTTPError as e:
-        if e.code != 400 or not parts:
-            raise
-        e.close()
-        # the size was an estimate: if the server still finds the request too long, send the least
-        body["messages"][1]["content"] = _fit_lounge_prompt(system, parts, opts.get("num_ctx"), tight=True)
-        r = dispatch._http(url, body, timeout=timeout)
+        try:
+            said = e.read(600).decode("utf-8", "replace")
+        except Exception:
+            said = ""
+        _note_model_trouble(model, f"HTTP {e.code} {said}".strip())
+        raise
+    except Exception as e:
+        _note_model_trouble(model, e or type(e).__name__)
+        raise
+    _note_model_trouble(model, None)
     raw = ((r.get("message") or {}).get("content") or "").strip()
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
