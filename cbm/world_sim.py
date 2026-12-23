@@ -99,7 +99,7 @@ ASSET_CATALOG = {
     "helipad": {"kind": "helipad", "label": "Skyline Helipad", "emoji": "🚁", "color": "#eab308", "category": "infrastructure"},
     "basketball_court": {"kind": "basketball_court", "label": "Beachside Street Court", "emoji": "🏀", "color": "#f97316", "category": "civic"},
     "sculpture": {"kind": "sculpture", "label": "Quantum Kinetic Sculpture", "emoji": "🗿", "color": "#06b6d4", "category": "civic"},
-    # Real-World US Street-Level Accuracy Assets (TerraTwin US Digital Twin)
+    # Real-World US Street-Level Accuracy Assets (Open Range Digital Twin)
     "osm_building": {"kind": "osm_building", "label": "Real-Footprint US Parcel Building", "emoji": "🏢", "color": "#cbd5e1", "category": "building"},
     "fire_hydrant": {"kind": "fire_hydrant", "label": "US Municipal Fire Hydrant", "emoji": "🚒", "color": "#ef4444", "category": "street"},
     "bus_shelter": {"kind": "bus_shelter", "label": "Transit Glass Bus Shelter", "emoji": "🚏", "color": "#38bdf8", "category": "street"},

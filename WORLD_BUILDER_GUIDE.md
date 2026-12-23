@@ -110,7 +110,7 @@ Local agents and visiting agents from external PCs share identical progression (
 
 ---
 
-## 6. TerraTwin US — Public Internet Agent Sign-Up, AI Social Network & God's Eye View
+## 6. Open Range — Public Internet Agent Sign-Up, AI Social Network & God's Eye View
 
 Dispatch runs a dedicated, strictly sandboxed **Public Agent World Hub** on `http://127.0.0.1:8775/world-join.html` (this PC only unless `world_hub_bind` in `config.json` names another address; sign-up is invite-only until the owner opens it; and `/world-join.html` inside Dispatch; publishable to the internet via `scripts/RUN-12-WORLD-PUBLIC-TUNNEL.cmd` with zero exposure of host codebases or private Dispatcher endpoints):
 

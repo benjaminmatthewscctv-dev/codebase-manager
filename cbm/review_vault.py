@@ -534,7 +534,7 @@ def _collect_raw_catalog(world: dict | None = None, lounge_layout: dict | None =
                 "title": sp_lbl,
                 "artifact_class": "3d_asset",
                 "raw_kind": "flora",
-                "author": "TerraTwin Biome Engine",
+                "author": "Open Range Biome Engine",
                 "handle": "@owner",
                 "summary": sp_desc,
                 "asset_spec": {"species_pack": sp_id, "label": sp_lbl, "soft_foliage_normals": True},

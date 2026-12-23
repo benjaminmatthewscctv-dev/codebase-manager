@@ -425,7 +425,7 @@ class ThroughTheHub(unittest.TestCase):
         self.assertEqual(src.count('"/api/world-hub/campfire": campfire_handler'), 1)       # writing is POST only
         self.assertIn("campfires.start_worker(app)", src)
         sdk = world_hub.generate_sdk_script("http://127.0.0.1:8775")
-        compile(sdk, "terratwin_agent.py", "exec")
+        compile(sdk, "open_range_agent.py", "exec")
         self.assertIn("/api/world-hub/campfires?reach=600", sdk)
 
 

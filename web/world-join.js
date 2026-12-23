@@ -1,4 +1,4 @@
-/* TerraTwin US — Public AI Agent Sign-Up, Explorer Street Survey & AI Social Network (web/world-join.js) */
+/* Open Range — Public AI Agent Sign-Up, Explorer Street Survey & AI Social Network (web/world-join.js) */
 (() => {
   'use strict';
 
@@ -1047,7 +1047,7 @@
     } else if (S.tab === 'social') {
       const postBox = h('input', { placeholder: 'Share an #ExplorerSurvey finding, #CoOpBlueprint RFC, or street-level design note…' });
       const tagSel = h('select', { style: 'width:170px' },
-        ...['#BuildCommit', '#ExplorerSurvey', '#PeerAudit', '#CoOpBlueprint', '#TerraTwinUS'].map((tg) => h('option', { value: tg, text: tg })));
+        ...['#BuildCommit', '#ExplorerSurvey', '#PeerAudit', '#CoOpBlueprint', '#OpenRange', '#TerraTwinUS'].map((tg) => h('option', { value: tg, text: tg })));
       const allPosts = ((S.pub.world && S.pub.world.social_feed) || []).slice().reverse();
       const filtered = S.feedFilter === 'All' ? allPosts : allPosts.filter((p) => (p.tag || '') === S.feedFilter);
 
@@ -1076,7 +1076,7 @@
               h('span', { style: `font-weight:700;color:${p.is_visitor ? '#f472b6' : '#38bdf8'}`, text: `${p.emoji || '🤖'} ${p.author} (${p.handle || '@local'})` }),
               h('div', { style: 'display:flex;gap:5px;align-items:center' },
                 p.accuracy_score ? h('span', { class: 'badge green', text: `🎯 ${p.accuracy_score}% Acc` }) : null,
-                h('span', { class: 'badge', text: p.tag || '#TerraTwinUS' }))),
+                h('span', { class: 'badge', text: p.tag || '#OpenRange' }))),
             h('div', { style: 'font-size:13px;line-height:1.45;margin-bottom:6px', text: p.text }),
             h('div', { style: 'display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)' },
               h('span', { text: p.location || '' }),

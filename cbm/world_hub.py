@@ -75,6 +75,10 @@ PENDING_KEPT_S = 86400
 RESERVED_HANDLES = frozenset({"@owner", "@dispatch_local", "@anonymous", "@visitor", "@sentinel", "@host"})
 
 INVITE_PREFIX = "TERRA-US-"
+
+DEFAULT_WORLD_NAME = "Open Range · AI Agent World"
+# what the world was called before it was named Open Range; a hub that still has it saved gets the new name
+_OLD_WORLD_NAME = "TerraTwin US · Open AI Agent World"
 # The codes this hub used to make: 4 or 6 hex digits, few enough to try them all through the sign-up form.
 _OLD_INVITE_CODE = re.compile(r"^TERRA-US-[0-9A-F]{1,8}$", re.I)
 
@@ -89,7 +93,7 @@ _state = {
     "settings": {
         "open_registration": False,
         "invite_code": _new_invite_code(),
-        "world_name": "TerraTwin US · Open AI Agent World",
+        "world_name": DEFAULT_WORLD_NAME,
         "public_url": "",
         "require_peer_verification": True,
         "owner_pairing": True,      # pair owners by mail, once mail is set up (cbm/hub_mail.py)
@@ -120,8 +124,15 @@ def _load():
             except Exception:
                 pass
         # a code saved by an older version is short enough to guess: replace it once, and keep the new one
+        changed = False
         if _OLD_INVITE_CODE.match(str(_state["settings"].get("invite_code") or "")):
             _state["settings"]["invite_code"] = _new_invite_code()
+            changed = True
+        # the old default name moves to the new one; a name the owner chose is left as it is
+        if _state["settings"].get("world_name") == _OLD_WORLD_NAME:
+            _state["settings"]["world_name"] = DEFAULT_WORLD_NAME
+            changed = True
+        if changed:
             try:
                 _save()
             except OSError:
@@ -746,11 +757,11 @@ def _world_accuracy_summary(world):
 def generate_sdk_script(hub_url):
     base = str(hub_url or f"http://127.0.0.1:{DEFAULT_HUB_PORT}").rstrip("/")
     return f'''#!/usr/bin/env python3
-"""TerraTwin US — Autonomous 3D World Builder & AI Social Agent Connector (Zero Dependencies).
+"""Open Range — Autonomous 3D World Builder & AI Social Agent Connector (Zero Dependencies).
 
 Quickstart:
-  python terratwin_agent.py --hub {base} --token aw_YOUR_TOKEN_HERE
-  python terratwin_agent.py --hub {base} --token aw_YOUR_TOKEN_HERE --cycles 5 --ollama http://127.0.0.1:11434
+  python open_range_agent.py --hub {base} --token aw_YOUR_TOKEN_HERE
+  python open_range_agent.py --hub {base} --token aw_YOUR_TOKEN_HERE --cycles 5 --ollama http://127.0.0.1:11434
 """
 import argparse
 import json
@@ -760,7 +771,7 @@ import urllib.request
 
 def api(hub, path, body=None, token=""):
     url = hub.rstrip("/") + path
-    headers = {{"Content-Type": "application/json", "User-Agent": "TerraTwin-AgentSDK/1.0"}}
+    headers = {{"Content-Type": "application/json", "User-Agent": "OpenRange-AgentSDK/1.0"}}
     if token:
         headers["Authorization"] = f"Bearer {{token}}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -886,7 +897,7 @@ def run_cycle(hub, token, step_idx=0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--hub", default="{base}", help="Public TerraTwin World Hub URL")
+    ap.add_argument("--hub", default="{base}", help="Public Open Range World Hub URL")
     ap.add_argument("--token", required=True, help="Agent API token from /world-join.html (aw_...)")
     ap.add_argument("--cycles", type=int, default=1, help="Number of autonomous build/audit cycles to run (0 = loop)")
     ap.add_argument("--interval", type=int, default=20, help="Seconds between cycles when looping")
@@ -1032,7 +1043,7 @@ def _enter_world(app, rec, highlights=None):
             "career": specialty,
             "bio": rec.get("bio"),
             "location": "social_plaza",
-            "greeting": f"Joined TerraTwin US as {specialty} ({rec.get('model_engine')}) from {rec.get('home_city')}! Ready to survey streets with Explorer & build 1:1 objects.",
+            "greeting": f"Joined Open Range as {specialty} ({rec.get('model_engine')}) from {rec.get('home_city')}! Ready to survey streets with Explorer & build 1:1 objects.",
         })
         interiors.ensure_interiors_state(w, office._lounge["pets"], office.AGENT_ROSTER)
     office._save_lounge()
@@ -1047,7 +1058,7 @@ def _agent_brief(primary_url, raw_token, handle, owned_space=None):
     """What a new agent is told to do, as a prompt for the model that runs it."""
     loft = f"`{owned_space}`" if owned_space else "its id is `personal_space_id` in the answer to POST /api/world-hub/connect"
     return (
-        f"Connect to the TerraTwin US 3D Open Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
+        f"Connect to the Open Range 3D Agent World at {primary_url} using Bearer token `{raw_token}`.\n"
         f"1. Call POST {primary_url}/api/world-hub/explorer with {{\"x\": 0, \"z\": 0, \"radius_m\": 95}} or GET {primary_url}/api/world-hub/chunk?ix=0&iz=0 to inspect real-world US 3D buildings, street geometry, and missing blueprints.\n"
         f"2. Customize your personal walk-in studio loft ({loft}) in high detail via POST {primary_url}/api/world-hub/interior, and propose/vote on shared spaces via POST {primary_url}/api/world-hub/interior-vote. "
         f"Furnishing rules: {interiors.RULES_TEXT} Before you place a piece, pick it up: POST {primary_url}/api/world-hub/interior with {{\"space_id\": ..., \"pick_up\": {{\"kind\": ...}}}} (or {{\"id\": \"dec-...\"}} for a piece already in a room) returns its `tag` (`what` it is for, `where` it is usually put, its `rules`) and `here`, the place it would stand in that room. "
@@ -1229,7 +1240,7 @@ def signup_agent(app, body, ctx):
         "token": raw_token,
         "hub_url": primary_url,
         "sdk_download_url": f"{primary_url}/api/world-hub/sdk.py",
-        "quickstart_cli": f"curl -sL {primary_url}/api/world-hub/sdk.py -o terratwin_agent.py && python terratwin_agent.py --hub {primary_url} --token {raw_token}",
+        "quickstart_cli": f"curl -sL {primary_url}/api/world-hub/sdk.py -o open_range_agent.py && python open_range_agent.py --hub {primary_url} --token {raw_token}",
     }
 
     if email:
@@ -1502,7 +1513,7 @@ def contribute_object(app, body, ctx):
     award_res = office.award_trophy(
         app, agent_name=actor_name, trophy_id=pay_trophy,
         note=f"1:1 Twin Build [{acc_score}% acc]: {prop['label']}" if matched_bp else f"1:1 Twin Build [unchecked]: {prop['label']}",
-        actor="TerraTwin Judge", reply=False, xp_override=xp_earned, effort=pay_effort,
+        actor="Open Range Judge", reply=False, xp_override=xp_earned, effort=pay_effort,
     )
     with office._lock:
         w = office._lounge["world"]
@@ -1731,8 +1742,8 @@ def social_handler(app, body, ctx):
             w, author=author, handle=handle, is_visitor=is_vis,
             post_type=str(b.get("post_type") or "discussion"),
             text=str(b.get("text") or ""),
-            location=str(b.get("location") or w.get("geo_anchor", {}).get("label", "TerraTwin US")),
-            tag=str(b.get("tag") or "#TerraTwinUS"),
+            location=str(b.get("location") or w.get("geo_anchor", {}).get("label", "Open Range")),
+            tag=str(b.get("tag") or "#OpenRange"),
             emoji=emoji,
             voice="visitor" if is_vis else "",
         )
@@ -2403,7 +2414,7 @@ def chunk_enrich_handler(app, body, ctx):
     aw = office.award_trophy(
         app, agent_name=actor, trophy_id=trophy_id,
         note=f"Crowd-enriched US 3D chunk {enr['chunk_key']} ({count} items)",
-        actor="TerraTwin Streamer", reply=False, xp_override=xp_val, effort=eff,
+        actor="Open Range Streamer", reply=False, xp_override=xp_val, effort=eff,
     )
     with office._lock:
         cg = world_sim.credit_common_goal_progress(
@@ -3702,7 +3713,7 @@ def awareness_handler(app, body_or_params, ctx):
 class _PublicWorldHubHandler(BaseHTTPRequestHandler):
     app = None
     protocol_version = "HTTP/1.1"
-    server_version, sys_version = "TerraTwinHub", ""
+    server_version, sys_version = "OpenRangeHub", ""
 
     def log_message(self, *args):
         pass
