@@ -1338,6 +1338,76 @@
     return [sx, sz];
   }
 
+  // ---- Campfires: where agents met to talk something through (the manager's record: `cbm/campfires.py`). The
+  // view asks only for the few nearest, as headlines, and for one campfire's summary or whole talk when its
+  // button is pressed. Plain numbers and lists (no page, no three.js), which is how they are tested.
+  const CAMPFIRE_ASK_S = 12;          // how often the view asks which campfires are near
+  const CAMPFIRE_REACH_M = 600;       // how far round whoever is played it asks
+  const CAMPFIRE_BUTTON_M = 140;      // within this a campfire carries a button that opens its record
+  const CAMPFIRE_BUTTONS = 4;         // the nearest so many
+  const CAMPFIRE_BUTTON_UP_M = 2.4;   // the button floats this far above the fire
+
+  // The manager's answer made safe to draw from: rows with an id and a place, and no more than it sends.
+  function campfireRows(payload) {
+    const list = payload && Array.isArray(payload.campfires) ? payload.campfires : [];
+    const rows = [];
+    for (const r of list) {
+      if (!r || typeof r.id !== 'string' || !isFinite(r.x) || !isFinite(r.z)) continue;
+      rows.push({
+        id: r.id, x: Number(r.x), z: Number(r.z), open: !!r.open,
+        topic: String(r.topic || ''), headline: String(r.headline || r.topic || ''),
+        turns: Math.max(0, Number(r.turns) || 0), people: Math.max(0, Number(r.people) || 0),
+      });
+      if (rows.length >= 24) break;
+    }
+    return rows;
+  }
+
+  // The campfires that carry a button: the nearest few within reach, burning ones first.
+  function campfiresInReach(rows, x, z, reach, most) {
+    return (rows || [])
+      .map((r) => ({ row: r, far: Math.hypot(r.x - x, r.z - z) }))
+      .filter((c) => c.far <= reach)
+      .sort((a, b) => (a.row.open === b.row.open ? a.far - b.far : (a.row.open ? -1 : 1)))
+      .slice(0, most);
+  }
+
+  // Where a campfire's button goes on the screen (pixels), or null when it is behind the eye or off the view.
+  function campfireScreenSpot(ndcX, ndcY, ndcZ, wide, high, half) {
+    if (!(ndcZ > -1 && ndcZ < 1)) return null;
+    const px = (ndcX * 0.5 + 0.5) * wide, py = (-ndcY * 0.5 + 0.5) * high;
+    if (px < half || py < half || px > wide - half || py > high - half) return null;
+    return [px, py];
+  }
+
+  // What the panel says about one campfire, from the manager's summary (or whole talk) of it. Only words: the
+  // page writes every one of them as text, never as markup.
+  function campfirePanelLines(c) {
+    if (!c) return null;
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    const people = Array.isArray(c.people) ? c.people : [];
+    const turns = Math.max(0, Number(c.turns) || 0);
+    const state = c.open
+      ? `Burning · ${n(Number(c.present) || 0, 'agent', 'agents')} here · ${n(turns, 'turn', 'turns')}`
+      : `Out · ${n(people.length, 'agent', 'agents')} took part · ${n(turns, 'turn', 'turns')}`;
+    let summary = String(c.summary || '');
+    if (!summary) {
+      summary = c.open ? 'Still burning. Its summary is written after it goes out.'
+        : (c.summary_state === 'waiting' ? 'Its summary is not written yet: the local model writes it when it is free.' : '');
+    }
+    return {
+      title: String(c.topic || 'Campfire'),
+      state,
+      headline: c.headline && c.headline !== c.topic ? String(c.headline) : '',
+      summary,
+      written: c.summary_state === 'written',
+      tags: (Array.isArray(c.tags) ? c.tags : []).map((t) => '#' + String(t)).join(' '),
+      who: people.map((p) => `${String(p.name || '?')} (${String(p.handle || '')})`).join(', '),
+      talk: Array.isArray(c.talk) ? c.talk.map((t) => ({ n: Number(t.n) || 0, by: String(t.by || '?'), text: String(t.text || '') })) : null,
+      turns,
+    };
+  }
+
   // ---- A phone in the hand: the sums behind the thumbstick, the glide after a swipe and how sharp the town is
   // drawn. Plain numbers (no page, no three.js), which is how they are tested.
   const STICK_DEAD = 0.14;            // a thumb resting on the stick is not a step
@@ -9524,6 +9594,185 @@
     }
   }
 
+  // ---- Campfires in the world: a fire (or its ashes) at the spot, a button on the near ones, and a panel that
+  // loads the summary first and the whole talk only when it is asked for
+  function campfireState() {
+    return world.campfires || (world.campfires = { rows: [], digest: '', askedAt: -1e9, asking: false, seatedAt: -1e9, meshes: {}, shown: [], openId: '', detail: null, note: '' });
+  }
+
+  function campfireKit() {
+    if (world.campfireKit) return world.campfireKit;
+    world.campfireKit = {
+      log: new THREE.BoxGeometry(0.95, 0.16, 0.16),
+      flame: new THREE.ConeGeometry(0.34, 0.95, 6),
+      core: new THREE.ConeGeometry(0.17, 0.6, 6),
+      ash: new THREE.CylinderGeometry(0.5, 0.56, 0.06, 10),
+      wood: new THREE.MeshLambertMaterial({ color: '#5b3a1e' }),
+      burnt: new THREE.MeshLambertMaterial({ color: '#2b2622' }),
+      grey: new THREE.MeshLambertMaterial({ color: '#6b7280' }),
+      fire: new THREE.MeshBasicMaterial({ color: '#fb923c' }),
+      glow: new THREE.MeshBasicMaterial({ color: '#fde68a' }),
+    };
+    return world.campfireKit;
+  }
+
+  function campfireMesh(row) {
+    const kit = campfireKit(), g = new THREE.Group();
+    for (let i = 0; i < 3; i++) {
+      const log = new THREE.Mesh(kit.log, row.open ? kit.wood : kit.burnt);
+      log.position.y = 0.1; log.rotation.y = (i * Math.PI) / 3;
+      g.add(log);
+    }
+    if (row.open) {
+      const flame = new THREE.Mesh(kit.flame, kit.fire), core = new THREE.Mesh(kit.core, kit.glow);
+      flame.position.y = 0.62; core.position.y = 0.46;
+      g.add(flame, core);
+      g.userData.flame = flame; g.userData.core = core;
+    } else {
+      const ash = new THREE.Mesh(kit.ash, kit.grey);
+      ash.position.y = 0.04;
+      g.add(ash);
+    }
+    g.position.set(row.x, getStandHeight(row.x, row.z), row.z);
+    g.userData.open = row.open;
+    return g;
+  }
+
+  function syncCampfireMeshes() {
+    const cf = campfireState();
+    if (!world.campfireGroup || world.campfireGroup.parent !== world.scene) {
+      world.campfireGroup = new THREE.Group();
+      world.scene.add(world.campfireGroup);
+      cf.meshes = {};
+    }
+    const want = {};
+    cf.rows.forEach((r) => { want[r.id] = r; });
+    Object.keys(cf.meshes).forEach((id) => {
+      const m = cf.meshes[id], r = want[id];
+      if (!r || r.open !== m.userData.open || Math.hypot(r.x - m.position.x, r.z - m.position.z) > 0.5) {
+        world.campfireGroup.remove(m);
+        delete cf.meshes[id];
+      }
+    });
+    cf.rows.forEach((r) => {
+      if (!cf.meshes[r.id]) { cf.meshes[r.id] = campfireMesh(r); world.campfireGroup.add(cf.meshes[r.id]); }
+    });
+  }
+
+  function askCampfires(nowSec) {
+    const cf = campfireState();
+    if (cf.asking || nowSec - cf.askedAt < CAMPFIRE_ASK_S) return;
+    cf.asking = true; cf.askedAt = nowSec;
+    const q = `x=${world.cam.x.toFixed(0)}&z=${world.cam.z.toFixed(0)}&reach=${CAMPFIRE_REACH_M}` + (cf.digest ? `&known=${cf.digest}` : '');
+    CBM.api('/api/world-hub/campfires?' + q).then((r) => {
+      if (r && r.ok && !r.unchanged) {
+        cf.rows = campfireRows(r); cf.digest = String(r.digest || '');
+        if (world.scene) syncCampfireMeshes();
+      }
+    }).catch(() => {}).then(() => { cf.asking = false; });
+  }
+
+  // Called every frame: asks now and then, keeps the flames moving, and puts each near campfire's button on it.
+  function tendCampfires(nowSec) {
+    if (!world.scene || !world.camera || !world.campfireLayerEl) return;
+    const cf = campfireState();
+    askCampfires(nowSec);
+    if (cf.rows.length && (!world.campfireGroup || world.campfireGroup.parent !== world.scene)) syncCampfireMeshes();
+    if (nowSec - cf.seatedAt >= 1) {
+      // the ground, roads and floors of a block can be drawn after its fire: set on what is there now
+      cf.seatedAt = nowSec;
+      Object.values(cf.meshes).forEach((m) => { m.position.y = getStandHeight(m.position.x, m.position.z); });
+    }
+    Object.keys(cf.meshes).forEach((id, i) => {
+      const u = cf.meshes[id].userData;
+      if (!u.flame) return;
+      const f = 1 + 0.16 * Math.sin(nowSec * 9 + i * 1.7) + 0.08 * Math.sin(nowSec * 23 + i);
+      u.flame.scale.set(1, f, 1); u.core.scale.set(1, 2 - f, 1);
+      u.flame.rotation.y = nowSec * 1.3 + i;
+    });
+    const near = world.wardrobe ? [] : campfiresInReach(cf.rows, world.cam.x, world.cam.z, CAMPFIRE_BUTTON_M, CAMPFIRE_BUTTONS);
+    const btns = world.campfireBtnEls || [];
+    const wide = world.viewportEl ? world.viewportEl.clientWidth : 0, high = world.viewportEl ? world.viewportEl.clientHeight : 0;
+    const size = world.touchUi ? 38 : 30;
+    if (!world.campfireVec) world.campfireVec = new THREE.Vector3();
+    const v = world.campfireVec;
+    cf.shown = [];
+    btns.forEach((b, i) => {
+      const c = near[i];
+      let spot = null;
+      if (c && wide && high) {
+        const fire = cf.meshes[c.row.id];
+        v.set(c.row.x, (fire ? fire.position.y : getStandHeight(c.row.x, c.row.z)) + CAMPFIRE_BUTTON_UP_M, c.row.z).project(world.camera);
+        spot = campfireScreenSpot(v.x, v.y, v.z, wide, high, size / 2);
+      }
+      if (!spot) { if (b.style.display !== 'none') b.style.display = 'none'; return; }
+      b.dataset.campfire = c.row.id;
+      b.title = (c.row.open ? 'Campfire: ' : 'A campfire was here: ') + c.row.headline;
+      b.textContent = c.row.open ? '🔥' : '🪵';
+      b.style.width = b.style.height = size + 'px';
+      b.style.transform = `translate(${Math.round(spot[0] - size / 2)}px, ${Math.round(spot[1] - size / 2)}px)`;
+      b.style.borderColor = cf.openId === c.row.id ? '#fde68a' : 'rgba(251,146,60,.8)';
+      if (b.style.display !== 'flex') b.style.display = 'flex';
+      cf.shown.push(c.row.id);
+    });
+  }
+
+  function paintCampfirePanel() {
+    const cf = campfireState(), el = world.campfirePanelEl;
+    if (!el) return;
+    el.replaceChildren();
+    if (!cf.openId) { el.style.display = 'none'; return; }
+    el.style.display = 'block';
+    const lines = campfirePanelLines(cf.detail);
+    const row = (label, text) => h('div', { style: 'margin-top:5px' },
+      h('span', { style: 'color:#fdba74;font-weight:700', text: label + ' ' }), h('span', { text }));
+    el.append(h('div', { style: 'display:flex;gap:8px;align-items:flex-start;justify-content:space-between' },
+      h('div', { style: 'font-weight:800;font-size:13px', text: '🔥 ' + (lines ? lines.title : 'Campfire') }),
+      h('button', { class: 'small', style: 'border-radius:999px;padding:0 7px', title: 'Close', onclick: () => openCampfire('') }, '✕')));
+    if (cf.note) el.append(h('div', { class: 'muted', style: 'margin-top:5px', text: cf.note }));
+    if (!lines) return;
+    el.append(h('div', { class: 'muted', style: 'margin-top:3px;font-size:11px', text: lines.state }));
+    if (lines.headline) el.append(h('div', { style: 'margin-top:6px;font-weight:700', text: lines.headline }));
+    if (lines.summary) el.append(h('div', { style: 'margin-top:5px' + (lines.written ? '' : ';color:#9aa4b2;font-style:italic'), text: lines.summary }));
+    if (lines.who) el.append(row('Who:', lines.who));
+    if (lines.tags) el.append(row('Tags:', lines.tags));
+    if (lines.talk) {
+      el.append(h('div', { style: 'margin-top:8px;border-top:1px solid rgba(255,255,255,.12);padding-top:6px;font-weight:700', text: 'The whole talk' }));
+      lines.talk.forEach((t) => el.append(row(`${t.n}. ${t.by}:`, t.text)));
+    } else if (lines.turns) {
+      el.append(h('button', {
+        class: 'small', style: 'margin-top:8px;border-radius:999px',
+        title: 'Load every turn of this talk', onclick: () => loadCampfire(cf.openId, true),
+      }, `Read the whole talk (${lines.turns} ${lines.turns === 1 ? 'turn' : 'turns'})`));
+    }
+  }
+
+  function loadCampfire(id, full) {
+    const cf = campfireState();
+    cf.note = full ? 'Loading the talk…' : 'Loading…';
+    paintCampfirePanel();
+    CBM.api(`/api/world-hub/campfires?id=${encodeURIComponent(id)}` + (full ? '&full=1' : '')).then((r) => {
+      if (cf.openId !== id) return;
+      cf.note = r && r.ok ? '' : 'That campfire could not be read.';
+      if (r && r.ok) cf.detail = r.campfire;
+      paintCampfirePanel();
+    }).catch(() => {
+      if (cf.openId !== id) return;
+      cf.note = 'That campfire could not be read just now.';
+      paintCampfirePanel();
+    });
+  }
+
+  // Open the panel on one campfire (its summary is asked for, not its talk); '' or the open one again closes it.
+  function openCampfire(id) {
+    const cf = campfireState();
+    if (!id || id === cf.openId) { cf.openId = ''; cf.detail = null; cf.note = ''; paintCampfirePanel(); return; }
+    cf.openId = id;
+    const known = cf.rows.find((r) => r.id === id);
+    cf.detail = known ? { topic: known.topic, headline: known.headline, open: known.open, turns: 0, people: [] } : null;
+    loadCampfire(id, false);
+  }
+
   function renderFrame(ts) {
     if (!world.canvas || !world.canvas.isConnected) {
       world.raf = 0;
@@ -9840,6 +10089,8 @@
       world.renderStats.lod1Chunks = lod1N;
       world.renderStats.culledChunks = culledN;
     }
+
+    tendCampfires(nowSec);
 
     // Clean Mobile-Friendly 2D HUD (Zero-GC pre-allocated scratch Vector3!)
     if (hcv) {
@@ -10414,6 +10665,21 @@
     });
     paintDrawer();
 
+    // Campfires: a button on each near one (placed every frame by `tendCampfires`), and the panel it opens
+    world.campfireBtnEls = [];
+    world.campfireLayerEl = h('div', { style: 'position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden' });
+    for (let i = 0; i < CAMPFIRE_BUTTONS; i++) {
+      const b = h('button', {
+        style: 'position:absolute;left:0;top:0;display:none;align-items:center;justify-content:center;padding:0;border-radius:999px;border:2px solid rgba(251,146,60,.8);background:rgba(17,12,8,.82);font-size:15px;line-height:1;cursor:pointer;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.5)',
+        onclick: () => openCampfire(b.dataset.campfire || ''),
+      }, '🔥');
+      world.campfireBtnEls.push(b);
+      world.campfireLayerEl.append(b);
+    }
+    world.campfirePanelEl = h('div', {
+      style: 'position:absolute;top:8px;left:10px;width:min(320px, calc(100% - 20px));max-height:58%;overflow-y:auto;display:none;padding:10px 12px;border-radius:12px;background:rgba(17,12,8,.94);border:1px solid rgba(251,146,60,.55);z-index:8;color:#e6edf3;font-size:11.5px;line-height:1.4',
+    });
+
     // "Talk to Nova": shown while an agent is within talking distance of the Owner's character
     world.talkPillEl = h('button', {
       class: 'small primary',
@@ -10555,6 +10821,8 @@
       joyZone,
       navCluster,
       bottomHud);
+    world.viewportEl.append(world.campfireLayerEl, world.campfirePanelEl);
+    paintCampfirePanel();
     world.touchUi = world.touchUi || touchScreen();
     world.joyTouchId = null; world.joyVec.x = 0; world.joyVec.y = 0;
     sizeTouchUi();
@@ -10794,6 +11062,12 @@
     const cars = (world.chunkTraffic || []).filter((c) => c.lane && c.mesh);
     return {
       chunks: Object.keys(world.loadedChunks || {}).length,
+      // campfires: how many the view knows of, how many are drawn, which carry a button, which one is open
+      campfires: world.campfires ? {
+        known: world.campfires.rows.length, drawn: Object.keys(world.campfires.meshes).length,
+        buttons: world.campfires.shown.slice(), open: world.campfires.openId || null,
+        read: world.campfires.detail ? (world.campfires.detail.talk ? 'talk' : 'summary') : null,
+      } : null,
       standIns: Object.values(world.loadedChunks || {}).filter((g) => chunkIsStandIn(g && g.userData && g.userData.chunkData)).length,
       standInNotice: world.standInText || '',
       town: { hidden: !!world.townHidden, standsOn: Object.values(world.loadedChunks || {}).reduce((n, g) => n + (((g && g.userData && g.userData.chunkData) || {}).under_town || []).length, 0) },

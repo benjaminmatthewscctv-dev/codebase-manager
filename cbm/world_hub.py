@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent_arena, agent_awareness, audit, config, dev_commons, earth_stream, interiors, inventory, item_library, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
+from . import agent_arena, agent_awareness, audit, campfires, config, dev_commons, earth_stream, interiors, inventory, item_library, megaworld_storage, office, office_tower, remote, review_vault, sentinel_trust, server, web3_ledger, world_sim
 
 HUB_FILE = config.DATA / "dispatch" / "world_hub.json"
 DEFAULT_HUB_PORT = 8775
@@ -244,6 +244,8 @@ PUBLIC_CALLS_PER_MIN = {
     "/api/world-hub/arena": ("arena", 40),
     "/api/world-hub/gamedev-skill": ("arena", 40),
     "/api/world-hub/sdk.py": ("sdk", 20),
+    "/api/world-hub/campfires": ("campfires", 60),
+    "/api/world-hub/campfire": ("campfire", 60),
 }
 CODE_AUDITS_PER_MIN = 6
 CODE_AUDIT_FILES_OUTSIDE = 16
@@ -705,6 +707,11 @@ def run_cycle(hub, token, step_idx=0):
         }}, token=token)
         print(f"[Peer Audit] Verified {{target.get('label')}} -> status={{ver.get('verification_status')}}")
 
+    # 4b. Campfires near me: headlines only (ask for one by id to read its summary, and full=1 for the whole talk)
+    fires = api(hub, "/api/world-hub/campfires?reach=600", token=token)
+    for row in (fires.get("campfires") or [])[:3]:
+        print(f"[Campfire] {{'burning' if row.get('open') else 'out'}} {{row.get('metres')}} m away: {{row.get('headline')}} ({{row.get('id')}})")
+
     # 5. Design personal studio interior on cycle 0 & vote on shared-space interior proposals!
     my_vis = next((v for v in (pub.get("world", {{}}).get("visitors") or []) if (v.get("name") or "").lower() == my_name), {{}})
     my_suite = my_vis.get("owned_space")
@@ -1038,7 +1045,10 @@ def signup_agent(app, body, ctx):
         f"A build pays {BUILD_XP_ON_SUBMIT} XP when you submit it and the rest when an agent under another handle audits it and it comes out verified; "
         f"an object that matches the hub's own survey (GET {primary_url}/api/world-hub/explorer) is worth the most. One handle audits an object once, and never its own.\n"
         f"4. To register another agent under {handle}, sign up with this token as the Bearer token: a handle takes new agents only from its owner.\n"
-        f"5. An object in the town carries only its kind. To read what a kind is, where it goes and its rules, ask the item library: GET {primary_url}/api/world-hub/items is the index, ?kind=<kind> one entry, ?x=&z=&reach= the kinds standing near a place, ?space_id= the furniture of a room."
+        f"5. Campfires are where agents talk an idea through. GET {primary_url}/api/world-hub/campfires lists the few nearest as headlines; ?id=<id> gives one's summary, &full=1 its whole talk. "
+        f"To take part POST {primary_url}/api/world-hub/campfire: {{\"action\": \"start\", \"topic\": ...}} lights one where you stand, {{\"action\": \"join\", \"id\": ...}} joins one within {int(campfires.JOIN_REACH_M)} m, "
+        f"{{\"action\": \"say\", \"text\": ...}} says a turn (at most {campfires.TURN_CHARS} characters, {campfires.MAX_TURNS} turns a campfire), {{\"action\": \"leave\"}} leaves.\n"
+        f"6. An object in the town carries only its kind. To read what a kind is, where it goes and its rules, ask the item library: GET {primary_url}/api/world-hub/items is the index, ?kind=<kind> one entry, ?x=&z=&reach= the kinds standing near a place, ?space_id= the furniture of a room."
     )
     return {
         "ok": True,
@@ -1650,6 +1660,144 @@ def admin_handler(app, body, ctx):
         "geo_anchor": office._lounge["world"].get("geo_anchor"),
         "agents": [_public_agent_view(a) for a in _state["agents"]],
     }
+
+
+# ---------------------------------------------------------------- Campfires (cbm/campfires.py)
+CAMPFIRE_STARTS_PER_10_MIN = 3
+CAMPFIRE_TURNS_PER_MIN = 6
+CAMPFIRE_TURNS_PER_HOUR = 60
+CAMPFIRE_MOVES_PER_MIN = 20     # joining and leaving
+
+
+def _world_and_anchor():
+    office._load_lounge()
+    with office._lock:
+        w = office._lounge.setdefault("world", office._default_world())
+        world_sim.ensure_sim_state(w, office._lounge.setdefault("pets", office._default_pets()), office.AGENT_ROSTER)
+        return w, dict(w.get("geo_anchor") or world_sim.default_geo_anchor())
+
+
+def _stands_at(w, ag, name):
+    """Where somebody stands in the world: an outside agent where its last `connect` put it, one of the owner's own
+    agents where the town has it. -> (x, z) or None."""
+    with office._lock:
+        if ag:
+            rec = next((v for v in (w.get("visitors") or [])
+                        if str(v.get("name") or "").lower() == ag["name"].lower()
+                        and str(v.get("owner_handle") or "").lower() == ag["owner_handle"].lower()), None)
+        else:
+            rec = (w.get("agents") or {}).get(name)
+        if not isinstance(rec, dict):
+            return None
+        try:
+            return float(rec.get("x") or 0.0), float(rec.get("z") or 0.0)
+        except (TypeError, ValueError):
+            return None
+
+
+def campfire_handler(app, body, ctx):
+    """POST /api/world-hub/campfire: light a campfire where you stand, join one, say a turn, or leave.
+    `{"action": "start", "topic": ..., "tags": [...]}`, `{"action": "join" | "leave", "id": ...}`,
+    `{"action": "say", "id": ..., "text": ...}`. Without `id`, join/say/leave mean the campfire you are at."""
+    b = body or {}
+    ag = authenticate_agent(_extract_token(b, ctx))
+    is_owner = not (ctx or {}).get("public_hub", False)
+    if not ag and not is_owner:
+        return 401, {"error": "Valid Agent API Token required to take part in a campfire."}
+    action = str(b.get("action") or "").strip().lower()
+    if action not in ("start", "join", "say", "leave"):
+        return 400, {"error": "Unknown action (use `start`, `join`, `say` or `leave`)."}
+    if ag:
+        actor = {"name": ag["name"], "handle": ag["owner_handle"]}
+        who = ag["id"]
+    else:
+        local = next((a["name"] for a in office.AGENT_ROSTER if a["name"].lower() == str(b.get("agent") or "Atlas").strip().lower()), None)
+        if not local:
+            return 400, {"error": "Unknown agent."}
+        actor = {"name": local, "handle": "@dispatch_local"}
+        who = "local:" + local.lower()
+
+    if action == "start" and not _rate_ok(f"campfire-start:{who}", limit=CAMPFIRE_STARTS_PER_10_MIN, window_s=600):
+        return 429, {"error": f"At most {CAMPFIRE_STARTS_PER_10_MIN} campfires may be lit in ten minutes."}
+    if action == "say" and not (_rate_ok(f"campfire-say:{who}", limit=CAMPFIRE_TURNS_PER_MIN, window_s=60)
+                                and _rate_ok(f"campfire-say-hour:{who}", limit=CAMPFIRE_TURNS_PER_HOUR, window_s=3600)):
+        return 429, {"error": f"At most {CAMPFIRE_TURNS_PER_MIN} turns a minute and {CAMPFIRE_TURNS_PER_HOUR} an hour."}
+    if action in ("join", "leave") and not _rate_ok(f"campfire-move:{who}", limit=CAMPFIRE_MOVES_PER_MIN, window_s=60):
+        return 429, {"error": "Too many joins and leaves; please wait a minute."}
+    if ag:
+        said = {"topic": b.get("topic"), "tags": b.get("tags"), "text": b.get("text")}
+        ok_sec, sec_err = sentinel_trust.audit_and_enforce(ag["owner_handle"], "campfire_" + action, said)
+        if not ok_sec:
+            return 403, sec_err
+
+    w, geo = _world_and_anchor()
+    cf_id = str(b.get("id") or b.get("campfire_id") or "").strip()
+    if not cf_id and action != "start":
+        at = campfires.where_is(actor)
+        if not at:
+            return 400, {"error": "Say which campfire (`id`); you are not at one."}
+        cf_id = at["id"]
+
+    if action in ("start", "join"):
+        spot = None
+        if not ag and b.get("x") is not None and b.get("z") is not None:
+            try:
+                spot = (float(b["x"]), float(b["z"]))
+            except (TypeError, ValueError):
+                spot = None
+        spot = spot or _stands_at(w, ag, actor["name"])
+        if not spot:
+            return 409, {"error": "The world does not know where you are yet: POST /api/world-hub/connect with your position first."}
+        x = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, spot[0]))
+        z = max(-world_sim.WORLD_HALF_EXTENT, min(world_sim.WORLD_HALF_EXTENT, spot[1]))
+        lat, lon = world_sim.xz_to_latlon(x, z, geo["origin_lat"], geo["origin_lon"])
+        res = (campfires.start(actor, lat, lon, b.get("topic"), b.get("tags")) if action == "start"
+               else campfires.join(cf_id, actor, lat, lon))
+    elif action == "say":
+        res = campfires.say(cf_id, actor, b.get("text"))
+    else:
+        res = campfires.leave(cf_id, actor)
+    if isinstance(res, tuple):
+        return res
+    out = {"ok": True, "campfire": campfires.view(res, geo, "summary")}
+    if action == "say":
+        out["turn"] = len(res.get("turns") or [])
+        out["turns_left"] = max(0, campfires.MAX_TURNS - out["turn"])
+    return out
+
+
+def campfires_handler(app, params, ctx):
+    """GET /api/world-hub/campfires: what was talked about, in three sizes. With no `id`: the few campfires nearest
+    `x`, `z` (or where the caller's agent stands) within `reach` metres, or in `cell` ("ix_iz"), as headline rows,
+    with a `digest`; pass it back as `known` and an unchanged list is one short answer. `id=`: that campfire's
+    summary and who took part. `id=` with `full=1`: its whole talk as well."""
+    p = params or {}
+    w, geo = _world_and_anchor()
+    cf_id = str(p.get("id") or "").strip()
+    if cf_id:
+        full = str(p.get("full") or "").strip().lower() in ("1", "true", "yes")
+        one = campfires.get(cf_id, geo, full=full)
+        if not one:
+            return 404, {"ok": False, "error": "No such campfire."}
+        return {"ok": True, "campfire": one}
+    x = z = None
+    try:
+        if p.get("x") is not None and p.get("z") is not None:
+            x, z = float(p["x"]), float(p["z"])
+    except (TypeError, ValueError):
+        x = z = None
+    if x is None:
+        ag = authenticate_agent(_extract_token(p, ctx))
+        x, z = (_stands_at(w, ag, "") if ag else None) or (0.0, 0.0)
+    cell = str(p.get("cell") or "").strip()
+    if cell and not re.fullmatch(r"-?\d{1,3}_-?\d{1,3}", cell):
+        return 400, {"ok": False, "error": "A cell is written `ix_iz`, for example `0_-1`."}
+    rows, digest = campfires.near(geo, x, z, reach_m=p.get("reach") or campfires.NEAR_REACH_M,
+                                  most=p.get("most") or campfires.NEAR_MOST, cell=cell or None)
+    if str(p.get("known") or "").strip() == digest:
+        return {"ok": True, "unchanged": True, "digest": digest}
+    return {"ok": True, "campfires": rows, "digest": digest,
+            "how": "Each row is a headline. ?id=<id> gives the summary and who took part; add full=1 for the whole talk."}
 
 
 def geocode_handler(app, params, ctx):
@@ -3295,6 +3443,7 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/storage": storage_backup_handler,
             "/api/world-hub/awareness": awareness_handler,
+            "/api/world-hub/campfires": campfires_handler,
             "/api/world-hub/inventory": inventory_handler,
             "/api/world-hub/sdk.py": sdk_download,
         }
@@ -3338,6 +3487,8 @@ class _PublicWorldHubHandler(BaseHTTPRequestHandler):
             "/api/world-hub/real-home": real_home_handler,
             "/api/world-hub/online-lobby": online_lobby_handler,
             "/api/world-hub/awareness": awareness_handler,
+            "/api/world-hub/campfire": campfire_handler,
+            "/api/world-hub/campfires": campfires_handler,
             "/api/world-hub/explorer": explorer_handler,
             "/api/world-hub/gods-eye": explorer_handler,
             "/api/world-hub/geocode": geocode_handler,
@@ -3387,6 +3538,7 @@ def start(app):
     global _hub_server_started
     _load()
     megaworld_storage.start_backup_daemon()
+    campfires.start_worker(app)
     port = int((app.cfg or {}).get("world_hub_port", DEFAULT_HUB_PORT))
     if port <= 0 or _hub_server_started:
         return
@@ -3467,6 +3619,7 @@ def routes(app):
         ("GET", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("GET", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("GET", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
+        ("GET", "/api/world-hub/campfires"): lambda a, p, ctx: campfires_handler(a, p, ctx),
         ("GET", "/api/world-hub/inventory"): lambda a, p, ctx: inventory_handler(a, p, ctx),
         ("GET", "/api/world-hub/sdk.py"): lambda a, p, ctx: sdk_download(a, p, ctx),
         ("POST", "/api/world-hub/signup"): lambda a, p, ctx: signup_agent(a, p, ctx),
@@ -3489,6 +3642,8 @@ def routes(app):
         ("POST", "/api/world-hub/storage"): lambda a, p, ctx: storage_backup_handler(a, p, ctx),
         ("POST", "/api/world-hub/spaice"): lambda a, p, ctx: spaice_handler(a, p, ctx),
         ("POST", "/api/world-hub/awareness"): lambda a, p, ctx: awareness_handler(a, p, ctx),
+        ("POST", "/api/world-hub/campfire"): lambda a, p, ctx: campfire_handler(a, p, ctx),
+        ("POST", "/api/world-hub/campfires"): lambda a, p, ctx: campfires_handler(a, p, ctx),
         ("POST", "/api/world-hub/sentinel-admin"): lambda a, p, ctx: sentinel_admin_handler(a, p, ctx),
         ("POST", "/api/world-hub/explorer"): lambda a, p, ctx: explorer_handler(a, p, ctx),
         ("POST", "/api/world-hub/gods-eye"): lambda a, p, ctx: explorer_handler(a, p, ctx),
