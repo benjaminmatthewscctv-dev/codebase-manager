@@ -505,8 +505,9 @@ const CBM = { api(url) {
 } };
 const world = { scene: new Obj(), camera: {}, cam: { x: 0, z: 0 }, viewportEl: { clientWidth: 800, clientHeight: 600 },
   campfireLayerEl: el(), campfirePanelEl: el(), campfireBtnEls: [el(), el(), el(), el()], touchUi: false, wardrobe: false };
-const api = new Function('world', 'THREE', 'CBM', 'h', 'getTerrainHeight', code
-  + '; return { tendCampfires, openCampfire, campfireState };')(world, THREE, CBM, h, () => 2);
+let ground = 2;
+const api = new Function('world', 'THREE', 'CBM', 'h', 'getStandHeight', code
+  + '; return { tendCampfires, openCampfire, campfireState };')(world, THREE, CBM, h, () => ground);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const words = (e, out = []) => { if (typeof e === 'string') out.push(e); else if (e) { if (e.text !== undefined) out.push(String(e.text)); (e.children || []).forEach((c) => words(c, out)); } return out; };
 const find = (e, test) => { if (!e || typeof e === 'string') return null; if (test(e)) return e; for (const c of e.children || []) { const f = find(c, test); if (f) return f; } return null; };
@@ -518,7 +519,8 @@ const buttons = () => world.campfireBtnEls.map((b) => (b.style.display === 'flex
   const cf = api.campfireState();
   out.fires = world.campfireGroup.children.map((m) => [m.position.x, m.position.y, m.userData.open, !!m.userData.flame]);
   out.buttons = buttons();
-  api.tendCampfires(105); await tick();
+  ground = 2.5; api.tendCampfires(105); await tick();
+  out.onNewGround = world.campfireGroup.children.map((m) => m.position.y);
   out.askedSoFar = asked.slice();
   api.tendCampfires(113); await tick();
   out.askedAgain = asked[asked.length - 1];
@@ -564,6 +566,9 @@ class TheViewOnAStandInPage(unittest.TestCase):
         self.assertEqual(self.out["fires"], [[30, 2, True, True], [50, 2, False, False], [400, 2, True, True]])
         self.assertEqual(self.out["firesAfterUnchanged"], 3)
         self.assertEqual(self.out["newScene"], 3)                # a world that is opened again gets its fires again
+
+    def test_a_fire_is_set_again_when_the_ground_under_it_is_drawn_anew(self):
+        self.assertEqual(self.out["onNewGround"], [2.5, 2.5, 2.5])
 
     def test_the_near_ones_carry_a_button_and_none_while_dressing(self):
         self.assertEqual(self.out["buttons"], [["cf-a", "🔥", "30px", "Campfire: Buses"],

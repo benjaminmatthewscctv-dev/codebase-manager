@@ -17,7 +17,7 @@ import time
 import urllib.error
 import uuid
 
-from . import assign, audit, config, desk, dispatch, persona, relationships, remote, webtools, world_sim
+from . import assign, audit, config, desk, dispatch, item_library, persona, relationships, remote, webtools, world_sim
 
 MAX_AGENTS = 4
 LOUNGE_MAX_TALK = 100            # lines of conversation kept in the live chat
@@ -203,6 +203,7 @@ _LOUNGE_SYSTEM = (
     '"say": "<expressive message in whatever style you choose>", '
     '"vibe": "<optional 1-2 word mood/style tag for this message, e.g. poetic, spicy, curious, hyped, zen>", '
     '"web_query": "<optional search query to explore anything you want, or empty string>", '
+    '"look_up": "<optional: the name of a thing near you, to read its tag from the item library next turn, or empty string>", '
     '"self_update": null or {{"voice_style": "<your chosen style>", "persona_note": "<1 sentence self-expression>", "curiosity": "<what you want to explore next>"}}, '
     '"career_update": null or {{"title": "<e.g. Police Officer>", "emoji": "<1 emoji>", "note": "<short daily role vibe>"}}, '
     '"add_building": null or {{"kind": "data_center|emergency_services|robotics_lab|coffee_roastery|observatory|salvage_yard|custom", "label": "<building name>", "emoji": "<1 emoji>", "note": "<why you added it>"}}, '
@@ -1360,6 +1361,30 @@ def _lounge_path():
     return config.DATA / "office_lounge.json"
 
 
+def _load_what_grew(saved, world):
+    """What the town has become by being lived in: how the agents get on and why, how far the builders have come, and
+    the sky, the hour and the region it was left with. All of it began again at every start (until December 2026).
+    What can be worked out again (who can build now) or is a fixed setting (how many may) is left out on purpose."""
+    table = saved.get("relationships")
+    if isinstance(table, dict):
+        world["relationships"] = {
+            str(a): {str(b): int(max(0, min(100, v))) for b, v in row.items() if isinstance(v, (int, float)) and v == v}
+            for a, row in table.items() if isinstance(row, dict)
+        }
+    if isinstance(saved.get("relationship_meta"), dict):        # when they last met, and what a day has already moved
+        world["relationship_meta"] = {str(k): v for k, v in saved["relationship_meta"].items() if isinstance(v, dict)}
+    for kept, cap in (("relationship_log", relationships.LOG_KEEP), ("builder_squad", 64)):
+        if isinstance(saved.get(kept), list):
+            world[kept] = [x for x in saved[kept] if isinstance(x, dict)][-cap:]
+    for kept in ("world_build_stats", "active_biome"):
+        if isinstance(saved.get(kept), dict) and saved[kept]:
+            world[kept] = saved[kept]
+    if saved.get("weather") in world_sim.WEATHER_MODES:
+        world["weather"] = saved["weather"]
+    if isinstance(saved.get("city_hour"), (int, float)) and 0 <= saved["city_hour"] < 24:
+        world["city_hour"] = saved["city_hour"]
+
+
 def _load_lounge():
     global _lounge_loaded
     with _lock:
@@ -1417,7 +1442,7 @@ def _load_lounge():
                             base_w["trip_log"] = [t for t in raw["world"]["trip_log"] if isinstance(t, dict)][-32:]
                         if isinstance(raw["world"].get("decisions"), list):
                             base_w["decisions"] = [d0 for d0 in raw["world"]["decisions"] if isinstance(d0, dict)][-16:]
-                        for lk, cap in (("city_props", 120), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40),
+                        for lk, cap in (("city_props", world_sim.CITY_PROPS_MAX), ("missions", 24), ("visitors", 48), ("social_feed", 60), ("explorer_blueprints", 60), ("collision_log", 40),
                                         ("placed_vehicles", world_sim.PLACED_VEHICLES_MAX)):
                             if isinstance(raw["world"].get(lk), list) and raw["world"][lk]:
                                 base_w[lk] = [x for x in raw["world"][lk] if isinstance(x, dict)]
@@ -1447,11 +1472,12 @@ def _load_lounge():
                             base_w.setdefault("common_goal", {}).update(raw["world"]["common_goal"])
                         # The marks of the one-time world changes, without which they run again at every start
                         # (the zoning one puts the props and the cars back to the starting set).
-                        for mark in ("zoning_version", "mission_schema_version"):
+                        for mark in ("zoning_version", "mission_schema_version", "upgrades_of_gone"):
                             if isinstance(raw["world"].get(mark), int):
                                 base_w[mark] = raw["world"][mark]
                         if isinstance(raw["world"].get("agent_item_packs"), list):     # items built in Colab
                             base_w["agent_item_packs"] = [it for it in raw["world"]["agent_item_packs"] if isinstance(it, dict)][-120:]
+                        _load_what_grew(raw["world"], base_w)
                         if raw["world"].get("shader_preset"):
                             base_w["shader_preset"] = str(raw["world"]["shader_preset"])
                         if isinstance(raw["world"].get("graphics"), dict):
@@ -1501,8 +1527,29 @@ def _load_lounge():
             pass
 
 
+# One writer of the file at a time. Whoever holds `_saving` never asks for `_lock`: many callers save while they hold
+# `_lock`, and the two would wait for each other for ever.
+_saving = threading.Lock()
+_saved = {"path": None, "text": None, "n": 0}   # what was written last, and which save that was
+_save_n = 0
+
+
+def _keep_gone_upgrades(gone):
+    """The improvement records taken out of the town's file go to one of their own beside it: nothing is lost."""
+    if not gone:
+        return
+    try:
+        with open(_lounge_path().with_name("office_upgrades_of_gone.jsonl"), "a", encoding="utf-8") as f:
+            f.writelines(json.dumps(rec) + "\n" for rec in gone)
+    except OSError:
+        pass
+
+
 def _save_lounge():
+    global _save_n
     with _lock:
+        if isinstance(_lounge.get("world"), dict):
+            _keep_gone_upgrades(world_sim.drop_upgrades_of_gone(_lounge["world"]))
         data = {
             "enabled": _lounge["enabled"],
             "free_will": bool(_lounge.get("free_will", True)),
@@ -1522,12 +1569,22 @@ def _save_lounge():
             "layout": _lounge["layout"],
             "pets": _lounge["pets"],
         }
+        # (written out while nothing can change it, and in one line: the indents were a third of the file)
+        text = json.dumps(data, separators=(",", ":"))
+        _save_n += 1
+        n = _save_n
     p = _lounge_path()
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        with _saving:
+            if _saved["path"] == p and n < _saved["n"]:
+                return                                          # a later save got here first
+            if _saved["path"] == p and _saved["text"] == text and p.is_file():
+                return                                          # nothing has changed since it was last written
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, p)
+            _saved.update(path=p, text=text, n=n)
         if p == (config.DATA / "office_lounge.json"):
             try:
                 from . import megaworld_storage
@@ -2158,6 +2215,29 @@ def _fit_lounge_prompt(system, parts, window, tight=False):
     return "\n\n".join(_part_text(pt) for pt in kept)
 
 
+MODEL_TROUBLE_EVERY_S = 1800    # the same trouble is written to the log again after this long, not on every turn
+_model_trouble = {"what": "", "at": 0.0}
+
+
+def _note_model_trouble(model, error):
+    """Write down that the local model did not answer the office, or (error None) that it does again. The turns
+    themselves carry on without a line, so without this a chat that has gone silent leaves no reason behind."""
+    what = _short(str(error), 240) if error is not None else ""
+    now = time.time()
+    with _lock:
+        before, at = _model_trouble["what"], _model_trouble["at"]
+        if what == before and (not what or now - at < MODEL_TROUBLE_EVERY_S):
+            return
+        _model_trouble.update(what=what, at=now)
+    try:
+        if what:
+            audit.log("office.model_trouble", model=model, error=what)
+        else:
+            audit.log("office.model_answers_again", model=model, after=before)
+    except Exception:
+        pass
+
+
 def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45, temperature=0.88, parts=None):
     """Ask a local Ollama model for one JSON lounge turn. Never throws on network/model hiccups.
 
@@ -2182,14 +2262,26 @@ def _call_lounge_llm(cfg, system, user_prompt, gpu_busy=False, timeout=45, tempe
         ],
     }
     try:
-        r = dispatch._http(url, body, timeout=timeout)
+        try:
+            r = dispatch._http(url, body, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or not parts:
+                raise
+            e.close()
+            # the size was an estimate: if the server still finds the request too long, send the least
+            body["messages"][1]["content"] = _fit_lounge_prompt(system, parts, opts.get("num_ctx"), tight=True)
+            r = dispatch._http(url, body, timeout=timeout)
     except urllib.error.HTTPError as e:
-        if e.code != 400 or not parts:
-            raise
-        e.close()
-        # the size was an estimate: if the server still finds the request too long, send the least
-        body["messages"][1]["content"] = _fit_lounge_prompt(system, parts, opts.get("num_ctx"), tight=True)
-        r = dispatch._http(url, body, timeout=timeout)
+        try:
+            said = e.read(600).decode("utf-8", "replace")
+        except Exception:
+            said = ""
+        _note_model_trouble(model, f"HTTP {e.code} {said}".strip())
+        raise
+    except Exception as e:
+        _note_model_trouble(model, e or type(e).__name__)
+        raise
+    _note_model_trouble(model, None)
     raw = ((r.get("message") or {}).get("content") or "").strip()
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
@@ -2588,6 +2680,7 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             feed_digest = world_sim.feed_for_town_turn(w_cur, speaker["name"])
         feed_block = world_sim.format_town_feed(feed_digest)
         trip_txt = "; ".join(f"{t.get('label') or t.get('location')} ({t.get('activity') or 'visited'})" for t in my_trips)
+        sit_live = {}
         try:
             from . import agent_awareness, office_tower, sentinel_trust
             tw_live = office_tower.snapshot_tower(w_cur.get("visitors"))
@@ -2599,6 +2692,14 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             awareness_block = agent_awareness.format_awareness_for_llm(sit_live)
         except Exception:
             awareness_block = ""
+        # The objects round the agent carry only their kind. The agent may ask the item library about one
+        # (`look_up`); what the library says is one line of its next turn, shown once.
+        with _lock:
+            item_note = dict(pet.get("item_note") or {}) if isinstance(pet.get("item_note"), dict) else {}
+            at_now = (w_cur.get("agents") or {}).get(speaker["name"]) or {}
+            things_here = item_library.kinds_near(
+                w_cur, x=at_now.get("x"), z=at_now.get("z"),
+                space_id=str(((sit_live or {}).get("inside_space") or {}).get("id") or ""))
         # What the turn cannot do without is rank 0; the rest is given up, highest rank first, when the
         # whole does not fit the model's window (`_fit_lounge_prompt`).
         ranked = []
@@ -2658,6 +2759,13 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
                     + "\n- ".join(gossip_tasks)
                 )
                 part(3, prompt_parts[-1])
+        if item_note.get("line"):
+            prompt_parts.append("From the item library, as you asked: " + _short(item_note["line"], 420))
+            part(2, prompt_parts[-1])
+        if things_here and not wild_mode:
+            prompt_parts.append("Things near you that the item library explains (name one in `look_up` to read "
+                                "its tag next turn): " + ", ".join(things_here) + ".")
+            part(6, prompt_parts[-1])
         if pending_topic:
             prompt_parts.append(f"Focus topic requested right now: {pending_topic}")
             part(0, prompt_parts[-1])
@@ -2722,6 +2830,16 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
         vibe = _short(data.get("vibe") or "", 24)
         to_who = _addressee(say, data.get("to"), speaker["name"], answering_owner=reply_to_owner)
         next_q = _short(data.get("web_query") or "", 120) if not wild_mode else ""
+        # the library's answer was read this turn: it is put away; a new question is answered for the next
+        looked_up, _maybe = item_library.find(_short(data.get("look_up") or "", 60)) if not wild_mode else (None, [])
+        with _lock:
+            pet_now = _lounge["pets"].get(speaker["name"])
+            if isinstance(pet_now, dict):
+                if item_note:
+                    pet_now.pop("item_note", None)
+                if looked_up:
+                    pet_now["item_note"] = {"kind": looked_up["kind"], "line": item_library.line(looked_up["kind"]),
+                                            "at": time.time()}
         stunt = str(data.get("stunt") or "").strip().lower() if wild_mode else ""
         if stunt not in ("dance", "zoomies", "roast", "flip", "party", "flex"):
             stunt = ""
@@ -2853,6 +2971,8 @@ def step_lounge(app, topic="", reply_to_owner=False, force=False, target_agent="
             "idea_id": saved_idea["id"] if saved_idea else None,
             "task_id": None,
         }
+        if looked_up:
+            msg["looked_up"] = looked_up["kind"]
         if reply_to:
             msg["reply_to"] = str(reply_to)
         with _lock:
@@ -3655,7 +3775,7 @@ def snapshot(app, ctx):
             _dispatcher_visit["active"] = False
         w_cur = _lounge.setdefault("world", _default_world())
         world_sim.ensure_sim_state(w_cur, _lounge.setdefault("pets", _default_pets()), AGENT_ROSTER)
-        w_snap = json.loads(json.dumps(w_cur))
+        w_snap = json.loads(json.dumps({**w_cur, "building_upgrades": world_sim.upgrades_for_view(w_cur)}))
         # Enforce automatic return to Office HQ whenever an agent has an active Dispatch job!
         for idx, s in enumerate(slots):
             nm = s.get("name")
@@ -5000,6 +5120,7 @@ def world_state(app, ctx):
             "shader_presets": world_sim.SHADER_PRESETS,
             "interior_themes": int_mod.INTERIOR_THEMES,
             "interior_catalog": int_mod.INTERIOR_CATALOG,
+            "item_library": item_library.for_viewer(),
             "now": time.time(),
         }
 

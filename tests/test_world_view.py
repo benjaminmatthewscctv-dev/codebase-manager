@@ -26,13 +26,13 @@ RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 // the rules of the roads, the traffic, the people on foot and the town are files of their own, loaded before the viewer
-['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
+['world-roads.js', 'world-traffic.js', 'world-people.js', 'world-town.js', 'world-ground.js'].forEach((f) => require(require('path').join(require('path').dirname(process.argv[2]), f)));
 const a = src.indexOf('  // ---- The rules of the town');
 const b = src.indexOf('  // ---- Land and street objects read from the map');
 if (a < 0 || b < a) throw new Error('the tested functions were not found in world.js');
 const api = new Function(src.slice(a, b) + `; return { roadOneWay, trafficLaneOf, trafficPose, roadCentreLine, ribbonSides, pushRibbon, roadLaneLines, chunkRoadArrays,
   roadTopIndex, roadTopAt, standHeight,
-  roadJunctions, lineRuns, roomSpot, pieceTagCard, nearestPiece,
+  roadJunctions, lineRuns, roomSpot, pieceTagCard,
   wheelZoomFactor, groundUnderPixel, zoomAboutPoint, grabPanShift, ORBIT_PITCH_MIN, ORBIT_PITCH_MAX, CAMERA_FOV_DEG };`)();
 
 // is the point (x, z) under one of the triangles of a mesh, and are all of them facing up?
@@ -202,7 +202,6 @@ console.log(JSON.stringify({
   tag: (() => {
     const tag = { kind: 'sectional_sofa', label: 'Plush L-Sectional Lounge Sofa', emoji: 'S', what: 'Seats four.', where: 'Facing the room.', rules: ['Stands free.', 'Keep 0.9 m clear in front.'] };
     const catalog = { sectional_sofa: { kind: 'sectional_sofa', label: tag.label, tag }, sofa: { kind: 'sectional_sofa', label: 'Sofa', tag } };
-    const spots = [{ x: 0, z: 0, it: { id: 'a' } }, { x: 3, z: 0, it: { id: 'b' } }, { x: 9, z: 9, it: { id: 'c' } }];
     return {
       placed: api.pieceTagCard({ kind: 'sectional_sofa', label: 'Leather Reading Lounge', by: 'Atlas' }, catalog),
       plain: api.pieceTagCard({ kind: 'sectional_sofa', label: tag.label }, catalog),
@@ -210,9 +209,6 @@ console.log(JSON.stringify({
       kindOnly: api.pieceTagCard({ kind: 'sectional_sofa' }, catalog),
       unknown: api.pieceTagCard({ kind: 'hover_throne' }, catalog),
       nothing: api.pieceTagCard(null, catalog),
-      near: (api.nearestPiece(spots, 2.2, 0.3, 2.4) || { it: {} }).it.id,
-      tie: (api.nearestPiece(spots, 0.4, 0, 2.4) || { it: {} }).it.id,
-      tooFar: api.nearestPiece(spots, 6, 5, 2.4),
     };
   })(),
   marks: {
@@ -371,7 +367,7 @@ class InTheViewer(unittest.TestCase):
         self.assertIn("if (!world.earthFlyActive) {\n      const v = VENUES.find((x) => x.id === sid);", self.src)
         self.assertNotIn("items.forEach((it) => world.decorGroup.add(buildDetailedInteriorMesh(it)));", self.src)
 
-    def test_the_tag_a_piece_carries_is_shown_to_whoever_looks_at_it(self):
+    def test_the_tag_a_piece_carries_is_shown_to_whoever_asks_for_it(self):
         tag = self.out["tag"]
         placed = tag["placed"]
         self.assertEqual(placed["title"], "S Plush L-Sectional Lounge Sofa")
@@ -385,18 +381,16 @@ class InTheViewer(unittest.TestCase):
         self.assertEqual(tag["kindOnly"]["rules"], placed["rules"])             # a kind chosen, before it is placed
         self.assertIsNone(tag["unknown"])
         self.assertIsNone(tag["nothing"])
-        self.assertEqual((tag["near"], tag["tie"]), ("b", "a"))                 # the piece that was walked up to
-        self.assertIsNone(tag["tooFar"])
-        # it is shown for a piece that is tapped, for one that is walked up to, and for a kind chosen in the strip;
-        # what an agent wrote on a piece is put on the page as text, never as markup
+        # it is shown when the (i) button of a piece that has been walked up to is pressed, and for a kind when the
+        # tag button of the furnishing strip is (tests/test_item_library.py); what an agent wrote on a piece is put
+        # on the page as text, never as markup
         self.assertIn("mesh.userData.piece = it;", self.src)
-        self.assertIn("tapForPieceTag(e.clientX, e.clientY);", self.src)
-        self.assertIn("tapForPieceTag(up.clientX, up.clientY);", self.src)
-        self.assertIn("decorKind.addEventListener('change', () => showPieceTag({ kind: decorKind.value }, true));", self.src)
-        self.assertIn("nearestPiece((world.decorSpots || []).filter((s) => s.sid === world.insideBuilding.id), cam.x, cam.z, 2.4)", self.src)
-        a = self.src.index("  function showPieceTag(it, pinned) {")
-        body = self.src[a:self.src.index("  function pieceAtPointer(", a)]
+        self.assertIn("take(s.it.mesh_kind || s.it.kind, s.x, s.z, { it: s.it });", self.src)
+        self.assertIn("onclick: () => showPieceTag({ kind: decorKind.value }) }", self.src)
+        a = self.src.index("  function showObjectTag(spot) {")
+        body = self.src[a:self.src.index("  function showPieceTag(it) {", a)]
         self.assertNotIn("innerHTML", body)
+        self.assertIn("text: card.title", body)
 
     def test_a_road_lies_on_the_ground_it_is_given(self):
         hill = self.out["hill"]                              # the ground rises 10 m along it

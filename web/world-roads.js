@@ -30,6 +30,8 @@
 
   const TRAFFIC_JOIN_M = 3.5;         // road points this close are one junction
 
+  const TRAFFIC_LANE_M = 12;          // nobody starts out on a piece of road shorter than this
+
   const TRAFFIC_PATH_M = 1.9;         // somebody this near the line a car drives along is in its path
 
   const TRAFFIC_BUS_LONG_M = 6.0;     // a bus is this much longer than a car
@@ -110,10 +112,12 @@
     const speed = limit >= 2 ? Math.max(3, Math.min(31, limit)) * (0.9 + 0.12 * textHash(way + 'v')) : kind[0] * (0.88 + 0.24 * textHash(way + 'v'));
     const lane = measureLane({
       id: `${chunk.chunk_key}_${road.id}`, chunkKey: chunk.chunk_key, pts: kept, hw, width, lanesEachWay, oneway,
+      apart: !!(road.bridge || road.tunnel),                   // there is no ground beside it
       laneW: width / (lanesEachWay * (oneway ? 1 : 2)), speed, gap: kind[1],
       sq: [cx - half, cz - half, cx + half, cz + half],           // the square of ground it belongs to
     });
-    return lane.total >= 12 ? lane : null;
+    // (a piece too short for a car to start on still joins the roads at its two ends)
+    return lane.total >= 1.5 ? lane : null;
   }
 
   function laneAddPoints(lane, dists) {
@@ -343,8 +347,8 @@
     trafficCells(net);
     if (lane.stops) return lane.stops;
     const stops = (lane.given || []).map((s) => ({ d: s.d, dir: s.dir, id: `${lane.id}@${Math.round(s.d)}`, given: true }));
-    // (the town makes up a stop on four in ten of the stretches a bus route has)
-    if ((lane.hw === 'primary' || lane.hw === 'secondary' || lane.hw === 'tertiary') && lane.total >= 110 && textHash(`${lane.id}route`) < 0.4) {
+    // (the town makes up a stop on four in ten of the stretches a bus route has; nobody waits on a bridge)
+    if (!lane.apart && (lane.hw === 'primary' || lane.hw === 'secondary' || lane.hw === 'tertiary') && lane.total >= 110 && textHash(`${lane.id}route`) < 0.4) {
       const joins = lane.pts.map((p, i) => (trafficExits(net, lane, i).length ? lane.cum[i] : -1)).filter((d) => d >= 0);
       const clear = (d) => d > 30 && d < lane.total - 30 && joins.every((j) => Math.abs(j - d) > 28) && stops.every((s) => Math.abs(s.d - d) > 40);
       [1, -1].forEach((dir) => {
@@ -416,7 +420,7 @@
   Object.assign(R, {
     textHash, mixHex, clipLineToBox, measureLane, roadOneWay, trafficLaneOf, laneAddPoints, lanesMeet,
     trafficAddLane, trafficCells, trafficExits, trafficSquares, trafficEndIsEdge, trafficEntries, signalPhase,
-    trafficSignalAt, signalFor, laneStops, laneAddStop, townFittings, TRAFFIC_ROADS, TRAFFIC_JOIN_M, TRAFFIC_PATH_M,
+    trafficSignalAt, signalFor, laneStops, laneAddStop, townFittings, TRAFFIC_ROADS, TRAFFIC_JOIN_M, TRAFFIC_LANE_M, TRAFFIC_PATH_M,
     TRAFFIC_BUS_LONG_M, SIGNAL_GREEN_S, SIGNAL_AMBER_S, SIGNAL_CLEAR_S, SIGNAL_HALF_S, SIGNAL_ROADS, PASSER_ROADS,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : this);
