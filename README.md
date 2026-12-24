@@ -1194,6 +1194,8 @@ started); revoking the device in Dispatcher → Settings ends it.
 - `web/`: `app.js` (shell and map), `glob.js` (the globs), one script and stylesheet per tab, and `talk.js`
   (microphone capture and speech playback for the dispatcher). The 3D world is `world.js` (the viewer) with its rules in
   `world-roads.js`, `world-traffic.js`, `world-people.js`, `world-town.js` and `world-ground.js`, loaded before it.
+  `world-winter.js` makes it snow on 24 and 25 December (`WINTER_DAYS`): falling snow, snow lying on the town, lit trees
+  and snowmen. `?snow=1` in the address shows it on any day, `?snow=0` leaves it out.
 - `config.json`: roots, containers (folders whose children are projects), ignored projects, remote access.
 - `data/`: generated index, notes, dispatcher tasks, audit log, `talk/` (voice recordings, what was
   learned, bundles) and `persona/` (the character, what it knows about you, the conversation log, packs).

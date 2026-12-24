@@ -45,7 +45,7 @@ FILES = {
     "/office.css": ("office.css", "text/css"),
     "/vendor/three.min.js": ("vendor/three.min.js", "application/javascript"),
     **{f"/{n}.js": (f"{n}.js", "application/javascript")
-       for n in ("world-roads", "world-traffic", "world-people", "world-town", "world-ground", "world")},
+       for n in ("world-roads", "world-traffic", "world-people", "world-town", "world-ground", "world-winter", "world")},
 }
 
 # what of the town is passed on. STEADY changes seldom and is most of the bytes: sent again only when it has changed

@@ -792,7 +792,7 @@
     TRAFFIC_CLASSES, TRAFFIC_MAX, TRAFFIC_PER_CHUNK, TRAFFIC_TURN_MPS, TRAFFIC_CRAWL_MPS, TRAFFIC_CALL_EVERY_S,
     TRAFFIC_CALL_FOR_S, passerEdge, passerPose, passerWays, passerSpans, passersToMind, passerMayCross, laneAddPlace,
     lanePlaces, passerVisit, passerLight, passerStep, sitPose, planChunkPassers, startChunkPassers, PASSER_MAX,
-    PASSER_PER_CHUNK, PASSER_PLACE_REACH_M, PASSER_GOES, cityHourAt, cityShare, cityWet, cityShares, cityLightsOn,
+    PASSER_PER_CHUNK, PASSER_PLACE_REACH_M, PASSER_GOES, winterOn, snowfallAt, winterWeather, winterLook, makeWinter, cityHourAt, cityShare, cityWet, cityShares, cityLightsOn,
     cityDaylight, cityLook, cityRollCall, townSoundMix, townSnapshot, townApply, townRemember,
     cityCatchUp, CITY_CARS_BY_HOUR,
     CITY_FEET_BY_HOUR, CITY_CATCH_UP_S, CITY_SKY, r1, r2,
@@ -2588,6 +2588,16 @@
     return root;
   }
 
+  function keepDry(group) {
+    // what stands under a roof: it is drawn as ever, but no snow lies on it (world-winter.js)
+    group.traverse((o) => {
+      if (!o.isMesh || !world.bakeMats || o.material !== world.bakeMats.lit) return;
+      if (!world.bakeMats.dry) { world.bakeMats.dry = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56, metalness: 0.2 }); world.bakeMats.dry.userData.dry = true; }
+      o.material = world.bakeMats.dry;
+    });
+    return group;
+  }
+
   function clearBaked(group) {
     // Empties a group, giving back the memory of the merged shapes in it (each is used by one mesh only)
     disposeBaked(group);
@@ -3720,7 +3730,7 @@
     // drawn a hair nearer than it lies, so that water just over the ground never flickers with it
     return new THREE.MeshStandardMaterial({
       color: WATER_COLOR, roughness: 0.14, metalness: 0.58, envMapIntensity: 1.3,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, userData: { ice: true },
     });
   }
 
@@ -4868,7 +4878,7 @@
     // what the cars and the people on foot go by at this moment: the clock on the wall (the signals and the
     // police calls keep to it, so every view shows the same), how wet it is, and the sirens that are going
     const ms = townClock();
-    if (!world.town || world.town.ms !== ms) world.town = { ms, wet: cityWet(world.weather), sirens: trafficSirens(world.chunkTraffic || [], ms) };
+    if (!world.town || world.town.ms !== ms) world.town = { ms, wet: cityWet(weatherNow()), sirens: trafficSirens(world.chunkTraffic || [], ms) };
     return world.town;
   }
 
@@ -5098,7 +5108,7 @@
     });
     if (!world.inCarId && world.camMode !== 'explorer' && world.walker && (world.walker.speed || 0) > 0.6 && world.walker.onGround) walkers.push(0.5);   // whoever is being played
     const look = world.look || { day: 1 };
-    const mix = townSoundMix({ cars, walkers, day: look.day, wet: cityWet(world.weather), birds: !!(world.birds && world.birds.group.visible) });
+    const mix = townSoundMix({ cars, walkers, day: look.day, wet: cityWet(weatherNow()), birds: !!(world.birds && world.birds.group.visible) });
     const set = (param, v) => param.setTargetAtTime(v, t, 0.25);
     set(s.master.gain, townSoundOn() ? 0.5 : 0);
     set(s.engGain.gain, 0.22 * mix.engine); set(s.e1.frequency, mix.pitch); set(s.e2.frequency, mix.pitch * 1.5);
@@ -5188,7 +5198,7 @@
       world.scene.add(group);
       world.birds = { group, flocks };
     }
-    const flying = (world.look || applyCityLook(false)).day > 0.3 && world.weather !== 'rain';   // they roost in the dark and in the rain
+    const flying = (world.look || applyCityLook(false)).day > 0.3 && weatherNow() !== 'rain';   // they roost in the dark and in the rain
     world.birds.group.visible = flying;
     if (!flying) return;
     const t = Date.now() / 1000;
@@ -5235,7 +5245,7 @@
       p.mesh.position.set(pose.x, getStandHeight(pose.x, pose.z), pose.z);
       p.mesh.rotation.set(0, p.faceYaw, 0);
       poseFigure(p.mesh, p.sitting ? sitPose() : walkerPose(selfMover(p.mesh.userData, pose.x, pose.z, dt), nowSec + i));
-      const wet = cityWet(world.weather) > 0;
+      const wet = cityWet(weatherNow()) > 0;
       figureBrolly(p.mesh, p.id, wet && !!p.brolly);
       if (pose.pal && isBlocked(pose.pal.x, pose.pal.z, 0.12)) { if (p.mesh2) p.mesh2.visible = false; } else if (pose.pal) {
         // whoever walks with them: a second figure beside them, in step
@@ -6101,7 +6111,7 @@
       });
       (chunk.world_objects || []).forEach((wo) => { if (wo.kind === 'bench') laneAddPlace(lanes, Number(wo.x), Number(wo.z), 'bench', 0); });
       // (they are on their way already, and only those that are out at this hour: see "A town that keeps going")
-      const out = cityShares(cityHourNow(), world.weather);
+      const out = cityShares(cityHourNow(), weatherNow());
       startChunkTraffic(world.trafficNet, lanes, TRAFFIC_MAX - world.chunkTraffic.length, { share: out.cars, cars: world.chunkTraffic, feet: world.passers }).forEach(addTrafficCar);
       // people on foot along its pavements (a figure is made for one the first time they come near the view)
       startChunkPassers(world.trafficNet, lanes, PASSER_MAX - world.passers.length, { share: out.feet }).forEach((p) => world.passers.push(p));
@@ -6158,6 +6168,7 @@
     reseatRoadsSoon();
     grp.userData.detailGroup = detailGrp;
     grp.userData.centerXZ = [(Number(chunk.ix) || 0) * 320, (Number(chunk.iz) || 0) * 320];
+    if (world.winter && world.winter.dress) world.winter.dress(grp);
     world.earthGroup.add(grp);
     holdChunkStill(grp);
     world.loadedChunks[chunk.chunk_key] = grp;
@@ -6577,7 +6588,7 @@
       up.receiveShadow = true; parent.add(up);
     }
     addPart(x, 0.1, z, w - 0.1, 0.2, d - 0.1, floorMat, false, 0.04);
-    addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14);
+    addPart(x, bh + 0.35, z, w + 0.95, 0.72, d + 0.95, roofMat, false, 0.14).userData.keep = !!(world.winter && world.winter.on);      // (in winter it is drawn apart: snow lies on it, and on nothing under it)
     addPart(x, bh - 0.12, z, w * 0.42, 0.12, d * 0.42, new THREE.MeshBasicMaterial({ color: '#fff7e0' }), false, 0.03);
     // Soft-beveled architectural corner pilasters for richer baseline depth
     const pilMat = getPooledStdMat('#5a6676', 0.52, 0.18);
@@ -6691,7 +6702,9 @@
     if (detailLv >= 2) {
       renderBuildingUpgradeDetails(parent, b, detailLv);
     }
+    floorMat.userData.dry = true;
     bakeGroup(parent);                  // some forty boxes become three shapes (and its wooden floor, which is textured)
+    keepDry(parent);
   }
 
   function rebuildCanonicalVenues() {
@@ -6723,6 +6736,7 @@
   }
 
   function initThreeScene(cv) {
+    winterNow();
     // A colour written '#8a9b7c' is how it looks on a screen; the light is reckoned in linear numbers. Without this
     // three.js (r147) took the one for the other, and the whole town came out bleached.
     if (THREE.ColorManagement) THREE.ColorManagement.legacyMode = false;
@@ -7003,7 +7017,7 @@
         items.forEach((it) => {
           const at = room ? interiorPieceSpot(room, it) : null;
           if (!at) { hidden++; return; }
-          const mesh = bakeGroup(buildDetailedInteriorMesh({ ...it, x: at[0], z: at[1] }));
+          const mesh = keepDry(bakeGroup(buildDetailedInteriorMesh({ ...it, x: at[0], z: at[1] })));
           mesh.userData.piece = it;                       // (the piece a mesh is, for whoever looks into the scene)
           roomGroup(sid, room).add(mesh);
           spots.push({ x: at[0], z: at[1], it, sid });
@@ -7017,9 +7031,38 @@
     }
   }
 
+  // ---- Winter (world-winter.js): on its days it snows, and the town lies under snow
+  function winterNow() {
+    // -> the winter of this view: {on, fall: how hard it snows, 0 to 1}
+    const w = world.winter || (world.winter = { on: false, fall: 0 }), now = Date.now();
+    if (!winterOn) return w;                             // (a page that was not given world-winter.js: no winter)
+    if (!w.asked || now - w.asked > 5000) {
+      w.asked = now;
+      w.on = winterOn(now, typeof location !== 'undefined' ? location.search : '');
+      w.fall = w.on ? snowfallAt(now) : 0;
+    }
+    return w;
+  }
+  function weatherNow() { return winterNow().on ? winterWeather(world.weather, true) : world.weather; }
+
+  function tendWinter(dt) {
+    const was = winterNow();
+    if (!was.tend) {
+      if (!was.on) return;
+      world.winter = Object.assign(makeWinter({
+        THREE, world, heightAt: getStandHeight, small: world.deliveryMode === 'fast' || (CBM.sharpLeast || 1) < 1,
+        taken: (x, z, r) => isBlocked(x, z, r) || VENUES.some((v) => Math.abs(x - v.x) < v.w / 2 + 6 + r && Math.abs(z - v.z) < v.d / 2 + 14 + r),
+      }), { on: was.on, fall: was.fall, asked: was.asked });
+      applyWeatherLighting();
+    }
+    const eye = world.camera.position;
+    const room = buildingsBetween(eye.x, eye.z, eye.x, eye.z).find((v) => v.room && !v.rings && eye.y < v.top && inBuilding(v, eye.x, eye.z, 0));
+    world.winter.tend(dt, Date.now(), room || null);
+  }
+
   function applyWeatherLighting() {
     if (!world.scene || !world.sunLight || !world.hemiLight) return;
-    const w = world.weather;
+    const w = weatherNow();
     const wet = Number((world.graphics && world.graphics.road_wetness) ?? (w === 'rain' ? 0.9 : w === 'sunset' ? 0.45 : 0.15));
     world.roadMaterials.forEach((m) => { m.roughness = Math.max(0.08, 0.85 - wet * 0.72); m.metalness = 0.1 + wet * 0.55; });
     applyCityLook(true);
@@ -7098,9 +7141,10 @@
   function applyCityLook(force) {
     // The light on the town, by its own hour and its weather (`cityLook`): the sun or the moon, the sky's light,
     // the haze, the street lamps and the windows. Worked out afresh a few times a minute; -> the look.
-    const stamp = `${world.weather}|${Math.floor(Date.now() / 20000)}|${world.geoAnchor ? world.geoAnchor.origin_lon : ''}`;
+    const winter = winterNow();
+    const stamp = `${world.weather}|${winter.on}|${Math.floor(Date.now() / 20000)}|${world.geoAnchor ? world.geoAnchor.origin_lon : ''}`;
     if (!force && world.look && world.lookStamp === stamp) return world.look;
-    const look = cityLook(world.weather, cityHourNow());
+    const usual = cityLook(weatherNow(), cityHourNow()), look = winter.on ? winterLook(usual, winter.fall) : usual;
     world.look = look; world.lookStamp = stamp;
     if (world.sunLight && world.hemiLight && world.scene && world.scene.fog) {
       world.sunLight.color.set(look.sun.color); world.sunLight.intensity = look.sun.intensity;
@@ -9422,7 +9466,7 @@
     if (world.cityTick > 4) {
       // who is out follows the hour: cars and people set out and turn in where nobody is looking
       world.cityTick = 0;
-      const out = cityShares(cityHourNow(), world.weather), from = { x: cam.x + ((world.panOffset && world.panOffset.x) || 0), z: cam.z + ((world.panOffset && world.panOffset.z) || 0) };
+      const out = cityShares(cityHourNow(), weatherNow()), from = { x: cam.x + ((world.panOffset && world.panOffset.x) || 0), z: cam.z + ((world.panOffset && world.panOffset.z) || 0) };
       world.cityOut = out;
       // (a view that follows another's town leaves who is out to the one that leads: it says so every two seconds)
       if (!(world.townShare && world.townShare.lead === false && world.townShare.got)) {
@@ -10060,6 +10104,7 @@
       );
     }
     aimShadows(focusX, focusGy, focusZ);
+    tendWinter(dt);
 
     let lod0N = 0, lod1N = 0, culledN = 0;
     const lodCut0 = world.camMode === 'explorer' ? 380 : 250;
@@ -11063,6 +11108,7 @@
     const cars = (world.chunkTraffic || []).filter((c) => c.lane && c.mesh);
     return {
       chunks: Object.keys(world.loadedChunks || {}).length,
+      winter: world.winter ? { on: world.winter.on, fall: Math.round(world.winter.fall * 100) / 100, ...(world.winter.counts || {}) } : null,
       // campfires: how many the view knows of, how many are drawn, which carry a button, which one is open
       campfires: world.campfires ? {
         known: world.campfires.rows.length, drawn: Object.keys(world.campfires.meshes).length,
@@ -11136,7 +11182,7 @@
       })(),
       movingCars: cars.length,
       city: (() => {
-        const hour = cityHourNow(), out = cityShares(hour, world.weather), feet = world.passers || [];
+        const hour = cityHourNow(), out = cityShares(hour, weatherNow()), feet = world.passers || [];
         const r = (v) => Math.round(v * 100) / 100;
         const on = cars.filter((c) => !c.off), ph = signalPhase(townClock(), false), fit = world.fittingCounts || {};
         const eyeX = world.cam.x + ((world.panOffset && world.panOffset.x) || 0), eyeZ = world.cam.z + ((world.panOffset && world.panOffset.z) || 0);
@@ -11145,7 +11191,7 @@
           return !best || d < best.far ? { x: r(h.x), z: r(h.z), far: r(d), east: r(h.x - eyeX), south: r(h.z - eyeZ) } : best;
         }, null);
         return {
-          wet: cityWet(world.weather),
+          wet: cityWet(weatherNow()),
           signals: { junctions: fit.junctions || 0, heads: fit.heads || 0, oneWay: ph.a, otherWay: ph.b },
           busStops: (fit.stops || 0) + world.trafficNet.lanes.reduce((n, l) => n + (l.given || []).length, 0),
           // (the nearest of each to where the view is, to go and look at)
@@ -11652,7 +11698,7 @@
             h('button', { class: 'small', onclick: () => { toggleCar(); paintWorldSidebar(box); } }, world.inCarId ? '🚶 Exit Car' : '🚗 Drive Car'),
             h('button', { class: 'small', onclick: () => { repairAllWorldDamage(); paintWorldSidebar(box); } }, '🔧 Repair Damage'),
             h('button', { class: 'small', onclick: interactNearby }, '✨ Interact'),
-            h('button', { class: 'small', onclick: cycleWeather }, `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
+            h('button', { class: 'small', onclick: cycleWeather }, winterNow().on ? `❄️ SNOW · ${(world.weather || 'sunny').toUpperCase()}` : `🌤️ ${(world.weather || 'sunny').toUpperCase()}`),
             h('button', { class: 'small', onclick: () => { toggleAutonomy(); setTimeout(() => paintWorldSidebar(box), 220); } }, world.autonomy ? '🧠 Sim: ON' : '🧠 Sim: OFF'),
             h('button', { class: 'small', onclick: triggerSimStep }, '⚡ Step Sim'),
             h('button', { class: 'small' + (world.townHidden ? ' primary' : ''), title: townButtonTitle(), onclick: () => { setTownHidden(!world.townHidden); paintWorldSidebar(box); } }, townButtonText()),
